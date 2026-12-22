@@ -1,0 +1,373 @@
+import Foundation
+
+/// Outbound privacy audit summary proving 0-byte raw image transmission.
+public struct PrivacyAuditReport: Sendable, Equatable {
+    public let isAllowed: Bool
+    public let rawImageBytes: Int
+    public let structuredPayloadBytes: Int
+    public let eligibleFrameCount: Int
+    public let culledFrameCount: Int
+    public let violations: [String]
+    public let auditedAt: Date
+
+    public init(
+        isAllowed: Bool,
+        rawImageBytes: Int = 0,
+        structuredPayloadBytes: Int,
+        eligibleFrameCount: Int,
+        culledFrameCount: Int,
+        violations: [String],
+        auditedAt: Date = Date()
+    ) {
+        self.isAllowed = isAllowed
+        self.rawImageBytes = rawImageBytes
+        self.structuredPayloadBytes = structuredPayloadBytes
+        self.eligibleFrameCount = eligibleFrameCount
+        self.culledFrameCount = culledFrameCount
+        self.violations = violations
+        self.auditedAt = auditedAt
+    }
+
+    public var formattedPayloadSize: String {
+        if structuredPayloadBytes < 1024 {
+            return "\(structuredPayloadBytes) B"
+        }
+        let kb = Double(structuredPayloadBytes) / 1024.0
+        return String(format: "%.2f KB", kb)
+    }
+}
+
+/// Host-enforced Zero-Raw-Image Privacy Firewall aligned with spec/privacy-payload.schema.json.
+public enum PrivacyFirewall {
+    public static let assetTokenPattern = "^asset://[a-z0-9_-]+/[a-z0-9_-]+$"
+    public static let tripIdPattern = "^[a-z0-9_-]{3,40}$"
+    public static let clusterIdPattern = "^[a-z0-9_-]{1,32}$"
+    public static let hexColorPattern = "^#[0-9A-Fa-f]{6}$"
+
+    private static let forbiddenImageKeys: Set<String> = [
+        "rawImage", "imageBytes", "imageBase64", "base64", "pixelBuffer",
+    ]
+    private static let forbiddenGpsKeys: Set<String> = [
+        "lat", "lng", "latitude", "longitude", "gps", "coordinates", "exactLocation",
+    ]
+    private static let forbiddenPiiKeys: Set<String> = [
+        "phone", "email", "idNumber", "rawOcrText",
+    ]
+
+    private static let allowedPayloadKeys: Set<String> = [
+        "tripId", "userConfirmedAudit", "editorialGoal", "narrativeStyle", "frames",
+    ]
+    private static let allowedFrameKeys: Set<String> = [
+        "assetToken", "aspectRatio", "orientation", "aestheticsScore", "sharpnessScore",
+        "sceneCategory", "semanticTags", "dominantPalette", "saliencyBox", "clusterId",
+        "isCulled", "cullReason", "relativeStopLabel", "capturedTimeBucket", "locked", "manualGrade",
+    ]
+    private static let allowedSaliencyKeys: Set<String> = ["x", "y", "width", "height"]
+    private static let allowedGradeKeys: Set<String> = ["tempDeltaK", "contrast", "fade", "grain", "exposureEv"]
+    private static let allowedOrientations: Set<String> = ["portrait", "landscape", "square"]
+    private static let allowedSceneCategories: Set<String> = ["daylight", "golden_hour", "night_scene", "indoor", "portrait"]
+    private static let allowedNarrativeStyles: Set<String> = [
+        "editorial_classic", "minimal_whitespace", "cinematic_contact", "architectural_zine",
+    ]
+    private static let allowedUpstreamActions: Set<String> = [
+        "lock_cover", "unlock_cover", "apply_manual_grade", "relayout_narrative",
+        "grade_strategy", "cull_frame", "restore_frame", "stop_run", "undo_grade",
+    ]
+
+    public static func isValidAssetToken(_ token: String) -> Bool {
+        matches(token, pattern: assetTokenPattern)
+    }
+
+    public static func isValidHexColor(_ hex: String) -> Bool {
+        matches(hex, pattern: hexColorPattern)
+    }
+
+    public static func inspectOutboundPayload(_ payload: OutboundPrivacyPayload) -> PrivacyAuditReport {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(payload) else {
+            return PrivacyAuditReport(
+                isAllowed: false,
+                rawImageBytes: 0,
+                structuredPayloadBytes: 0,
+                eligibleFrameCount: 0,
+                culledFrameCount: 0,
+                violations: ["PAYLOAD_ENCODE_FAILED"]
+            )
+        }
+        return inspectRawJSONData(data)
+    }
+
+    public static func inspectRawJSONData(_ data: Data) -> PrivacyAuditReport {
+        guard let json = try? JSONDecoder().decode(JSONValue.self, from: data) else {
+            return PrivacyAuditReport(
+                isAllowed: false,
+                rawImageBytes: 0,
+                structuredPayloadBytes: data.count,
+                eligibleFrameCount: 0,
+                culledFrameCount: 0,
+                violations: ["INVALID_JSON_PAYLOAD"]
+            )
+        }
+        return inspectJSONValue(json, byteCount: data.count)
+    }
+
+    public static func inspectJSONValue(_ value: JSONValue, byteCount: Int? = nil) -> PrivacyAuditReport {
+        let size = byteCount ?? ((try? JSONEncoder().encode(value).count) ?? 0)
+        var errors: [String] = []
+
+        guard case .object(let root) = value else {
+            return PrivacyAuditReport(
+                isAllowed: false,
+                rawImageBytes: 0,
+                structuredPayloadBytes: size,
+                eligibleFrameCount: 0,
+                culledFrameCount: 0,
+                violations: ["INVALID_PAYLOAD_OBJECT"]
+            )
+        }
+
+        scanForbiddenRecursive(value, errors: &errors)
+
+        for key in root.keys where !allowedPayloadKeys.contains(key) {
+            errors.append("UNKNOWN_OR_FORBIDDEN_KEY:\(key)")
+        }
+
+        let tripId = root["tripId"]?.stringValue ?? ""
+        if !matches(tripId, pattern: tripIdPattern) {
+            errors.append("INVALID_TRIP_ID:\(tripId)")
+        }
+
+        if root["userConfirmedAudit"]?.boolValue != true {
+            errors.append("AUDIT_NOT_CONFIRMED")
+        }
+
+        if let style = root["narrativeStyle"]?.stringValue, !allowedNarrativeStyles.contains(style) {
+            errors.append("INVALID_NARRATIVE_STYLE:\(style)")
+        }
+
+        guard let frames = root["frames"]?.arrayValue, !frames.isEmpty, frames.count <= 60 else {
+            errors.append("INVALID_FRAMES_COUNT")
+            return PrivacyAuditReport(
+                isAllowed: false,
+                rawImageBytes: 0,
+                structuredPayloadBytes: size,
+                eligibleFrameCount: 0,
+                culledFrameCount: 0,
+                violations: deduplicate(errors)
+            )
+        }
+
+        var eligible = 0
+        var culled = 0
+
+        for item in frames {
+            guard case .object(let frame) = item else {
+                errors.append("INVALID_FRAME_OBJECT")
+                continue
+            }
+
+            for key in frame.keys where !allowedFrameKeys.contains(key) {
+                errors.append("UNKNOWN_OR_FORBIDDEN_KEY:\(key)")
+            }
+
+            let token = frame["assetToken"]?.stringValue ?? ""
+            if !isValidAssetToken(token) {
+                errors.append("INVALID_ASSET_TOKEN:\(token)")
+            }
+
+            if let ratio = frame["aspectRatio"]?.doubleValue {
+                if !ratio.isFinite || ratio <= 0 || ratio > 10 {
+                    errors.append("INVALID_ASPECT_RATIO:\(ratio)")
+                }
+            } else {
+                errors.append("INVALID_ASPECT_RATIO:missing")
+            }
+
+            if let orientation = frame["orientation"]?.stringValue {
+                if !allowedOrientations.contains(orientation) {
+                    errors.append("INVALID_ORIENTATION:\(orientation)")
+                }
+            } else {
+                errors.append("INVALID_ORIENTATION:missing")
+            }
+
+            if let aes = frame["aestheticsScore"]?.doubleValue {
+                if aes < 0 || aes > 1 {
+                    errors.append("INVALID_AESTHETICS_SCORE:\(aes)")
+                }
+            } else {
+                errors.append("INVALID_AESTHETICS_SCORE:missing")
+            }
+
+            if let sharp = frame["sharpnessScore"]?.doubleValue {
+                if sharp < 0 || sharp > 1 {
+                    errors.append("INVALID_SHARPNESS_SCORE:\(sharp)")
+                }
+            } else {
+                errors.append("INVALID_SHARPNESS_SCORE:missing")
+            }
+
+            if let scene = frame["sceneCategory"]?.stringValue {
+                if !allowedSceneCategories.contains(scene) {
+                    errors.append("INVALID_SCENE_CATEGORY:\(scene)")
+                }
+            } else {
+                errors.append("INVALID_SCENE_CATEGORY:missing")
+            }
+
+            if let tags = frame["semanticTags"]?.arrayValue, !tags.isEmpty, tags.count <= 12 {
+                if !tags.allSatisfy({ ($0.stringValue?.isEmpty == false) && ($0.stringValue?.count ?? 0) <= 32 }) {
+                    errors.append("INVALID_SEMANTIC_TAGS")
+                }
+            } else {
+                errors.append("INVALID_SEMANTIC_TAGS")
+            }
+
+            if let palette = frame["dominantPalette"]?.arrayValue, !palette.isEmpty, palette.count <= 6 {
+                if !palette.allSatisfy({ $0.stringValue.map(isValidHexColor) == true }) {
+                    errors.append("INVALID_DOMINANT_PALETTE")
+                }
+            } else {
+                errors.append("INVALID_DOMINANT_PALETTE")
+            }
+
+            if let box = frame["saliencyBox"]?.objectValue {
+                for key in box.keys where !allowedSaliencyKeys.contains(key) {
+                    errors.append("UNKNOWN_OR_FORBIDDEN_KEY:saliencyBox.\(key)")
+                }
+                let x = box["x"]?.doubleValue ?? -1
+                let y = box["y"]?.doubleValue ?? -1
+                let w = box["width"]?.doubleValue ?? -1
+                let h = box["height"]?.doubleValue ?? -1
+                if x < 0 || x > 1 || y < 0 || y > 1 || w <= 0 || w > 1 || h <= 0 || h > 1 {
+                    errors.append("INVALID_SALIENCY_BOX_BOUNDS")
+                }
+            } else {
+                errors.append("INVALID_SALIENCY_BOX")
+            }
+
+            let clusterId = frame["clusterId"]?.stringValue ?? ""
+            if !matches(clusterId, pattern: clusterIdPattern) {
+                errors.append("INVALID_CLUSTER_ID:\(clusterId)")
+            }
+
+            if let isCulled = frame["isCulled"]?.boolValue {
+                if isCulled { culled += 1 } else { eligible += 1 }
+            } else {
+                errors.append("INVALID_IS_CULLED")
+            }
+
+            if let stop = frame["relativeStopLabel"]?.stringValue, !stop.isEmpty, stop.count <= 48 {
+                // valid
+            } else {
+                errors.append("INVALID_RELATIVE_STOP_LABEL")
+            }
+
+            if let bucket = frame["capturedTimeBucket"]?.stringValue, !bucket.isEmpty, bucket.count <= 32 {
+                // valid
+            } else {
+                errors.append("INVALID_CAPTURED_TIME_BUCKET")
+            }
+
+            if frame["locked"]?.boolValue == nil {
+                errors.append("INVALID_LOCKED_FLAG")
+            }
+
+            if let gradeVal = frame["manualGrade"], gradeVal != .null {
+                if let mg = gradeVal.objectValue {
+                    for key in mg.keys where !allowedGradeKeys.contains(key) {
+                        errors.append("UNKNOWN_OR_FORBIDDEN_KEY:manualGrade.\(key)")
+                    }
+                    if let temp = mg["tempDeltaK"]?.intValue {
+                        if temp < -2000 || temp > 2000 {
+                            errors.append("INVALID_MANUAL_GRADE_TEMP")
+                        }
+                    } else {
+                        errors.append("INVALID_MANUAL_GRADE_TEMP")
+                    }
+                } else {
+                    errors.append("INVALID_MANUAL_GRADE")
+                }
+            }
+        }
+
+        let uniqueErrors = deduplicate(errors)
+        return PrivacyAuditReport(
+            isAllowed: uniqueErrors.isEmpty,
+            rawImageBytes: 0,
+            structuredPayloadBytes: size,
+            eligibleFrameCount: eligible,
+            culledFrameCount: culled,
+            violations: uniqueErrors
+        )
+    }
+
+    public static func validateUpstreamAction(_ action: JSONValue) -> [String] {
+        guard case .object(let dict) = action else {
+            return ["INVALID_ACTION_OBJECT"]
+        }
+        var errors: [String] = []
+        if dict["sendDataModel"] != nil || dict["dataModel"] != nil {
+            errors.append("FULL_DATA_MODEL_ROUNDTRIP_FORBIDDEN")
+        }
+        if dict["threadId"]?.stringValue?.isEmpty != false {
+            errors.append("MISSING_THREAD_ID")
+        }
+        if dict["surfaceId"]?.stringValue?.isEmpty != false {
+            errors.append("MISSING_SURFACE_ID")
+        }
+        let actionId = dict["actionId"]?.stringValue ?? ""
+        if !allowedUpstreamActions.contains(actionId) {
+            errors.append("UNKNOWN_ACTION_ID:\(actionId)")
+        }
+        if let ts = dict["timestamp"], ts != .null {
+            if let intVal = ts.intValue, intVal >= 0 {
+                // valid
+            } else {
+                errors.append("INVALID_TIMESTAMP_FORMAT")
+            }
+        }
+        return errors
+    }
+
+    private static func scanForbiddenRecursive(_ value: JSONValue, errors: inout [String]) {
+        switch value {
+        case .string(let s):
+            let lowered = s.lowercased()
+            if lowered.contains("data:image/")
+                || lowered.contains(";base64,")
+                || s.hasPrefix("/9j/")
+                || s.hasPrefix("iVBORw0KGgo")
+            {
+                errors.append("FORBIDDEN_IMAGE_OR_RAW_CONTENT")
+            }
+        case .array(let arr):
+            for item in arr {
+                scanForbiddenRecursive(item, errors: &errors)
+            }
+        case .object(let dict):
+            for (k, v) in dict {
+                if forbiddenImageKeys.contains(k) {
+                    errors.append("FORBIDDEN_IMAGE_OR_RAW_CONTENT:\(k)")
+                } else if forbiddenGpsKeys.contains(k) {
+                    errors.append("FORBIDDEN_GPS_COORDINATES:\(k)")
+                } else if forbiddenPiiKeys.contains(k) {
+                    errors.append("FORBIDDEN_PII_OR_RAW_OCR:\(k)")
+                }
+                scanForbiddenRecursive(v, errors: &errors)
+            }
+        default:
+            break
+        }
+    }
+
+    private static func matches(_ text: String, pattern: String) -> Bool {
+        text.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    private static func deduplicate(_ items: [String]) -> [String] {
+        var seen = Set<String>()
+        return items.filter { seen.insert($0).inserted }
+    }
+}

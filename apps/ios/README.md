@@ -1,38 +1,34 @@
-# RollMorph iOS（SwiftUI + RollMorphKit）
+# FolioZero iOS（FolioZeroKit + FolioZeroApp）
 
-原图 0 字节出手机的原生 SwiftUI A2UI 1.0 决策台与隐私 X 光核验端。
+FolioZero 是一套面向 iOS 17+ / iOS 18+ 的暗房杂志引擎与原生 App，遵循「看得懂内容，摸不到像素（0 Bytes Raw Image）」与 AG-UI 1.0 / A2UI v1.0 协议单一真相源。
 
-## 模块结构
+## 目录结构
 
-- `RollMorphKit/`（SwiftPM 包，支持 iOS 17+ / macOS 14+）：
-  - `CatalogRegistry.swift`：与 `spec/a2ui-catalog.v1.json` 1:1 对齐的三层组件白名单（6 通用原语 + 3 领域积木 + 5 排除在 Catalog 外的 Host Chrome）。
-  - `ScoringEngine.swift`：端侧确定性 `weighted_sum` 打分与硬过滤引擎（拖动滑块 60fps 实时重排，0 网络请求）。
-  - `PrivacyFirewall.swift`：协议层与发送层双重零原图硬断言 + Vision OCR 抽象 + 正则脱敏 + 手动补打码坐标模型。
-  - `AgUiClient.swift`：下行 SSE 解析器 + 上行离散 `userAction`（显式禁止 `sendDataModel` 全量回传）+ 内置离线 JSONL 回放器。
-  - `A2UISurfaceStore.swift` & `A2UIRendererView.swift`：A2UI 1.0 扁平组件表状态机、JSON Pointer 数据绑定与原生 SwiftUI 渲染器。
-  - `HostChromeViews.swift`：宿主硬编码安全外壳（`PrivacyShieldHUD`、`ReasoningDrawer`、`SpeechSummaryBar`、`DestructiveConfirmSheet`、`FallbackErrorCard`）。
-  - `PrivacyXRaySliderView.swift`：左右对比「隐私 X 光透视」滑块，支持点击画面手动补打码。
-  - `RollMorphRootView.swift` & `RollMorphIntents.swift`：双黄金场景、零全库相册权限 `PhotosPicker`、混沌安全自测抽屉与 `OpenRollMorphIntent`。
-- `RollMorphApp/`：最小化可运行 iOS App Xcode 工程，引用本地 `../RollMorphKit`。
+- `apps/ios/FolioZeroKit/` — Swift Package（支持 iOS 17+ 与 macOS 14+ 单元测试）
+  - `CatalogRegistry.swift` — 与 `spec/a2ui-catalog.v1.json` 三方双向差集校验的 7 个杂志积木与 5 个排除 Host Chrome
+  - `GradingEngine.swift` — 与 `scripts/checks/grading-engine.mjs` 1:1 数学等价的端侧确定性同组调色算法（自动排除 `night_scene` 与 `portrait`）
+  - `PrivacyFirewall.swift` — 零像素外发防火墙（拦截 Base64/原图、原始 GPS、PII/OCR、非不透明 Token 与整包 `sendDataModel` 回传）
+  - `LocalAssetStore.swift` — ImageIO 三档下采样管线（分析 512px / 展示 1024px / 导出 2048px）与跨次追加稳定资产 ID 持久化
+  - `OnDevicePhotoAnalyzer.swift` — 真实端侧 Vision（显著性裁切框、图像分类、FeaturePrint 重复聚类、iOS 18+ 美学评分与 iOS 17 降级）+ Laplacian 清晰度 + 5 色主色板提取
+  - `DarkroomRenderer.swift` — 全 App 单实例 Metal `CIContext` 60fps 实时调色管线与 2048px 杂志成品长图离线合成器
+  - `SurfaceStore.swift` — Local-First 磁盘持久化、Patch-in-Place 原子事务校验、锁定封面与手调参数保护、单步撤销与混沌安全自测
+  - `AgUiClient.swift` — 可选连接本地 `:8787` 服务端的 AG-UI SSE 与离散 Action 客户端（离线零 Key 同样全链路可用）
+  - `UI/` — 双色暗房杂志界面（暗房黑曜石 `#0A0A0B` + 展馆暖白棉纸 `#F6F4EF`），收敛为 3 个核心界面：杂志主画布、Halide 暗房触觉调色台、零像素外发透视与本地废片篮
+  - `Resources/` — 内置 4 张洁净室 35mm 样片 JPG，首次打开零 Key 零权限即刻呈现完整画册
+- `apps/ios/FolioZeroApp/` — 原生 iOS Xcode 工程（引用本地 `../FolioZeroKit`）
 
-## 快速运行与验证
-
-### 1. 运行全套 SwiftPM 单元测试（无需模拟器，秒跑）
-
-```bash
-cd apps/ios/RollMorphKit
-swift test
-```
-
-### 2. 构建 iOS 模拟器包
+## 本地验证命令
 
 ```bash
-xcodebuild -project apps/ios/RollMorphApp/RollMorphApp.xcodeproj \
-  -scheme RollMorphApp \
-  -destination 'generic/platform=iOS Simulator' \
+# 1. 协议与三方注册表双向差集门禁
+node scripts/checks/validate-spec.mjs
+
+# 2. FolioZeroKit SwiftPM 全套单元测试（含真实 35mm 样片 Vision/CoreImage 分析与 2048px 导出）
+swift test --package-path apps/ios/FolioZeroKit
+
+# 3. FolioZeroApp iOS 模拟器构建
+xcodebuild -project apps/ios/FolioZeroApp/FolioZeroApp.xcodeproj \
+  -scheme FolioZeroApp \
+  -destination "platform=iOS Simulator,name=iPhone 17 Pro" \
   build
 ```
-
-### 3. 在 Xcode 中打开体验（零 API Key、零相册权限）
-
-打开 `apps/ios/RollMorphApp/RollMorphApp.xcodeproj`，选择任意 iOS 17+ 模拟器运行即可默认进入「零 Key 离线回放」；若本地已启动 `pnpm run dev:server`（`http://127.0.0.1:8787`），可在顶部切换到「连接本地服务端」实时拉流。

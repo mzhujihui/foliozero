@@ -1,0 +1,167 @@
+import Foundation
+
+/// Live AG-UI 1.0 SSE & Upstream Action HTTP Client connecting optionally to local FolioZero Server (default :8787).
+/// Every outbound request passes through PrivacyFirewall before leaving the device (0 raw image bytes).
+public final class AgUiClient: Sendable {
+    public enum ClientError: Error, LocalizedError {
+        case invalidURL(String)
+        case privacyFirewallBlocked([String])
+        case httpError(Int, String)
+        case emptyStream
+
+        public var errorDescription: String? {
+            switch self {
+            case .invalidURL(let s): return "无效服务端地址：\(s)"
+            case .privacyFirewallBlocked(let errs): return "零像素防火墙拦截：\(errs.joined(separator: ", "))"
+            case .httpError(let code, let body): return "服务端返回 HTTP \(code)：\(body)"
+            case .emptyStream: return "服务端未返回有效 AG-UI 事件"
+            }
+        }
+    }
+
+    private let session: URLSession
+
+    public init(session: URLSession = .shared) {
+        self.session = session
+    }
+
+    public func checkHealth(baseURLString: String) async -> Bool {
+        guard let url = URL(string: "\(normalizedBase(baseURLString))/health") else { return false }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 2.0
+        do {
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                return false
+            }
+            if let json = try? JSONDecoder().decode(JSONValue.self, from: data) {
+                return json["ok"]?.boolValue == true
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Streams AG-UI 1.0 SSE events from POST /v1/runs/stream after passing PrivacyFirewall audit.
+    public func streamCurateRun(
+        baseURLString: String,
+        payload: OutboundPrivacyPayload
+    ) async throws -> (runId: String?, events: [AgUiEvent], audit: PrivacyAuditReport) {
+        let audit = PrivacyFirewall.inspectOutboundPayload(payload)
+        guard audit.isAllowed else {
+            throw ClientError.privacyFirewallBlocked(audit.violations)
+        }
+
+        guard let url = URL(string: "\(normalizedBase(baseURLString))/v1/runs/stream") else {
+            throw ClientError.invalidURL(baseURLString)
+        }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        req.timeoutInterval = 20
+        req.httpBody = try JSONEncoder().encode(payload)
+
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse else {
+            throw ClientError.httpError(0, "No HTTP response")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let text = String(data: data, encoding: .utf8) ?? ""
+            throw ClientError.httpError(http.statusCode, text)
+        }
+
+        let runId = http.value(forHTTPHeaderField: "X-FolioZero-Run-Id")
+        let sseText = String(data: data, encoding: .utf8) ?? ""
+        let events = Self.parseSSEEvents(from: sseText)
+        guard !events.isEmpty else {
+            throw ClientError.emptyStream
+        }
+        return (runId, events, audit)
+    }
+
+    /// Sends discrete upstream user action (e.g. relayout_narrative) to POST /v1/runs/:runId/actions.
+    /// Never transmits full sendDataModel round-trips.
+    public func sendRelayoutAction(
+        baseURLString: String,
+        runId: String,
+        threadId: String,
+        surfaceId: String,
+        prompt: String
+    ) async throws -> [AgUiEvent] {
+        guard let url = URL(string: "\(normalizedBase(baseURLString))/v1/runs/\(runId)/actions") else {
+            throw ClientError.invalidURL(baseURLString)
+        }
+
+        let action = UpstreamUserAction(
+            threadId: threadId,
+            surfaceId: surfaceId,
+            actionId: "relayout_narrative",
+            payload: ["prompt": .string(prompt)]
+        )
+        let actionValue = try JSONValue.fromEncodable(action)
+        let validationErrors = PrivacyFirewall.validateUpstreamAction(actionValue)
+        if !validationErrors.isEmpty {
+            throw ClientError.privacyFirewallBlocked(validationErrors)
+        }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 15
+        req.httpBody = try JSONEncoder().encode(action)
+
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse else {
+            throw ClientError.httpError(0, "No HTTP response")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let text = String(data: data, encoding: .utf8) ?? ""
+            throw ClientError.httpError(http.statusCode, text)
+        }
+
+        struct RelayoutResponse: Decodable {
+            let ok: Bool
+            let events: [AgUiEvent]?
+        }
+        let decoded = try JSONDecoder().decode(RelayoutResponse.self, from: data)
+        let rawEvents = decoded.events ?? []
+        guard !rawEvents.isEmpty else { throw ClientError.emptyStream }
+
+        // Normalize into a contiguous 1-based batch for atomic SurfaceStore validation
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        var batch: [AgUiEvent] = [
+            AgUiEvent(type: "RUN_STARTED", seq: 1, timestamp: nowMs, threadId: threadId, runId: runId),
+        ]
+        var nextSeq = 2
+        for var ev in rawEvents {
+            ev.seq = nextSeq
+            nextSeq += 1
+            batch.append(ev)
+        }
+        batch.append(AgUiEvent(type: "RUN_FINISHED", seq: nextSeq, timestamp: nowMs + 50, threadId: threadId, runId: runId))
+        return batch
+    }
+
+    /// Parses SSE `data: {...}` lines into strongly typed AgUiEvent items.
+    public static func parseSSEEvents(from sseText: String) -> [AgUiEvent] {
+        var events: [AgUiEvent] = []
+        let decoder = JSONDecoder()
+        for rawLine in sseText.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard line.hasPrefix("data:") else { continue }
+            let jsonPart = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            guard !jsonPart.isEmpty, let data = jsonPart.data(using: .utf8) else { continue }
+            if let ev = try? decoder.decode(AgUiEvent.self, from: data) {
+                events.append(ev)
+            }
+        }
+        return events
+    }
+
+    private func normalizedBase(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+}
