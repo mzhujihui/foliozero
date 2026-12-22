@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rollmorph.dev/spec/privacy-payload.schema.json",
+  "title": "RollMorph Zero-Raw-Image Outbound Request Contract",
+  "description": "Strict protocol-level privacy firewall. Only opaque asset:// tokens and user-confirmed structured fields may leave the device. Raw images, base64 blobs, and unreviewed raw OCR text are forbidden.",
+  "type": "object",
+  "required": ["batchId", "modeHint", "userConfirmedRedaction", "items"],
+  "properties": {
+    "batchId": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{3,40}$"
+    },
+    "modeHint": {
+      "type": "string",
+      "enum": ["auto", "compare_screenshots", "cull_burst_photos"]
+    },
+    "userConfirmedRedaction": {
+      "type": "boolean",
+      "const": true
+    },
+    "userGoal": {
+      "type": "string",
+      "maxLength": 160
+    },
+    "items": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 40,
+      "items": {
+        "type": "object",
+        "required": ["assetToken", "label", "attributes"],
+        "properties": {
+          "assetToken": {
+            "type": "string",
+            "pattern": "^asset://[a-z0-9_-]+/[a-z0-9_-]+$"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "attributes": {
+            "type": "object",
+            "minProperties": 1,
+            "maxProperties": 16,
+            "additionalProperties": {
+              "type": ["number", "boolean", "string"],
+              "maxLength": 80
+            }
+          },
+          "riskNotes": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "type": "string",
+              "maxLength": 64
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

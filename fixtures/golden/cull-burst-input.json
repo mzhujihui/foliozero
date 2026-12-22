@@ -1,0 +1,52 @@
+{
+  "batchId": "batch_citywalk_02",
+  "modeHint": "cull_burst_photos",
+  "userConfirmedRedaction": true,
+  "userGoal": "筛选刚才连拍的 4 张街拍，优先留最清晰、构图最好的 1–2 张，其余淘汰",
+  "items": [
+    {
+      "assetToken": "asset://batch_citywalk_02/shot_1",
+      "label": "连拍 #1 · 逆光街角",
+      "attributes": {
+        "sharpness": 0.92,
+        "composition": 0.88,
+        "uniqueness": 0.85,
+        "exposure_ok": true
+      },
+      "riskNotes": []
+    },
+    {
+      "assetToken": "asset://batch_citywalk_02/shot_2",
+      "label": "连拍 #2 · 同机位抖动",
+      "attributes": {
+        "sharpness": 0.34,
+        "composition": 0.72,
+        "uniqueness": 0.18,
+        "exposure_ok": true
+      },
+      "riskNotes": ["端侧检测到轻微手抖模糊", "与 #1 高度重复"]
+    },
+    {
+      "assetToken": "asset://batch_citywalk_02/shot_3",
+      "label": "连拍 #3 · 过曝抓拍",
+      "attributes": {
+        "sharpness": 0.76,
+        "composition": 0.61,
+        "uniqueness": 0.42,
+        "exposure_ok": false
+      },
+      "riskNotes": ["高光过曝"]
+    },
+    {
+      "assetToken": "asset://batch_citywalk_02/shot_4",
+      "label": "连拍 #4 · 咖啡窗景",
+      "attributes": {
+        "sharpness": 0.86,
+        "composition": 0.91,
+        "uniqueness": 0.94,
+        "exposure_ok": true
+      },
+      "riskNotes": []
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+.DS_Store
+node_modules/
+dist/
+build/
+.build/
+DerivedData/
+*.xcuserstate
+*.xcworkspace/xcuserdata/
+.env
+.env.*
+!.env.example
+*.log
+__pycache__/
+*.py[cod]

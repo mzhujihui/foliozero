@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rollmorph.dev/spec/ag-ui-events.schema.json",
+  "title": "RollMorph AG-UI Transport & A2UI 1.0 Envelope Contract",
+  "description": "Downstream SSE follows official AG-UI event names; A2UI 1.0 surface payloads travel inside AG-UI CUSTOM events under namespace 'rollmorph.a2ui.v1'. Upstream actions travel via HTTP POST.",
+  "type": "object",
+  "required": ["type", "seq", "timestamp"],
+  "properties": {
+    "type": {
+      "type": "string",
+      "enum": [
+        "RUN_STARTED",
+        "RUN_FINISHED",
+        "RUN_ERROR",
+        "TEXT_MESSAGE_START",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_END",
+        "STATE_SNAPSHOT",
+        "STATE_DELTA",
+        "CUSTOM"
+      ]
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Strictly monotonic per-run event sequence for gap detection and replay."
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "threadId": { "type": "string", "minLength": 1 },
+    "runId": { "type": "string", "minLength": 1 },
+    "messageId": { "type": "string" },
+    "role": { "type": "string", "enum": ["assistant", "system"] },
+    "delta": { "type": "string" },
+    "snapshot": { "type": "object" },
+    "patches": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["op", "path"],
+        "properties": {
+          "op": { "type": "string", "enum": ["add", "replace", "remove"] },
+          "path": { "type": "string", "pattern": "^/" },
+          "value": {}
+        },
+        "additionalProperties": false
+      }
+    },
+    "name": {
+      "type": "string",
+      "enum": ["rollmorph.a2ui.v1", "rollmorph.reasoning.v1"]
+    },
+    "value": {
+      "type": "object",
+      "description": "Payload for CUSTOM events. For 'rollmorph.a2ui.v1', carries exactly one A2UI 1.0 message key."
+    },
+    "code": { "type": "string" },
+    "message": { "type": "string" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "a2uiMessage": {
+      "type": "object",
+      "properties": {
+        "surfaceUpdate": {
+          "type": "object",
+          "required": ["surfaceId", "components"],
+          "properties": {
+            "surfaceId": { "type": "string", "minLength": 1 },
+            "components": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["id", "component"],
+                "properties": {
+                  "id": { "type": "string", "minLength": 1 },
+                  "component": {
+                    "type": "object",
+                    "minProperties": 1,
+                    "maxProperties": 1
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "dataModelUpdate": {
+          "type": "object",
+          "required": ["surfaceId", "path", "value"],
+          "properties": {
+            "surfaceId": { "type": "string", "minLength": 1 },
+            "path": { "type": "string", "pattern": "^/" },
+            "value": {}
+          },
+          "additionalProperties": false
+        },
+        "beginRendering": {
+          "type": "object",
+          "required": ["surfaceId", "root", "catalogId"],
+          "properties": {
+            "surfaceId": { "type": "string", "minLength": 1 },
+            "root": { "type": "string", "minLength": 1 },
+            "catalogId": { "type": "string", "const": "rollmorph.catalog.v1" }
+          },
+          "additionalProperties": false
+        },
+        "deleteSurface": {
+          "type": "object",
+          "required": ["surfaceId"],
+          "properties": {
+            "surfaceId": { "type": "string", "minLength": 1 }
+          },
+          "additionalProperties": false
+        }
+      },
+      "minProperties": 1,
+      "maxProperties": 1,
+      "additionalProperties": false
+    },
+    "upstreamUserAction": {
+      "type": "object",
+      "required": ["threadId", "surfaceId", "actionId", "timestamp"],
+      "properties": {
+        "threadId": { "type": "string", "minLength": 1 },
+        "surfaceId": { "type": "string", "minLength": 1 },
+        "actionId": {
+          "type": "string",
+          "enum": ["eliminate_item", "restore_item", "refine_prompt", "stop_run", "confirm_action"]
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "additionalProperties": false
+    }
+  }
+}
