@@ -35,6 +35,23 @@ public struct PrivacyAuditReport: Sendable, Equatable {
         let kb = Double(structuredPayloadBytes) / 1024.0
         return String(format: "%.2f KB", kb)
     }
+
+    public var totalFrameCount: Int {
+        eligibleFrameCount + culledFrameCount
+    }
+
+    /// Separates missing user consent from genuine privacy/schema violations.
+    public var nonConsentViolations: [String] {
+        violations.filter { $0 != "AUDIT_NOT_CONFIRMED" }
+    }
+
+    public var hasPrivacyViolation: Bool {
+        !nonConsentViolations.isEmpty
+    }
+
+    public var isMissingConsentOnly: Bool {
+        !isAllowed && nonConsentViolations.isEmpty && violations.contains("AUDIT_NOT_CONFIRMED")
+    }
 }
 
 /// Host-enforced Zero-Raw-Image Privacy Firewall aligned with spec/privacy-payload.schema.json.
@@ -189,19 +206,59 @@ public enum PrivacyFirewall {
     }
 
     public static func inspectOutboundPayload(_ payload: OutboundPrivacyPayload) -> PrivacyAuditReport {
+        encodeAndInspectOutboundPayload(payload).report
+    }
+
+    /// Encodes the payload once and inspects the exact serialized bytes that will be transmitted.
+    public static func encodeAndInspectOutboundPayload(_ payload: OutboundPrivacyPayload) -> (data: Data?, report: PrivacyAuditReport) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         guard let data = try? encoder.encode(payload) else {
-            return PrivacyAuditReport(
-                isAllowed: false,
-                rawImageBytes: 0,
-                structuredPayloadBytes: 0,
-                eligibleFrameCount: 0,
-                culledFrameCount: 0,
-                violations: ["PAYLOAD_ENCODE_FAILED"]
+            return (
+                nil,
+                PrivacyAuditReport(
+                    isAllowed: false,
+                    rawImageBytes: 0,
+                    structuredPayloadBytes: 0,
+                    eligibleFrameCount: 0,
+                    culledFrameCount: 0,
+                    violations: ["PAYLOAD_ENCODE_FAILED"]
+                )
             )
         }
-        return inspectRawJSONData(data)
+        return (data, inspectRawJSONData(data))
+    }
+
+    /// Encodes and audits an upstream relayout action so the exact inspected bytes are sent on the wire.
+    public static func encodeAndValidateRelayoutAction(
+        threadId: String,
+        surfaceId: String,
+        prompt: String,
+        userConfirmed: Bool = true
+    ) -> (data: Data?, violations: [String]) {
+        var errors: [String] = []
+        if !userConfirmed {
+            errors.append("AUDIT_NOT_CONFIRMED")
+        }
+        errors.append(contentsOf: validateSensitiveText(prompt, fieldLabel: "prompt", maxLength: 200))
+
+        let action = UpstreamUserAction(
+            threadId: threadId,
+            surfaceId: surfaceId,
+            actionId: "relayout_narrative",
+            payload: ["prompt": .string(prompt)]
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(action),
+              let actionValue = try? JSONDecoder().decode(JSONValue.self, from: data)
+        else {
+            return (nil, deduplicate(errors + ["ACTION_ENCODE_FAILED"]))
+        }
+        errors.append(contentsOf: validateUpstreamAction(actionValue))
+        scanForbiddenRecursive(actionValue, errors: &errors)
+        let finalErrors = deduplicate(errors)
+        return (finalErrors.isEmpty ? data : nil, finalErrors)
     }
 
     public static func inspectRawJSONData(_ data: Data) -> PrivacyAuditReport {

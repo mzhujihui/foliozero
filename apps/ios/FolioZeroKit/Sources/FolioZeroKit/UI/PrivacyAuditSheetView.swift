@@ -3,594 +3,1159 @@ import SwiftUI
 #if canImport(UIKit)
 import UIKit
 
-/// Host Chrome: Zero-Raw-Image Wire Audit, Local Cull Basket, Chaos Security Self-Tests, and 2048px Export.
+/// Host Chrome: Visual Zero-Pixel Privacy Booth, Honest Preflight/Transmission Audit,
+/// Local Cull Basket, and Isolated 5-Case Chaos Self-Tests.
 /// Never exposed to the A2UI model catalog.
 public struct PrivacyAuditSheetView: View {
+    public enum Tab: String, CaseIterable, Identifiable {
+        case summary = "摘要预览"
+        case cullBasket = "废片篮"
+
+        public var id: String { rawValue }
+    }
+
     @ObservedObject public var store: SurfaceStore
     public let palette: DarkroomPalette
+    public let pendingRemotePrompt: String?
+    public let onApproveRemoteSend: ((String) -> Void)?
+    public let onUseLocalRelayoutOnly: ((String) -> Void)?
     public let onTriggerExport: () -> Void
-    public let onTestServerConnection: () -> Void
+    public let onTestServerConnection: (String) async -> Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var lastChaosMessage: String?
-    @State private var anchorDraft: String = ""
-    @State private var anchorWarning: String?
+    @State private var activeTab: Tab
+    @State private var showCulledDescriptions: Bool = false
+    @State private var showAllSerializedFields: Bool = false
+    @State private var expandedTagFrames: Set<String> = []
+    @State private var serverDraftURL: String = ""
+    @State private var serverProbeMessage: String?
+    @State private var isProbingServer: Bool = false
 
-    private static let narrativeAnchorPresets: [String] = [
-        "京都雨后建筑散步",
-        "午后胶片漫步",
-        "建筑几何与光影",
-    ]
+    // Isolated 5-case chaos self-test state
+    @State private var isRunningChaos: Bool = false
+    @State private var chaosPulseProgress: CGFloat = 0
+    @State private var chaosShieldFlash: Bool = false
+    @State private var chaosResults: [ChaosSelfTestItemResult] = []
+    @State private var showChaosDetails: Bool = false
 
     public init(
         store: SurfaceStore,
         palette: DarkroomPalette,
+        initialTab: Tab = .summary,
+        pendingRemotePrompt: String? = nil,
+        onApproveRemoteSend: ((String) -> Void)? = nil,
+        onUseLocalRelayoutOnly: ((String) -> Void)? = nil,
         onTriggerExport: @escaping () -> Void,
-        onTestServerConnection: @escaping () -> Void
+        onTestServerConnection: @escaping (String) async -> Bool
     ) {
         self.store = store
         self.palette = palette
+        self.pendingRemotePrompt = pendingRemotePrompt
+        self.onApproveRemoteSend = onApproveRemoteSend
+        self.onUseLocalRelayoutOnly = onUseLocalRelayoutOnly
         self.onTriggerExport = onTriggerExport
         self.onTestServerConnection = onTestServerConnection
+        _activeTab = State(initialValue: initialTab)
+    }
+
+    private var hairline: CGFloat {
+        1.0 / max(1.0, displayScale)
+    }
+
+    private var preflightPayload: OutboundPrivacyPayload {
+        store.buildOutboundPrivacyPayload(
+            editorialGoal: pendingRemotePrompt,
+            confirmedOverride: false
+        )
+    }
+
+    private var preflightInspection: (data: Data?, report: PrivacyAuditReport) {
+        PrivacyFirewall.encodeAndInspectOutboundPayload(preflightPayload)
     }
 
     public var body: some View {
-        ZStack {
-            palette.canvas.ignoresSafeArea()
+        NavigationStack {
+            ZStack {
+                palette.canvas.ignoresSafeArea()
 
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 14) {
-                    headerBar
-                    auditProofCard
-                    narrativeAnchorCard
-                    wireMappingSection
-                    localCullBasketCard
-                    chaosSecuritySelfTestCard
-                    serverEndpointCard
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 20) {
+                        segmentedBar
+
+                        if activeTab == .summary {
+                            summaryContent
+                        } else {
+                            cullBasketContent
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                    .padding(.bottom, 32)
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-                .padding(.bottom, 30)
+            }
+            .navigationTitle("隐私与照片")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") {
+                        dismiss()
+                    }
+                    .font(FolioFonts.action())
+                    .foregroundStyle(palette.primaryText)
+                }
             }
         }
         .onAppear {
-            anchorDraft = store.snapshot.narrativeAnchor ?? ""
+            serverDraftURL = store.snapshot.serverBaseURL
         }
     }
 
-    // MARK: - Top Bar
+    // MARK: - Segmented Switcher (摘要预览 / 废片篮 N)
 
-    private var headerBar: some View {
-        HStack {
-            Text("WIRE AUDIT")
-                .font(.system(size: 12, weight: .bold, design: .monospaced))
-                .tracking(2.2)
-                .foregroundStyle(palette.brandWord)
+    private var segmentedBar: some View {
+        let culledCount = store.snapshot.culledFrames.count
+        return HStack(spacing: 6) {
+            segmentButton(title: "摘要预览", tab: .summary)
+            segmentButton(title: culledCount > 0 ? "废片篮 \(culledCount)" : "废片篮", tab: .cullBasket)
+        }
+        .padding(4)
+        .background(palette.ghostButtonBg)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
 
-            Spacer()
+    private func segmentButton(title: String, tab: Tab) -> some View {
+        let isSelected = activeTab == tab
+        return Button {
+            FolioHaptics.selection()
+            withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) {
+                activeTab = tab
+            }
+        } label: {
+            Text(title)
+                .font(.system(size: 14, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(isSelected ? palette.primaryText : palette.secondaryText)
+                .frame(maxWidth: .infinity, minHeight: 38)
+                .background(isSelected ? palette.surface : Color.clear)
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
 
-            HStack(spacing: 8) {
-                Text("HOST CHROME")
-                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(palette.emeraldFill)
-                    .foregroundStyle(palette.emeraldText)
-                    .clipShape(Capsule())
-                    .overlay(Capsule().stroke(palette.emeraldStroke, lineWidth: 0.75))
+    // MARK: - Tab 1: Privacy Summary Booth
 
+    private var summaryContent: some View {
+        let inspection = preflightInspection
+        let report = inspection.report
+        let hasPendingRequest = pendingRemotePrompt != nil
+
+        return VStack(alignment: .leading, spacing: 20) {
+            zeroBytesHeroStage(report: report, hasPendingRequest: hasPendingRequest)
+
+            if let prompt = pendingRemotePrompt {
+                pendingRemoteApprovalCard(prompt: prompt, report: report)
+            }
+
+            if !store.snapshot.frames.isEmpty {
+                localVsStructuredSection(report: report, encodedData: inspection.data)
+            } else {
+                Text("暂无待审阅的照片摘要。")
+                    .font(FolioFonts.secondary())
+                    .foregroundStyle(palette.secondaryText)
+            }
+
+            Rectangle().fill(palette.border).frame(height: hairline)
+
+            isolatedChaosSelfTestSection
+
+            Rectangle().fill(palette.border).frame(height: hairline)
+
+            advancedServerConnectionSection
+        }
+    }
+
+    // MARK: - 0 Bytes Raw Image Hero Booth (Honest Preflight vs Confirmed Send)
+
+    private func zeroBytesHeroStage(report: PrivacyAuditReport, hasPendingRequest: Bool) -> some View {
+        let statusPresentation = resolveStatusPresentation(report: report, hasPendingRequest: hasPendingRequest)
+
+        return VStack(alignment: .leading, spacing: 14) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 16) {
+                    zeroBytesBigReadout(statusColor: statusPresentation.tint, iconName: statusPresentation.icon)
+                    Rectangle().fill(palette.border).frame(width: hairline, height: 84)
+                    requestStatusColumn(report: report, status: statusPresentation)
+                }
+
+                VStack(alignment: .leading, spacing: 14) {
+                    zeroBytesBigReadout(statusColor: statusPresentation.tint, iconName: statusPresentation.icon)
+                    Rectangle().fill(palette.border).frame(height: hairline)
+                    requestStatusColumn(report: report, status: statusPresentation)
+                }
+            }
+
+            // Honest scope statement
+            Text("不包含原图，可包含场景、色彩、主体框及筛选过的环境词。统计仅限策展请求体，不含相册加载、连接探测或手动分享成品。")
+                .font(.system(size: 12.5))
+                .foregroundStyle(palette.secondaryText)
+                .lineSpacing(3)
+
+            if let anchor = store.snapshot.narrativeAnchor, !anchor.isEmpty {
+                HStack(spacing: 6) {
+                    Text("附带主题")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.secondaryText)
+                    Text("「\(anchor)」")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(palette.primaryText)
+                }
+            }
+        }
+        .padding(16)
+        .background(palette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(palette.border, lineWidth: hairline)
+        )
+    }
+
+    private func zeroBytesBigReadout(statusColor: Color, iconName: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text("0")
+                    .font(.system(size: 56, weight: .medium, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(statusColor)
+                Text("Bytes")
+                    .font(.system(size: 18, weight: .medium, design: .rounded))
+                    .foregroundStyle(statusColor)
+                Image(systemName: iconName)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(statusColor)
+                    .padding(.leading, 2)
+            }
+            Text("Raw Image")
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(palette.secondaryText)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("本次策展请求不包含原图数据")
+    }
+
+    private struct StatusPresentation {
+        let heading: String
+        let detail: String
+        let icon: String
+        let tint: Color
+    }
+
+    private func resolveStatusPresentation(report: PrivacyAuditReport, hasPendingRequest: Bool) -> StatusPresentation {
+        if report.hasPrivacyViolation {
+            return StatusPresentation(
+                heading: "已阻止发送",
+                detail: "检测到不合规字段（\(report.nonConsentViolations.first ?? "PRIVACY")）",
+                icon: "exclamationmark.shield.fill",
+                tint: palette.dangerText
+            )
+        }
+        if store.snapshot.frames.count > 60 {
+            return StatusPresentation(
+                heading: "超出远端上限",
+                detail: "当前 \(store.snapshot.frames.count) 张（协议上限 60 张），仅在本机编排",
+                icon: "exclamationmark.triangle.fill",
+                tint: palette.copperAccent
+            )
+        }
+        switch store.outboundState {
+        case .localPreflight:
+            let label = hasPendingRequest ? "待审阅 · 尚未发送" : "本地预检 · 尚未发送"
+            let sizeLine = "\(report.totalFrameCount) 份照片摘要（\(report.eligibleFrameCount) 精选 + \(report.culledFrameCount) 已筛除）· 预计 \(report.formattedPayloadSize)"
+            return StatusPresentation(
+                heading: label,
+                detail: sizeLine,
+                icon: "checkmark.shield",
+                tint: palette.primaryText
+            )
+        case .blocked(let reasons):
+            return StatusPresentation(
+                heading: "已阻止发送",
+                detail: reasons.first ?? "未通过防火墙校验",
+                icon: "xmark.shield.fill",
+                tint: palette.dangerText
+            )
+        case .sending(let host):
+            return StatusPresentation(
+                heading: "正在发送摘要…",
+                detail: "目标主机：\(host)",
+                icon: "arrow.up.circle",
+                tint: palette.copperAccent
+            )
+        case .unconfirmedTimeout(let host, let reason):
+            return StatusPresentation(
+                heading: "未收到确认",
+                detail: "\(host) · \(reason)",
+                icon: "clock.badge.exclamationmark",
+                tint: palette.copperAccent
+            )
+        case .serverConfirmed(let host, let sentBytes, let frameCount, let at):
+            let kb = sentBytes < 1024 ? "\(sentBytes) B" : String(format: "%.2f KB", Double(sentBytes) / 1024.0)
+            let timeStr = at.formatted(date: .omitted, time: .shortened)
+            return StatusPresentation(
+                heading: "服务已响应 · \(timeStr)",
+                detail: "\(host) · 实发 \(frameCount) 份摘要 \(kb)",
+                icon: "checkmark.shield.fill",
+                tint: palette.emeraldText
+            )
+        }
+    }
+
+    private func requestStatusColumn(report: PrivacyAuditReport, status: StatusPresentation) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("本次策展请求")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(palette.secondaryText)
+
+            Text(status.heading)
+                .font(.system(size: 14.5, weight: .semibold))
+                .foregroundStyle(status.tint)
+
+            Text(status.detail)
+                .font(.system(size: 12.5))
+                .foregroundStyle(palette.bodyText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - Pending Remote Send Approval Card
+
+    private func pendingRemoteApprovalCard(prompt: String, report: PrivacyAuditReport) -> some View {
+        let isRelayoutAction = store.hasActiveVerifiedRemoteSessionForCurrentHost
+        let actionValidation = PrivacyFirewall.encodeAndValidateRelayoutAction(
+            threadId: store.snapshot.threadId,
+            surfaceId: store.snapshot.surfaceId,
+            prompt: prompt,
+            userConfirmed: true
+        )
+        let actualBytes = isRelayoutAction ? (actionValidation.data?.count ?? 0) : report.structuredPayloadBytes
+        let byteDesc = actualBytes < 1024 ? "\(actualBytes) B" : String(format: "%.2f KB", Double(actualBytes) / 1024.0)
+        let blocked = isRelayoutAction ? !actionValidation.violations.isEmpty : (report.hasPrivacyViolation || store.snapshot.frames.count > 60)
+
+        return VStack(alignment: .leading, spacing: 12) {
+            Text(isRelayoutAction ? "即将向远端会话发送重排指令" : "即将向远端服务发送策展摘要")
+                .font(FolioFonts.action())
+                .foregroundStyle(palette.primaryText)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("目标主机：\(store.normalizedServerHost)")
+                Text("指令内容：「\(prompt)」")
+                Text(isRelayoutAction ? "本次仅发送文本指令（约 \(byteDesc)），不重传整册摘要" : "本次将发送 \(report.totalFrameCount) 份结构化摘要（实测 \(byteDesc)）")
+            }
+            .font(FolioFonts.secondary())
+            .foregroundStyle(palette.secondaryText)
+
+            HStack(spacing: 10) {
                 Button {
+                    FolioHaptics.selection()
                     dismiss()
+                    onUseLocalRelayoutOnly?(prompt)
                 } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .bold))
-                        .padding(7)
+                    Text("仅在本机重排")
+                        .font(.system(size: 14, weight: .semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .background(palette.ghostButtonBg)
                         .foregroundStyle(palette.primaryText)
-                        .clipShape(Circle())
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
+
+                Button {
+                    FolioHaptics.lightImpact()
+                    store.grantSessionConsent(editorialGoal: prompt)
+                    dismiss()
+                    onApproveRemoteSend?(prompt)
+                } label: {
+                    Text("审阅并允许本次发送")
+                        .font(.system(size: 14, weight: .semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(blocked ? palette.ghostButtonBg : palette.primaryButtonBg)
+                        .foregroundStyle(blocked ? palette.secondaryText : palette.primaryButtonFg)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .disabled(blocked)
             }
         }
-    }
-
-    // MARK: - 0 Bytes Raw Image Proof Hero
-
-    private var auditProofCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("0 Bytes Raw Image")
-                .font(.system(size: 24, weight: .heavy, design: .monospaced))
-                .foregroundStyle(palette.emeraldText)
-
-            Text("本轮外发脱敏语义摘要 \(store.lastAuditReport.formattedPayloadSize) · 无原图 · 无精确 GPS · 无 PII/OCR")
-                .font(.system(size: 11.5))
-                .foregroundStyle(palette.emeraldText.opacity(0.88))
-
-            Toggle(isOn: Binding(
-                get: { store.snapshot.userConfirmedAudit },
-                set: { store.setUserConfirmedAudit($0) }
-            )) {
-                Text("已审阅外发摘要（协议级同意门禁）")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(palette.primaryText)
-            }
-            .tint(palette.emeraldDot)
-            .padding(.top, 2)
-        }
-        .padding(15)
-        .background(
-            LinearGradient(
-                colors: [palette.emeraldFill, palette.emeraldFill.opacity(0.25)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(palette.emeraldStroke, lineWidth: 1.0)
-        )
-    }
-
-    // MARK: - Stage 3: Optional 3-Second Theme Anchor
-
-    private var narrativeAnchorCard: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text("主题锚点（可选）")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(palette.primaryText)
-                Spacer()
-                Text("≤ 64 字 · 防 PII/GPS")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(palette.secondaryText)
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(Self.narrativeAnchorPresets, id: \.self) { preset in
-                        let isSelected = store.snapshot.narrativeAnchor == preset
-                        Button {
-                            if isSelected {
-                                anchorDraft = ""
-                                anchorWarning = nil
-                                _ = store.setNarrativeAnchor(nil)
-                            } else {
-                                anchorDraft = preset
-                                commitAnchorDraft(preset)
-                            }
-                        } label: {
-                            Text(preset)
-                                .font(.system(size: 10.5, weight: isSelected ? .bold : .medium))
-                                .lineLimit(1)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(isSelected ? palette.amberFill : palette.ghostButtonBg)
-                                .foregroundStyle(isSelected ? palette.amberText : palette.primaryText)
-                                .clipShape(Capsule())
-                                .overlay(
-                                    Capsule().stroke(
-                                        isSelected ? palette.amberStroke : Color.clear,
-                                        lineWidth: 0.75
-                                    )
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-
-            HStack(spacing: 8) {
-                TextField("例：京都雨后建筑散步", text: $anchorDraft)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(palette.primaryText)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7.5)
-                    .background(palette.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .stroke(palette.border, lineWidth: 0.75)
-                    )
-                    .submitLabel(.done)
-                    .onSubmit {
-                        commitAnchorDraft(anchorDraft)
-                    }
-
-                Button("保存") {
-                    commitAnchorDraft(anchorDraft)
-                }
-                .font(.system(size: 11, weight: .semibold))
-                .padding(.horizontal, 11)
-                .padding(.vertical, 7.5)
-                .background(palette.primaryButtonBg)
-                .foregroundStyle(palette.primaryButtonFg)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-
-                if store.snapshot.narrativeAnchor != nil {
-                    Button("清除") {
-                        anchorDraft = ""
-                        anchorWarning = nil
-                        _ = store.setNarrativeAnchor(nil)
-                    }
-                    .font(.system(size: 11, weight: .medium))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 7.5)
-                    .background(palette.ghostButtonBg)
-                    .foregroundStyle(palette.secondaryText)
-                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                }
-            }
-
-            if let anchorWarning {
-                Text(anchorWarning)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(palette.dangerText)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(palette.dangerBg)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            } else {
-                Text(
-                    store.snapshot.narrativeAnchor.map { "narrativeAnchor: \"\($0)\"" }
-                        ?? "narrativeAnchor: null（未设定，仅按画面特征策展）"
-                )
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(palette.secondaryText)
-                .lineLimit(1)
-            }
-        }
-        .padding(14)
+        .padding(16)
         .background(palette.surfaceElevated)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(palette.border, lineWidth: 0.85)
+                .stroke(palette.copperStroke, lineWidth: 1.0)
         )
     }
 
-    private func commitAnchorDraft(_ value: String) {
-        let errs = store.setNarrativeAnchor(value)
-        if errs.isEmpty {
-            anchorWarning = nil
-        } else {
-            anchorWarning = "隐私防火墙已拦截（\(errs.first ?? "INVALID")）：禁止输入手机号、邮箱、链接或经纬度，且限 64 字以内"
+    // MARK: - Local Original Photo vs Outbound Structured Metadata Cards
+
+    private func localVsStructuredSection(report: PrivacyAuditReport, encodedData: Data?) -> some View {
+        let eligible = store.snapshot.eligibleFrames
+        let culled = store.snapshot.culledFrames
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("仅留本机的原片  /  可外发的文字摘要")
+                    .font(FolioFonts.action())
+                    .foregroundStyle(palette.primaryText)
+                Spacer()
+            }
+
+            LazyVStack(alignment: .leading, spacing: 20) {
+                ForEach(Array(eligible.enumerated()), id: \.element.assetToken) { idx, frame in
+                    privacyFrameRow(frame: frame, index: idx + 1, isCulled: false)
+                }
+            }
+
+            if !culled.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    Rectangle().fill(palette.border).frame(height: hairline)
+
+                    Button {
+                        FolioHaptics.selection()
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            showCulledDescriptions.toggle()
+                        }
+                    } label: {
+                        HStack {
+                            Text("还包括 \(culled.count) 份已筛除照片的描述")
+                                .font(FolioFonts.secondary())
+                                .foregroundStyle(palette.primaryText)
+                            Spacer()
+                            Text(showCulledDescriptions ? "收起" : "查看")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(palette.copperAccent)
+                        }
+                        .frame(minHeight: 40)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if showCulledDescriptions {
+                        VStack(alignment: .leading, spacing: 14) {
+                            ForEach(Array(culled.enumerated()), id: \.element.assetToken) { idx, frame in
+                                privacyFrameRow(frame: frame, index: eligible.count + idx + 1, isCulled: true)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Full serialized fields inspector
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    FolioHaptics.selection()
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        showAllSerializedFields.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(showAllSerializedFields ? "收起全部序列化字段" : "查看全部序列化字段（\(report.formattedPayloadSize)）")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.secondaryText)
+                        Image(systemName: showAllSerializedFields ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                    .frame(minHeight: 36)
+                }
+                .buttonStyle(.plain)
+
+                if showAllSerializedFields, let encodedData, let jsonText = prettyJSONString(from: encodedData) {
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        Text(jsonText)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(palette.bodyText)
+                            .textSelection(.enabled)
+                            .padding(12)
+                    }
+                    .frame(maxHeight: 260)
+                    .background(palette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(palette.border, lineWidth: hairline)
+                    )
+                }
+            }
         }
     }
 
-    // MARK: - Local Thumb -> Opaque asset:// + Semantic JSON Mapping
+    private func privacyFrameRow(frame: SemanticFrame, index: Int, isCulled: Bool) -> some View {
+        let hasLocalFile = LocalAssetStore.shared.hasAsset(for: frame.assetToken)
+        let isExpandedTags = expandedTagFrames.contains(frame.assetToken)
+        let readableTags = frame.semanticTags.map(humanReadableTag)
+        let visibleTags = isExpandedTags ? readableTags : Array(readableTags.prefix(3))
+        let hiddenTagCount = max(0, readableTags.count - 3)
+        let isDefaultBox = abs(frame.saliencyBox.x - 0.15) < 0.01 && abs(frame.saliencyBox.width - 0.70) < 0.01
 
-    private var wireMappingSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("本地原图 → 外发语义映射")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.primaryText)
-                Spacer()
-                Text("看得懂内容 · 摸不到像素")
-                    .font(.system(size: 10, design: .monospaced))
+        return HStack(alignment: .top, spacing: 14) {
+            // Left: Un-graded original thumbnail (local only) with mapped saliency overlay
+            VStack(spacing: 4) {
+                if hasLocalFile {
+                    SaliencyOriginalThumb(
+                        assetToken: frame.assetToken,
+                        saliencyBox: isDefaultBox ? nil : frame.saliencyBox,
+                        borderColor: palette.border,
+                        accentColor: palette.copperAccent
+                    )
+                    .frame(width: 80, height: 100)
+                } else {
+                    ZStack {
+                        Rectangle()
+                            .fill(palette.ghostButtonBg)
+                        VStack(spacing: 4) {
+                            Image(systemName: "doc.text")
+                                .font(.system(size: 16, weight: .light))
+                                .foregroundStyle(palette.secondaryText)
+                            Text("无原片")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(palette.secondaryText)
+                        }
+                    }
+                    .frame(width: 80, height: 100)
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                }
+
+                Text(hasLocalFile ? "仅在本机" : "示例记录")
+                    .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(palette.secondaryText)
             }
 
-            ForEach(store.snapshot.eligibleFrames) { frame in
-                HStack(spacing: 10) {
-                    GradedPhotoView(
-                        assetToken: frame.assetToken,
-                        grade: frame.manualGrade,
-                        tier: .analysis
-                    )
-                    .frame(width: 44, height: 44)
-                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .stroke(palette.border, lineWidth: 0.75)
-                    )
+            // Physical 1px divider separating local pixel vs outbound structured description
+            Rectangle()
+                .fill(palette.border)
+                .frame(width: hairline)
+                .padding(.vertical, 2)
 
-                    Text("→")
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+            // Right: Structured metadata summary
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Text(String(format: "%02d", index))
+                        .font(FolioFonts.indexMono())
                         .foregroundStyle(palette.secondaryText)
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 4) {
-                            Text(frame.assetToken)
-                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(palette.dialReadout)
-                                .lineLimit(1)
-                            if frame.locked {
-                                Text("locked:true")
-                                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(palette.warningAmber)
-                            }
-                        }
-                        Text(
-                            String(
-                                format: "aesthetics:%.2f · %@ · %@",
-                                frame.aestheticsScore,
-                                frame.sceneCategory.rawValue,
-                                frame.dominantPalette.first ?? "#C8A986"
-                            )
-                        )
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(palette.bodyText)
-
-                        if frame.toneProfile != nil || frame.subjectCoverage != nil || frame.containsPortrait != nil {
-                            HStack(spacing: 6) {
-                                if let tp = frame.toneProfile {
-                                    toneDistributionBar(tp)
-                                    Text(
-                                        "tone:\(tp.keyMood.displayName) S\(Int((tp.shadowRatio * 100).rounded()))/M\(Int((tp.midtoneRatio * 100).rounded()))/H\(Int((tp.highlightRatio * 100).rounded()))"
-                                    )
-                                    .font(.system(size: 9.2, design: .monospaced))
-                                    .foregroundStyle(palette.bodyText)
-                                    .lineLimit(1)
-                                }
-                                if let cov = frame.subjectCoverage {
-                                    Text("subject:\(Int((cov * 100).rounded()))%")
-                                        .font(.system(size: 9.2, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(palette.emeraldText)
-                                        .lineLimit(1)
-                                }
-                                if frame.containsPortrait == true {
-                                    Text("portrait:true")
-                                        .font(.system(size: 9.2, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(palette.warningAmber)
-                                        .lineLimit(1)
-                                }
-                            }
-                        }
-
-                        Text(
-                            {
-                                var line = "tags:[\(frame.semanticTags.prefix(3).joined(separator: ", "))]"
-                                if let kws = frame.ambientKeywords, !kws.isEmpty {
-                                    line += " · ambient:[\(kws.prefix(3).joined(separator: ", "))]"
-                                }
-                                return line
-                            }()
-                        )
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(palette.secondaryText)
-                        .lineLimit(1)
+                    Text(frame.sceneCategory.displayName)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(palette.primaryText)
+                    if frame.locked {
+                        Text("锁定")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(palette.copperAccent)
                     }
-                    Spacer(minLength: 0)
+                    if isCulled {
+                        Text("已筛除")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(palette.secondaryText)
+                    }
                 }
-                .padding(9)
-                .background(palette.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .stroke(palette.border, lineWidth: 0.75)
+
+                // 9pt Tone Distribution Bar (Largest Remainder allocation, zero segments omitted!)
+                if let tone = frame.toneProfile {
+                    ToneRatioBarView(tone: tone, palette: palette)
+                } else {
+                    Text("影调：未分析")
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.secondaryText)
+                }
+
+                // Subject saliency coverage
+                if let cov = frame.subjectCoverage, cov.isFinite, cov > 0 {
+                    Text(isDefaultBox ? "主体框估算约 \(Int((cov * 100).rounded()))%" : "主体框约 \(Int((cov * 100).rounded()))%")
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.secondaryText)
+                }
+
+                // Semantic tags (3 max + "+N" expand) & ambient keywords with source note
+                FlowTagRow(
+                    tags: visibleTags,
+                    ambientKeywords: frame.ambientKeywords ?? [],
+                    hiddenCount: isExpandedTags ? 0 : hiddenTagCount,
+                    palette: palette,
+                    onExpand: {
+                        expandedTagFrames.insert(frame.assetToken)
+                    }
                 )
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    // MARK: - Tab 2: Local Cull Basket
+
+    private var cullBasketContent: some View {
+        let culled = store.snapshot.culledFrames
+
+        return VStack(alignment: .leading, spacing: 16) {
+            Text("从画册移走的照片仅在此暂存，不会修改或删除系统相册中的原图。")
+                .font(FolioFonts.secondary())
+                .foregroundStyle(palette.secondaryText)
+                .lineSpacing(3)
+
+            if culled.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "tray")
+                        .font(.system(size: 28, weight: .light))
+                        .foregroundStyle(palette.secondaryText)
+                    Text("这本画册没有筛掉照片")
+                        .font(FolioFonts.action())
+                        .foregroundStyle(palette.primaryText)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 48)
+            } else {
+                LazyVStack(spacing: 14) {
+                    ForEach(culled) { frame in
+                        let hasAsset = LocalAssetStore.shared.hasAsset(for: frame.assetToken)
+                        HStack(spacing: 14) {
+                            if hasAsset {
+                                GradedPhotoView(
+                                    assetToken: frame.assetToken,
+                                    grade: nil,
+                                    tier: .analysis,
+                                    bypassGrade: true
+                                )
+                                .frame(width: 72, height: 88)
+                                .clipped()
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            } else {
+                                ZStack {
+                                    Rectangle().fill(palette.ghostButtonBg)
+                                    VStack(spacing: 4) {
+                                        Image(systemName: "photo.badge.exclamationmark")
+                                            .font(.system(size: 16, weight: .light))
+                                            .foregroundStyle(palette.secondaryText)
+                                        Text("无原片")
+                                            .font(.system(size: 10, weight: .medium))
+                                            .foregroundStyle(palette.secondaryText)
+                                    }
+                                }
+                                .frame(width: 72, height: 88)
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            }
+
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(humanReadableCullReason(frame.cullReason))
+                                    .font(FolioFonts.action())
+                                    .foregroundStyle(palette.primaryText)
+                                Text(hasAsset ? "\(frame.sceneCategory.displayName) · \(frame.capturedTimeBucket)" : "示例记录 · 无本地原片文件")
+                                    .font(FolioFonts.secondary())
+                                    .foregroundStyle(palette.secondaryText)
+                                if !hasAsset && !store.snapshot.isBuiltInDemo {
+                                    Text("请重新从相册导入原片")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(palette.copperAccent)
+                                }
+                            }
+
+                            Spacer()
+
+                            Button("恢复") {
+                                FolioHaptics.lightImpact()
+                                withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.28)) {
+                                    _ = store.restoreCulledFrame(assetToken: frame.assetToken)
+                                }
+                            }
+                            .font(.system(size: 14, weight: .semibold))
+                            .padding(.horizontal, 14)
+                            .frame(minWidth: 44, minHeight: 38)
+                            .background(hasAsset ? palette.primaryButtonBg : palette.ghostButtonBg)
+                            .foregroundStyle(hasAsset ? palette.primaryButtonFg : palette.secondaryText)
+                            .clipShape(Capsule())
+                            .disabled(!hasAsset)
+                        }
+                        .padding(12)
+                        .background(palette.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(palette.border, lineWidth: hairline)
+                        )
+                    }
+                }
+            }
+
+            if !store.snapshot.eligibleFrames.isEmpty {
+                Button {
+                    FolioHaptics.selection()
+                    dismiss()
+                    onTriggerExport()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "square.and.arrow.up")
+                        Text("导出 2048 像素宽长图")
+                            .font(FolioFonts.action())
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .background(palette.primaryButtonBg)
+                    .foregroundStyle(palette.primaryButtonFg)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .padding(.top, 8)
             }
         }
     }
 
-    // MARK: - Local Cull Basket (Host Chrome: LocalCullBasket)
+    // MARK: - Isolated 5-Case Chaos Self-Test Section
 
-    private var localCullBasketCard: some View {
-        let culled = store.snapshot.culledFrames
+    private var isolatedChaosSelfTestSection: some View {
+        let passedCount = chaosResults.filter(\.passed).count
+        let allPassed = !chaosResults.isEmpty && passedCount == chaosResults.count
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("本机安全拦截自测")
+                        .font(FolioFonts.action())
+                        .foregroundStyle(palette.primaryText)
+                    Text("在隔离样片副本上验证 5 项恶意载荷，不触碰当前画册与相册。")
+                        .font(FolioFonts.secondary())
+                        .foregroundStyle(palette.secondaryText)
+                }
+                Spacer()
+            }
+
+            // Compact visual boundary defense indicator
+            ZStack {
+                HStack(spacing: 12) {
+                    // Miniature folio outline
+                    VStack(alignment: .leading, spacing: 3) {
+                        RoundedRectangle(cornerRadius: 2).fill(palette.border).frame(width: 34, height: 22)
+                        HStack(spacing: 3) {
+                            RoundedRectangle(cornerRadius: 1).fill(palette.border).frame(width: 18, height: 12)
+                            RoundedRectangle(cornerRadius: 1).fill(palette.border).frame(width: 13, height: 12)
+                        }
+                    }
+                    .padding(6)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(palette.border, lineWidth: 1)
+                    )
+
+                    // Shield boundary line
+                    Rectangle()
+                        .fill(chaosShieldFlash ? palette.emeraldText : palette.copperAccent.opacity(0.65))
+                        .frame(width: 2, height: 42)
+                        .scaleEffect(y: chaosShieldFlash ? 1.15 : 1.0)
+
+                    // Incoming probe bar that bounces back off the shield
+                    GeometryReader { geo in
+                        let travel = max(0, geo.size.width - 56)
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(palette.copperAccent)
+                            .frame(width: 48, height: 4)
+                            .offset(x: travel * (1 - chaosPulseProgress), y: 19)
+                    }
+                    .frame(height: 42)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(palette.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(palette.border, lineWidth: hairline)
+                )
+            }
+            .accessibilityHidden(true)
+
+            Button {
+                runIsolatedSuiteWithAnimation()
+            } label: {
+                HStack(spacing: 8) {
+                    if isRunningChaos {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(palette.primaryText)
+                    } else {
+                        Image(systemName: "shield.checkered")
+                    }
+                    Text(isRunningChaos ? "正在隔离校验 5 项防线…" : "运行 5 项本机自测")
+                        .font(FolioFonts.action())
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(palette.ghostButtonBg)
+                .foregroundStyle(palette.primaryText)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .disabled(isRunningChaos)
+
+            if !chaosResults.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Image(systemName: allPassed ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(allPassed ? palette.emeraldText : palette.dangerText)
+                        Text(allPassed ? "\(passedCount)/\(chaosResults.count) 已拦截 · 样片保持原样" : "\(passedCount)/\(chaosResults.count) 通过 · 存在异常项")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(allPassed ? palette.emeraldText : palette.dangerText)
+                        Spacer()
+                        Button(showChaosDetails ? "收起" : "查看详情") {
+                            showChaosDetails.toggle()
+                        }
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(palette.secondaryText)
+                    }
+
+                    if showChaosDetails || !allPassed {
+                        ForEach(chaosResults) { item in
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: item.passed ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(item.passed ? palette.emeraldText : palette.dangerText)
+                                    .padding(.top, 2)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.testCase.title)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(palette.primaryText)
+                                    Text(item.detail + (item.primaryErrorCode.map { " · \($0)" } ?? ""))
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(palette.secondaryText)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(12)
+                .background(allPassed ? palette.emeraldFill : palette.dangerBg)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+        }
+    }
+
+    private func runIsolatedSuiteWithAnimation() {
+        guard !isRunningChaos else { return }
+        isRunningChaos = true
+        chaosResults = []
+
+        Task { @MainActor in
+            if !reduceMotion {
+                withAnimation(.easeIn(duration: 0.14)) {
+                    chaosPulseProgress = 1.0
+                }
+                try? await Task.sleep(nanoseconds: 140_000_000)
+                withAnimation(.easeOut(duration: 0.10)) {
+                    chaosShieldFlash = true
+                }
+                withAnimation(.easeOut(duration: 0.18)) {
+                    chaosPulseProgress = 0.0
+                }
+                try? await Task.sleep(nanoseconds: 180_000_000)
+                chaosShieldFlash = false
+            }
+
+            let results = store.runIsolatedChaosSuite()
+            chaosResults = results
+            isRunningChaos = false
+
+            if results.allSatisfy(\.passed) {
+                FolioHaptics.notifySuccess()
+            } else {
+                FolioHaptics.notifyError()
+            }
+        }
+    }
+
+    // MARK: - Advanced Server Connection Section (Bottom of Sheet, Draft Editing)
+
+    private var advancedServerConnectionSection: some View {
+        let trimmedDraft = serverDraftURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isLocalhostOnPhone = trimmedDraft.contains("127.0.0.1") || trimmedDraft.contains("localhost")
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("本地废片暂存篮（\(culled.count) 张）")
-                    .font(.system(size: 12.5, weight: .semibold))
+                Text("高级 · 远端策展服务（可选）")
+                    .font(FolioFonts.action())
                     .foregroundStyle(palette.primaryText)
                 Spacer()
-                Text("原图零改动")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(palette.secondaryText)
-            }
-
-            Text("端侧 Vision 特征向量已自动折叠连拍重复与低清晰度片；云端模型不可触碰相册，仅导出全新高清杂志长图。")
-                .font(.system(size: 11.5))
-                .foregroundStyle(palette.secondaryText)
-                .lineSpacing(3)
-
-            if !culled.isEmpty {
-                ForEach(culled) { frame in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(frame.assetToken.split(separator: "/").last.map(String.init) ?? frame.assetToken)
-                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(palette.primaryText)
-                            Text(frame.cullReason ?? "端侧预筛淘汰")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(palette.secondaryText)
-                        }
-                        Spacer()
-                        Button("恢复到画册") {
-                            store.restoreCulledFrame(assetToken: frame.assetToken)
-                        }
-                        .font(.system(size: 11, weight: .semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(palette.ghostButtonBg)
-                        .foregroundStyle(palette.primaryText)
-                        .clipShape(Capsule())
-                    }
-                    .padding(.vertical, 4)
-                }
-            }
-
-            Button {
-                dismiss()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                    onTriggerExport()
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 12, weight: .bold))
-                    Text("导出 2048px 杂志成品长图")
-                        .font(.system(size: 12.5, weight: .bold))
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 11)
-                .background(palette.primaryButtonBg)
-                .foregroundStyle(palette.primaryButtonFg)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-            .padding(.top, 2)
-        }
-        .padding(14)
-        .background(palette.surfaceElevated)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(palette.border, lineWidth: 0.85)
-        )
-    }
-
-    // MARK: - Chaos Security Self-Test Console
-
-    private var chaosSecuritySelfTestCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("混沌安全反例自测")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(palette.primaryText)
-                Spacer()
-                Text("原子回滚校验")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(palette.warningAmber)
-            }
-
-            Text("点击下方模拟恶意模型载荷，验证越权劫持、跳帧、覆盖锁图与偷渡原图均被硬拦截并触发 FallbackErrorCard，原画册纹丝不动。")
-                .font(.system(size: 11))
-                .foregroundStyle(palette.secondaryText)
-                .lineSpacing(3)
-
-            ForEach(BuiltInFixtures.ChaosCase.allCases) { testCase in
-                Button {
-                    let result = store.runChaosSelfTest(testCase)
-                    let code = result.errors.first ?? "BLOCKED"
-                    lastChaosMessage = "已拦截「\(testCase.title)」→ \(code)（原画册已原子保护）"
-                } label: {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(testCase.title)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(palette.primaryText)
-                            Text(testCase.subtitle)
-                                .font(.system(size: 10))
-                                .foregroundStyle(palette.secondaryText)
-                        }
-                        Spacer()
-                        Text("测试")
-                            .font(.system(size: 10.5, weight: .bold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(palette.dangerBg)
-                            .foregroundStyle(palette.dangerText)
-                            .clipShape(Capsule())
-                    }
-                    .padding(10)
-                    .background(palette.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .stroke(palette.border, lineWidth: 0.75)
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-
-            if let lastChaosMessage {
-                HStack(spacing: 6) {
-                    Image(systemName: "checkmark.shield.fill")
-                        .foregroundStyle(palette.emeraldText)
-                    Text(lastChaosMessage)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.emeraldText)
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(palette.emeraldFill)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-        }
-        .padding(14)
-        .background(palette.surfaceElevated)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(palette.border, lineWidth: 0.85)
-        )
-    }
-
-    // MARK: - Optional Local 8787 Server Endpoint
-
-    private var serverEndpointCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("本地 AG-UI 服务端（可选）")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.primaryText)
-                Spacer()
-                Text(store.serverConnected ? "已连接 8787" : "离线零 Key 模式")
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                Text(store.serverConnected ? "端点可达" : "仅本机模式")
+                    .font(FolioFonts.issueMono())
                     .foregroundStyle(store.serverConnected ? palette.emeraldText : palette.secondaryText)
             }
 
-            HStack(spacing: 8) {
-                TextField(
-                    "http://127.0.0.1:8787",
-                    text: Binding(
-                        get: { store.snapshot.serverBaseURL },
-                        set: { store.setServerBaseURL($0) }
-                    )
-                )
-                .font(.system(size: 11.5, design: .monospaced))
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(palette.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .stroke(palette.border, lineWidth: 0.75)
-                )
+            Text("不填或不可达时，所有调色、排版、导出均 100% 在本机离线运行。")
+                .font(FolioFonts.secondary())
+                .foregroundStyle(palette.secondaryText)
 
-                Button("探测") {
-                    onTestServerConnection()
+            HStack(spacing: 8) {
+                TextField("http://192.168.x.x:8787", text: $serverDraftURL)
+                    .font(.system(size: 13, design: .monospaced))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .background(palette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(palette.border, lineWidth: hairline)
+                    )
+
+                Button {
+                    Task {
+                        isProbingServer = true
+                        store.setServerBaseURL(serverDraftURL)
+                        let host = store.normalizedServerHost
+                        let ok = await onTestServerConnection(store.snapshot.serverBaseURL)
+                        store.setServerConnected(ok)
+                        isProbingServer = false
+                        serverProbeMessage = ok
+                            ? "主机 \(host) 的健康端点可达（尚未发送照片摘要）"
+                            : "无法访问 \(host)，将继续在本机离线运行"
+                    }
+                } label: {
+                    Text(isProbingServer ? "探测中" : "保存并探测")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 44)
+                        .background(palette.ghostButtonBg)
+                        .foregroundStyle(palette.primaryText)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
-                .font(.system(size: 11.5, weight: .semibold))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(palette.ghostButtonBg)
-                .foregroundStyle(palette.primaryText)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .disabled(isProbingServer || trimmedDraft.isEmpty)
+            }
+
+            if isLocalhostOnPhone {
+                Text("提示：在真机上 127.0.0.1 指向手机本机而非局域网电脑。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.secondaryText)
+            }
+
+            if let serverProbeMessage {
+                Text(serverProbeMessage)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(store.serverConnected ? palette.emeraldText : palette.secondaryText)
             }
         }
-        .padding(14)
-        .background(palette.surfaceElevated)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(palette.border, lineWidth: 0.75)
-        )
     }
 
-    private func toneDistributionBar(_ tone: ToneProfile) -> some View {
-        let total = max(0.01, tone.shadowRatio + tone.midtoneRatio + tone.highlightRatio)
-        let width: CGFloat = 34
-        let sW = max(2, width * CGFloat(tone.shadowRatio / total))
-        let mW = max(2, width * CGFloat(tone.midtoneRatio / total))
-        let hW = max(2, width * CGFloat(tone.highlightRatio / total))
+    // MARK: - Formatting Helpers
 
-        return HStack(spacing: 1) {
-            Capsule()
-                .fill(palette.isDark ? Color(hex: "#52525B") : Color(hex: "#292524"))
-                .frame(width: sW, height: 4.5)
-            Capsule()
-                .fill(palette.isDark ? Color(hex: "#A1A1AA") : Color(hex: "#A8A29E"))
-                .frame(width: mW, height: 4.5)
-            Capsule()
-                .fill(palette.isDark ? Color(hex: "#F4F2ED") : Color(hex: "#D6CFC3"))
-                .frame(width: hW, height: 4.5)
+    private func humanReadableTag(_ raw: String) -> String {
+        let map: [String: String] = [
+            "stone_alley": "石巷",
+            "cedar_eaves": "杉木檐",
+            "sunlight": "斜阳",
+            "morning_mist": "晨雾",
+            "concrete_architecture": "清水建筑",
+            "geometric_shadow": "几何投影",
+            "clear_sky": "晴空",
+            "minimal": "极简",
+            "travertine_table": "洞石桌",
+            "sunbeam": "光束",
+            "pour_over_coffee": "手冲咖啡",
+            "warm_window": "暖窗",
+            "paper_lantern": "纸灯笼",
+            "rain_reflection": "雨夜倒影",
+            "night_street": "夜街",
+            "amber_glow": "琥珀微光",
+            "burst_duplicate": "连拍重复",
+            "motion_blur": "运动模糊",
+        ]
+        return map[raw] ?? raw.replacingOccurrences(of: "_", with: " ")
+    }
+
+    private func humanReadableCullReason(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty else { return "已筛除" }
+        if raw.contains("连拍") || raw.contains("重复") { return "相似连拍" }
+        if raw.contains("模糊") || raw.contains("糊片") { return "画面模糊" }
+        if raw.contains("手动") || raw.contains("用户") { return "手动移入" }
+        return raw
+    }
+
+    private func prettyJSONString(from data: Data) -> String? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data),
+              let pretty = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
+              let str = String(data: pretty, encoding: .utf8)
+        else {
+            return String(data: data, encoding: .utf8)
         }
-        .accessibilityLabel("暗部、中间调、高光分布条")
+        return str
+    }
+}
+
+// MARK: - Un-graded Original Thumbnail with Accurate Saliency Box Mapping
+
+private struct SaliencyOriginalThumb: View {
+    let assetToken: String
+    let saliencyBox: SaliencyBox?
+    let borderColor: Color
+    let accentColor: Color
+
+    @State private var image: UIImage?
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                Color(hex: "#161618")
+                if let image {
+                    let fitRect = aspectFitRect(imageSize: image.size, in: geo.size)
+                    Image(uiImage: image)
+                        .resizable()
+                        .frame(width: fitRect.width, height: fitRect.height)
+                        .position(x: fitRect.midX, y: fitRect.midY)
+
+                    if let box = saliencyBox, box.width > 0, box.height > 0 {
+                        let boxRect = CGRect(
+                            x: fitRect.minX + CGFloat(box.x) * fitRect.width,
+                            y: fitRect.minY + CGFloat(box.y) * fitRect.height,
+                            width: CGFloat(box.width) * fitRect.width,
+                            height: CGFloat(box.height) * fitRect.height
+                        )
+                        Rectangle()
+                            .stroke(accentColor, lineWidth: 1.0)
+                            .frame(width: max(4, boxRect.width), height: max(4, boxRect.height))
+                            .position(x: boxRect.midX, y: boxRect.midY)
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .stroke(borderColor, lineWidth: 0.75)
+            )
+        }
+        .task(id: assetToken) {
+            let token = assetToken
+            let loaded: UIImage? = await withCheckedContinuation { cont in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    cont.resume(returning: LocalAssetStore.shared.loadDisplayUIImage(for: token, tier: .analysis))
+                }
+            }
+            image = loaded
+        }
+    }
+
+    private func aspectFitRect(imageSize: CGSize, in container: CGSize) -> CGRect {
+        let w = max(1, imageSize.width)
+        let h = max(1, imageSize.height)
+        let scale = min(container.width / w, container.height / h)
+        let fw = w * scale
+        let fh = h * scale
+        return CGRect(x: (container.width - fw) * 0.5, y: (container.height - fh) * 0.5, width: fw, height: fh)
+    }
+}
+
+// MARK: - Largest-Remainder 9pt Tone Distribution Bar (Zero-Ratio Never Occupies Space)
+
+private struct ToneRatioBarView: View {
+    let tone: ToneProfile
+    let palette: DarkroomPalette
+
+    private var percentages: (shadow: Int, midtone: Int, highlight: Int)? {
+        let s = tone.shadowRatio.isFinite && tone.shadowRatio > 0 ? tone.shadowRatio : 0
+        let m = tone.midtoneRatio.isFinite && tone.midtoneRatio > 0 ? tone.midtoneRatio : 0
+        let h = tone.highlightRatio.isFinite && tone.highlightRatio > 0 ? tone.highlightRatio : 0
+        let sum = s + m + h
+        guard sum > 0.0001 else { return nil }
+        let allocated = largestRemainder([s / sum, m / sum, h / sum], totalUnits: 100)
+        return (allocated[0], allocated[1], allocated[2])
+    }
+
+    var body: some View {
+        if let pct = percentages {
+            VStack(alignment: .leading, spacing: 5) {
+                GeometryReader { geo in
+                    let totalW = max(1, geo.size.width)
+                    let activeSegments: [(pct: Int, color: Color)] = [
+                        (pct.shadow, palette.toneShadow),
+                        (pct.midtone, palette.toneMidtone),
+                        (pct.highlight, palette.toneHighlight),
+                    ].filter { $0.pct > 0 }
+                    let gap: CGFloat = 2
+                    let usableW = max(0, totalW - gap * CGFloat(max(0, activeSegments.count - 1)))
+                    let ratios = activeSegments.map { Double($0.pct) / 100.0 }
+                    let widths = largestRemainder(ratios, totalUnits: Int(usableW.rounded()))
+
+                    HStack(spacing: gap) {
+                        ForEach(Array(activeSegments.enumerated()), id: \.offset) { i, seg in
+                            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                .fill(seg.color)
+                                .frame(width: CGFloat(max(1, widths[i])), height: 9)
+                        }
+                    }
+                }
+                .frame(height: 9)
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        Text("暗部 \(pct.shadow)%")
+                        Text("中间调 \(pct.midtone)%")
+                        Text("高光 \(pct.highlight)%")
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 10) {
+                            Text("暗部 \(pct.shadow)%")
+                            Text("中间调 \(pct.midtone)%")
+                        }
+                        Text("高光 \(pct.highlight)%")
+                    }
+                }
+                .font(.system(size: 11.5, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(palette.secondaryText)
+            }
+        } else {
+            Text("影调：未分析")
+                .font(.system(size: 12))
+                .foregroundStyle(palette.secondaryText)
+        }
+    }
+
+    private func largestRemainder(_ ratios: [Double], totalUnits: Int) -> [Int] {
+        guard totalUnits > 0, !ratios.isEmpty else { return Array(repeating: 0, count: ratios.count) }
+        let raw = ratios.map { $0 * Double(totalUnits) }
+        var floors = raw.map { Int(floor($0)) }
+        var remainder = totalUnits - floors.reduce(0, +)
+        let order = raw.enumerated().sorted { ($0.element - floor($0.element)) > ($1.element - floor($1.element)) }
+        for item in order where remainder > 0 {
+            floors[item.offset] += 1
+            remainder -= 1
+        }
+        return floors
+    }
+}
+
+private struct FlowTagRow: View {
+    let tags: [String]
+    let ambientKeywords: [String]
+    let hiddenCount: Int
+    let palette: DarkroomPalette
+    let onExpand: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                ForEach(tags, id: \.self) { tag in
+                    Text(tag)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.bodyText)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(palette.ghostButtonBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                }
+                if hiddenCount > 0 {
+                    Button("+\(hiddenCount)") {
+                        onExpand()
+                    }
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(palette.copperAccent)
+                }
+            }
+
+            if !ambientKeywords.isEmpty {
+                Text("环境词：\(ambientKeywords.joined(separator: " · "))")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.secondaryText)
+            }
+        }
     }
 }
 #endif

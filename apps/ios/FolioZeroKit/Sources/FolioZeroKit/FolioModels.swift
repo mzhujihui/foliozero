@@ -40,6 +40,33 @@ public enum NarrativeStyle: String, Codable, Sendable, CaseIterable {
         case .architecturalZine: return "建筑画册风"
         }
     }
+
+    public var shortName: String {
+        switch self {
+        case .editorialClassic: return "经典"
+        case .minimalWhitespace: return "留白"
+        case .cinematicContact: return "接触"
+        case .architecturalZine: return "建筑"
+        }
+    }
+
+    public var layoutHint: String {
+        switch self {
+        case .editorialClassic: return "封面呼吸感与不对称双栏"
+        case .minimalWhitespace: return "收束内边距，放大章节留白"
+        case .architecturalZine: return "硬边秩序与冷暖结构对照"
+        case .cinematicContact: return "压低封面，强化宽格底片序"
+        }
+    }
+
+    public var relayoutKeyword: String {
+        switch self {
+        case .editorialClassic: return "经典"
+        case .minimalWhitespace: return "留白"
+        case .cinematicContact: return "接触"
+        case .architecturalZine: return "建筑"
+        }
+    }
 }
 
 public enum GradeExclusionReasonCode: String, Codable, Sendable {
@@ -52,12 +79,12 @@ public enum GradeExclusionReasonCode: String, Codable, Sendable {
 
     public var shortBadge: String {
         switch self {
-        case .autoExcludedNightScene: return "夜景排除"
+        case .autoExcludedNightScene: return "夜景保留"
         case .autoExcludedPortrait: return "人像保护"
-        case .autoExcludedIndoor: return "室内排除"
+        case .autoExcludedIndoor: return "室内保留"
         case .userLocked: return "已锁定"
-        case .userExcluded: return "手动排除"
-        case .culled: return "已淘汰"
+        case .userExcluded: return "手动取消"
+        case .culled: return "已筛除"
         }
     }
 }
@@ -145,6 +172,9 @@ public struct ManualGrade: Codable, Sendable, Equatable {
 
     public static let neutral = ManualGrade(tempDeltaK: 0, contrast: 0, fade: 0, grain: 0, exposureEv: nil)
     public static let portraCool = ManualGrade(tempDeltaK: -650, contrast: 0.16, fade: 0.08, grain: 0.12, exposureEv: nil)
+    public static let kyotoGold = ManualGrade(tempDeltaK: 450, contrast: 0.10, fade: 0.12, grain: 0.09, exposureEv: nil)
+    public static let softMist = ManualGrade(tempDeltaK: 100, contrast: -0.08, fade: 0.24, grain: 0.06, exposureEv: nil)
+    public static let silverMonoBase = ManualGrade(tempDeltaK: 0, contrast: 0.22, fade: 0.10, grain: 0.16, exposureEv: nil)
 
     public var isNeutral: Bool {
         tempDeltaK == 0 && contrast == 0 && fade == 0 && grain == 0 && (exposureEv ?? 0) == 0
@@ -152,21 +182,89 @@ public struct ManualGrade: Codable, Sendable, Equatable {
 
     public var formattedTemp: String {
         if tempDeltaK > 0 { return "+\(tempDeltaK) K" }
-        return "\(tempDeltaK) K"
+        if tempDeltaK < 0 { return "−\(abs(tempDeltaK)) K" }
+        return "0 K"
+    }
+
+    /// Exact parameter matching against known darkroom film presets (never guesses brand from temp alone).
+    public func matchedPreset(isMonochrome: Bool = false) -> DarkroomPreset? {
+        if isMonochrome {
+            if matchesCoreChannels(Self.silverMonoBase) {
+                return .silverMono
+            }
+            return nil
+        }
+        if matchesCoreChannels(.neutral) && (exposureEv ?? 0) == 0 {
+            return .original
+        }
+        if matchesCoreChannels(.portraCool) {
+            return .portraCool
+        }
+        if matchesCoreChannels(.kyotoGold) {
+            return .kyotoGold
+        }
+        if matchesCoreChannels(.softMist) {
+            return .softMist
+        }
+        return nil
+    }
+
+    public func matchesCoreChannels(_ other: ManualGrade) -> Bool {
+        tempDeltaK == other.tempDeltaK
+            && abs(contrast - other.contrast) < 0.005
+            && abs(fade - other.fade) < 0.005
+            && abs(grain - other.grain) < 0.005
     }
 
     public var presetBadge: String {
-        if tempDeltaK <= -400 {
-            return "PORTRA COOL · \(tempDeltaK)K"
-        } else if tempDeltaK >= 400 {
-            return "KODAK WARM · +\(tempDeltaK)K"
-        } else if fade >= 0.25 {
-            return "MATTE FILM · \(formattedTemp)"
-        } else if isNeutral {
-            return "ORIGINAL · 0K"
-        } else {
-            return "CUSTOM · \(formattedTemp)"
+        if let preset = matchedPreset(isMonochrome: false) {
+            return preset.displayName
         }
+        return "自定 · \(formattedTemp)"
+    }
+}
+
+/// Curated local darkroom film presets. Silver Mono uses a local-only monochrome flag (zero wire schema expansion).
+public enum DarkroomPreset: String, CaseIterable, Identifiable, Sendable {
+    case original
+    case portraCool
+    case kyotoGold
+    case softMist
+    case silverMono
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .original: return "原图"
+        case .portraCool: return "Portra Cool"
+        case .kyotoGold: return "Kyoto Gold"
+        case .softMist: return "柔雾"
+        case .silverMono: return "Silver Mono"
+        }
+    }
+
+    public var baseGrade: ManualGrade {
+        switch self {
+        case .original: return .neutral
+        case .portraCool: return .portraCool
+        case .kyotoGold: return .kyotoGold
+        case .softMist: return .softMist
+        case .silverMono: return .silverMonoBase
+        }
+    }
+
+    public var isMonochrome: Bool {
+        self == .silverMono
+    }
+
+    public func applying(preservingExposureFrom existing: ManualGrade?) -> ManualGrade {
+        if self == .original {
+            return .neutral
+        }
+        var next = baseGrade
+        next.exposureEv = existing?.exposureEv
+        return next
     }
 }
 

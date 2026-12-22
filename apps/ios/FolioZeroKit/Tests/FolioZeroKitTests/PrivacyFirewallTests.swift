@@ -87,4 +87,33 @@ final class PrivacyFirewallTests: XCTestCase {
         ])
         XCTAssertEqual(sanitized, ["Coffee", "Gallery", "Roastery", "Museum"])
     }
+
+    func testRelayoutActionValidationBlocksUnconfirmedAndPII() {
+        let unconfirmed = PrivacyFirewall.encodeAndValidateRelayoutAction(
+            threadId: "thread_1",
+            surfaceId: "surf_1",
+            prompt: "改成极简留白风",
+            userConfirmed: false
+        )
+        XCTAssertNil(unconfirmed.data)
+        XCTAssertTrue(unconfirmed.violations.contains("AUDIT_NOT_CONFIRMED"))
+
+        let withPii = PrivacyFirewall.encodeAndValidateRelayoutAction(
+            threadId: "thread_1",
+            surfaceId: "surf_1",
+            prompt: "联系 13800138000 改为留白风",
+            userConfirmed: true
+        )
+        XCTAssertNil(withPii.data)
+        XCTAssertTrue(withPii.violations.contains(where: { $0.hasPrefix("FORBIDDEN_PII_OR_RAW_OCR") }))
+
+        let valid = PrivacyFirewall.encodeAndValidateRelayoutAction(
+            threadId: "thread_1",
+            surfaceId: "surf_1",
+            prompt: "改成极简留白风",
+            userConfirmed: true
+        )
+        XCTAssertNotNil(valid.data)
+        XCTAssertTrue(valid.violations.isEmpty)
+    }
 }

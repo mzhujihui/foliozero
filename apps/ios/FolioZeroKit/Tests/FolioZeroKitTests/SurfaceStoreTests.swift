@@ -99,4 +99,119 @@ final class SurfaceStoreTests: XCTestCase {
         XCTAssertTrue(piiErrors.contains(where: { $0.hasPrefix("FORBIDDEN_PII_OR_RAW_OCR") }))
         XCTAssertEqual(reloaded.snapshot.narrativeAnchor, "午后胶片漫步")
     }
+
+    func testDarkroomUngradedRemainsNilAndSilverMonoIsLocalOnly() throws {
+        let storageURL = makeTempStorageURL()
+        let store = SurfaceStore(storageURL: storageURL)
+
+        // Architecture frame starts ungraded (nil) and must stay nil if untouched
+        let archBefore = try XCTUnwrap(store.snapshot.frames.first(where: { $0.assetToken == BuiltInFixtures.archToken }))
+        XCTAssertNil(archBefore.manualGrade)
+        store.commitDarkroomGrade(for: BuiltInFixtures.archToken, grade: nil, isMonochrome: false)
+        XCTAssertNil(store.snapshot.frames.first(where: { $0.assetToken == BuiltInFixtures.archToken })?.manualGrade)
+
+        // Enable Silver Mono locally; must persist on disk and NEVER leak new fields into outbound wire payload
+        store.commitDarkroomGrade(for: BuiltInFixtures.archToken, grade: ManualGrade.silverMonoBase, isMonochrome: true)
+        XCTAssertTrue(store.isMonochrome(assetToken: BuiltInFixtures.archToken))
+
+        let reloaded = SurfaceStore(storageURL: storageURL)
+        XCTAssertTrue(reloaded.isMonochrome(assetToken: BuiltInFixtures.archToken))
+
+        let outbound = reloaded.buildOutboundPrivacyPayload()
+        let (encoded, report) = PrivacyFirewall.encodeAndInspectOutboundPayload(outbound)
+        XCTAssertTrue(report.isAllowed, "Outbound payload with local monochrome must still pass schema: \(report.violations)")
+        let rawJSON = String(data: try XCTUnwrap(encoded), encoding: .utf8) ?? ""
+        XCTAssertFalse(rawJSON.contains("monochrome"), "Local monochrome flag must never expand wire schema")
+    }
+
+    func testCommitDarkroomGradeAndSyncUsesSingleUndoPathAndKeepsReference() {
+        let store = SurfaceStore(storageURL: makeTempStorageURL())
+        let undoCountBefore = store.canUndoLayout
+
+        let synced = store.commitDarkroomGradeAndSync(
+            referenceToken: BuiltInFixtures.heroToken,
+            grade: ManualGrade.kyotoGold,
+            isMonochrome: false
+        )
+        XCTAssertEqual(synced, 2)
+        XCTAssertEqual(store.canUndoLayout, undoCountBefore, "Group grade sync should not double-push onto layout undo stack")
+        XCTAssertTrue(store.canUndoGrade)
+        XCTAssertEqual(store.snapshot.frames.first(where: { $0.assetToken == BuiltInFixtures.heroToken })?.manualGrade?.tempDeltaK, 450)
+        XCTAssertEqual(store.snapshot.frames.first(where: { $0.assetToken == BuiltInFixtures.archToken })?.manualGrade?.tempDeltaK, 450)
+        XCTAssertEqual(store.snapshot.frames.first(where: { $0.assetToken == BuiltInFixtures.coffeeToken })?.manualGrade?.tempDeltaK, 383)
+        XCTAssertNil(store.snapshot.frames.first(where: { $0.assetToken == BuiltInFixtures.nightToken })?.manualGrade)
+
+        XCTAssertTrue(store.undoLastGradeSync(keepingReferenceToken: BuiltInFixtures.heroToken))
+        XCTAssertEqual(store.snapshot.frames.first(where: { $0.assetToken == BuiltInFixtures.heroToken })?.manualGrade?.tempDeltaK, 450)
+        XCTAssertNil(store.snapshot.frames.first(where: { $0.assetToken == BuiltInFixtures.archToken })?.manualGrade)
+        XCTAssertNil(store.snapshot.frames.first(where: { $0.assetToken == BuiltInFixtures.coffeeToken })?.manualGrade)
+    }
+
+    func testIsolatedChaosSuitePassesAllFiveWithoutMutatingUnlockedLiveCover() {
+        let store = SurfaceStore(storageURL: makeTempStorageURL())
+        store.toggleCoverLock()
+        XCTAssertFalse(store.snapshot.isCoverLocked)
+        let snapshotBefore = store.snapshot
+
+        let results = store.runIsolatedChaosSuite()
+        XCTAssertEqual(results.count, 5)
+        XCTAssertTrue(results.allSatisfy(\.passed), "All 5 isolated chaos tests must pass: \(results)")
+        XCTAssertEqual(store.snapshot, snapshotBefore)
+        XCTAssertFalse(store.snapshot.isCoverLocked, "Live unlocked cover must stay unlocked after chaos self-test")
+    }
+
+    func testOfflineRelayoutSupportsFourStylesAndRejectsUnrecognizedFreePrompt() {
+        let store = SurfaceStore(storageURL: makeTempStorageURL())
+
+        XCTAssertTrue(store.performOfflineRelayout(prompt: "留白").committed)
+        XCTAssertEqual(store.snapshot.narrativeStyle, .minimalWhitespace)
+
+        XCTAssertTrue(store.performOfflineRelayout(prompt: "建筑").committed)
+        XCTAssertEqual(store.snapshot.narrativeStyle, .architecturalZine)
+
+        XCTAssertTrue(store.performOfflineRelayout(prompt: "接触").committed)
+        XCTAssertEqual(store.snapshot.narrativeStyle, .cinematicContact)
+
+        XCTAssertTrue(store.performOfflineRelayout(prompt: "经典").committed)
+        XCTAssertEqual(store.snapshot.narrativeStyle, .editorialClassic)
+
+        let unknown = store.performOfflineRelayout(prompt: "赛博朋克霓虹杂志")
+        XCTAssertFalse(unknown.committed)
+        XCTAssertEqual(store.snapshot.narrativeStyle, .editorialClassic)
+    }
+
+    func testPrintPlanUsesActualHeroSpreadAndGrain1PercentTakesEffect() throws {
+        let store = SurfaceStore(storageURL: makeTempStorageURL())
+        let plan = DarkroomRenderer.PrintPlan.build(from: store.snapshot, isDarkTheme: false)
+        XCTAssertEqual(plan.includedFrameCount, 4)
+        XCTAssertEqual(plan.totalEligibleCount, 4)
+
+        let config = DarkroomRenderer.ExportConfiguration(
+            title: store.snapshot.title,
+            subtitle: "",
+            issueLabel: plan.issueLabel,
+            editorialNote: "",
+            paletteHexes: store.snapshot.palette,
+            frames: store.snapshot.frames,
+            isDarkTheme: false,
+            printPlan: plan
+        )
+        let export = try DarkroomRenderer.shared.exportEditorialPoster2048(config: config)
+        XCTAssertEqual(export.pixelWidth, 2048)
+        XCTAssertGreaterThan(export.pixelHeight, 4400)
+        XCTAssertEqual(export.includedFrameCount, 4)
+
+        // Verify 1% grain (0.01) actually modifies output rather than being dropped by >0.01 threshold
+        let source = try XCTUnwrap(LocalAssetStore.shared.loadDownsampledCGImage(for: BuiltInFixtures.heroToken, tier: .analysis))
+        let onePercentGrain = DarkroomRenderer.shared.renderGradedCGImage(
+            source: source,
+            grade: ManualGrade(tempDeltaK: 0, contrast: 0, fade: 0, grain: 0.01)
+        )
+        XCTAssertEqual(onePercentGrain.width, source.width)
+        XCTAssertNotEqual(
+            onePercentGrain.dataProvider?.data as Data?,
+            source.dataProvider?.data as Data?,
+            "1% grain step must visibly take effect"
+        )
+    }
 }

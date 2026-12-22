@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreImage
+import CoreText
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -12,12 +13,93 @@ import Metal
 import UIKit
 #endif
 
-/// Single-instance Metal-backed CoreImage Darkroom Renderer & 2048px Editorial Poster Exporter.
+/// Shared saliency-anchored aspect-fill geometry used identically by screen canvas and 2048px print export.
+public enum SaliencyCropGeometry {
+    /// Computes the draw rect (in top-left origin coordinates) for aspect-filling `imageSize` into `targetRect`,
+    /// anchored around `saliencyBox` center without leaving empty margins.
+    public static func aspectFillRect(
+        imageSize: CGSize,
+        targetRect: CGRect,
+        saliencyBox: SaliencyBox?
+    ) -> CGRect {
+        let imgW = max(1, imageSize.width)
+        let imgH = max(1, imageSize.height)
+        let scale = max(targetRect.width / imgW, targetRect.height / imgH)
+        let scaledW = imgW * scale
+        let scaledH = imgH * scale
+
+        let anchorX: CGFloat
+        let anchorY: CGFloat
+        if let box = saliencyBox,
+           box.width > 0, box.height > 0,
+           box.x.isFinite, box.y.isFinite, box.width.isFinite, box.height.isFinite
+        {
+            anchorX = CGFloat(min(1, max(0, box.x + box.width * 0.5)))
+            anchorY = CGFloat(min(1, max(0, box.y + box.height * 0.5)))
+        } else {
+            anchorX = 0.5
+            anchorY = 0.5
+        }
+
+        let rawOffsetX = targetRect.width * 0.5 - anchorX * scaledW
+        let rawOffsetY = targetRect.height * 0.5 - anchorY * scaledH
+        let clampedOffsetX = min(0, max(targetRect.width - scaledW, rawOffsetX))
+        let clampedOffsetY = min(0, max(targetRect.height - scaledH, rawOffsetY))
+
+        return CGRect(
+            x: targetRect.minX + clampedOffsetX,
+            y: targetRect.minY + clampedOffsetY,
+            width: scaledW,
+            height: scaledH
+        )
+    }
+
+    /// Computes normalized top-left-origin offset fraction (0...1) for SwiftUI alignment positioning.
+    public static func unitOffset(
+        imageSize: CGSize,
+        containerSize: CGSize,
+        saliencyBox: SaliencyBox?
+    ) -> CGSize {
+        guard containerSize.width > 0, containerSize.height > 0 else { return .zero }
+        let target = CGRect(origin: .zero, size: containerSize)
+        let draw = aspectFillRect(imageSize: imageSize, targetRect: target, saliencyBox: saliencyBox)
+        let centerOffsetX = draw.midX - target.midX
+        let centerOffsetY = draw.midY - target.midY
+        return CGSize(width: centerOffsetX, height: centerOffsetY)
+    }
+}
+
+/// Single-instance Metal-backed CoreImage Darkroom Renderer & 2048px Editorial Poster Compositor.
 public final class DarkroomRenderer: @unchecked Sendable {
     public static let shared = DarkroomRenderer()
 
+    public enum ExportError: Error, LocalizedError, Equatable {
+        case noEligibleFrames
+        case missingAsset(String)
+        case canvasTooTall(Int)
+        case contextAllocationFailed
+        case pngEncodingFailed
+
+        public var errorDescription: String? {
+            switch self {
+            case .noEligibleFrames:
+                return "当前画册没有可导出的精选照片，请先导入或从废片篮恢复照片。"
+            case .missingAsset(let token):
+                return "无法读取入选照片的原图文件（\(token)），请重新导入后再试。"
+            case .canvasTooTall(let height):
+                return "当前长图估算高度（\(height) px）超出设备安全内存上限，请减少选片数量后重试。"
+            case .contextAllocationFailed:
+                return "创建 2048 像素画布失败，请稍后重试。"
+            case .pngEncodingFailed:
+                return "PNG 编码失败，请稍后重试。"
+            }
+        }
+    }
+
     public let ciContext: CIContext
     public let usesMetal: Bool
+    private let grainBaseTile: CIImage?
+    private let exportLock = NSLock()
 
     private init() {
         #if canImport(Metal)
@@ -28,26 +110,54 @@ public final class DarkroomRenderer: @unchecked Sendable {
                 .useSoftwareRenderer: false,
             ])
             self.usesMetal = true
-            return
+        } else {
+            self.ciContext = CIContext(options: [
+                .workingColorSpace: CGColorSpace(name: CGColorSpace.sRGB) as Any,
+                .cacheIntermediates: true,
+            ])
+            self.usesMetal = false
         }
-        #endif
+        #else
         self.ciContext = CIContext(options: [
             .workingColorSpace: CGColorSpace(name: CGColorSpace.sRGB) as Any,
             .cacheIntermediates: true,
         ])
         self.usesMetal = false
+        #endif
+
+        // Pre-bake a single deterministic monochrome grain tile so sliders never flicker across frames
+        // and grain scale stays consistent across 512 / 1024 / 2048 render tiers.
+        if let random = CIFilter(name: "CIRandomGenerator")?.outputImage,
+           let mono = CIFilter(name: "CIColorMonochrome")
+        {
+            let tileRect = CGRect(x: 0, y: 0, width: 512, height: 512)
+            mono.setValue(random.cropped(to: tileRect), forKey: kCIInputImageKey)
+            mono.setValue(CIColor(red: 0.5, green: 0.5, blue: 0.5), forKey: kCIInputColorKey)
+            mono.setValue(1.0, forKey: kCIInputIntensityKey)
+            if let gray = mono.outputImage,
+               let tileCG = ciContext.createCGImage(gray, from: tileRect)
+            {
+                self.grainBaseTile = CIImage(cgImage: tileCG)
+            } else {
+                self.grainBaseTile = nil
+            }
+        } else {
+            self.grainBaseTile = nil
+        }
     }
 
-    // MARK: - 60fps Real-Time CoreImage Grading Pipeline
+    // MARK: - Real-Time CoreImage Grading Pipeline
 
     public func renderGradedCGImage(
         source: CGImage,
-        grade: ManualGrade?
+        grade: ManualGrade?,
+        isMonochrome: Bool = false
     ) -> CGImage {
-        guard let grade, !grade.isNeutral else {
+        let hasGrade = grade.map { !$0.isNeutral } ?? false
+        guard hasGrade || isMonochrome else {
             return source
         }
-        let clamped = GradingEngine.clampGrade(grade)
+        let clamped = grade.map { GradingEngine.clampGrade($0) } ?? .neutral
         var current = CIImage(cgImage: source)
         let extent = current.extent
 
@@ -66,7 +176,6 @@ public final class DarkroomRenderer: @unchecked Sendable {
         if clamped.tempDeltaK != 0,
            let tempFilter = CIFilter(name: "CITemperatureAndTint")
         {
-            // Neutral 6500K shifted toward cooler (<6500) or warmer (>6500) film palette
             let targetKelvin = max(2500.0, min(11500.0, 6500.0 - Double(clamped.tempDeltaK) * 1.15))
             tempFilter.setValue(current, forKey: kCIInputImageKey)
             tempFilter.setValue(CIVector(x: 6500, y: 0), forKey: "inputNeutral")
@@ -76,12 +185,12 @@ public final class DarkroomRenderer: @unchecked Sendable {
             }
         }
 
-        // 3. Contrast & restrained film saturation (CIColorControls)
-        if abs(clamped.contrast) > 0.001 || clamped.fade > 0.001,
+        // 3. Contrast & saturation (or full Silver Mono desaturation before grain)
+        if abs(clamped.contrast) > 0.001 || clamped.fade > 0.001 || isMonochrome,
            let colorControls = CIFilter(name: "CIColorControls")
         {
             let contrastVal = 1.0 + clamped.contrast * 0.45
-            let saturationVal = max(0.75, 1.0 - clamped.fade * 0.16)
+            let saturationVal = isMonochrome ? 0.0 : max(0.75, 1.0 - clamped.fade * 0.16)
             colorControls.setValue(current, forKey: kCIInputImageKey)
             colorControls.setValue(contrastVal, forKey: kCIInputContrastKey)
             colorControls.setValue(saturationVal, forKey: kCIInputSaturationKey)
@@ -106,20 +215,32 @@ public final class DarkroomRenderer: @unchecked Sendable {
             }
         }
 
-        // 5. Organic 35mm Film Grain (CIRandomGenerator + Monochrome + SoftLight)
-        if clamped.grain > 0.01,
-           let random = CIFilter(name: "CIRandomGenerator")?.outputImage,
-           let mono = CIFilter(name: "CIColorMonochrome"),
+        // 5. Organic 35mm Film Grain (first non-zero 1% step genuinely takes effect; resolution-proportional & flicker-free)
+        if clamped.grain > 0.001,
            let alphaMatrix = CIFilter(name: "CIColorMatrix"),
            let blend = CIFilter(name: "CISoftLightBlendMode")
         {
-            let croppedNoise = random.cropped(to: extent)
-            mono.setValue(croppedNoise, forKey: kCIInputImageKey)
-            mono.setValue(CIColor(red: 0.5, green: 0.5, blue: 0.5), forKey: kCIInputColorKey)
-            mono.setValue(1.0, forKey: kCIInputIntensityKey)
+            let noiseImage: CIImage?
+            if let baseTile = grainBaseTile {
+                let scaleFactor = max(0.5, extent.width / 1024.0)
+                let tiled = baseTile
+                    .applyingFilter("CIAffineTile")
+                    .transformed(by: CGAffineTransform(scaleX: scaleFactor, y: scaleFactor))
+                    .cropped(to: extent)
+                noiseImage = tiled
+            } else if let random = CIFilter(name: "CIRandomGenerator")?.outputImage,
+                      let mono = CIFilter(name: "CIColorMonochrome")
+            {
+                mono.setValue(random.cropped(to: extent), forKey: kCIInputImageKey)
+                mono.setValue(CIColor(red: 0.5, green: 0.5, blue: 0.5), forKey: kCIInputColorKey)
+                mono.setValue(1.0, forKey: kCIInputIntensityKey)
+                noiseImage = mono.outputImage
+            } else {
+                noiseImage = nil
+            }
 
-            if let grayNoise = mono.outputImage {
-                let alpha = CGFloat(min(0.45, clamped.grain * 0.38))
+            if let grayNoise = noiseImage {
+                let alpha = CGFloat(min(0.45, max(0.015, clamped.grain * 0.38)))
                 alphaMatrix.setValue(grayNoise, forKey: kCIInputImageKey)
                 alphaMatrix.setValue(CIVector(x: 0, y: 0, z: 0, w: alpha), forKey: "inputAVector")
                 if let subtleNoise = alphaMatrix.outputImage {
@@ -139,16 +260,241 @@ public final class DarkroomRenderer: @unchecked Sendable {
     public func renderGradedUIImage(
         for assetToken: String,
         grade: ManualGrade?,
+        isMonochrome: Bool = false,
         tier: AssetRenderTier = .display,
         assetStore: LocalAssetStore = .shared
     ) -> UIImage? {
         guard let source = assetStore.loadDownsampledCGImage(for: assetToken, tier: tier) else {
             return nil
         }
-        let graded = renderGradedCGImage(source: source, grade: grade)
+        let graded = renderGradedCGImage(source: source, grade: grade, isMonochrome: isMonochrome)
         return UIImage(cgImage: graded)
     }
     #endif
+
+    // MARK: - Lightweight Read-Only PrintPlan (Single Source of Truth Between Canvas & Print)
+
+    public struct PrintFrameItem: Sendable, Equatable {
+        public let frame: SemanticFrame
+        public let isMonochrome: Bool
+        public let caption: String?
+        public let metaLabel: String?
+
+        public init(
+            frame: SemanticFrame,
+            isMonochrome: Bool = false,
+            caption: String? = nil,
+            metaLabel: String? = nil
+        ) {
+            self.frame = frame
+            self.isMonochrome = isMonochrome
+            self.caption = caption
+            self.metaLabel = metaLabel
+        }
+    }
+
+    public enum PrintBlock: Sendable, Equatable {
+        case hero(frame: PrintFrameItem, title: String, subtitle: String?, issueLabel: String)
+        case palette(hexes: [String])
+        case editorialNote(kicker: String?, headline: String?, body: String, centered: Bool)
+        case split(items: [PrintFrameItem], caption: String?, isMinimal: Bool)
+        case divider(label: String, timeBucket: String?)
+        case contactSheet(frames: [PrintFrameItem], maxVisible: Int)
+    }
+
+    public struct PrintPlan: Sendable, Equatable {
+        public let issueLabel: String
+        public let narrativeStyle: NarrativeStyle
+        public let isDarkTheme: Bool
+        public let blocks: [PrintBlock]
+        public let includedFrameCount: Int
+        public let totalEligibleCount: Int
+
+        public init(
+            issueLabel: String,
+            narrativeStyle: NarrativeStyle,
+            isDarkTheme: Bool,
+            blocks: [PrintBlock],
+            includedFrameCount: Int,
+            totalEligibleCount: Int
+        ) {
+            self.issueLabel = issueLabel
+            self.narrativeStyle = narrativeStyle
+            self.isDarkTheme = isDarkTheme
+            self.blocks = blocks
+            self.includedFrameCount = includedFrameCount
+            self.totalEligibleCount = totalEligibleCount
+        }
+
+        /// Resolves the validated A2UI component tree in exact visual order against the committed snapshot.
+        public static func build(from snapshot: FolioSnapshot, isDarkTheme: Bool) -> PrintPlan {
+            let eligible = snapshot.eligibleFrames
+            let frameMap = Dictionary(uniqueKeysWithValues: eligible.map { ($0.assetToken, $0) })
+            let indexMap = Dictionary(uniqueKeysWithValues: eligible.enumerated().map { ($0.element.assetToken, $0.offset + 1) })
+            let mono = snapshot.monochromeAssets
+
+            var blocks: [PrintBlock] = []
+            var visited = Set<String>()
+            var uniqueTokens = Set<String>()
+            var resolvedIssueLabel = "ISSUE 04"
+
+            func makeItem(_ token: String, caption: String? = nil) -> PrintFrameItem? {
+                guard let frame = frameMap[token] else { return nil }
+                uniqueTokens.insert(token)
+                let idx = indexMap[token] ?? 1
+                let meta = String(format: "%02d · %@", idx, frame.sceneCategory.displayName)
+                return PrintFrameItem(
+                    frame: frame,
+                    isMonochrome: mono.contains(token),
+                    caption: caption,
+                    metaLabel: meta
+                )
+            }
+
+            func traverse(_ nodeId: String) {
+                guard visited.insert(nodeId).inserted,
+                      let node = snapshot.components[nodeId],
+                      let name = node.componentName,
+                      CatalogRegistry.isAllowedEditorialComponent(name)
+                else {
+                    return
+                }
+
+                switch name {
+                case "HeroSpread":
+                    let token = node.props["assetToken"]?.stringValue ?? snapshot.coverAssetToken ?? eligible.first?.assetToken ?? ""
+                    let title = node.props["title"]?.stringValue ?? snapshot.title
+                    let rawSubtitle = node.props["subtitle"]?.stringValue
+                    let cleanSubtitle = sanitizeSubtitleForPrint(rawSubtitle)
+                    let issue = compactIssueLabel(
+                        from: node.props["issueLabel"]?.stringValue,
+                        eligibleCount: eligible.count
+                    )
+                    resolvedIssueLabel = issue
+                    if let item = makeItem(token) {
+                        blocks.append(.hero(frame: item, title: title, subtitle: cleanSubtitle, issueLabel: issue))
+                    }
+
+                case "PaletteStrip":
+                    let hexes = resolvePalette(props: node.props, snapshot: snapshot)
+                    if !hexes.isEmpty {
+                        blocks.append(.palette(hexes: Array(hexes.prefix(5))))
+                    }
+
+                case "EditorialNote":
+                    let body = node.props["body"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if !body.isEmpty {
+                        blocks.append(.editorialNote(
+                            kicker: node.props["kicker"]?.stringValue,
+                            headline: node.props["headline"]?.stringValue,
+                            body: body,
+                            centered: node.props["align"]?.stringValue == "center"
+                        ))
+                    }
+
+                case "SplitSpread":
+                    let rawItems = node.props["items"]?.arrayValue ?? []
+                    var resolvedItems: [PrintFrameItem] = []
+                    for raw in rawItems {
+                        if let token = raw["assetToken"]?.stringValue,
+                           let item = makeItem(token, caption: raw["caption"]?.stringValue)
+                        {
+                            resolvedItems.append(item)
+                        }
+                    }
+                    if !resolvedItems.isEmpty {
+                        let cap = sanitizeCaptionForPrint(node.props["caption"]?.stringValue, isDemo: snapshot.isBuiltInDemo)
+                        let isMinimal = node.props["layout"]?.stringValue == "minimal_framed"
+                            || snapshot.narrativeStyle == .minimalWhitespace
+                        blocks.append(.split(items: resolvedItems, caption: cap, isMinimal: isMinimal))
+                    }
+
+                case "SectionDivider":
+                    let label = node.props["label"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if !label.isEmpty {
+                        blocks.append(.divider(label: label, timeBucket: node.props["timeBucket"]?.stringValue))
+                    }
+
+                case "FilmStrip":
+                    if eligible.count > 1 {
+                        let maxVisible = max(1, min(12, node.props["maxVisible"]?.intValue ?? 12))
+                        let stripItems = eligible.prefix(maxVisible).compactMap { makeItem($0.assetToken) }
+                        if stripItems.count > 1 {
+                            blocks.append(.contactSheet(frames: stripItems, maxVisible: maxVisible))
+                        }
+                    }
+
+                case "GradeStrategyCard":
+                    // Interactive darkroom strategy card never prints on the gallery poster.
+                    break
+
+                default:
+                    break
+                }
+
+                for childId in node.childIds {
+                    traverse(childId)
+                }
+            }
+
+            if snapshot.components[snapshot.rootComponentId] != nil {
+                traverse(snapshot.rootComponentId)
+            }
+
+            return PrintPlan(
+                issueLabel: resolvedIssueLabel,
+                narrativeStyle: snapshot.narrativeStyle,
+                isDarkTheme: isDarkTheme,
+                blocks: blocks,
+                includedFrameCount: uniqueTokens.count,
+                totalEligibleCount: eligible.count
+            )
+        }
+
+        private static func resolvePalette(props: [String: JSONValue], snapshot: FolioSnapshot) -> [String] {
+            if let path = props["palettePath"]?.stringValue,
+               let arr = snapshot.dataModel.value(atPointer: path)?.arrayValue
+            {
+                let hexes = arr.compactMap(\.stringValue).filter(PrivacyFirewall.isValidHexColor)
+                if !hexes.isEmpty { return hexes }
+            }
+            return snapshot.palette.filter(PrivacyFirewall.isValidHexColor)
+        }
+
+        private static func sanitizeSubtitleForPrint(_ raw: String?) -> String? {
+            guard let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+                return nil
+            }
+            let technicalMarkers = ["端侧已折叠", "端侧已筛选", "连拍重复", "运动模糊", "已 100% 保留", "零像素外发"]
+            if technicalMarkers.contains(where: { text.contains($0) }) {
+                return nil
+            }
+            return text
+        }
+
+        private static func sanitizeCaptionForPrint(_ raw: String?, isDemo: Bool) -> String? {
+            guard let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+                return nil
+            }
+            if text.contains("原图 0 字节外发") || text.contains("Vision 显著性") {
+                return nil
+            }
+            if !isDemo && (text.contains("清水混凝土") || text.contains("手冲杯沿")) {
+                return nil
+            }
+            return text
+        }
+
+        private static func compactIssueLabel(from raw: String?, eligibleCount: Int) -> String {
+            if let raw, !raw.isEmpty {
+                let first = raw.split(separator: "·").first?.trimmingCharacters(in: .whitespaces) ?? raw
+                if first.uppercased().hasPrefix("ISSUE") {
+                    return first.uppercased()
+                }
+            }
+            return String(format: "ISSUE %02d", max(1, eligibleCount))
+        }
+    }
 
     // MARK: - 2048px Offline Editorial Long-Poster Compositor
 
@@ -160,6 +506,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
         public let paletteHexes: [String]
         public let frames: [SemanticFrame]
         public let isDarkTheme: Bool
+        public let printPlan: PrintPlan?
 
         public init(
             title: String,
@@ -168,7 +515,8 @@ public final class DarkroomRenderer: @unchecked Sendable {
             editorialNote: String,
             paletteHexes: [String],
             frames: [SemanticFrame],
-            isDarkTheme: Bool
+            isDarkTheme: Bool,
+            printPlan: PrintPlan? = nil
         ) {
             self.title = title
             self.subtitle = subtitle
@@ -177,6 +525,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
             self.paletteHexes = paletteHexes
             self.frames = frames
             self.isDarkTheme = isDarkTheme
+            self.printPlan = printPlan
         }
     }
 
@@ -185,274 +534,603 @@ public final class DarkroomRenderer: @unchecked Sendable {
         public let fileURL: URL
         public let pixelWidth: Int
         public let pixelHeight: Int
+        public let includedFrameCount: Int
+        public let totalEligibleCount: Int
+
+        public init(
+            pngData: Data,
+            fileURL: URL,
+            pixelWidth: Int,
+            pixelHeight: Int,
+            includedFrameCount: Int = 0,
+            totalEligibleCount: Int = 0
+        ) {
+            self.pngData = pngData
+            self.fileURL = fileURL
+            self.pixelWidth = pixelWidth
+            self.pixelHeight = pixelHeight
+            self.includedFrameCount = includedFrameCount
+            self.totalEligibleCount = totalEligibleCount
+        }
     }
 
-    /// Renders a genuine 2048px-wide high-resolution editorial poster using CoreImage + CoreGraphics.
+    /// Renders a genuine 2048px-wide museum-grade editorial long poster with Core Text two-pass typography.
     public func exportEditorialPoster2048(
         config: ExportConfiguration,
         assetStore: LocalAssetStore = .shared
     ) throws -> ExportResult {
-        let width = 2048
-        let eligible = config.frames.filter { !$0.isCulled }
-        let heroFrame = eligible.first
-        let secondFrame = eligible.dropFirst().first
-        let thirdFrame = eligible.dropFirst(2).first
-        let filmFrames = Array(eligible.prefix(4))
+        exportLock.lock()
+        defer { exportLock.unlock() }
 
-        let margin: CGFloat = 96
-        let contentWidth = CGFloat(width) - margin * 2
-        let headerH: CGFloat = 150
-        let heroH: CGFloat = 1280
-        let paletteH: CGFloat = 136
-        let splitH: CGFloat = (secondFrame != nil || thirdFrame != nil) ? 840 : 0
-        let filmStripH: CGFloat = filmFrames.count > 1 ? 380 : 0
-        let footerH: CGFloat = 140
-        let spacing: CGFloat = 56
-
-        let totalHeight = Int(
-            headerH + heroH + spacing + paletteH
-            + (splitH > 0 ? spacing + splitH : 0)
-            + (filmStripH > 0 ? spacing + filmStripH : 0)
-            + footerH
-        )
-
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(
-            data: nil,
-            width: width,
-            height: totalHeight,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            throw NSError(domain: "FolioZero.Export", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to allocate 2048px graphics context"])
+        let plan = config.printPlan ?? fallbackPrintPlan(from: config)
+        guard plan.totalEligibleCount > 0, !plan.blocks.isEmpty else {
+            throw ExportError.noEligibleFrames
         }
 
-        // Flip to top-left origin for crisp editorial layout math
+        // Pre-validate every referenced image exists before allocating bitmap canvas.
+        for token in referencedTokens(in: plan) {
+            guard assetStore.hasAsset(for: token) else {
+                throw ExportError.missingAsset(token)
+            }
+        }
+
+        let width: CGFloat = 2048
+        let margin: CGFloat = 124
+        let contentWidth: CGFloat = 1800 // 2048 - 124 * 2
+        let isDark = plan.isDarkTheme
+
+        // Theme inks (identical to screen palette)
+        let bgColor = isDark ? srgbColor(10, 10, 11) : srgbColor(246, 244, 239)
+        let primaryInk = isDark ? srgbColor(244, 242, 237) : srgbColor(26, 25, 24)
+        let secondaryInk = isDark ? srgbColor(170, 167, 162) : srgbColor(102, 95, 88)
+        let hairlineInk = isDark ? srgbColor(52, 52, 55) : srgbColor(216, 209, 198)
+
+        // MARK: Pass 1 - Measure every layout block with real Core Text glyph metrics
+        struct MeasuredHero {
+            let imageRect: CGRect
+            let titleAttr: NSAttributedString
+            let titleRect: CGRect
+            let subtitleAttr: NSAttributedString?
+            let subtitleRect: CGRect?
+            let frame: PrintFrameItem
+        }
+
+        struct MeasuredSplitPair {
+            let leftRect: CGRect
+            let leftItem: PrintFrameItem
+            let rightRect: CGRect?
+            let rightItem: PrintFrameItem?
+            let captionAttr: NSAttributedString?
+            let captionRect: CGRect?
+            let metaAttr: NSAttributedString?
+            let metaRect: CGRect?
+        }
+
+        struct MeasuredNote {
+            let kickerAttr: NSAttributedString?
+            let kickerRect: CGRect?
+            let headlineAttr: NSAttributedString?
+            let headlineRect: CGRect?
+            let bodyAttr: NSAttributedString
+            let bodyRect: CGRect
+        }
+
+        struct MeasuredDivider {
+            let y: CGFloat
+            let labelAttr: NSAttributedString
+            let labelWidth: CGFloat
+            let timeAttr: NSAttributedString?
+            let timeWidth: CGFloat
+        }
+
+        struct MeasuredContactSheet {
+            let originY: CGFloat
+            let rows: [[PrintFrameItem]]
+            let cellWidth: CGFloat
+            let imageHeight: CGFloat
+            let rowHeight: CGFloat
+            let gap: CGFloat
+            let rowSpacing: CGFloat
+        }
+
+        enum LayoutDrawOp {
+            case hero(MeasuredHero)
+            case palette(rect: CGRect, hexes: [String])
+            case note(MeasuredNote)
+            case splitPairs([MeasuredSplitPair])
+            case divider(MeasuredDivider)
+            case contactSheet(MeasuredContactSheet)
+        }
+
+        var drawOps: [LayoutDrawOp] = []
+        var cursorY: CGFloat = 240 // Masthead y 112 (h 56), hairline y 190, gap 50 -> hero starts at 240
+
+        for block in plan.blocks {
+            switch block {
+            case .hero(let item, let title, let subtitle, _):
+                let naturalSize = assetStore.pixelDimensions(for: item.frame.assetToken) ?? CGSize(width: 864, height: 1152)
+                let naturalRatio = naturalSize.width / max(1, naturalSize.height)
+                let heroH: CGFloat
+                if plan.narrativeStyle == .cinematicContact {
+                    heroH = evenPixel(min(1360, contentWidth / max(1.15, naturalRatio)))
+                } else if naturalRatio < 0.95 {
+                    // Portrait hero follows blueprint 1:1.105 ratio -> 1992 px for 1800 width
+                    heroH = 1992
+                } else {
+                    heroH = evenPixel(min(1440, max(960, contentWidth / max(1.25, min(1.8, naturalRatio)))))
+                }
+
+                let imageRect = CGRect(x: margin, y: cursorY, width: contentWidth, height: heroH)
+                cursorY += heroH + 72
+
+                // Title measurement: try 116px first; shrink down to 96px if >2 lines, then wrap naturally.
+                var titleSize: CGFloat = 116
+                var titleAttr = makeEditorialAttributedString(
+                    title,
+                    fontSize: titleSize,
+                    lineHeight: 154,
+                    tracking: 1.0,
+                    color: primaryInk,
+                    style: .chineseSerifPreferred
+                )
+                var measuredTitleH = measureTextHeight(titleAttr, width: contentWidth)
+                if measuredTitleH > 165 {
+                    titleSize = 96
+                    titleAttr = makeEditorialAttributedString(
+                        title,
+                        fontSize: titleSize,
+                        lineHeight: 128,
+                        tracking: 0.8,
+                        color: primaryInk,
+                        style: .chineseSerifPreferred
+                    )
+                    measuredTitleH = measureTextHeight(titleAttr, width: contentWidth)
+                }
+                let finalTitleH = ceil(max(titleSize == 116 ? 154 : 128, measuredTitleH))
+                let titleRect = CGRect(x: margin, y: cursorY, width: contentWidth, height: finalTitleH)
+                cursorY += finalTitleH
+
+                var subAttr: NSAttributedString?
+                var subRect: CGRect?
+                if let subtitle, !subtitle.isEmpty {
+                    let attr = makeEditorialAttributedString(
+                        subtitle,
+                        fontSize: 42,
+                        lineHeight: 62,
+                        tracking: 0.4,
+                        color: secondaryInk,
+                        style: .body
+                    )
+                    let subH = ceil(measureTextHeight(attr, width: contentWidth))
+                    cursorY += 24
+                    subRect = CGRect(x: margin, y: cursorY, width: contentWidth, height: subH)
+                    subAttr = attr
+                    cursorY += subH
+                }
+
+                drawOps.append(.hero(MeasuredHero(
+                    imageRect: imageRect,
+                    titleAttr: titleAttr,
+                    titleRect: titleRect,
+                    subtitleAttr: subAttr,
+                    subtitleRect: subRect,
+                    frame: item
+                )))
+                cursorY += 64
+
+            case .palette(let hexes):
+                let rect = CGRect(x: margin, y: cursorY, width: contentWidth, height: 48)
+                drawOps.append(.palette(rect: rect, hexes: hexes))
+                cursorY += 48 + 120
+
+            case .editorialNote(let kicker, let headline, let body, let centered):
+                let noteWidth: CGFloat = centered ? 1280 : contentWidth
+                let noteX = centered ? margin + (contentWidth - noteWidth) * 0.5 : margin
+                let alignment: CTTextAlignment = centered ? .center : .left
+                cursorY += 24
+
+                var kickerAttr: NSAttributedString?
+                var kickerRect: CGRect?
+                if let kicker, !kicker.isEmpty {
+                    let attr = makeEditorialAttributedString(
+                        kicker.uppercased(),
+                        fontSize: 28,
+                        lineHeight: 40,
+                        tracking: 3.0,
+                        color: secondaryInk,
+                        style: .monospaced,
+                        alignment: alignment
+                    )
+                    let h = ceil(measureTextHeight(attr, width: noteWidth))
+                    kickerRect = CGRect(x: noteX, y: cursorY, width: noteWidth, height: h)
+                    kickerAttr = attr
+                    cursorY += h + 20
+                }
+
+                var headlineAttr: NSAttributedString?
+                var headlineRect: CGRect?
+                if let headline, !headline.isEmpty {
+                    let attr = makeEditorialAttributedString(
+                        headline,
+                        fontSize: 64,
+                        lineHeight: 86,
+                        tracking: 0.6,
+                        color: primaryInk,
+                        style: .chineseSerifPreferred,
+                        alignment: alignment
+                    )
+                    let h = ceil(measureTextHeight(attr, width: noteWidth))
+                    headlineRect = CGRect(x: noteX, y: cursorY, width: noteWidth, height: h)
+                    headlineAttr = attr
+                    cursorY += h + 24
+                }
+
+                let bodyAttr = makeEditorialAttributedString(
+                    body,
+                    fontSize: 44,
+                    lineHeight: 72,
+                    tracking: 0.4,
+                    color: primaryInk,
+                    style: .body,
+                    alignment: alignment
+                )
+                let bodyH = ceil(measureTextHeight(bodyAttr, width: noteWidth))
+                let bodyRect = CGRect(x: noteX, y: cursorY, width: noteWidth, height: bodyH)
+                cursorY += bodyH + 104
+
+                drawOps.append(.note(MeasuredNote(
+                    kickerAttr: kickerAttr,
+                    kickerRect: kickerRect,
+                    headlineAttr: headlineAttr,
+                    headlineRect: headlineRect,
+                    bodyAttr: bodyAttr,
+                    bodyRect: bodyRect
+                )))
+
+            case .split(let items, let caption, let isMinimal):
+                let inset: CGFloat = isMinimal ? 64 : 0
+                let usableX = margin + inset
+                let usableW = contentWidth - inset * 2
+                var pairs: [MeasuredSplitPair] = []
+                var idx = 0
+                while idx < items.count {
+                    let leftItem = items[idx]
+                    let rightItem = (idx + 1 < items.count) ? items[idx + 1] : nil
+                    let isFirstPair = idx == 0
+
+                    if let rightItem {
+                        let gap: CGFloat = 40
+                        let leftW = floor((usableW - gap) * 0.60) // 1056 for 1800
+                        let rightW = usableW - gap - leftW // 704 for 1800
+                        let leftH: CGFloat = evenPixel(leftW * (4.0 / 3.0)) // 1408 for 1056
+                        let rightH: CGFloat = evenPixel(rightW * 0.75) // 528 for 704
+
+                        let leftRect = CGRect(x: usableX, y: cursorY, width: leftW, height: leftH)
+                        let rightRect = CGRect(x: usableX + leftW + gap, y: cursorY, width: rightW, height: rightH)
+
+                        var rightCursorY = cursorY + rightH
+                        var capAttr: NSAttributedString?
+                        var capRect: CGRect?
+                        let resolvedCaption = (isFirstPair ? caption : nil) ?? rightItem.caption
+                        if let text = resolvedCaption?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                            let attr = makeEditorialAttributedString(
+                                text,
+                                fontSize: 48,
+                                lineHeight: 74,
+                                tracking: 0.4,
+                                color: primaryInk,
+                                style: .body
+                            )
+                            let h = ceil(measureTextHeight(attr, width: rightW))
+                            rightCursorY += 56
+                            capRect = CGRect(x: rightRect.minX, y: rightCursorY, width: rightW, height: h)
+                            capAttr = attr
+                            rightCursorY += h
+                        }
+
+                        var metaAttr: NSAttributedString?
+                        var metaRect: CGRect?
+                        if let meta = rightItem.metaLabel {
+                            let attr = makeEditorialAttributedString(
+                                meta.uppercased(),
+                                fontSize: 30,
+                                lineHeight: 42,
+                                tracking: 1.5,
+                                color: secondaryInk,
+                                style: .monospaced
+                            )
+                            let h = ceil(measureTextHeight(attr, width: rightW))
+                            rightCursorY += 32
+                            metaRect = CGRect(x: rightRect.minX, y: rightCursorY, width: rightW, height: h)
+                            metaAttr = attr
+                            rightCursorY += h
+                        }
+
+                        let blockH = max(leftH, rightCursorY - cursorY)
+                        pairs.append(MeasuredSplitPair(
+                            leftRect: leftRect,
+                            leftItem: leftItem,
+                            rightRect: rightRect,
+                            rightItem: rightItem,
+                            captionAttr: capAttr,
+                            captionRect: capRect,
+                            metaAttr: metaAttr,
+                            metaRect: metaRect
+                        ))
+                        cursorY += blockH + 104
+                        idx += 2
+                    } else {
+                        // Single secondary frame spans full width cleanly without duplicating
+                        let singleH: CGFloat = evenPixel(usableW * 0.66)
+                        let singleRect = CGRect(x: usableX, y: cursorY, width: usableW, height: singleH)
+                        var bottomY = cursorY + singleH
+                        var capAttr: NSAttributedString?
+                        var capRect: CGRect?
+                        if let text = (leftItem.caption ?? caption)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                            let attr = makeEditorialAttributedString(
+                                text,
+                                fontSize: 46,
+                                lineHeight: 70,
+                                tracking: 0.4,
+                                color: primaryInk,
+                                style: .body
+                            )
+                            let h = ceil(measureTextHeight(attr, width: usableW))
+                            bottomY += 40
+                            capRect = CGRect(x: usableX, y: bottomY, width: usableW, height: h)
+                            capAttr = attr
+                            bottomY += h
+                        }
+                        pairs.append(MeasuredSplitPair(
+                            leftRect: singleRect,
+                            leftItem: leftItem,
+                            rightRect: nil,
+                            rightItem: nil,
+                            captionAttr: capAttr,
+                            captionRect: capRect,
+                            metaAttr: nil,
+                            metaRect: nil
+                        ))
+                        cursorY = bottomY + 104
+                        idx += 1
+                    }
+                }
+                drawOps.append(.splitPairs(pairs))
+
+            case .divider(let label, let timeBucket):
+                let labelAttr = makeEditorialAttributedString(
+                    label.uppercased(),
+                    fontSize: 34,
+                    lineHeight: 54,
+                    tracking: 2.4,
+                    color: secondaryInk,
+                    style: .monospaced
+                )
+                let labelW = ceil(measureSingleLineWidth(labelAttr))
+                var timeAttr: NSAttributedString?
+                var timeW: CGFloat = 0
+                if let timeBucket, !timeBucket.isEmpty {
+                    let attr = makeEditorialAttributedString(
+                        timeBucket,
+                        fontSize: 30,
+                        lineHeight: 54,
+                        tracking: 1.4,
+                        color: secondaryInk,
+                        style: .monospaced
+                    )
+                    timeAttr = attr
+                    timeW = ceil(measureSingleLineWidth(attr))
+                }
+                drawOps.append(.divider(MeasuredDivider(
+                    y: cursorY,
+                    labelAttr: labelAttr,
+                    labelWidth: labelW,
+                    timeAttr: timeAttr,
+                    timeWidth: timeW
+                )))
+                cursorY += 54 + 48
+
+            case .contactSheet(let frames, _):
+                let gap: CGFloat = 24
+                let cols = 4
+                let cellW = (contentWidth - gap * CGFloat(cols - 1)) / CGFloat(cols) // 432
+                let imageH: CGFloat = 376
+                let rowH: CGFloat = 448
+                let rowSpacing: CGFloat = 32
+
+                var rows: [[PrintFrameItem]] = []
+                var offset = 0
+                while offset < frames.count {
+                    let end = min(frames.count, offset + cols)
+                    rows.append(Array(frames[offset..<end]))
+                    offset = end
+                }
+
+                drawOps.append(.contactSheet(MeasuredContactSheet(
+                    originY: cursorY,
+                    rows: rows,
+                    cellWidth: cellW,
+                    imageHeight: imageH,
+                    rowHeight: rowH,
+                    gap: gap,
+                    rowSpacing: rowSpacing
+                )))
+                let totalSheetH = CGFloat(rows.count) * rowH + CGFloat(max(0, rows.count - 1)) * rowSpacing
+                cursorY += totalSheetH + 96
+            }
+        }
+
+        let footerY = cursorY
+        let totalHeight = Int(ceil(footerY + 48 + 128))
+        if totalHeight > 18000 {
+            throw ExportError.canvasTooTall(totalHeight)
+        }
+
+        // MARK: Pass 2 - Render crisp sRGB 8-bit 2048px PNG
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: nil,
+                  width: Int(width),
+                  height: totalHeight,
+                  bitsPerComponent: 8,
+                  bytesPerRow: Int(width) * 4,
+                  space: colorSpace,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              )
+        else {
+            throw ExportError.contextAllocationFailed
+        }
+
+        // Top-left coordinate system for layout geometry
         ctx.translateBy(x: 0, y: CGFloat(totalHeight))
         ctx.scaleBy(x: 1, y: -1)
 
-        // Background color: Darkroom Obsidian (#0A0A0B) or Gallery Warm Paper (#F6F4EF)
-        let bgColor = config.isDarkTheme
-            ? CGColor(red: 10/255, green: 10/255, blue: 11/255, alpha: 1)
-            : CGColor(red: 246/255, green: 244/255, blue: 239/255, alpha: 1)
-        let cardColor = config.isDarkTheme
-            ? CGColor(red: 20/255, green: 20/255, blue: 22/255, alpha: 1)
-            : CGColor(red: 1, green: 1, blue: 1, alpha: 1)
-        let strokeColor = config.isDarkTheme
-            ? CGColor(red: 1, green: 1, blue: 1, alpha: 0.12)
-            : CGColor(red: 229/255, green: 224/255, blue: 214/255, alpha: 1)
-        let accentGreen = CGColor(red: 52/255, green: 211/255, blue: 153/255, alpha: 1)
-
         ctx.setFillColor(bgColor)
-        ctx.fill(CGRect(x: 0, y: 0, width: width, height: totalHeight))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: CGFloat(totalHeight)))
 
-        // Header hairline & brand bar
-        ctx.setFillColor(accentGreen)
-        ctx.fillEllipse(in: CGRect(x: margin, y: 66, width: 18, height: 18))
-        ctx.setStrokeColor(strokeColor)
-        ctx.setLineWidth(2)
-        ctx.move(to: CGPoint(x: margin, y: headerH - 24))
-        ctx.addLine(to: CGPoint(x: CGFloat(width) - margin, y: headerH - 24))
-        ctx.strokePath()
+        // Masthead (y 112, height 56) + Hairline (y 190, 2px)
+        drawBrandMark(in: ctx, rect: CGRect(x: margin, y: 118, width: 42, height: 34), ink: primaryInk)
+        let wordmarkAttr = makeEditorialAttributedString(
+            "FOLIOZERO",
+            fontSize: 36,
+            lineHeight: 56,
+            tracking: 6.0,
+            color: primaryInk,
+            style: .semibold
+        )
+        drawCoreText(wordmarkAttr, in: ctx, rect: CGRect(x: margin + 62, y: 112, width: 900, height: 56))
 
-        var cursorY = headerH
-
-        // 1. Hero Spread (2048px export tier + real CoreImage ManualGrade)
-        let heroRect = CGRect(x: margin, y: cursorY, width: contentWidth, height: heroH)
-        drawRoundedImage(
-            in: ctx,
-            rect: heroRect,
-            radius: 40,
-            frame: heroFrame,
-            tier: .export,
-            assetStore: assetStore,
-            fallbackColor: cardColor
-        )
-        // Bottom vignette gradient over Hero
-        if let grad = CGGradient(
-            colorsSpace: colorSpace,
-            colors: [
-                CGColor(red: 10/255, green: 10/255, blue: 11/255, alpha: 0.0),
-                CGColor(red: 10/255, green: 10/255, blue: 11/255, alpha: 0.78),
-            ] as CFArray,
-            locations: [0.0, 1.0]
-        ) {
-            ctx.saveGState()
-            ctx.addPath(CGPath(roundedRect: heroRect, cornerWidth: 40, cornerHeight: 40, transform: nil))
-            ctx.clip()
-            ctx.drawLinearGradient(
-                grad,
-                start: CGPoint(x: heroRect.midX, y: heroRect.minY + heroH * 0.45),
-                end: CGPoint(x: heroRect.midX, y: heroRect.maxY),
-                options: []
-            )
-            ctx.restoreGState()
-        }
-        drawExportTypography(
-            in: ctx,
-            text: config.issueLabel,
-            rect: CGRect(x: margin + 56, y: heroRect.maxY - 210, width: contentWidth - 112, height: 42),
-            fontSize: 28,
-            isSerif: false,
-            isBold: true,
-            color: CGColor(red: 244/255, green: 242/255, blue: 237/255, alpha: 0.78)
-        )
-        drawExportTypography(
-            in: ctx,
-            text: config.title,
-            rect: CGRect(x: margin + 56, y: heroRect.maxY - 160, width: contentWidth - 112, height: 84),
-            fontSize: 64,
-            isSerif: true,
-            isBold: false,
-            color: CGColor(red: 250/255, green: 248/255, blue: 245/255, alpha: 1.0)
-        )
-        drawExportTypography(
-            in: ctx,
-            text: config.subtitle,
-            rect: CGRect(x: margin + 56, y: heroRect.maxY - 72, width: contentWidth - 112, height: 44),
+        let issueAttr = makeEditorialAttributedString(
+            plan.issueLabel,
             fontSize: 30,
-            isSerif: false,
-            isBold: false,
-            color: CGColor(red: 244/255, green: 242/255, blue: 237/255, alpha: 0.8)
+            lineHeight: 56,
+            tracking: 2.2,
+            color: secondaryInk,
+            style: .monospaced,
+            alignment: .right
         )
+        drawCoreText(issueAttr, in: ctx, rect: CGRect(x: margin + 900, y: 116, width: contentWidth - 900, height: 56))
 
-        cursorY += heroH + spacing
+        ctx.setFillColor(hairlineInk)
+        ctx.fill(CGRect(x: margin, y: 190, width: contentWidth, height: 2))
 
-        // 2. 5-Color Palette Strip
-        let paletteRect = CGRect(x: margin, y: cursorY, width: contentWidth, height: paletteH)
-        let palettePath = CGPath(roundedRect: paletteRect, cornerWidth: 28, cornerHeight: 28, transform: nil)
-        ctx.setFillColor(cardColor)
-        ctx.addPath(palettePath)
-        ctx.fillPath()
-        ctx.setStrokeColor(strokeColor)
-        ctx.setLineWidth(2)
-        ctx.addPath(palettePath)
-        ctx.strokePath()
+        // Execute measured layout ops
+        for op in drawOps {
+            switch op {
+            case .hero(let hero):
+                try drawPrintImage(in: ctx, rect: hero.imageRect, item: hero.frame, tier: .export, assetStore: assetStore)
+                drawCoreText(hero.titleAttr, in: ctx, rect: hero.titleRect)
+                if let subAttr = hero.subtitleAttr, let subRect = hero.subtitleRect {
+                    drawCoreText(subAttr, in: ctx, rect: subRect)
+                }
 
-        let swatches = config.paletteHexes.isEmpty
-            ? ["#C8A986", "#8C6A4E", "#546D82", "#2A2622", "#D8CEC0"]
-            : Array(config.paletteHexes.prefix(5))
-        for (idx, hex) in swatches.enumerated() {
-            let swatchRect = CGRect(x: margin + 44 + CGFloat(idx) * 76, y: cursorY + 40, width: 56, height: 56)
-            ctx.setFillColor(Self.cgColor(fromHex: hex))
-            ctx.fillEllipse(in: swatchRect)
-            ctx.setStrokeColor(strokeColor)
-            ctx.setLineWidth(2)
-            ctx.strokeEllipse(in: swatchRect)
-        }
-        drawExportTypography(
-            in: ctx,
-            text: "CoreImage · 5-Color Palette · 0 KB Raw Upload",
-            rect: CGRect(x: margin + 480, y: cursorY + 48, width: contentWidth - 520, height: 42),
-            fontSize: 28,
-            isSerif: false,
-            isBold: false,
-            color: config.isDarkTheme
-                ? CGColor(red: 142/255, green: 141/255, blue: 146/255, alpha: 1)
-                : CGColor(red: 120/255, green: 113/255, blue: 108/255, alpha: 1)
-        )
+            case .palette(let rect, let hexes):
+                let count = max(1, hexes.count)
+                let gap: CGFloat = 10
+                let segW = (rect.width - gap * CGFloat(count - 1)) / CGFloat(count)
+                for (i, hex) in hexes.enumerated() {
+                    let segRect = CGRect(
+                        x: rect.minX + CGFloat(i) * (segW + gap),
+                        y: rect.minY,
+                        width: segW,
+                        height: rect.height
+                    )
+                    ctx.setFillColor(Self.cgColor(fromHex: hex))
+                    ctx.fill(segRect)
+                }
 
-        cursorY += paletteH + spacing
+            case .note(let note):
+                if let a = note.kickerAttr, let r = note.kickerRect {
+                    drawCoreText(a, in: ctx, rect: r)
+                }
+                if let a = note.headlineAttr, let r = note.headlineRect {
+                    drawCoreText(a, in: ctx, rect: r)
+                }
+                drawCoreText(note.bodyAttr, in: ctx, rect: note.bodyRect)
 
-        // 3. Asymmetric Editorial SplitSpread
-        if splitH > 0 {
-            let leftW = contentWidth * 0.53
-            let rightW = contentWidth - leftW - 36
-            let leftRect = CGRect(x: margin, y: cursorY, width: leftW, height: splitH)
-            drawRoundedImage(
-                in: ctx,
-                rect: leftRect,
-                radius: 32,
-                frame: secondFrame,
-                tier: .export,
-                assetStore: assetStore,
-                fallbackColor: cardColor
-            )
+            case .splitPairs(let pairs):
+                for pair in pairs {
+                    try drawPrintImage(in: ctx, rect: pair.leftRect, item: pair.leftItem, tier: .export, assetStore: assetStore)
+                    if let rightRect = pair.rightRect, let rightItem = pair.rightItem {
+                        try drawPrintImage(in: ctx, rect: rightRect, item: rightItem, tier: .export, assetStore: assetStore)
+                    }
+                    if let capAttr = pair.captionAttr, let capRect = pair.captionRect {
+                        drawCoreText(capAttr, in: ctx, rect: capRect)
+                    }
+                    if let metaAttr = pair.metaAttr, let metaRect = pair.metaRect {
+                        drawCoreText(metaAttr, in: ctx, rect: metaRect)
+                    }
+                }
 
-            let rightTopH: CGFloat = 520
-            let rightTopRect = CGRect(x: margin + leftW + 36, y: cursorY, width: rightW, height: rightTopH)
-            drawRoundedImage(
-                in: ctx,
-                rect: rightTopRect,
-                radius: 32,
-                frame: thirdFrame ?? secondFrame,
-                tier: .export,
-                assetStore: assetStore,
-                fallbackColor: cardColor
-            )
+            case .divider(let div):
+                drawCoreText(div.labelAttr, in: ctx, rect: CGRect(x: margin, y: div.y, width: min(contentWidth, div.labelWidth + 16), height: 54))
+                let lineStart = margin + min(contentWidth - 120, div.labelWidth + 32)
+                let lineEnd = margin + contentWidth - (div.timeWidth > 0 ? div.timeWidth + 32 : 0)
+                if lineEnd > lineStart + 24 {
+                    ctx.setFillColor(hairlineInk)
+                    ctx.fill(CGRect(x: lineStart, y: div.y + 24, width: lineEnd - lineStart, height: 2))
+                }
+                if let timeAttr = div.timeAttr, div.timeWidth > 0 {
+                    drawCoreText(
+                        timeAttr,
+                        in: ctx,
+                        rect: CGRect(x: margin + contentWidth - div.timeWidth - 4, y: div.y + 2, width: div.timeWidth + 8, height: 54)
+                    )
+                }
 
-            let noteRect = CGRect(
-                x: margin + leftW + 36,
-                y: cursorY + rightTopH + 36,
-                width: rightW,
-                height: splitH - rightTopH - 36
-            )
-            let notePath = CGPath(roundedRect: noteRect, cornerWidth: 28, cornerHeight: 28, transform: nil)
-            ctx.setFillColor(cardColor)
-            ctx.addPath(notePath)
-            ctx.fillPath()
-            ctx.setStrokeColor(strokeColor)
-            ctx.setLineWidth(2)
-            ctx.addPath(notePath)
-            ctx.strokePath()
+            case .contactSheet(let sheet):
+                var frameSeq = 1
+                for (rowIdx, row) in sheet.rows.enumerated() {
+                    let rowY = sheet.originY + CGFloat(rowIdx) * (sheet.rowHeight + sheet.rowSpacing)
+                    for (colIdx, item) in row.enumerated() {
+                        let cellX = margin + CGFloat(colIdx) * (sheet.cellWidth + sheet.gap)
+                        let imgRect = CGRect(x: cellX, y: rowY, width: sheet.cellWidth, height: sheet.imageHeight)
+                        try drawPrintImage(in: ctx, rect: imgRect, item: item, tier: .display, assetStore: assetStore)
 
-            drawExportTypography(
-                in: ctx,
-                text: config.editorialNote,
-                rect: noteRect.insetBy(dx: 36, dy: 40),
-                fontSize: 32,
-                isSerif: true,
-                isBold: false,
-                color: config.isDarkTheme
-                    ? CGColor(red: 212/255, green: 209/255, blue: 202/255, alpha: 1)
-                    : CGColor(red: 41/255, green: 37/255, blue: 36/255, alpha: 1)
-            )
-
-            cursorY += splitH + spacing
-        }
-
-        // 4. FilmStrip Contact Sheet
-        if filmStripH > 0 {
-            let tileGap: CGFloat = 28
-            let count = CGFloat(filmFrames.count)
-            let tileW = (contentWidth - tileGap * (count - 1)) / count
-            for (idx, frame) in filmFrames.enumerated() {
-                let tileRect = CGRect(
-                    x: margin + CGFloat(idx) * (tileW + tileGap),
-                    y: cursorY,
-                    width: tileW,
-                    height: filmStripH - 64
-                )
-                drawRoundedImage(
-                    in: ctx,
-                    rect: tileRect,
-                    radius: 24,
-                    frame: frame,
-                    tier: .display,
-                    assetStore: assetStore,
-                    fallbackColor: cardColor
-                )
+                        let numLabel = String(format: "%02d · %@", frameSeq, item.frame.sceneCategory.displayName)
+                        let numAttr = makeEditorialAttributedString(
+                            numLabel,
+                            fontSize: 26,
+                            lineHeight: 38,
+                            tracking: 1.2,
+                            color: secondaryInk,
+                            style: .monospaced
+                        )
+                        drawCoreText(numAttr, in: ctx, rect: CGRect(x: cellX, y: rowY + sheet.imageHeight + 18, width: sheet.cellWidth, height: 42))
+                        frameSeq += 1
+                    }
+                }
             }
-            cursorY += filmStripH
         }
 
-        // Footer caption
-        drawExportTypography(
-            in: ctx,
-            text: "FOLIOZERO · 2048PX LOCAL DARKROOM PRINT · 0 BYTES RAW IMAGE TRANSMITTED",
-            rect: CGRect(x: margin, y: CGFloat(totalHeight) - 86, width: contentWidth, height: 42),
-            fontSize: 26,
-            isSerif: false,
-            isBold: true,
-            color: config.isDarkTheme
-                ? CGColor(red: 142/255, green: 141/255, blue: 146/255, alpha: 1)
-                : CGColor(red: 120/255, green: 113/255, blue: 108/255, alpha: 1)
+        // Footer colophon
+        ctx.setFillColor(hairlineInk)
+        ctx.fill(CGRect(x: margin, y: footerY - 28, width: contentWidth, height: 2))
+
+        let footerLeft = makeEditorialAttributedString(
+            "FolioZero / Darkroom",
+            fontSize: 28,
+            lineHeight: 48,
+            tracking: 3.0,
+            color: secondaryInk,
+            style: .monospaced
         )
+        drawCoreText(footerLeft, in: ctx, rect: CGRect(x: margin, y: footerY, width: 900, height: 48))
+
+        let footerRightText = String(format: "%02d FRAMES", plan.includedFrameCount)
+        let footerRight = makeEditorialAttributedString(
+            footerRightText,
+            fontSize: 28,
+            lineHeight: 48,
+            tracking: 3.0,
+            color: secondaryInk,
+            style: .monospaced,
+            alignment: .right
+        )
+        drawCoreText(footerRight, in: ctx, rect: CGRect(x: margin + 900, y: footerY, width: contentWidth - 900, height: 48))
 
         guard let outputCG = ctx.makeImage() else {
-            throw NSError(domain: "FolioZero.Export", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to rasterize 2048px poster"])
+            throw ExportError.contextAllocationFailed
         }
 
         let pngData = NSMutableData()
@@ -462,105 +1140,288 @@ public final class DarkroomRenderer: @unchecked Sendable {
             1,
             nil
         ) else {
-            throw NSError(domain: "FolioZero.Export", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to create PNG destination"])
+            throw ExportError.pngEncodingFailed
         }
         CGImageDestinationAddImage(dest, outputCG, nil)
         guard CGImageDestinationFinalize(dest) else {
-            throw NSError(domain: "FolioZero.Export", code: 4, userInfo: [NSLocalizedDescriptionKey: "Failed to encode 2048px PNG"])
+            throw ExportError.pngEncodingFailed
         }
 
         let exportDir = FileManager.default.temporaryDirectory.appendingPathComponent("FolioZeroExports", isDirectory: true)
         try? FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
-        let fileURL = exportDir.appendingPathComponent("FolioZero-Editorial-2048px-\(Int(Date().timeIntervalSince1970)).png")
+        let fileURL = exportDir.appendingPathComponent("FolioZero-2048px-\(UUID().uuidString).png")
         let finalData = pngData as Data
         try finalData.write(to: fileURL, options: [.atomic])
 
         return ExportResult(
             pngData: finalData,
             fileURL: fileURL,
-            pixelWidth: width,
-            pixelHeight: totalHeight
+            pixelWidth: Int(width),
+            pixelHeight: totalHeight,
+            includedFrameCount: plan.includedFrameCount,
+            totalEligibleCount: plan.totalEligibleCount
         )
     }
 
-    private func drawRoundedImage(
+    // MARK: - Helpers
+
+    private func fallbackPrintPlan(from config: ExportConfiguration) -> PrintPlan {
+        let eligible = config.frames.filter { !$0.isCulled }
+        guard let hero = eligible.first else {
+            return PrintPlan(
+                issueLabel: config.issueLabel,
+                narrativeStyle: .editorialClassic,
+                isDarkTheme: config.isDarkTheme,
+                blocks: [],
+                includedFrameCount: 0,
+                totalEligibleCount: 0
+            )
+        }
+        var blocks: [PrintBlock] = []
+        blocks.append(.hero(
+            frame: PrintFrameItem(frame: hero, metaLabel: "01 · \(hero.sceneCategory.displayName)"),
+            title: config.title,
+            subtitle: config.subtitle.isEmpty ? nil : config.subtitle,
+            issueLabel: config.issueLabel
+        ))
+        let swatches = config.paletteHexes.isEmpty
+            ? ["#C8A986", "#8C6A4E", "#546D82", "#2A2622", "#D8CEC0"]
+            : Array(config.paletteHexes.prefix(5))
+        blocks.append(.palette(hexes: swatches))
+
+        let secondary = Array(eligible.dropFirst().prefix(2)).enumerated().map { idx, f in
+            PrintFrameItem(frame: f, metaLabel: String(format: "%02d · %@", idx + 2, f.sceneCategory.displayName))
+        }
+        if !secondary.isEmpty {
+            blocks.append(.split(items: secondary, caption: config.editorialNote, isMinimal: false))
+        }
+        if eligible.count > 1 {
+            let strip = eligible.prefix(12).enumerated().map { idx, f in
+                PrintFrameItem(frame: f, metaLabel: String(format: "%02d · %@", idx + 1, f.sceneCategory.displayName))
+            }
+            blocks.append(.contactSheet(frames: strip, maxVisible: 12))
+        }
+        return PrintPlan(
+            issueLabel: config.issueLabel,
+            narrativeStyle: .editorialClassic,
+            isDarkTheme: config.isDarkTheme,
+            blocks: blocks,
+            includedFrameCount: min(eligible.count, 12),
+            totalEligibleCount: eligible.count
+        )
+    }
+
+    private func referencedTokens(in plan: PrintPlan) -> [String] {
+        var tokens: [String] = []
+        var seen = Set<String>()
+        func add(_ t: String) {
+            if seen.insert(t).inserted { tokens.append(t) }
+        }
+        for block in plan.blocks {
+            switch block {
+            case .hero(let item, _, _, _):
+                add(item.frame.assetToken)
+            case .split(let items, _, _):
+                for item in items { add(item.frame.assetToken) }
+            case .contactSheet(let items, _):
+                for item in items { add(item.frame.assetToken) }
+            case .palette, .editorialNote, .divider:
+                break
+            }
+        }
+        return tokens
+    }
+
+    private func drawPrintImage(
         in ctx: CGContext,
         rect: CGRect,
-        radius: CGFloat,
-        frame: SemanticFrame?,
+        item: PrintFrameItem,
         tier: AssetRenderTier,
-        assetStore: LocalAssetStore,
-        fallbackColor: CGColor
-    ) {
-        ctx.saveGState()
-        let clipPath = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
-        ctx.addPath(clipPath)
-        ctx.clip()
-
-        if let frame,
-           let raw = assetStore.loadDownsampledCGImage(for: frame.assetToken, tier: tier)
-        {
-            let graded = renderGradedCGImage(source: raw, grade: frame.manualGrade)
+        assetStore: LocalAssetStore
+    ) throws {
+        var missingToken: String?
+        autoreleasepool {
+            guard let raw = assetStore.loadDownsampledCGImage(for: item.frame.assetToken, tier: tier) else {
+                missingToken = item.frame.assetToken
+                return
+            }
+            let graded = renderGradedCGImage(
+                source: raw,
+                grade: item.frame.manualGrade,
+                isMonochrome: item.isMonochrome
+            )
             let imgSize = CGSize(width: graded.width, height: graded.height)
-            let drawRect = aspectFillRect(imageSize: imgSize, targetRect: rect)
+            let drawRect = SaliencyCropGeometry.aspectFillRect(
+                imageSize: imgSize,
+                targetRect: rect,
+                saliencyBox: item.frame.saliencyBox
+            )
 
-            // Flip local image Y so CGContext draw doesn't invert under our flipped coordinate system
             ctx.saveGState()
+            ctx.clip(to: rect)
+            // Single local vertical flip to cancel top-left canvas flip
             ctx.translateBy(x: 0, y: drawRect.minY + drawRect.maxY)
             ctx.scaleBy(x: 1, y: -1)
             ctx.draw(graded, in: drawRect)
             ctx.restoreGState()
-        } else {
-            ctx.setFillColor(fallbackColor)
-            ctx.fill(rect)
         }
+        if let missingToken {
+            throw ExportError.missingAsset(missingToken)
+        }
+    }
+
+    /// Vector masthead mark mirroring the FolioZero AppIcon silhouette.
+    private func drawBrandMark(in ctx: CGContext, rect: CGRect, ink: CGColor) {
+        ctx.saveGState()
+        let strokeW: CGFloat = max(3.5, rect.height * 0.125)
+        let corner: CGFloat = rect.height * 0.24
+        let insetRect = rect.insetBy(dx: strokeW * 0.5, dy: strokeW * 0.5)
+        let framePath = CGPath(roundedRect: insetRect, cornerWidth: corner, cornerHeight: corner, transform: nil)
+        ctx.setStrokeColor(ink)
+        ctx.setLineWidth(strokeW)
+        ctx.addPath(framePath)
+        ctx.strokePath()
+
+        // Center spine
+        ctx.setFillColor(ink.copy(alpha: 0.45) ?? ink)
+        let spineW = strokeW * 0.65
+        ctx.fill(CGRect(x: rect.midX - spineW * 0.5, y: rect.minY + strokeW * 0.6, width: spineW, height: rect.height - strokeW * 1.2))
+
+        // Left dot (aperture / focus point)
+        let dotD = rect.height * 0.24
+        ctx.setFillColor(ink)
+        ctx.fillEllipse(in: CGRect(
+            x: rect.minX + rect.width * 0.21,
+            y: rect.minY + rect.height * 0.30,
+            width: dotD,
+            height: dotD
+        ))
+
+        // Right two typographic bars
+        let barH = strokeW * 0.72
+        let barX = rect.midX + rect.width * 0.10
+        let bar1 = CGPath(roundedRect: CGRect(x: barX, y: rect.minY + rect.height * 0.34, width: rect.width * 0.24, height: barH), cornerWidth: barH * 0.5, cornerHeight: barH * 0.5, transform: nil)
+        let bar2 = CGPath(roundedRect: CGRect(x: barX, y: rect.minY + rect.height * 0.55, width: rect.width * 0.19, height: barH), cornerWidth: barH * 0.5, cornerHeight: barH * 0.5, transform: nil)
+        ctx.addPath(bar1)
+        ctx.addPath(bar2)
+        ctx.fillPath()
         ctx.restoreGState()
     }
 
-    private func aspectFillRect(imageSize: CGSize, targetRect: CGRect) -> CGRect {
-        let scaleX = targetRect.width / max(1, imageSize.width)
-        let scaleY = targetRect.height / max(1, imageSize.height)
-        let scale = max(scaleX, scaleY)
-        let w = imageSize.width * scale
-        let h = imageSize.height * scale
-        return CGRect(
-            x: targetRect.midX - w / 2,
-            y: targetRect.midY - h / 2,
-            width: w,
-            height: h
-        )
+    // MARK: - Core Text Two-Pass Measurement & Rendering (iOS + macOS Unified)
+
+    private enum PrintFontStyle {
+        case chineseSerifPreferred
+        case semibold
+        case body
+        case monospaced
     }
 
-    private func drawExportTypography(
-        in ctx: CGContext,
-        text: String,
-        rect: CGRect,
+    private func resolveCTFont(size: CGFloat, style: PrintFontStyle) -> CTFont {
+        switch style {
+        case .chineseSerifPreferred:
+            let candidates = ["SongtiSC-Regular", "STSongti-SC-Regular", "STSong", "PingFangSC-Regular"]
+            for name in candidates {
+                let font = CTFontCreateWithName(name as CFString, size, nil)
+                let actual = CTFontCopyPostScriptName(font) as String
+                if actual.lowercased().contains(name.lowercased().prefix(6)) {
+                    return font
+                }
+            }
+            return CTFontCreateUIFontForLanguage(.system, size, nil) ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
+        case .semibold:
+            let base = CTFontCreateUIFontForLanguage(.emphasizedSystem, size, nil)
+                ?? CTFontCreateWithName("Helvetica-Bold" as CFString, size, nil)
+            return base
+        case .body:
+            return CTFontCreateUIFontForLanguage(.system, size, nil)
+                ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
+        case .monospaced:
+            let desc = CTFontDescriptorCreateWithAttributes([
+                kCTFontNameAttribute: "Menlo-Regular",
+            ] as CFDictionary)
+            return CTFontCreateWithFontDescriptor(desc, size, nil)
+        }
+    }
+
+    private func makeEditorialAttributedString(
+        _ text: String,
         fontSize: CGFloat,
-        isSerif: Bool,
-        isBold: Bool,
-        color: CGColor
-    ) {
-        #if canImport(UIKit)
-        UIGraphicsPushContext(ctx)
-        let font: UIFont
-        if isSerif, let desc = UIFontDescriptor.preferredFontDescriptor(withTextStyle: .title1).withDesign(.serif) {
-            font = UIFont(descriptor: desc, size: fontSize)
-        } else {
-            font = isBold ? .systemFont(ofSize: fontSize, weight: .semibold) : .systemFont(ofSize: fontSize, weight: .regular)
+        lineHeight: CGFloat,
+        tracking: CGFloat,
+        color: CGColor,
+        style: PrintFontStyle,
+        alignment: CTTextAlignment = .left
+    ) -> NSAttributedString {
+        let font = resolveCTFont(size: fontSize, style: style)
+        var align = alignment
+        var minLineH = lineHeight
+        var maxLineH = lineHeight
+        var lineBreak = CTLineBreakMode.byWordWrapping
+        let paragraphStyle: CTParagraphStyle = withUnsafeBytes(of: &align) { alignPtr in
+            withUnsafeBytes(of: &minLineH) { minPtr in
+                withUnsafeBytes(of: &maxLineH) { maxPtr in
+                    withUnsafeBytes(of: &lineBreak) { breakPtr in
+                        let settings: [CTParagraphStyleSetting] = [
+                            CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: alignPtr.baseAddress!),
+                            CTParagraphStyleSetting(spec: .minimumLineHeight, valueSize: MemoryLayout<CGFloat>.size, value: minPtr.baseAddress!),
+                            CTParagraphStyleSetting(spec: .maximumLineHeight, valueSize: MemoryLayout<CGFloat>.size, value: maxPtr.baseAddress!),
+                            CTParagraphStyleSetting(spec: .lineBreakMode, valueSize: MemoryLayout<CTLineBreakMode>.size, value: breakPtr.baseAddress!),
+                        ]
+                        return CTParagraphStyleCreate(settings, settings.count)
+                    }
+                }
+            }
         }
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: UIColor(cgColor: color),
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
+            NSAttributedString.Key(kCTKernAttributeName as String): tracking,
+            NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraphStyle,
         ]
-        (text as NSString).draw(in: rect, withAttributes: attrs)
-        UIGraphicsPopContext()
-        #else
-        // macOS offscreen CGContext text fallback for `swift test`
+        return NSAttributedString(string: text, attributes: attrs)
+    }
+
+    private func measureTextHeight(_ attr: NSAttributedString, width: CGFloat) -> CGFloat {
+        let framesetter = CTFramesetterCreateWithAttributedString(attr)
+        let constraint = CGSize(width: max(1, width), height: CGFloat.greatestFiniteMagnitude)
+        let suggested = CTFramesetterSuggestFrameSizeWithConstraints(
+            framesetter,
+            CFRange(location: 0, length: attr.length),
+            nil,
+            constraint,
+            nil
+        )
+        return suggested.height
+    }
+
+    private func measureSingleLineWidth(_ attr: NSAttributedString) -> CGFloat {
+        let line = CTLineCreateWithAttributedString(attr)
+        return CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+    }
+
+    private func drawCoreText(_ attr: NSAttributedString, in ctx: CGContext, rect: CGRect) {
+        let framesetter = CTFramesetterCreateWithAttributedString(attr)
         ctx.saveGState()
-        ctx.setFillColor(color)
-        ctx.fill(CGRect(x: rect.minX, y: rect.minY + rect.height * 0.45, width: min(rect.width, CGFloat(text.count) * fontSize * 0.45), height: 4))
+        // Flip locally back to Core Text's native bottom-up text coordinates inside `rect`
+        ctx.translateBy(x: rect.minX, y: rect.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.textMatrix = .identity
+        let path = CGPath(rect: CGRect(x: 0, y: 0, width: rect.width, height: rect.height + 8), transform: nil)
+        let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: 0, length: attr.length), path, nil)
+        CTFrameDraw(frame, ctx)
         ctx.restoreGState()
-        #endif
+    }
+
+    private func evenPixel(_ value: CGFloat) -> CGFloat {
+        let rounded = Int(value.rounded())
+        return CGFloat(rounded % 2 == 0 ? rounded : rounded + 1)
+    }
+
+    private func srgbColor(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, a: CGFloat = 1.0) -> CGColor {
+        let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        return CGColor(colorSpace: cs, components: [r / 255.0, g / 255.0, b / 255.0, a])
+            ?? CGColor(red: r / 255.0, green: g / 255.0, blue: b / 255.0, alpha: a)
     }
 
     private static func cgColor(fromHex hex: String) -> CGColor {
@@ -571,6 +1432,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
         let r = CGFloat((val & 0xFF0000) >> 16) / 255.0
         let g = CGFloat((val & 0x00FF00) >> 8) / 255.0
         let b = CGFloat(val & 0x0000FF) / 255.0
-        return CGColor(red: r, green: g, blue: b, alpha: 1)
+        let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        return CGColor(colorSpace: cs, components: [r, g, b, 1.0]) ?? CGColor(red: r, green: g, blue: b, alpha: 1)
     }
 }

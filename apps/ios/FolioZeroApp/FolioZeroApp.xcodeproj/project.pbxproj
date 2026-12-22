@@ -9,12 +9,14 @@
 /* Begin PBXBuildFile section */
 		FZ0000010000000000000001 /* FolioZeroApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = FZ0000020000000000000001 /* FolioZeroApp.swift */; };
 		FZ0000010000000000000002 /* FolioZeroKit in Frameworks */ = {isa = PBXBuildFile; productRef = FZ0000080000000000000001 /* FolioZeroKit */; };
+		FZ0000010000000000000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = FZ0000020000000000000004 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		FZ0000020000000000000001 /* FolioZeroApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolioZeroApp.swift; sourceTree = "<group>"; };
 		FZ0000020000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		FZ0000020000000000000003 /* FolioZeroApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FolioZeroApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		FZ0000020000000000000004 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -34,6 +36,7 @@
 			children = (
 				FZ0000020000000000000001 /* FolioZeroApp.swift */,
 				FZ0000020000000000000002 /* Info.plist */,
+				FZ0000020000000000000004 /* Assets.xcassets */,
 				FZ0000040000000000000002 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -55,6 +58,7 @@
 			buildPhases = (
 				FZ0000070000000000000001 /* Sources */,
 				FZ0000030000000000000001 /* Frameworks */,
+				FZ00000C0000000000000001 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -104,6 +108,17 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		FZ00000C0000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FZ0000010000000000000003 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		FZ0000070000000000000001 /* Sources */ = {
@@ -158,6 +173,7 @@
 		FZ00000B0000000000000003 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGNING_REQUIRED = NO;
 				CURRENT_PROJECT_VERSION = 1;
@@ -169,6 +185,11 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					AppIntents,
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.foliozero.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -182,6 +203,7 @@
 		FZ00000B0000000000000004 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGNING_REQUIRED = NO;
 				CURRENT_PROJECT_VERSION = 1;
@@ -193,6 +215,11 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					AppIntents,
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.foliozero.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

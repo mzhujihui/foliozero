@@ -43,13 +43,13 @@ public final class AgUiClient: Sendable {
         }
     }
 
-    /// Streams AG-UI 1.0 SSE events from POST /v1/runs/stream after passing PrivacyFirewall audit.
+    /// Streams AG-UI 1.0 SSE events from POST /v1/runs/stream after encoding and auditing the exact wire Data.
     public func streamCurateRun(
         baseURLString: String,
         payload: OutboundPrivacyPayload
     ) async throws -> (runId: String?, events: [AgUiEvent], audit: PrivacyAuditReport) {
-        let audit = PrivacyFirewall.inspectOutboundPayload(payload)
-        guard audit.isAllowed else {
+        let (encodedData, audit) = PrivacyFirewall.encodeAndInspectOutboundPayload(payload)
+        guard audit.isAllowed, let bodyData = encodedData else {
             throw ClientError.privacyFirewallBlocked(audit.violations)
         }
 
@@ -62,7 +62,7 @@ public final class AgUiClient: Sendable {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         req.timeoutInterval = 20
-        req.httpBody = try JSONEncoder().encode(payload)
+        req.httpBody = bodyData
 
         let (data, resp) = try await session.data(for: req)
         guard let http = resp as? HTTPURLResponse else {
@@ -83,35 +83,34 @@ public final class AgUiClient: Sendable {
     }
 
     /// Sends discrete upstream user action (e.g. relayout_narrative) to POST /v1/runs/:runId/actions.
-    /// Never transmits full sendDataModel round-trips.
+    /// Never transmits full sendDataModel round-trips; audits exact wire Data and user confirmation before POST.
     public func sendRelayoutAction(
         baseURLString: String,
         runId: String,
         threadId: String,
         surfaceId: String,
-        prompt: String
+        prompt: String,
+        userConfirmed: Bool = true
     ) async throws -> [AgUiEvent] {
-        guard let url = URL(string: "\(normalizedBase(baseURLString))/v1/runs/\(runId)/actions") else {
-            throw ClientError.invalidURL(baseURLString)
-        }
-
-        let action = UpstreamUserAction(
+        let (encodedData, validationErrors) = PrivacyFirewall.encodeAndValidateRelayoutAction(
             threadId: threadId,
             surfaceId: surfaceId,
-            actionId: "relayout_narrative",
-            payload: ["prompt": .string(prompt)]
+            prompt: prompt,
+            userConfirmed: userConfirmed
         )
-        let actionValue = try JSONValue.fromEncodable(action)
-        let validationErrors = PrivacyFirewall.validateUpstreamAction(actionValue)
-        if !validationErrors.isEmpty {
+        guard validationErrors.isEmpty, let bodyData = encodedData else {
             throw ClientError.privacyFirewallBlocked(validationErrors)
+        }
+
+        guard let url = URL(string: "\(normalizedBase(baseURLString))/v1/runs/\(runId)/actions") else {
+            throw ClientError.invalidURL(baseURLString)
         }
 
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.timeoutInterval = 15
-        req.httpBody = try JSONEncoder().encode(action)
+        req.httpBody = bodyData
 
         let (data, resp) = try await session.data(for: req)
         guard let http = resp as? HTTPURLResponse else {
