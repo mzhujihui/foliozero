@@ -1,5 +1,7 @@
 /**
- * FolioZero AG-UI 1.0 × A2UI v1.0 Darkroom Editorial Protocol Inspector
+ * FolioZero Dual-Mode Showcase & AG-UI 1.0 × A2UI v1.0 Protocol Inspector
+ * Default: Experience Mode (Apple-grade zero-jargon interactive darkroom demo)
+ * On-Demand: Protocol Inspector Mode (full 15-frame + 10-frame + 11 chaos tests)
  * Zero backend · Zero external CDN · Powered by canonical grading-engine.js & protocol-engine.js
  */
 
@@ -18,6 +20,17 @@ import {
 } from "./protocol-engine.js";
 
 const DEFAULT_HERO_TOKEN = "asset://kyoto_citywalk_01/kyoto_alley_hero";
+const MUSEUM_TOKEN = "asset://kyoto_citywalk_01/museum_concrete_sky";
+const CAFE_TOKEN = "asset://kyoto_citywalk_01/cafe_travertine_sun";
+const NIGHT_TOKEN = "asset://kyoto_citywalk_01/lantern_rain_night";
+
+const ORDERED_SAMPLE_TOKENS = [
+  DEFAULT_HERO_TOKEN,
+  MUSEUM_TOKEN,
+  CAFE_TOKEN,
+  NIGHT_TOKEN,
+];
+
 const DEFAULT_BASE_GRADE = Object.freeze({
   tempDeltaK: -650,
   contrast: 0.16,
@@ -25,9 +38,15 @@ const DEFAULT_BASE_GRADE = Object.freeze({
   grain: 0.12,
 });
 
+const EXPERIENCE_GUARD_CASES = [
+  "reject_host_chrome_hijack",
+  "reject_raw_gps_coordinates",
+];
+
 const SPEEDS = [1, 1.8, 0.6];
 
 const appState = {
+  viewMode: "experience", // "experience" | "inspector"
   scenarioId: "kyoto_initial",
   frameIndex: SCENARIOS.kyoto_initial.events.length - 1,
   chaosCaseId: SCENARIOS.chaos_suite.cases[0]?.id ?? "",
@@ -38,9 +57,16 @@ const appState = {
   payloadOpen: false,
   compareOriginal: false,
 
+  // Experience mode interactive state (seamlessly synced with Inspector mode)
+  expRelayoutActive: false,
+  expActiveStep: 0, // 0 = none, 1 | 2 | 3
+  expGuardCaseId: null, // null | "reject_host_chrome_hijack" | "reject_raw_gps_coordinates"
+  expGuardCursor: 0,
+  expHeroPulse: false,
+
   // Local interactive darkroom state (zero network round-trips)
   kelvinDraft: -650,
-  coverLockedOverride: null, // null = follow replay, boolean = user toggled
+  coverLockedOverride: true, // cover locked by default in experience preview; user can click to toggle
   workingFrames: structuredClone(SCENARIOS.kyoto_initial.outboundPayload.frames),
   undoStack: [],
   appliedCount: 0,
@@ -49,11 +75,34 @@ const appState = {
 };
 
 const el = {
-  scenarioSwitcher: document.getElementById("scenario-switcher"),
-  toggleBoundariesBtn: document.getElementById("toggle-boundaries-btn"),
+  toggleViewBtn: document.getElementById("toggle-view-btn"),
+  viewToggleLabel: document.getElementById("view-toggle-label"),
   themeToggleBtn: document.getElementById("theme-toggle-btn"),
   themeIcon: document.getElementById("theme-icon"),
   themeLabel: document.getElementById("theme-label"),
+
+  // Experience Mode elements
+  experienceView: document.getElementById("experience-view"),
+  expZeroKbPill: document.getElementById("exp-zero-kb-pill"),
+  expStylePill: document.getElementById("exp-style-pill"),
+  expGuardSheet: document.getElementById("exp-guard-sheet"),
+  expPhoneFolio: document.getElementById("exp-phone-folio"),
+  expDarkroomDock: document.getElementById("exp-darkroom-dock"),
+  expLeadKb: document.getElementById("exp-lead-kb"),
+  expGuidedSteps: document.getElementById("exp-guided-steps"),
+  expFeedback1: document.getElementById("exp-feedback-1"),
+  expFeedback2: document.getElementById("exp-feedback-2"),
+  expFeedback3: document.getElementById("exp-feedback-3"),
+  expEvidenceBytes: document.getElementById("exp-evidence-bytes"),
+  expEvidenceList: document.getElementById("exp-evidence-list"),
+  expEvidenceFootnote: document.getElementById("exp-evidence-footnote"),
+  openInspectorFromEvidence: document.getElementById("open-inspector-from-evidence"),
+
+  // Inspector Mode elements
+  inspectorView: document.getElementById("inspector-view"),
+  backToExperienceBtn: document.getElementById("back-to-experience-btn"),
+  scenarioSwitcher: document.getElementById("scenario-switcher"),
+  toggleBoundariesBtn: document.getElementById("toggle-boundaries-btn"),
 
   privacyAuditBar: document.getElementById("privacy-audit-bar"),
   auditHeadline: document.getElementById("audit-headline"),
@@ -141,7 +190,7 @@ function showToast(msg) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     el.toast.hidden = true;
-  }, 2400);
+  }, 2500);
 }
 
 /**
@@ -174,6 +223,10 @@ function formatKelvin(k) {
   return `${num > 0 ? "+" : ""}${num}K`;
 }
 
+function formatKb(bytes) {
+  return `${(bytes / 1024).toFixed(1)} KB`;
+}
+
 function getSampleMeta(assetToken) {
   return (
     ASSET_SAMPLES[assetToken] ?? {
@@ -192,12 +245,26 @@ function computeBaseSurfaceForRelayout() {
     SCENARIOS.kyoto_relayout.baseEvents.length - 1,
     CATALOG_SPEC,
   );
-  // Pre-lock cover before relayout patch begins so Frame 0 already reflects the locked cover
   if (baseReplay.components.folio_root?.props) {
     baseReplay.components.folio_root.props.locked = true;
   }
   return baseReplay;
 }
+
+const CACHED_INITIAL_REPLAY = replaySessionToFrame(
+  SCENARIOS.kyoto_initial.events,
+  SCENARIOS.kyoto_initial.events.length - 1,
+  CATALOG_SPEC,
+);
+
+const CACHED_RELAYOUT_REPLAY = replaySessionToFrame(
+  SCENARIOS.kyoto_relayout.events,
+  SCENARIOS.kyoto_relayout.events.length - 1,
+  CATALOG_SPEC,
+  computeBaseSurfaceForRelayout(),
+);
+
+const BASE_PRIVACY_AUDIT = evaluatePrivacyPayload(SCENARIOS.kyoto_initial.outboundPayload);
 
 function getActiveChaosCase() {
   return (
@@ -242,6 +309,41 @@ function recordUserAction(actionId, payload) {
   renderActionLog();
 }
 
+function applyDaylightSync(silentToast = false) {
+  const plan = getLiveGradePlan();
+  const { nextFrames, undoSnapshot } = applyGradePlanWithUndo(appState.workingFrames, plan);
+  appState.workingFrames = nextFrames.map((f) =>
+    f.assetToken === DEFAULT_HERO_TOKEN ? { ...f, manualGrade: { ...plan.referenceGrade } } : f,
+  );
+  appState.undoStack.push(undoSnapshot);
+  appState.appliedCount += 1;
+  recordUserAction("grade_strategy", {
+    referenceAssetToken: DEFAULT_HERO_TOKEN,
+    referenceGrade: plan.referenceGrade,
+    apply: true,
+    targetCount: plan.targets.length,
+    excludedNightScene: true,
+  });
+  if (!silentToast) {
+    showToast(
+      `已同步 ${formatKelvin(plan.referenceGrade.tempDeltaK)} 到 ${plan.targets.length} 张日景，雨夜灯笼原色保留`,
+    );
+  }
+  return plan;
+}
+
+function undoLastSync(silentToast = false) {
+  const snap = appState.undoStack.pop();
+  if (!snap) return false;
+  appState.workingFrames = undoGradePlan(appState.workingFrames, snap);
+  appState.appliedCount = Math.max(0, appState.appliedCount - 1);
+  recordUserAction("undo_grade", { restoredSnapshotId: snap.snapshotId });
+  if (!silentToast) {
+    showToast("已一键撤销同组调色同步，恢复至上一快照");
+  }
+  return true;
+}
+
 function stopPlayback() {
   appState.playing = false;
   if (appState.playTimer) {
@@ -282,11 +384,590 @@ function updatePlayButton() {
 function updateThemeUI() {
   const theme = document.documentElement.getAttribute("data-theme") || "dark";
   const isDark = theme === "dark";
-  el.themeLabel.textContent = isDark ? "纸感浅色" : "暗房深色";
+  el.themeLabel.textContent = isDark ? "纸感浅色" : "暗房黑";
   el.themeIcon.innerHTML = isDark
     ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>`
     : `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
 }
+
+function updateViewModeUI() {
+  const isInspector = appState.viewMode === "inspector";
+  document.documentElement.setAttribute("data-view", appState.viewMode);
+  el.experienceView.hidden = isInspector;
+  el.inspectorView.hidden = !isInspector;
+  el.toggleViewBtn.setAttribute("aria-pressed", String(isInspector));
+  el.viewToggleLabel.textContent = isInspector
+    ? "协议透视（已展开）"
+    : "协议透视（AG-UI / A2UI）";
+  if (!isInspector) {
+    stopPlayback();
+    document.body.classList.remove("show-boundaries");
+  } else {
+    document.body.classList.toggle("show-boundaries", appState.showBoundaries);
+  }
+}
+
+function switchViewMode(nextMode, options = {}) {
+  appState.viewMode = nextMode;
+  if (nextMode === "inspector") {
+    if (options.scenarioId) {
+      appState.scenarioId = options.scenarioId;
+      if (options.chaosCaseId) {
+        appState.chaosCaseId = options.chaosCaseId;
+      }
+      if (appState.scenarioId === "chaos_suite") {
+        const c = getActiveChaosCase();
+        appState.frameIndex = c.category === "stream" ? c.events.length - 1 : 0;
+      } else {
+        appState.frameIndex = SCENARIOS[appState.scenarioId].events.length - 1;
+      }
+    } else if (appState.expGuardCaseId) {
+      appState.scenarioId = "chaos_suite";
+      appState.chaosCaseId = appState.expGuardCaseId;
+      const c = getActiveChaosCase();
+      appState.frameIndex = c.category === "stream" ? c.events.length - 1 : 0;
+    } else if (appState.expRelayoutActive) {
+      appState.scenarioId = "kyoto_relayout";
+      appState.frameIndex = SCENARIOS.kyoto_relayout.events.length - 1;
+    }
+  }
+  updateViewModeUI();
+  renderAll();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function getEffectiveFrameGrade(assetToken, livePlan) {
+  if (assetToken === DEFAULT_HERO_TOKEN) {
+    return livePlan.referenceGrade;
+  }
+  const working = appState.workingFrames.find((f) => f.assetToken === assetToken);
+  return working?.manualGrade ?? null;
+}
+
+function isCoverLocked(heroProps) {
+  if (appState.viewMode === "inspector" && appState.scenarioId === "kyoto_relayout") {
+    return true;
+  }
+  if (appState.coverLockedOverride !== null) return appState.coverLockedOverride;
+  return Boolean(heroProps?.locked);
+}
+
+/* ==========================================================================
+   MODE 1: Experience Mode Rendering & Interactive Guide Logic
+   ========================================================================== */
+
+function evaluateExperienceGuardCase(caseId) {
+  const c = SCENARIOS.chaos_suite.cases.find((item) => item.id === caseId);
+  if (!c) return null;
+  if (c.category === "privacy") {
+    const audit = evaluatePrivacyPayload(c.payload);
+    return {
+      caseId: c.id,
+      shortLabel: c.shortLabel,
+      code: audit.code,
+      title: audit.title,
+      explanation: audit.explanation,
+      badge: "隐私防火墙 · 整批拦截",
+    };
+  }
+  const replay = replaySessionToFrame(c.events, c.events.length - 1, CATALOG_SPEC);
+  const v = replay.violations[0];
+  return {
+    caseId: c.id,
+    shortLabel: c.shortLabel,
+    code: v?.code ?? c.expectedError,
+    title: v?.title ?? c.title,
+    explanation: v?.explanation ?? c.subtitle,
+    badge: "宿主原子回滚 · FallbackErrorCard",
+  };
+}
+
+function renderExperienceMode(livePlan) {
+  const kbLabel = formatKb(BASE_PRIVACY_AUDIT.payloadBytes);
+  el.expLeadKb.textContent = kbLabel;
+  el.expEvidenceBytes.textContent = `0 B 原图 · ${kbLabel} 摘要`;
+  el.expEvidenceFootnote.textContent = `另有 ${BASE_PRIVACY_AUDIT.culledCount} 张连拍重复/模糊废片已在端侧自动折叠，未进入画册`;
+
+  const activeReplay = appState.expRelayoutActive ? CACHED_RELAYOUT_REPLAY : CACHED_INITIAL_REPLAY;
+  const isMinimal = appState.expRelayoutActive;
+  const heroProps = activeReplay.components.folio_root?.props ?? {};
+  const splitProps = activeReplay.components.split_midday?.props ?? {};
+  const noteProps =
+    activeReplay.components.note_opening?.props ??
+    activeReplay.components.note_midday?.props ??
+    {};
+  const palette = getByJsonPointer(activeReplay.dataModel, "/palette") ?? [
+    "#2D3236",
+    "#7A848C",
+    "#C9B99F",
+    "#E8E3DA",
+    "#C86D2E",
+  ];
+
+  // Top pills inside phone mockup
+  const guardResult = appState.expGuardCaseId
+    ? evaluateExperienceGuardCase(appState.expGuardCaseId)
+    : null;
+  el.expZeroKbPill.classList.toggle("guard-active", Boolean(guardResult));
+  el.expZeroKbPill.innerHTML = guardResult
+    ? `<span class="pulse-dot" aria-hidden="true"></span><span>越权已拦截 · 0 损坏</span>`
+    : `<span class="pulse-dot" aria-hidden="true"></span><span>0 KB 原图上传</span>`;
+
+  el.expStylePill.textContent = isMinimal ? "极简留白风" : "经典杂志";
+  el.expStylePill.classList.toggle("minimal", isMinimal);
+
+  // Guard sheet overlay when Step 3 is triggered
+  if (guardResult) {
+    el.expGuardSheet.hidden = false;
+    el.expGuardSheet.innerHTML = `
+      <div class="phone-guard-card">
+        <div class="phone-guard-head">
+          <span class="phone-guard-tag">${escapeHtml(guardResult.badge)}</span>
+          <span class="phone-guard-safe">✓ 原画册零损坏</span>
+        </div>
+        <h4 class="phone-guard-title">${escapeHtml(guardResult.title)}</h4>
+        <div class="phone-guard-code">${escapeHtml(guardResult.code)}</div>
+        <p class="phone-guard-desc">${escapeHtml(guardResult.explanation)}</p>
+        <div class="phone-guard-actions">
+          <button type="button" class="phone-guard-btn primary" id="exp-dismiss-guard">
+            收起并继续浏览原画册
+          </button>
+          <button type="button" class="phone-guard-btn" id="exp-switch-guard">
+            再试另一种越权
+          </button>
+        </div>
+      </div>
+    `;
+    document.getElementById("exp-dismiss-guard")?.addEventListener("click", () => {
+      appState.expGuardCaseId = null;
+      if (appState.expActiveStep === 3) appState.expActiveStep = 0;
+      renderAll();
+    });
+    document.getElementById("exp-switch-guard")?.addEventListener("click", () => {
+      triggerExperienceStep(3);
+    });
+  } else {
+    el.expGuardSheet.hidden = true;
+    el.expGuardSheet.innerHTML = "";
+  }
+
+  // Phone Folio Content
+  const heroSample = getSampleMeta(DEFAULT_HERO_TOKEN);
+  const heroLocked = Boolean(appState.coverLockedOverride);
+  const heroGrade = livePlan.referenceGrade;
+  const heroFilter = gradeToCssFilter(heroGrade, appState.compareOriginal);
+
+  const splitItems = Array.isArray(splitProps.items) && splitProps.items.length >= 2
+    ? splitProps.items
+    : [
+        { assetToken: MUSEUM_TOKEN, caption: "午间清水混凝土庭院" },
+        { assetToken: CAFE_TOKEN, caption: "午后斜阳洞石咖啡馆" },
+      ];
+
+  const nightSample = getSampleMeta(NIGHT_TOKEN);
+  const nightProtectedActive = appState.appliedCount > 0 || appState.expActiveStep === 1;
+
+  el.expPhoneFolio.className = `phone-folio-body ${isMinimal ? "density-minimal" : ""} ${
+    guardResult ? "dimmed" : ""
+  }`;
+  el.expPhoneFolio.innerHTML = `
+    <article class="phone-hero ${appState.expHeroPulse ? "highlight-pulse" : ""}">
+      <img
+        id="exp-hero-img"
+        src="${heroSample.src}"
+        alt="${escapeHtml(heroSample.title)}"
+        style="filter: ${heroFilter};"
+      />
+      <div class="phone-hero-overlay">
+        <div class="phone-hero-top">
+          <span class="phone-hud-chip" id="exp-hero-hud">
+            ${appState.compareOriginal ? "原图对照 · 0K" : `${formatKelvin(heroGrade.tempDeltaK)} · 35mm`}
+          </span>
+          <button
+            type="button"
+            class="phone-lock-chip ${heroLocked ? "locked" : ""}"
+            id="exp-lock-toggle"
+            title="点击切换封面锁图保护"
+          >
+            ${heroLocked ? "🔒 已锁定封面" : "🔓 锁定封面"}
+          </button>
+        </div>
+        <div>
+          <div class="phone-hero-kicker">${escapeHtml(heroProps.issueLabel ?? "KYOTO · 35MM EDITION")}</div>
+          <h2 class="phone-hero-title">${escapeHtml(heroProps.title ?? "KYOTO AFTER RAIN")}</h2>
+          <p class="phone-hero-sub">${escapeHtml(heroProps.subtitle ?? "石板雨痕、清水混凝土与雨夜灯笼的一日漫步")}</p>
+        </div>
+      </div>
+    </article>
+
+    <div class="phone-palette-strip" aria-label="CoreImage 5 色色板">
+      <span class="phone-palette-label">5 色色板</span>
+      <div class="phone-swatches">
+        ${palette
+          .slice(0, 5)
+          .map(
+            (hex) => `
+          <span class="phone-swatch" title="${escapeHtml(hex)}">
+            <span class="phone-swatch-dot" style="background: ${escapeHtml(hex)};"></span>
+            <span class="phone-swatch-hex">${escapeHtml(hex)}</span>
+          </span>`,
+          )
+          .join("")}
+      </div>
+    </div>
+
+    <section class="phone-split-card ${isMinimal ? "minimal-framed" : ""}">
+      <div class="phone-split-head">
+        <span class="phone-split-title">${escapeHtml(splitProps.title ?? "午间建筑与斜阳咖啡")}</span>
+        <span class="phone-split-meta">${isMinimal ? "极简留白装裱" : "非对称双页"}</span>
+      </div>
+      <div class="phone-split-grid ${isMinimal ? "minimal" : ""}">
+        ${splitItems
+          .map((item) => {
+            const sample = getSampleMeta(item.assetToken);
+            const appliedGrade = getEffectiveFrameGrade(item.assetToken, livePlan);
+            const targetMatch = livePlan.targets.find((t) => t.assetToken === item.assetToken);
+            const filterCss = gradeToCssFilter(appliedGrade, appState.compareOriginal);
+            return `
+              <figure class="phone-split-item">
+                <img src="${sample.src}" alt="${escapeHtml(sample.title)}" style="filter: ${filterCss};" />
+                ${
+                  appliedGrade
+                    ? `<span class="phone-sync-badge">${formatKelvin(appliedGrade.tempDeltaK)}${
+                        targetMatch && targetMatch.dampingFactor < 1
+                          ? ` ×${targetMatch.dampingFactor}`
+                          : ""
+                      }</span>`
+                    : ""
+                }
+                <figcaption>${escapeHtml(item.caption ?? sample.title)}</figcaption>
+              </figure>`;
+          })
+          .join("")}
+      </div>
+      <p class="phone-footnote">
+        ${escapeHtml(
+          noteProps.body ??
+            "清晨湿润石板巷定下冷调基色，午间混凝土几何光影与午后斜阳依次展开呼吸感。",
+        )}
+      </p>
+    </section>
+
+    <article class="phone-night-card ${nightProtectedActive ? "protected" : ""}" id="exp-night-card">
+      <img src="${nightSample.src}" alt="${escapeHtml(nightSample.title)}" style="filter: none;" />
+      <div class="phone-night-overlay">
+        <div class="phone-night-copy">
+          <span class="phone-night-title">${escapeHtml(nightSample.title)}</span>
+          <span class="phone-night-sub">20:00-20:30 · 3100K 暖光灯笼</span>
+        </div>
+        <span class="night-protect-badge">
+          ${nightProtectedActive ? "✦ 夜景保护 · 原色保留" : "夜景自动豁免"}
+        </span>
+      </div>
+    </article>
+  `;
+
+  document.getElementById("exp-lock-toggle")?.addEventListener("click", () => {
+    appState.coverLockedOverride = !appState.coverLockedOverride;
+    recordUserAction(appState.coverLockedOverride ? "lock_cover" : "unlock_cover", {
+      assetToken: DEFAULT_HERO_TOKEN,
+    });
+    showToast(
+      appState.coverLockedOverride
+        ? "已锁定封面主图（后续重排不会覆盖封面）"
+        : "已解除封面锁定",
+    );
+    renderAll();
+  });
+
+  // Seamless Halide-Style Darkroom Dock
+  const k = appState.kelvinDraft;
+  const pct = ((k + 1500) / 3000) * 100;
+  const toneClass = k > 0 ? "warm" : k < 0 ? "cool" : "neutral";
+  const canUndo = appState.undoStack.length > 0;
+
+  el.expDarkroomDock.innerHTML = `
+    <div class="dock-top-row">
+      <div class="dock-title-col">
+        <span class="dock-kicker">HALIDE · LOCAL KELVIN VERNIER</span>
+        <span class="dock-title">色温游标 · 0 网络请求</span>
+      </div>
+      <div class="dock-readout-row">
+        <button
+          type="button"
+          class="dock-compare-btn ${appState.compareOriginal ? "active" : ""}"
+          id="exp-btn-compare"
+        >
+          ${appState.compareOriginal ? "看调色" : "比原图"}
+        </button>
+        <span class="dock-kelvin ${toneClass}" id="exp-kelvin-readout">${formatKelvin(k)}</span>
+      </div>
+    </div>
+
+    <div class="vernier-wrap">
+      <div class="vernier-track">
+        <div class="vernier-center-mark"></div>
+        <div class="vernier-needle ${toneClass}" id="exp-vernier-needle" style="left: ${pct}%;"></div>
+        <input
+          type="range"
+          class="vernier-input"
+          id="exp-kelvin-slider"
+          min="-1500"
+          max="1500"
+          step="25"
+          value="${k}"
+          aria-label="端侧色温游标 -1500K 到 +1500K"
+        />
+      </div>
+      <div class="vernier-scale">
+        <span>-1500K 冷青</span>
+        <span>-650K</span>
+        <span>0K 原色</span>
+        <span>+750K</span>
+        <span>+1500K 暖阳</span>
+      </div>
+    </div>
+
+    <div class="dock-btn-row-full">
+      <button type="button" class="dock-btn-primary" id="exp-btn-apply">
+        应用到日景（${livePlan.targets.length} 张）
+      </button>
+      <button type="button" class="dock-btn-secondary" id="exp-btn-undo" ${canUndo ? "" : "disabled"}>
+        一键撤销${canUndo ? ` (${appState.undoStack.length})` : ""}
+      </button>
+    </div>
+
+    <button
+      type="button"
+      class="dock-btn-relayout ${isMinimal ? "is-minimal" : ""}"
+      id="exp-btn-relayout"
+    >
+      <span>${isMinimal ? "✦ 当前：极简留白（点此切回经典画册）" : "原地重排（保留封面）"}</span>
+    </button>
+  `;
+
+  document.getElementById("exp-kelvin-slider")?.addEventListener("input", (e) => {
+    appState.kelvinDraft = Number(e.target.value);
+    appState.compareOriginal = false;
+    updateExperienceLiveSlider();
+  });
+
+  document.getElementById("exp-btn-compare")?.addEventListener("click", () => {
+    appState.compareOriginal = !appState.compareOriginal;
+    renderAll();
+  });
+
+  document.getElementById("exp-btn-apply")?.addEventListener("click", () => {
+    appState.expGuardCaseId = null;
+    applyDaylightSync(false);
+    appState.expActiveStep = 1;
+    renderAll();
+  });
+
+  document.getElementById("exp-btn-undo")?.addEventListener("click", () => {
+    if (undoLastSync(false)) {
+      if (appState.appliedCount === 0 && appState.expActiveStep === 1) {
+        appState.expActiveStep = 0;
+      }
+      renderAll();
+    }
+  });
+
+  document.getElementById("exp-btn-relayout")?.addEventListener("click", () => {
+    appState.expGuardCaseId = null;
+    if (!appState.expRelayoutActive) {
+      appState.coverLockedOverride = true;
+      appState.expRelayoutActive = true;
+      appState.expActiveStep = 2;
+      recordUserAction("relayout_narrative", {
+        targetStyle: "minimal_whitespace",
+        preserveLockedCover: true,
+      });
+      showToast(`已原地重排为「极简留白风」，封面与 ${formatKelvin(appState.kelvinDraft)} 手调色温完整保留`);
+    } else {
+      appState.expRelayoutActive = false;
+      if (appState.expActiveStep === 2) appState.expActiveStep = 0;
+      showToast("已切回经典杂志画册，封面与色温继续保留");
+    }
+    renderAll();
+  });
+
+  // Update 3-Step Guide Cards active & live feedback
+  renderExperienceGuideCards(livePlan, guardResult);
+
+  // Live 0-Byte Privacy Evidence Card
+  renderExperienceEvidenceList(livePlan);
+}
+
+function renderExperienceGuideCards(livePlan, guardResult) {
+  const stepCards = el.expGuidedSteps.querySelectorAll(".guide-card");
+  stepCards.forEach((card) => {
+    const num = Number(card.getAttribute("data-exp-step"));
+    card.classList.toggle("active", appState.expActiveStep === num);
+  });
+
+  // Step 1 feedback
+  if (appState.expActiveStep === 1 || appState.appliedCount > 0) {
+    const cafeTarget = livePlan.targets.find((t) => t.assetToken === CAFE_TOKEN);
+    el.expFeedback1.hidden = false;
+    el.expFeedback1.textContent = `✓ 已同步 2 张日景（庭院 ${formatKelvin(
+      livePlan.referenceGrade.tempDeltaK,
+    )} · 咖啡馆 ${formatKelvin(cafeTarget?.appliedGrade?.tempDeltaK ?? -553)} ×0.85），雨夜灯笼原色保留`;
+  } else {
+    el.expFeedback1.hidden = true;
+  }
+
+  // Step 2 feedback
+  if (appState.expActiveStep === 2 || appState.expRelayoutActive) {
+    el.expFeedback2.hidden = false;
+    el.expFeedback2.textContent = `✓ 已切换「极简留白风」，🔒 锁定封面与 ${formatKelvin(
+      appState.kelvinDraft,
+    )} 手调参数纹丝不动`;
+  } else {
+    el.expFeedback2.hidden = true;
+  }
+
+  // Step 3 feedback
+  if (guardResult) {
+    el.expFeedback3.hidden = false;
+    el.expFeedback3.textContent = `✓ 已拦截「${guardResult.shortLabel}」（${guardResult.code}），左侧已亮兜底卡且原画册 0 损坏`;
+  } else {
+    el.expFeedback3.hidden = true;
+  }
+}
+
+function renderExperienceEvidenceList(livePlan) {
+  const targetMap = new Map(livePlan.targets.map((t) => [t.assetToken, t]));
+
+  el.expEvidenceList.innerHTML = ORDERED_SAMPLE_TOKENS.map((tok) => {
+    const sample = getSampleMeta(tok);
+    const frame = appState.workingFrames.find((f) => f.assetToken === tok);
+    const primaryHex = frame?.dominantPalette?.[2] ?? frame?.dominantPalette?.[0] ?? "#888888";
+    const isHero = tok === DEFAULT_HERO_TOKEN;
+    const isNight = tok === NIGHT_TOKEN;
+    const appliedGrade = getEffectiveFrameGrade(tok, livePlan);
+    const target = targetMap.get(tok);
+
+    let statusText = "";
+    let pillTone = "";
+    if (isHero) {
+      statusText = `${appState.coverLockedOverride ? "已锁定" : "主图"} · ${formatKelvin(
+        livePlan.referenceGrade.tempDeltaK,
+      )}`;
+      pillTone = "accent-sky";
+    } else if (isNight) {
+      statusText = appState.appliedCount > 0 ? "夜景保护 · 原色保留" : "夜景自动排除";
+      pillTone = "accent-amber";
+    } else if (appliedGrade) {
+      statusText =
+        target && target.dampingFactor < 1
+          ? `已同步 ${formatKelvin(appliedGrade.tempDeltaK)} (×${target.dampingFactor})`
+          : `已同步 ${formatKelvin(appliedGrade.tempDeltaK)}`;
+      pillTone = "accent-sky";
+    } else if (frame?.sceneCategory === "golden_hour") {
+      statusText = "跨光影 ×0.85 待同步";
+    } else {
+      statusText = "日景可同步";
+    }
+
+    const thumbFilter = isNight ? "none" : gradeToCssFilter(appliedGrade, appState.compareOriginal);
+
+    return `
+      <div class="evidence-row ${isNight ? "night-row" : ""}">
+        <div class="evidence-thumb">
+          <img src="${sample.src}" alt="${escapeHtml(sample.title)}" style="filter: ${thumbFilter};" />
+        </div>
+        <span class="evidence-arrow" aria-hidden="true">→</span>
+        <div class="evidence-tags-wrap">
+          <span class="evidence-name">${escapeHtml(sample.title)}</span>
+          <span class="evidence-summary-pill ${pillTone}">
+            <span class="evidence-dot" style="background: ${escapeHtml(primaryHex)};"></span>
+            <span>${escapeHtml(frame?.sceneCategory ?? "daylight")} · ${escapeHtml(primaryHex)} · ${escapeHtml(statusText)}</span>
+          </span>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+function updateExperienceLiveSlider() {
+  const plan = getLiveGradePlan();
+  const k = appState.kelvinDraft;
+  const pct = ((k + 1500) / 3000) * 100;
+  const toneClass = k > 0 ? "warm" : k < 0 ? "cool" : "neutral";
+
+  const needle = document.getElementById("exp-vernier-needle");
+  if (needle) {
+    needle.style.left = `${pct}%`;
+    needle.className = `vernier-needle ${toneClass}`;
+  }
+  const readout = document.getElementById("exp-kelvin-readout");
+  if (readout) {
+    readout.textContent = formatKelvin(k);
+    readout.className = `dock-kelvin ${toneClass}`;
+  }
+  const heroImg = document.getElementById("exp-hero-img");
+  if (heroImg) {
+    heroImg.style.filter = gradeToCssFilter(plan.referenceGrade, false);
+  }
+  const heroHud = document.getElementById("exp-hero-hud");
+  if (heroHud) {
+    heroHud.textContent = `${formatKelvin(k)} · 35mm`;
+  }
+  renderExperienceEvidenceList(plan);
+}
+
+function triggerExperienceStep(stepNum) {
+  if (stepNum === 1) {
+    appState.expGuardCaseId = null;
+    appState.compareOriginal = false;
+    appState.kelvinDraft = -650;
+    applyDaylightSync(true);
+    appState.expActiveStep = 1;
+    appState.expHeroPulse = false;
+    showToast("已设 -650K 并同步 2 张日景，雨夜灯笼已自动排除保护");
+    renderAll();
+    document.getElementById("exp-night-card")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    return;
+  }
+
+  if (stepNum === 2) {
+    appState.expGuardCaseId = null;
+    appState.compareOriginal = false;
+    appState.coverLockedOverride = true;
+    appState.expRelayoutActive = true;
+    appState.expActiveStep = 2;
+    appState.expHeroPulse = true;
+    recordUserAction("relayout_narrative", {
+      targetStyle: "minimal_whitespace",
+      preserveLockedCover: true,
+      preservedKelvin: appState.kelvinDraft,
+    });
+    showToast(`已锁定封面并原地切换极简留白风，${formatKelvin(appState.kelvinDraft)} 手调色温 0 丢失`);
+    renderAll();
+    setTimeout(() => {
+      appState.expHeroPulse = false;
+      document.querySelector(".phone-hero")?.classList.remove("highlight-pulse");
+    }, 900);
+    return;
+  }
+
+  if (stepNum === 3) {
+    const caseId = EXPERIENCE_GUARD_CASES[appState.expGuardCursor % EXPERIENCE_GUARD_CASES.length];
+    appState.expGuardCursor += 1;
+    appState.expGuardCaseId = caseId;
+    appState.expActiveStep = 3;
+    appState.expHeroPulse = false;
+    const res = evaluateExperienceGuardCase(caseId);
+    showToast(`宿主防火墙已拦截「${res?.shortLabel ?? "AI 越权"}」，原画册零损坏`);
+    renderAll();
+    el.expGuardSheet.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+}
+
+/* ==========================================================================
+   MODE 2: Developer Protocol Inspector Mode (All Original Features Preserved)
+   ========================================================================== */
 
 function renderScenarioSwitcher() {
   const order = ["kyoto_initial", "kyoto_relayout", "chaos_suite"];
@@ -437,20 +1118,6 @@ function renderTimeline(replayState) {
   if (activeRow && typeof activeRow.scrollIntoView === "function") {
     activeRow.scrollIntoView({ block: "nearest" });
   }
-}
-
-function getEffectiveFrameGrade(assetToken, livePlan) {
-  if (assetToken === DEFAULT_HERO_TOKEN) {
-    return livePlan.referenceGrade;
-  }
-  const working = appState.workingFrames.find((f) => f.assetToken === assetToken);
-  return working?.manualGrade ?? null;
-}
-
-function isCoverLocked(heroProps) {
-  if (appState.scenarioId === "kyoto_relayout") return true;
-  if (appState.coverLockedOverride !== null) return appState.coverLockedOverride;
-  return Boolean(heroProps?.locked);
 }
 
 function renderA2UIComponent(nodeId, replayState, livePlan) {
@@ -632,12 +1299,6 @@ function renderA2UIComponent(nodeId, replayState, livePlan) {
   if (compName === "GradeStrategyCard") {
     const syncTokens = new Map(livePlan.targets.map((t) => [t.assetToken, t]));
     const nightEx = livePlan.excluded.find((e) => e.reasonCode === "AUTO_EXCLUDED_NIGHT_SCENE");
-    const orderedSampleTokens = [
-      "asset://kyoto_citywalk_01/kyoto_alley_hero",
-      "asset://kyoto_citywalk_01/museum_concrete_sky",
-      "asset://kyoto_citywalk_01/cafe_travertine_sun",
-      "asset://kyoto_citywalk_01/lantern_rain_night",
-    ];
 
     return `
       <section class="strategy-card" data-layer-tag="${tag}">
@@ -651,30 +1312,28 @@ function renderA2UIComponent(nodeId, replayState, livePlan) {
           已自动排除 <strong>1 张雨夜灯笼图</strong>（保护暖光暗部）与 2 张端侧预筛淘汰帧。
         </p>
         <div class="strategy-thumbs">
-          ${orderedSampleTokens
-            .map((tok) => {
-              const sample = getSampleMeta(tok);
-              const isHero = tok === DEFAULT_HERO_TOKEN;
-              const target = syncTokens.get(tok);
-              const isNight = nightEx && nightEx.assetToken === tok;
-              const previewGrade = isHero
-                ? livePlan.referenceGrade
-                : target
-                  ? target.appliedGrade
-                  : null;
-              const filterCss = gradeToCssFilter(previewGrade, appState.compareOriginal);
-              const label = isHero
-                ? `主图 ${formatKelvin(livePlan.referenceGrade.tempDeltaK)}`
-                : target
-                  ? `同步 ${formatKelvin(target.appliedGrade.tempDeltaK)} (×${target.dampingFactor})`
-                  : "夜景自动排除";
-              return `
-                <div class="sthumb ${isNight ? "excluded-night" : ""}">
-                  <img src="${sample.src}" alt="${escapeHtml(sample.title)}" style="filter: ${filterCss};" />
-                  <span class="sthumb-tag">${label}</span>
-                </div>`;
-            })
-            .join("")}
+          ${ORDERED_SAMPLE_TOKENS.map((tok) => {
+            const sample = getSampleMeta(tok);
+            const isHero = tok === DEFAULT_HERO_TOKEN;
+            const target = syncTokens.get(tok);
+            const isNight = nightEx && nightEx.assetToken === tok;
+            const previewGrade = isHero
+              ? livePlan.referenceGrade
+              : target
+                ? target.appliedGrade
+                : null;
+            const filterCss = gradeToCssFilter(previewGrade, appState.compareOriginal);
+            const label = isHero
+              ? `主图 ${formatKelvin(livePlan.referenceGrade.tempDeltaK)}`
+              : target
+                ? `同步 ${formatKelvin(target.appliedGrade.tempDeltaK)} (×${target.dampingFactor})`
+                : "夜景自动排除";
+            return `
+              <div class="sthumb ${isNight ? "excluded-night" : ""}">
+                <img src="${sample.src}" alt="${escapeHtml(sample.title)}" style="filter: ${filterCss};" />
+                <span class="sthumb-tag">${label}</span>
+              </div>`;
+          }).join("")}
         </div>
         ${
           props.showExcludedReasons !== false
@@ -771,7 +1430,6 @@ function renderDarkroomDeck(livePlan) {
     </section>
   `;
 
-  // Bind deck interactive handlers
   const slider = document.getElementById("kelvin-slider");
   slider?.addEventListener("input", (e) => {
     appState.kelvinDraft = Number(e.target.value);
@@ -785,34 +1443,12 @@ function renderDarkroomDeck(livePlan) {
   });
 
   document.getElementById("btn-apply-grade")?.addEventListener("click", () => {
-    const plan = getLiveGradePlan();
-    const { nextFrames, undoSnapshot } = applyGradePlanWithUndo(appState.workingFrames, plan);
-    // Keep hero's own manualGrade aligned with draft
-    const syncedFrames = nextFrames.map((f) =>
-      f.assetToken === DEFAULT_HERO_TOKEN ? { ...f, manualGrade: { ...plan.referenceGrade } } : f,
-    );
-    appState.workingFrames = syncedFrames;
-    appState.undoStack.push(undoSnapshot);
-    appState.appliedCount += 1;
-    recordUserAction("grade_strategy", {
-      referenceAssetToken: DEFAULT_HERO_TOKEN,
-      referenceGrade: plan.referenceGrade,
-      apply: true,
-      targetCount: plan.targets.length,
-      excludedNightScene: true,
-    });
-    showToast(`已同步 ${formatKelvin(plan.referenceGrade.tempDeltaK)} 到 ${plan.targets.length} 张日景，自动排除雨夜灯笼图`);
+    applyDaylightSync(false);
     renderAll();
   });
 
   document.getElementById("btn-undo-grade")?.addEventListener("click", () => {
-    const snap = appState.undoStack.pop();
-    if (!snap) return;
-    appState.workingFrames = undoGradePlan(appState.workingFrames, snap);
-    appState.appliedCount = Math.max(0, appState.appliedCount - 1);
-    recordUserAction("undo_grade", { restoredSnapshotId: snap.snapshotId });
-    showToast("已一键撤销同组调色同步，恢复至上一快照");
-    renderAll();
+    if (undoLastSync(false)) renderAll();
   });
 
   document.getElementById("btn-reset-kelvin")?.addEventListener("click", () => {
@@ -822,10 +1458,6 @@ function renderDarkroomDeck(livePlan) {
   });
 }
 
-/**
- * Fast-path update while dragging the Kelvin vernier dial so dragging stays 60fps smooth
- * without losing focus on the range input.
- */
 function updateLiveGradingFeedback() {
   const plan = getLiveGradePlan();
   const k = appState.kelvinDraft;
@@ -892,7 +1524,6 @@ function renderChaosFallbackView(activeCase, replayState) {
     explanation = v.explanation;
     detail = `Frame #${v.frameIndex + 1} (seq=${v.seq}) · ${v.detail}`;
   } else {
-    // User stepped to an earlier frame before the violating frame
     el.a2uiSurfaceRoot.innerHTML = `
       <div class="surface-waiting" data-layer-tag="HOST CHROME · Protocol Guard Active">
         当前位于第 ${appState.frameIndex + 1} 帧（尚未抵达违规帧）。点击左侧 <strong>「终态」</strong> 或 <strong>「单步」</strong> 触发 <code>${escapeHtml(activeCase.expectedError)}</code> 拦截。
@@ -968,7 +1599,7 @@ function computeCurrentReplay() {
   );
 }
 
-function renderAll() {
+function renderInspectorMode(livePlan) {
   renderScenarioSwitcher();
   renderPrivacyAuditBar();
   renderChaosCasePanel();
@@ -976,11 +1607,9 @@ function renderAll() {
   const scenario = SCENARIOS[appState.scenarioId];
   const isChaos = appState.scenarioId === "chaos_suite";
   const replayState = computeCurrentReplay();
-  const livePlan = getLiveGradePlan();
 
   renderTimeline(replayState);
 
-  // Header & Telemetry
   el.scenarioTitle.textContent = isChaos
     ? `混沌自测 · ${getActiveChaosCase().title}`
     : scenario.title;
@@ -1000,7 +1629,6 @@ function renderAll() {
   el.telemetryLatency.textContent = `${appState.lastComputeMs.toFixed(2)} ms`;
   el.telemetrySync.textContent = `${livePlan.targets.length} / 1 夜景`;
 
-  // Relayout Patch-in-Place Protection Banner
   if (appState.scenarioId === "kyoto_relayout") {
     const patched = Boolean(replayState?.dataModel?.layoutMeta?.narrativeStyle === "minimal_whitespace");
     el.relayoutBanner.hidden = false;
@@ -1022,7 +1650,6 @@ function renderAll() {
     el.relayoutBanner.hidden = true;
   }
 
-  // Host Chrome Reasoning + Assistant Banner
   if (!isChaos && replayState && (replayState.reasoningSteps.length > 0 || replayState.assistantText)) {
     const parts = [];
     if (replayState.reasoningSteps.length > 0) {
@@ -1047,7 +1674,6 @@ function renderAll() {
     el.hostChromeRegion.innerHTML = "";
   }
 
-  // Right Stage Main Canvas
   if (isChaos) {
     el.a2uiSurfaceRoot.className = "a2ui-surface-root";
     el.hostDarkroomRegion.hidden = true;
@@ -1091,6 +1717,15 @@ function renderAll() {
   renderActionLog();
 }
 
+function renderAll() {
+  const livePlan = getLiveGradePlan();
+  if (appState.viewMode === "experience") {
+    renderExperienceMode(livePlan);
+  } else {
+    renderInspectorMode(livePlan);
+  }
+}
+
 function selectScenario(id) {
   stopPlayback();
   appState.scenarioId = id;
@@ -1112,7 +1747,39 @@ function selectChaosCase(caseId) {
   renderAll();
 }
 
-// Event Listeners
+// Topbar & View Switching Listeners
+el.toggleViewBtn.addEventListener("click", () => {
+  switchViewMode(appState.viewMode === "experience" ? "inspector" : "experience");
+});
+
+el.openInspectorFromEvidence.addEventListener("click", () => {
+  switchViewMode("inspector");
+});
+
+el.backToExperienceBtn.addEventListener("click", () => {
+  switchViewMode("experience");
+});
+
+el.themeToggleBtn.addEventListener("click", () => {
+  const cur = document.documentElement.getAttribute("data-theme") || "dark";
+  const next = cur === "dark" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", next);
+  try {
+    localStorage.setItem("foliozero-inspector-theme", next);
+  } catch (_e) {
+    // ignore storage errors
+  }
+  updateThemeUI();
+});
+
+// Experience Mode 3-Step Guide Cards
+el.expGuidedSteps.addEventListener("click", (e) => {
+  const card = e.target.closest("[data-exp-step]");
+  if (!card) return;
+  triggerExperienceStep(Number(card.getAttribute("data-exp-step")));
+});
+
+// Inspector Mode Event Listeners
 el.scenarioSwitcher.addEventListener("click", (e) => {
   const btn = e.target.closest("[data-scenario]");
   if (!btn) return;
@@ -1209,25 +1876,14 @@ el.toggleBoundariesBtn.addEventListener("click", () => {
   el.toggleBoundariesBtn.setAttribute("aria-pressed", String(appState.showBoundaries));
 });
 
-el.themeToggleBtn.addEventListener("click", () => {
-  const cur = document.documentElement.getAttribute("data-theme") || "dark";
-  const next = cur === "dark" ? "light" : "dark";
-  document.documentElement.setAttribute("data-theme", next);
-  try {
-    localStorage.setItem("foliozero-inspector-theme", next);
-  } catch (_e) {
-    // ignore storage quota errors
-  }
-  updateThemeUI();
-});
-
 el.clearActionLogBtn.addEventListener("click", () => {
   appState.actionLog = [];
   renderActionLog();
 });
 
-// Keyboard shortcuts
+// Keyboard shortcuts (active in Protocol Inspector Mode)
 window.addEventListener("keydown", (e) => {
+  if (appState.viewMode !== "inspector") return;
   if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
   if (e.code === "Space") {
     e.preventDefault();
@@ -1242,22 +1898,36 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
-// Support deep-linking ?mode=relayout or ?mode=chaos for automated visual verification
+// Deep-linking support:
+// Default: Experience Mode (?view=experience, ?step=1|2|3)
+// Developer Inspector: ?view=inspector or ?mode=initial|relayout|chaos&case=<id>
+let initialExpStep = 0;
 (function initFromQuery() {
   try {
     const params = new URLSearchParams(window.location.search);
+    const view = params.get("view");
     const mode = params.get("mode");
-    if (mode === "relayout") {
-      appState.scenarioId = "kyoto_relayout";
-      appState.frameIndex = SCENARIOS.kyoto_relayout.events.length - 1;
-    } else if (mode === "chaos") {
-      appState.scenarioId = "chaos_suite";
-      const cId = params.get("case");
-      if (cId && SCENARIOS.chaos_suite.cases.some((c) => c.id === cId)) {
-        appState.chaosCaseId = cId;
+    const step = params.get("step");
+
+    if (view === "inspector" || mode === "relayout" || mode === "chaos" || mode === "initial") {
+      appState.viewMode = "inspector";
+      if (mode === "relayout") {
+        appState.scenarioId = "kyoto_relayout";
+        appState.frameIndex = SCENARIOS.kyoto_relayout.events.length - 1;
+      } else if (mode === "chaos") {
+        appState.scenarioId = "chaos_suite";
+        const cId = params.get("case");
+        if (cId && SCENARIOS.chaos_suite.cases.some((c) => c.id === cId)) {
+          appState.chaosCaseId = cId;
+        }
+        const c = getActiveChaosCase();
+        appState.frameIndex = c.category === "stream" ? c.events.length - 1 : 0;
       }
-      const c = getActiveChaosCase();
-      appState.frameIndex = c.category === "stream" ? c.events.length - 1 : 0;
+    } else {
+      appState.viewMode = "experience";
+      if (step === "1" || step === "2" || step === "3") {
+        initialExpStep = Number(step);
+      }
     }
   } catch (_e) {
     // ignore invalid query
@@ -1265,5 +1935,9 @@ window.addEventListener("keydown", (e) => {
 })();
 
 updateThemeUI();
+updateViewModeUI();
 updatePlayButton();
 renderAll();
+if (appState.viewMode === "experience" && initialExpStep > 0) {
+  triggerExperienceStep(initialExpStep);
+}

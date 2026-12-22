@@ -51,7 +51,40 @@ Rendering high-resolution 12MP–48MP mobile photos in an editorial scroll view 
   2. **Reference Cloud / BYOK Server**: streams SSE from `apps/server/` (using zero-key `FakeCurator` or user-supplied API keys).
   3. **Planned On-Device Small Model**: plugs Apple Foundation Models or local CoreML/MLX models directly into the client-side AG-UI producer for 100% air-gapped curation.
 
-## 3. Verification Criteria
+## 3. On-Device Visual Understanding Upgrade Ladder（端侧视觉理解三阶演进路线）
+
+### The Real Tradeoff: Coarse On-Device Labels vs. Cloud Multimodal Vision
+
+Enforcing a hard **0 Bytes Raw Image** boundary creates a real, non-trivial editorial tradeoff that FolioZero explicitly confronts rather than hand-waving away:
+
+- **Cloud Multimodal Vision (uploading photos / thumbnails)** gives a frontier LLM rich, nuanced reading of framing, micro-expressions, architectural texture, and storytelling continuity — **but** it inevitably ships user pixels off-device, breaks the zero-raw-image guarantee, increases upload latency/cost, and expands the privacy blast radius.
+- **Pure Classical On-Device Classifiers (e.g., `VNClassifyImageRequest`)** cost zero extra bundle size and run in tens of milliseconds on-device — **but** coarse taxonomy tags (`"architecture"`, `"street"`, `"outdoor"`) alone under-describe lighting mood, tonal balance, subject prominence, and the photographer's narrative intent.
+
+To close the editorial quality gap **without ever crossing the zero-pixel privacy boundary**, FolioZero adopts a three-rung **On-Device Visual Understanding Upgrade Ladder**:
+
+| Rung | Status | Signal Added to Privacy-Safe Summary | Bundle & Runtime Cost |
+| --- | --- | --- | --- |
+| **Rung 1: Structured Photometric & Saliency Telemetry** | **Shipped (v1.0)** | `CIAreaHistogram` 3-band tonal distribution (shadows / midtones / highlights), attention saliency subject-area ratio, boolean portrait/person flag (`hasPeople`), and sanitized environment keywords | **0 MB** extra app size; `< 20 ms` on 512px proxy |
+| **Rung 2: On-Device VLM as "Local Eyes" (`VisionCaptionProvider`)** | **Planned (v1.1 · Swift Seam Reserved)** | Optional on-device VLM (**FastVLM** / **SmolVLM2** / **MLX Swift Qwen2.5-VL-3B**) generates a ~25-word sanitized photographic caption per kept frame locally; cloud LLM stays strictly in the "Editorial Director" role | **1.2–2.0 GB** opt-in on-demand model download; **~2.5 GB** peak RAM; **0.6–1.5 s / frame** on Apple Silicon |
+| **Rung 3: 3-Second Optional `narrativeAnchor`** | **Shipped (v1.0)** | User-provided short thematic anchor (e.g., `"京都雨后建筑散步"` or a one-tap mood chip) passed alongside sanitized frame metadata | **0 MB**; ~3 seconds of optional user intent with highest editorial leverage |
+
+### Rung-by-Rung Architectural Details
+
+1. **Rung 1 — Photometric & Compositional Signals (Shipped, 0 MB Bundle Cost)**
+   - Beyond coarse Vision taxonomy tags and 5-color dominant palettes, on-device analysis extracts deterministic visual structure that directly drives editorial layout and grading:
+     - **`CIAreaHistogram` three-band tonal histogram**: quantifies shadow / midtone / highlight energy so the curator distinguishes moody low-key alleys from high-key concrete minimalism without seeing pixels.
+     - **Saliency subject-area ratio**: derived from `VNGenerateAttentionBasedSaliencyImageRequest` bounding-box coverage and offset to choose between full-bleed `HeroSpread` and asymmetric `SplitSpread` pairings.
+     - **Boolean person/portrait presence flag**: detects human presence locally so both the curator and the deterministic `GradingEngine` protect skin tones and weight people-centric frames appropriately — without transmitting faces, bounding boxes of identities, or biometric embeddings.
+     - **Sanitized environment vocabulary**: normalizes coarse Vision identifiers into clean, PII-free photographic atmosphere descriptors.
+2. **Rung 2 — Local VLM Eyes + Cloud Editorial Brain (v1.1 Planned, Swift `VisionCaptionProvider` Seam Reserved)**
+   - The iOS analysis pipeline reserves an async Swift protocol seam (`VisionCaptionProvider`) so Rung 2 plugs in cleanly without changing the Privacy Firewall, AG-UI transport, or A2UI renderer.
+   - **Role split**: an opt-in local Vision-Language Model (evaluating **FastVLM**, **SmolVLM2**, and **MLX Swift Qwen2.5-VL-3B**) acts strictly as the **local eyes**, reading the Tier-2 local bitmap in-memory and emitting a compact ~25-word photographic caption (lighting direction, subject posture, architectural texture — passed through the same PII/OCR sanitizer). The cloud LLM remains the **editor-in-chief**, focusing on cross-frame pacing, spread rhythm, and editorial copywriting.
+   - **Honest Resource Envelope**: we explicitly document the physical costs rather than marketing local VLMs as "free" — users opt into a **1.2–2.0 GB** on-demand model download, **~2.5 GB** peak unified memory footprint during inference, and **0.6–1.5 s per image** latency (subject to thermal throttling on older devices). Devices under memory pressure or without the optional pack degrade seamlessly to Rung 1.
+3. **Rung 3 — 3-Second Optional `narrativeAnchor` (Shipped)**
+   - Even a cloud multimodal model cannot read the photographer's personal backstory (why a rainy alley mattered, or whether the tone should feel melancholic vs. architectural).
+   - Allowing the user to optionally enter or tap a short `narrativeAnchor` before curation bridges the largest semantic gap in under 3 seconds at zero privacy or compute cost, anchoring the cloud curator's headline voice, section pacing, and caption tone.
+
+## 4. Verification Criteria
 
 - `pnpm run check:spec` verifies `kyoto-relayout-patch.jsonl` preserves locked cover & `-650K` grade and blocks `reject_overwrite_locked_cover`.
 - `pnpm run test:checks` & `pnpm run test:inspector` verify lossless `applyGradePlanWithUndo` + `undoGradePlan` round-trips and cross-lighting damping math.
