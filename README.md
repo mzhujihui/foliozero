@@ -98,7 +98,7 @@ FolioZero commits to transparent engineering status — distinguishing what is i
 | **Grading Math** | Deterministic on-device group grading engine & atomic undo snapshot | **Implemented** | 1:1 parity across `scripts/checks/grading-engine.mjs` and Swift `GradingEngine.swift` (auto-excludes `night_scene` & `portrait`) |
 | **Reference Server** | Hono SSE `/v1/runs/stream`, `/v1/runs/:runId/actions`, `/mcp` JSON-RPC 2.0 | **Implemented** | Zero-key `FakeCurator` default + BYOK model adapter + real `stop_run` abort |
 | **Web Experience & Inspector** | Zero-backend Experience-First Darkroom Showcase & AG-UI 1.0 × A2UI v1.0 Inspector (`apps/inspector/`) | **Implemented** | Darkroom Obsidian & Gallery Warm Paper themes, live Kelvin vernier dial (`-1500K..+1500K`), 13 chaos cases, live on GitHub Pages |
-| **iOS Native Kit & App** | `apps/ios/FolioZeroKit` & `FolioZeroApp` (SwiftUI Darkroom, `PhotosPicker`, ImageIO tiered cache, Vision/CoreImage/`CIAreaHistogram` Tier 1 & Tier 3 anchor, Metal 60/120Hz ProMotion grading, 2048px poster export, Local-First atomic store) | **Implemented** | 21 SwiftPM unit tests passing in macOS CI + verified on iOS Simulator & real iPhone hardware |
+| **iOS Native Kit & App** | `apps/ios/FolioZeroKit` & `FolioZeroApp` (SwiftUI Darkroom, 12-photo mixed sample pack with 3 real cull frames, Moments 9-Grid / 3:4 Editorial Carousel / 2048px Long-Form Zine export, `PhotosPicker`, ImageIO tiered cache, Vision/CoreImage/`CIAreaHistogram` Tier 1 & Tier 3 anchor, Metal 60/120Hz ProMotion grading, Local-First atomic store) | **Implemented** | 31 SwiftPM unit tests passing in macOS CI + verified on iOS Simulator & real iPhone hardware |
 | **On-Device VLM Seam (Tier 2)** | `VisionCaptionProvider` Swift protocol for optional local FastVLM / MLX Swift captioner | **Interface Ready / Planned** | Protocol seam & `NoOpVisionCaptionProvider` implemented; optional quantized model download planned for v1.1 (see ADR-002) |
 | **System Extensions** | iOS Share Extension & PhotoKit album write-back | **Planned** | Not implemented yet; FolioZero exports a brand-new 2048px poster and never silently auto-deletes library photos |
 
@@ -112,10 +112,10 @@ foliozero/
 ├── fixtures/
 │   ├── golden/            # Kyoto Citywalk semantic input, 15-frame curation & 10-frame Patch-in-Place JSONL
 │   └── chaos/             # 13 deterministic privacy, stream & upstream-action violation fixtures
-├── assets/samples/        # 4 clean-room 35mm sample photographs (Kyoto alley, concrete sky, cafe, rain lantern)
+├── assets/samples/        # 12 clean-room 35mm mixed samples (9 curated incl. portrait & 2 night scenes + 3 cull frames)
 ├── scripts/checks/        # Zero-dependency spec/chaos gate, grading engine & 3-way Spec<->Server<->Swift registry diff
 ├── apps/
-│   ├── ios/               # Native SwiftUI FolioZeroKit (21 tests) + FolioZeroApp (Vision/CoreImage/Metal/2048px export)
+│   ├── ios/               # Native SwiftUI FolioZeroKit (31 tests) + FolioZeroApp (9-Grid / 3:4 Carousel / 2048px Zine)
 │   ├── server/            # Hono SSE server, BYOK/Fake curator, privacy firewall, Patch-in-Place & /mcp
 │   └── inspector/         # Zero-backend Experience-First Darkroom Showcase & Protocol Inspector (GitHub Pages)
 └── docs/
@@ -140,18 +140,18 @@ swift test --package-path apps/ios/FolioZeroKit
 1. `check:spec` — validates all 4 schemas, Kyoto golden sessions, all 13 chaos cases, and 3-way `Spec <-> Server <-> Swift CatalogRegistry.swift` registry parity.
 2. `check:inspector` — verifies zero drift across `apps/inspector/data/scenarios.js`, `grading-engine.js`, and `samples/*.jpg`.
 3. `test:checks` — unit tests for deterministic grading math, undo snapshots, and spec validators (10/10).
-4. `test:inspector` — unit tests for Inspector replay, Patch-in-Place preservation, grading parity, zero-CDN invariant, and 13 chaos cases (5/5).
+4. `test:inspector` — unit tests for Inspector replay, Patch-in-Place preservation, grading parity, view-state regressions, zero-CDN invariant, and 13 chaos cases (6/6).
 5. `test:server` — TypeScript typecheck and integration tests for SSE streaming, real `stop_run` abort, Patch-in-Place lock enforcement, and `/mcp` JSON-RPC 2.0 tools (9/9).
-6. `swift test` — native SwiftPM unit tests covering Vision/CoreImage/`CIAreaHistogram` analysis on real 35mm samples, 2048px poster export, 1:1 grading parity, `VisionCaptionProvider` seam, firewall, and atomic rollback (21/21).
+6. `swift test` — native SwiftPM unit tests covering Vision/CoreImage/`CIAreaHistogram` analysis on 12 real 35mm mixed samples, Moments 9-Grid / 3:4 Carousel / 2048px Zine export, 1:1 grading parity with portrait & dual-night protection, `VisionCaptionProvider` seam, firewall, and atomic rollback (31/31).
 
 ### 2. Run the Native iOS Darkroom App
 
 ```bash
 open apps/ios/FolioZeroApp/FolioZeroApp.xcodeproj
-# Select an iOS 17+ Simulator (e.g. iPhone 17 Pro) and press Cmd+R — launches zero-key with 4 bundled 35mm samples.
+# Select an iOS 17+ Simulator (e.g. iPhone 17 Pro) and press Cmd+R — launches zero-key with 12 bundled mixed 35mm samples (9 curated + 3 auto-culled).
 ```
 
-### 2. Launch the Zero-Backend Web Protocol Inspector
+### 3. Launch the Zero-Backend Web Protocol Inspector
 
 Open the hosted build at **[https://mzhujihui.github.io/foliozero/](https://mzhujihui.github.io/foliozero/)** or serve locally:
 
@@ -160,7 +160,7 @@ python3 -m http.server 4173 --directory apps/inspector
 # Open http://127.0.0.1:4173
 ```
 
-### 3. Run the Reference Server (Zero-Key Default + `/mcp`)
+### 4. Run the Reference Server (Zero-Key Default + `/mcp`)
 
 ```bash
 pnpm run dev:server

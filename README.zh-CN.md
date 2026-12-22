@@ -98,7 +98,7 @@ FolioZero 是一套隐私优先的杂志画册策展与暗房协议参考实现�
 | **确定性调色引擎** | `scripts/checks/grading-engine.mjs` 与 Swift `GradingEngine.swift` 同组阻尼与原子撤销 | **已实现（Implemented）** | JS/Swift 双端 1:1 一致，自动排除 `night_scene` 与 `portrait`，零网络请求 |
 | **参考服务端** | Hono SSE `/v1/runs/stream`、离散动作 `/v1/runs/:runId/actions`、`/mcp` | **已实现（Implemented）** | 默认零 Key `FakeCurator`，兼容 BYOK 模型接入，支持 `stop_run` 真中断 |
 | **Web 体验与协议台** | 零后端体验优先暗房主页与 AG-UI 1.0 × A2UI v1.0 协议透视台（`apps/inspector/`） | **已实现（Implemented）** | 暗房黑曜石/纸感画廊双色、交互式 `-1500K..+1500K` 色温游标刻度尺、13 项混沌自测，已上线 GitHub Pages |
-| **iOS 原生端** | `apps/ios/FolioZeroKit` 与 `FolioZeroApp`（SwiftUI 暗房杂志、真 `PhotosPicker`、ImageIO 三档下采样、Vision/CoreImage/`CIAreaHistogram` 台阶 1 影调特征与台阶 3 主题锚点、Metal 60/120Hz ProMotion 调色、2048px 长图导出、Local-First 原子持久层） | **已实现（Implemented）** | 21 项 SwiftPM 单元测试已在 macOS CI 全绿通过，已完成模拟器与真机实测 |
+| **iOS 原生端** | `apps/ios/FolioZeroKit` 与 `FolioZeroApp`（SwiftUI 暗房杂志、12 张真实混合样片含 3 张自动折叠废片、朋友圈九宫格 / 小红书 3:4 轮播 / 2048px 杂志长图三形态导出、真 `PhotosPicker`、ImageIO 三档下采样、Vision/CoreImage/`CIAreaHistogram` 台阶 1 影调特征与台阶 3 主题锚点、Metal 60/120Hz ProMotion 调色、Local-First 原子持久层） | **已实现（Implemented）** | 31 项 SwiftPM 单元测试已在 macOS CI 全绿通过，已完成模拟器与真机实测 |
 | **端侧小模型接缝（台阶 2）** | Swift `VisionCaptionProvider` 可插拔协议接口（对接 FastVLM / MLX Swift 本地眼睛） | **接缝就绪 / 规划中** | 协议与默认 `NoOpVisionCaptionProvider` 已落地；可选量化权重下载规划在 v1.1（详见 ADR-002） |
 | **系统扩展与写回** | iOS Share Extension 与无损 PhotoKit 相册写回 | **规划中（Planned）** | 当前尚未实现；FolioZero 导出全新 2048px 杂志成品图，永不静默删除用户系统相册照片 |
 
@@ -112,10 +112,10 @@ foliozero/
 ├── fixtures/
 │   ├── golden/            # Kyoto 语义摘要输入、15 帧初次编排与 10 帧 Patch-in-Place 重排剧本
 │   └── chaos/             # 13 项隐私、下行流与上行动作违规混沌反例
-├── assets/samples/        # 4 张洁净室 35mm 样片 JPG（石板巷、混凝土庭院、洞石咖啡馆、雨夜灯笼）
+├── assets/samples/        # 12 张洁净室 35mm 混合样片（9 张跨场景精选含人像与双夜景 + 3 张真运动模糊/连拍废片）
 ├── scripts/checks/        # 零依赖契约门禁、确定性调色引擎与 Spec↔Server↔Swift 三方注册表双向校验
 ├── apps/
-│   ├── ios/               # 原生 SwiftUI：FolioZeroKit（21 项单测）+ FolioZeroApp（Vision/CoreImage/Metal/长图导出）
+│   ├── ios/               # 原生 SwiftUI：FolioZeroKit（31 项单测）+ FolioZeroApp（九宫格 / 3:4 轮播 / 2048px 长图）
 │   ├── server/            # Hono SSE 服务端、BYOK/Fake 策展器、隐私防火墙、原地重排与 /mcp
 │   └── inspector/         # 零后端体验优先暗房主页与协议透视台（已上线 GitHub Pages）
 └── docs/
@@ -140,18 +140,18 @@ swift test --package-path apps/ios/FolioZeroKit
 1. `check:spec`：校验 4 份官方 Schema、Kyoto 黄金剧本、13 项混沌反例与 `Spec ↔ Server ↔ Swift CatalogRegistry.swift` 三方组件注册表。
 2. `check:inspector`：校验静态体验台的 `data/scenarios.js`、`grading-engine.js` 与 4 张样片零漂移。
 3. `test:checks`：确定性调色算法、原子撤销快照与协议校验器单测（10/10）。
-4. `test:inspector`：回放状态机、Patch-in-Place 锁图保留、零外部 CDN 与 13 项混沌拦截单测（5/5）。
+4. `test:inspector`：回放状态机、Patch-in-Place 锁图保留、视图状态回归、零外部 CDN 与 13 项混沌拦截单测（6/6）。
 5. `test:server`：TypeScript 类型检查与服务端 SSE、真实 `stop_run` 中断、原地重排与 `/mcp` 集成测试（9/9）。
-6. `swift test`：原生 SwiftPM 单元测试，覆盖 4 张真实 35mm 样片的 Vision/CoreImage/`CIAreaHistogram` 端侧分析、2048px 长图导出、与 JS 1:1 调色对齐、`VisionCaptionProvider` 接缝与原子回滚（21/21）。
+6. `swift test`：原生 SwiftPM 单元测试，覆盖 12 张真实混合样片的 Vision/CoreImage/`CIAreaHistogram` 端侧分析、九宫格 / 3:4 轮播 / 2048px 长图导出、人像与双夜景自动保护、与 JS 1:1 调色对齐、`VisionCaptionProvider` 接缝与原子回滚（31/31）。
 
 ### 2. 运行原生 iOS 暗房杂志 App
 
 ```bash
 open apps/ios/FolioZeroApp/FolioZeroApp.xcodeproj
-# 选择 iOS 17+ 模拟器（如 iPhone 17 Pro）按 Cmd+R，零 API Key 直接打开内置 4 张 35mm 胶片样片体验。
+# 选择 iOS 17+ 模拟器（如 iPhone 17 Pro）按 Cmd+R，零 API Key 直接打开内置 12 张混合 35mm 样片（9 张精选 + 3 张真废片）体验。
 ```
 
-### 2. 打开零后端 Web 协议回放台
+### 3. 打开零后端 Web 协议回放台
 
 直接访问在线版 **[https://mzhujihui.github.io/foliozero/](https://mzhujihui.github.io/foliozero/)**，或在本地静态预览：
 
@@ -160,7 +160,7 @@ python3 -m http.server 4173 --directory apps/inspector
 # 浏览器打开 http://127.0.0.1:4173
 ```
 
-### 3. 启动本地参考服务端（默认零 Key 模式 + `/mcp`）
+### 4. 启动本地参考服务端（默认零 Key 模式 + `/mcp`）
 
 ```bash
 pnpm run dev:server
