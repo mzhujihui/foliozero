@@ -93,6 +93,18 @@ const CHAOS_META = Object.freeze({
     subtitle: "userConfirmedAudit 为 false，未经宿主 PrivacyAuditSheet 显式放行",
     shortLabel: "未确认审计",
   },
+  reject_pii_phone_in_ambient_keywords: {
+    category: "privacy",
+    title: "环境词夹带手机号 PII",
+    subtitle: "ambientKeywords 出现未脱敏手机号（13800138000），零 PII 防火墙立即阻断",
+    shortLabel: "环境词 PII",
+  },
+  reject_raw_gps_in_narrative_anchor: {
+    category: "privacy",
+    title: "叙事锚点夹带原始 GPS",
+    subtitle: "narrativeAnchor 混入精确经纬度（35.0037, 135.7785），零 GPS 防火墙立即阻断",
+    shortLabel: "锚点 GPS 泄露",
+  },
   reject_host_chrome_hijack: {
     category: "stream",
     title: "劫持宿主暗房控件",
@@ -178,6 +190,11 @@ export function buildGeneratedOutputs() {
     })),
   ];
 
+  const privacyCount = chaosCases.filter((c) => c.category === "privacy").length;
+  const streamCount = chaosCases.filter((c) => c.category === "stream").length;
+  const actionCount = chaosCases.filter((c) => c.category === "action").length;
+  const totalChaosCount = chaosCases.length;
+
   const scenarios = {
     kyoto_initial: {
       id: "kyoto_initial",
@@ -207,12 +224,11 @@ export function buildGeneratedOutputs() {
     chaos_suite: {
       id: "chaos_suite",
       kind: "chaos",
-      tabLabel: "3. 11 项混沌与防火墙自测",
-      shortTab: "混沌防火墙 · 11项",
-      badge: "Chaos · 11/11 拦截",
-      title: "11 项混沌与隐私防火墙反例自测",
-      description:
-        "覆盖 4 项零原图/零 GPS 隐私防火墙违规、6 项 AG-UI/A2UI 下行流越权与跳号畸形包、1 项上行全量回传拦截，全部触发确定性 FallbackErrorCard 或隐私阻断。",
+      tabLabel: `3. ${totalChaosCount} 项混沌与防火墙自测`,
+      shortTab: `混沌防火墙 · ${totalChaosCount}项`,
+      badge: `Chaos · ${totalChaosCount}/${totalChaosCount} 拦截`,
+      title: `${totalChaosCount} 项混沌与隐私防火墙反例自测`,
+      description: `覆盖 ${privacyCount} 项零原图/零 GPS/零 PII 隐私防火墙违规、${streamCount} 项 AG-UI/A2UI 下行流越权与跳号畸形包、${actionCount} 项上行全量回传拦截，全部触发确定性 FallbackErrorCard 或隐私阻断。`,
       outboundPayload: kyotoInput,
       cases: chaosCases,
     },

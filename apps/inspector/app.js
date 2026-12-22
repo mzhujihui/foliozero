@@ -1,7 +1,7 @@
 /**
  * FolioZero Dual-Mode Showcase & AG-UI 1.0 × A2UI v1.0 Protocol Inspector
- * Default: Experience Mode (Apple-grade zero-jargon interactive darkroom demo)
- * On-Demand: Protocol Inspector Mode (full 15-frame + 10-frame + 11 chaos tests)
+ * Default: Experience Mode (Integrated Titanium iPhone Darkroom + Privacy Receipt)
+ * On-Demand: Protocol Inspector Mode (15-frame + 10-frame + dynamic 13 chaos cases)
  * Zero backend · Zero external CDN · Powered by canonical grading-engine.js & protocol-engine.js
  */
 
@@ -31,7 +31,16 @@ const ORDERED_SAMPLE_TOKENS = [
   NIGHT_TOKEN,
 ];
 
-const DEFAULT_BASE_GRADE = Object.freeze({
+const SCENE_ZH_MAP = Object.freeze({
+  daylight: "日光建筑",
+  golden_hour: "午后斜阳",
+  night_scene: "雨夜暖光",
+  indoor: "室内光影",
+  portrait: "人像",
+});
+
+// Protocol canonical preset (-650K) used by Step 1 reveal and Inspector baseline
+const PRESET_COOL_GRADE = Object.freeze({
   tempDeltaK: -650,
   contrast: 0.16,
   fade: 0.08,
@@ -41,9 +50,23 @@ const DEFAULT_BASE_GRADE = Object.freeze({
 const EXPERIENCE_GUARD_CASES = [
   "reject_host_chrome_hijack",
   "reject_raw_gps_coordinates",
+  "reject_base64_image_smuggling",
+  "reject_overwrite_locked_cover",
 ];
 
 const SPEEDS = [1, 1.8, 0.6];
+
+// Inline linear SVG icon library (zero emojis, zero external URLs)
+const ICONS = Object.freeze({
+  lock: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg>`,
+  unlock: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7.5a4 4 0 0 1 7.6-1.7"/></svg>`,
+  check: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4.5 4.5L19 7"/></svg>`,
+  close: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>`,
+  sun: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>`,
+  moon: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`,
+  play: `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>`,
+  pause: `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>`,
+});
 
 const appState = {
   viewMode: "experience", // "experience" | "inspector"
@@ -57,21 +80,40 @@ const appState = {
   payloadOpen: false,
   compareOriginal: false,
 
-  // Experience mode interactive state (seamlessly synced with Inspector mode)
+  // Experience mode state
   expRelayoutActive: false,
-  expActiveStep: 0, // 0 = none, 1 | 2 | 3
-  expGuardCaseId: null, // null | "reject_host_chrome_hijack" | "reject_raw_gps_coordinates"
+  expActiveStep: 0, // 0 | 1 | 2 | 3
+  expCompletedSteps: new Set(),
+  expGuardCaseId: null, // null | chaos case id
   expGuardCursor: 0,
+  expAuditOpen: false,
+  expZoomOpen: false,
+  expEvidenceOpen: false,
   expHeroPulse: false,
+  expSelectedSwatch: null, // null | { hex, idx }
+  expFeedback: {
+    tone: "neutral",
+    text: "拖动左侧色温尺或点第 1 步开始；点击封面可展开暗房对比。",
+  },
 
-  // Local interactive darkroom state (zero network round-trips)
-  kelvinDraft: -650,
-  coverLockedOverride: true, // cover locked by default in experience preview; user can click to toggle
+  // Focus & scroll restoration across views and drawers
+  savedScrollY: { experience: 0, inspector: 0 },
+  savedFocusEl: { experience: null, inspector: null },
+  drawerReturnFocus: null,
+
+  // Local interactive darkroom state (starts at neutral 0K so Step 1 reveal is unmistakable)
+  kelvinDraft: 0,
+  coverLockedOverride: true,
   workingFrames: structuredClone(SCENARIOS.kyoto_initial.outboundPayload.frames),
-  undoStack: [],
+  undoStack: [], // entries: { undoSnapshot, previousDraft, targetSummary }
   appliedCount: 0,
   lastComputeMs: 0,
   actionLog: [],
+
+  // Animation & scrub coordination
+  revealRafId: null,
+  scrubRafId: null,
+  isScrubbing: false,
 };
 
 const el = {
@@ -83,20 +125,78 @@ const el = {
 
   // Experience Mode elements
   experienceView: document.getElementById("experience-view"),
-  expZeroKbPill: document.getElementById("exp-zero-kb-pill"),
-  expStylePill: document.getElementById("exp-style-pill"),
-  expGuardSheet: document.getElementById("exp-guard-sheet"),
+  expZeroKbBtn: document.getElementById("exp-zero-kb-btn"),
+  expZeroKbLabel: document.getElementById("exp-zero-kb-label"),
+  expStyleBtn: document.getElementById("exp-style-btn"),
+  expStyleLabel: document.getElementById("exp-style-label"),
+
   expPhoneFolio: document.getElementById("exp-phone-folio"),
-  expDarkroomDock: document.getElementById("exp-darkroom-dock"),
-  expLeadKb: document.getElementById("exp-lead-kb"),
+  expHeroCard: document.getElementById("exp-hero-card"),
+  expHeroTrigger: document.getElementById("exp-hero-trigger"),
+  expHeroImg: document.getElementById("exp-hero-img"),
+  expHeroHud: document.getElementById("exp-hero-hud"),
+  expHeroKicker: document.getElementById("exp-hero-kicker"),
+  expHeroTitle: document.getElementById("exp-hero-title"),
+  expLockToggle: document.getElementById("exp-lock-toggle"),
+  expLockIcon: document.getElementById("exp-lock-icon"),
+  expLockText: document.getElementById("exp-lock-text"),
+
+  expPaletteBar: document.getElementById("exp-palette-bar"),
+  expPaletteReadout: document.getElementById("exp-palette-readout"),
+  expPaletteDot: document.getElementById("exp-palette-dot"),
+  expPaletteText: document.getElementById("exp-palette-text"),
+
+  expSplitWrap: document.getElementById("exp-split-wrap"),
+  expSplitGrid: document.getElementById("exp-split-grid"),
+  expSplitImg0: document.getElementById("exp-split-img-0"),
+  expSplitBadge0: document.getElementById("exp-split-badge-0"),
+  expSplitImg1: document.getElementById("exp-split-img-1"),
+  expSplitBadge1: document.getElementById("exp-split-badge-1"),
+
+  expNightCard: document.getElementById("exp-night-card"),
+  expNightImg: document.getElementById("exp-night-img"),
+  expNightBadge: document.getElementById("exp-night-badge"),
+
+  // In-Phone Darkroom Zoom
+  expDarkroomZoom: document.getElementById("exp-darkroom-zoom"),
+  expZoomTitle: document.getElementById("exp-zoom-title"),
+  expZoomHint: document.getElementById("exp-zoom-hint"),
+  expZoomClose: document.getElementById("exp-zoom-close"),
+  expZoomStage: document.getElementById("exp-zoom-stage"),
+  expZoomOrigImg: document.getElementById("exp-zoom-orig-img"),
+  expZoomGradedLayer: document.getElementById("exp-zoom-graded-layer"),
+  expZoomGradedImg: document.getElementById("exp-zoom-graded-img"),
+  expZoomDivider: document.getElementById("exp-zoom-divider"),
+  expZoomBadgeLeft: document.getElementById("exp-zoom-badge-left"),
+  expZoomBadge: document.getElementById("exp-zoom-badge"),
+
+  // Integrated Bottom Kelvin Vernier
+  expBtnCompare: document.getElementById("exp-btn-compare"),
+  expKelvinReadout: document.getElementById("exp-kelvin-readout"),
+  expVernierNeedle: document.getElementById("exp-vernier-needle"),
+  expKelvinSlider: document.getElementById("exp-kelvin-slider"),
+  expBtnApply: document.getElementById("exp-btn-apply"),
+  expBtnUndo: document.getElementById("exp-btn-undo"),
+
+  // In-Phone Drawers
+  expSheetBackdrop: document.getElementById("exp-sheet-backdrop"),
+  expAuditDrawer: document.getElementById("exp-audit-drawer"),
+  expGuardDrawer: document.getElementById("exp-guard-drawer"),
+
+  // Right Guide & Receipt
   expGuidedSteps: document.getElementById("exp-guided-steps"),
-  expFeedback1: document.getElementById("exp-feedback-1"),
-  expFeedback2: document.getElementById("exp-feedback-2"),
-  expFeedback3: document.getElementById("exp-feedback-3"),
-  expEvidenceBytes: document.getElementById("exp-evidence-bytes"),
+  expFeedbackBar: document.getElementById("exp-feedback-bar"),
+  expFeedbackText: document.getElementById("exp-feedback-text"),
+  expReceiptKb: document.getElementById("exp-receipt-kb"),
+  expReceiptCounts: document.getElementById("exp-receipt-counts"),
+  expToggleEvidenceBtn: document.getElementById("exp-toggle-evidence-btn"),
+  expToggleEvidenceLabel: document.getElementById("exp-toggle-evidence-label"),
+  expOpenAuditDrawerBtn: document.getElementById("exp-open-audit-drawer-btn"),
+  openInspectorFromEvidence: document.getElementById("open-inspector-from-evidence"),
+  expInspectorEntryLabel: document.getElementById("exp-inspector-entry-label"),
+  expEvidenceDrawer: document.getElementById("exp-evidence-drawer"),
   expEvidenceList: document.getElementById("exp-evidence-list"),
   expEvidenceFootnote: document.getElementById("exp-evidence-footnote"),
-  openInspectorFromEvidence: document.getElementById("open-inspector-from-evidence"),
 
   // Inspector Mode elements
   inspectorView: document.getElementById("inspector-view"),
@@ -115,6 +215,7 @@ const el = {
   privacyPayloadJson: document.getElementById("privacy-payload-json"),
 
   chaosCasePanel: document.getElementById("chaos-case-panel"),
+  chaosPanelTitle: document.getElementById("chaos-panel-title"),
   chaosPassBadge: document.getElementById("chaos-pass-badge"),
   chaosCaseGroups: document.getElementById("chaos-case-groups"),
 
@@ -154,6 +255,10 @@ const el = {
   toast: document.getElementById("toast"),
 };
 
+function prefersReducedMotion() {
+  return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+}
+
 function escapeHtml(str) {
   return String(str)
     .replaceAll("&", "&amp;")
@@ -190,29 +295,29 @@ function showToast(msg) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     el.toast.hidden = true;
-  }, 2500);
+  }, 2400);
 }
 
 /**
- * Maps a Kelvin delta (-1500..+1500) + grade vector to deterministic CSS filter preview.
- * Negative Kelvin -> cool Portra/cyan film balance; Positive Kelvin -> warm amber sunlight.
+ * Deterministic Kelvin offset -> CSS filter preview.
+ * 0K with neutral contrast returns subtle baseline; compareOriginal bypasses filter completely ("none").
  */
 function gradeToCssFilter(grade, bypass = false) {
   if (bypass || !grade) return "none";
   const k = Number(grade.tempDeltaK ?? 0);
   const contrastVal = 1 + Number(grade.contrast ?? 0) * 0.45;
   if (k === 0) {
-    return `contrast(${contrastVal.toFixed(2)})`;
+    return Math.abs(contrastVal - 1) < 0.005 ? "none" : `contrast(${contrastVal.toFixed(2)})`;
   }
   const ratio = Math.max(-1, Math.min(1, k / 1500));
   if (ratio < 0) {
     const amt = Math.abs(ratio);
-    const hue = (-14 * amt).toFixed(1);
-    const sat = (1 - 0.16 * amt).toFixed(2);
+    const hue = (-15 * amt).toFixed(1);
+    const sat = (1 - 0.17 * amt).toFixed(2);
     const bright = (1 - 0.04 * amt).toFixed(2);
     return `saturate(${sat}) contrast(${contrastVal.toFixed(2)}) hue-rotate(${hue}deg) brightness(${bright})`;
   }
-  const sepia = (0.28 * ratio).toFixed(2);
+  const sepia = (0.3 * ratio).toFixed(2);
   const sat = (1 + 0.16 * ratio).toFixed(2);
   const bright = (1 + 0.03 * ratio).toFixed(2);
   return `sepia(${sepia}) saturate(${sat}) contrast(${contrastVal.toFixed(2)}) brightness(${bright})`;
@@ -265,6 +370,23 @@ const CACHED_RELAYOUT_REPLAY = replaySessionToFrame(
 );
 
 const BASE_PRIVACY_AUDIT = evaluatePrivacyPayload(SCENARIOS.kyoto_initial.outboundPayload);
+const INITIAL_PALETTE = getByJsonPointer(CACHED_INITIAL_REPLAY.dataModel, "/palette") ?? [
+  "#2D3236",
+  "#5F85A6",
+  "#9AA7B2",
+  "#C9B99F",
+  "#DECBB5",
+];
+
+function getChaosCounts() {
+  const cases = SCENARIOS.chaos_suite.cases;
+  return {
+    total: cases.length,
+    privacy: cases.filter((c) => c.category === "privacy").length,
+    stream: cases.filter((c) => c.category === "stream").length,
+    action: cases.filter((c) => c.category === "action").length,
+  };
+}
 
 function getActiveChaosCase() {
   return (
@@ -281,18 +403,45 @@ function getActiveEvents() {
   return SCENARIOS[appState.scenarioId].events;
 }
 
-function getLiveGradePlan() {
-  const t0 = performance.now();
-  const refGrade = clampGrade({
-    ...DEFAULT_BASE_GRADE,
-    tempDeltaK: appState.kelvinDraft,
+function buildDraftReferenceGrade(kelvin = appState.kelvinDraft) {
+  const k = Math.round(Number(kelvin ?? 0));
+  if (k === 0) {
+    return clampGrade({ tempDeltaK: 0, contrast: 0, fade: 0, grain: 0 });
+  }
+  return clampGrade({
+    ...PRESET_COOL_GRADE,
+    tempDeltaK: k,
   });
+}
+
+function getLiveGradePlan(kelvin = appState.kelvinDraft) {
+  const t0 = performance.now();
+  const refGrade = buildDraftReferenceGrade(kelvin);
   const plan = computeGroupGradePlan(appState.workingFrames, DEFAULT_HERO_TOKEN, {
     referenceGrade: refGrade,
   });
   const dt = performance.now() - t0;
   appState.lastComputeMs = Math.max(0.04, dt);
   return plan;
+}
+
+function getAppliedFrameGrade(assetToken) {
+  const frame = appState.workingFrames.find((f) => f.assetToken === assetToken);
+  return frame?.manualGrade ?? null;
+}
+
+function getEffectiveFrameGrade(assetToken, livePlan) {
+  if (assetToken === DEFAULT_HERO_TOKEN) {
+    return livePlan.referenceGrade;
+  }
+  return getAppliedFrameGrade(assetToken);
+}
+
+function isSameSyncResult(plan) {
+  return plan.targets.every((t) => {
+    const current = getAppliedFrameGrade(t.assetToken);
+    return current && Math.round(current.tempDeltaK) === Math.round(t.appliedGrade.tempDeltaK);
+  });
 }
 
 function recordUserAction(actionId, payload) {
@@ -309,14 +458,32 @@ function recordUserAction(actionId, payload) {
   renderActionLog();
 }
 
-function applyDaylightSync(silentToast = false) {
+function applyDaylightSync({ silentToast = false, previousDraft = null } = {}) {
   const plan = getLiveGradePlan();
+  if (isSameSyncResult(plan) && previousDraft === null) {
+    // Avoid stacking duplicate empty undo snapshots
+    return { plan, changed: false };
+  }
+
   const { nextFrames, undoSnapshot } = applyGradePlanWithUndo(appState.workingFrames, plan);
-  appState.workingFrames = nextFrames.map((f) =>
-    f.assetToken === DEFAULT_HERO_TOKEN ? { ...f, manualGrade: { ...plan.referenceGrade } } : f,
-  );
-  appState.undoStack.push(undoSnapshot);
-  appState.appliedCount += 1;
+  // Keep workingFrames target applied values independent from future slider drafts
+  const dampingByToken = new Map(plan.targets.map((t) => [t.assetToken, t.dampingFactor]));
+  appState.workingFrames = nextFrames.map((f) => {
+    if (f.assetToken === DEFAULT_HERO_TOKEN) {
+      return { ...f, manualGrade: { ...plan.referenceGrade } };
+    }
+    if (dampingByToken.has(f.assetToken)) {
+      return { ...f, appliedDampingFactor: dampingByToken.get(f.assetToken) };
+    }
+    return f;
+  });
+
+  appState.undoStack.push({
+    undoSnapshot,
+    previousDraft,
+  });
+  appState.appliedCount = appState.undoStack.length;
+
   recordUserAction("grade_strategy", {
     referenceAssetToken: DEFAULT_HERO_TOKEN,
     referenceGrade: plan.referenceGrade,
@@ -324,24 +491,48 @@ function applyDaylightSync(silentToast = false) {
     targetCount: plan.targets.length,
     excludedNightScene: true,
   });
+
   if (!silentToast) {
     showToast(
       `已同步 ${formatKelvin(plan.referenceGrade.tempDeltaK)} 到 ${plan.targets.length} 张日景，雨夜灯笼原色保留`,
     );
   }
-  return plan;
+  return { plan, changed: true };
 }
 
 function undoLastSync(silentToast = false) {
-  const snap = appState.undoStack.pop();
-  if (!snap) return false;
-  appState.workingFrames = undoGradePlan(appState.workingFrames, snap);
-  appState.appliedCount = Math.max(0, appState.appliedCount - 1);
-  recordUserAction("undo_grade", { restoredSnapshotId: snap.snapshotId });
-  if (!silentToast) {
-    showToast("已一键撤销同组调色同步，恢复至上一快照");
+  const entry = appState.undoStack.pop();
+  if (!entry) return false;
+  const { undoSnapshot, previousDraft } = entry;
+  appState.workingFrames = undoGradePlan(appState.workingFrames, undoSnapshot).map((f) => {
+    if (!f.manualGrade && "appliedDampingFactor" in f) {
+      const clone = { ...f };
+      delete clone.appliedDampingFactor;
+      return clone;
+    }
+    return f;
+  });
+  appState.appliedCount = appState.undoStack.length;
+
+  let msg = "已撤销两张日景同步，保留封面手调";
+  if (previousDraft !== null && previousDraft !== undefined) {
+    appState.kelvinDraft = previousDraft;
+    msg = `已撤销同步并恢复先前手调色温 ${formatKelvin(previousDraft)}`;
   }
+
+  recordUserAction("undo_grade", { restoredSnapshotId: undoSnapshot.snapshotId });
+  if (!silentToast) {
+    showToast(msg);
+  }
+  appState.expFeedback = { tone: "neutral", text: msg };
   return true;
+}
+
+function cancelRevealAnimation() {
+  if (appState.revealRafId) {
+    cancelAnimationFrame(appState.revealRafId);
+    appState.revealRafId = null;
+  }
 }
 
 function stopPlayback() {
@@ -375,9 +566,7 @@ function startPlayback() {
 }
 
 function updatePlayButton() {
-  el.playIcon.innerHTML = appState.playing
-    ? `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>`
-    : `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>`;
+  el.playIcon.innerHTML = appState.playing ? ICONS.pause : ICONS.play;
   el.playLabel.textContent = appState.playing ? "暂停" : "播放";
 }
 
@@ -385,42 +574,56 @@ function updateThemeUI() {
   const theme = document.documentElement.getAttribute("data-theme") || "dark";
   const isDark = theme === "dark";
   el.themeLabel.textContent = isDark ? "纸感浅色" : "暗房黑";
-  el.themeIcon.innerHTML = isDark
-    ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>`
-    : `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
+  el.themeIcon.innerHTML = isDark ? ICONS.sun : ICONS.moon;
 }
 
-function updateViewModeUI() {
+function updateViewModeUI(animate = false) {
   const isInspector = appState.viewMode === "inspector";
   document.documentElement.setAttribute("data-view", appState.viewMode);
   el.experienceView.hidden = isInspector;
   el.inspectorView.hidden = !isInspector;
   el.toggleViewBtn.setAttribute("aria-pressed", String(isInspector));
-  el.viewToggleLabel.textContent = isInspector
-    ? "协议透视（已展开）"
-    : "协议透视（AG-UI / A2UI）";
+  el.viewToggleLabel.innerHTML = isInspector
+    ? `协议透视<span class="nav-pill-suffix">（已展开）</span>`
+    : `协议透视<span class="nav-pill-suffix">（AG-UI / A2UI）</span>`;
+
   if (!isInspector) {
     stopPlayback();
     document.body.classList.remove("show-boundaries");
   } else {
     document.body.classList.toggle("show-boundaries", appState.showBoundaries);
   }
+
+  if (animate && !prefersReducedMotion()) {
+    const target = isInspector ? el.inspectorView : el.experienceView;
+    target.classList.remove("view-entering");
+    void target.offsetWidth;
+    target.classList.add("view-entering");
+  }
 }
 
 function switchViewMode(nextMode, options = {}) {
+  const prevMode = appState.viewMode;
+  if (prevMode === nextMode && !options.scenarioId) return;
+
+  // Save current view scroll and focus; clear transient gestures & playback
+  appState.savedScrollY[prevMode] = window.scrollY;
+  appState.savedFocusEl[prevMode] = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  stopPlayback();
+  cancelRevealAnimation();
+  resetZoomGestures();
+
   appState.viewMode = nextMode;
+
   if (nextMode === "inspector") {
+    // Entry scenario priority: explicit option -> active guard -> active relayout -> initial
     if (options.scenarioId) {
       appState.scenarioId = options.scenarioId;
       if (options.chaosCaseId) {
         appState.chaosCaseId = options.chaosCaseId;
       }
-      if (appState.scenarioId === "chaos_suite") {
-        const c = getActiveChaosCase();
-        appState.frameIndex = c.category === "stream" ? c.events.length - 1 : 0;
-      } else {
-        appState.frameIndex = SCENARIOS[appState.scenarioId].events.length - 1;
-      }
+      const evts = getActiveEvents();
+      appState.frameIndex = evts.length > 0 ? evts.length - 1 : 0;
     } else if (appState.expGuardCaseId) {
       appState.scenarioId = "chaos_suite";
       appState.chaosCaseId = appState.expGuardCaseId;
@@ -429,19 +632,23 @@ function switchViewMode(nextMode, options = {}) {
     } else if (appState.expRelayoutActive) {
       appState.scenarioId = "kyoto_relayout";
       appState.frameIndex = SCENARIOS.kyoto_relayout.events.length - 1;
+    } else {
+      appState.scenarioId = "kyoto_initial";
+      appState.frameIndex = SCENARIOS.kyoto_initial.events.length - 1;
     }
   }
-  updateViewModeUI();
-  renderAll();
-  window.scrollTo({ top: 0, behavior: "smooth" });
-}
 
-function getEffectiveFrameGrade(assetToken, livePlan) {
-  if (assetToken === DEFAULT_HERO_TOKEN) {
-    return livePlan.referenceGrade;
+  updateViewModeUI(true);
+  renderAll();
+
+  // Restore scroll position cleanly without forced smooth jump to top
+  const targetY = appState.savedScrollY[nextMode] ?? 0;
+  window.scrollTo({ top: targetY, behavior: "auto" });
+
+  const restoreFocus = appState.savedFocusEl[nextMode];
+  if (restoreFocus && document.contains(restoreFocus) && !restoreFocus.closest("[hidden]")) {
+    restoreFocus.focus({ preventScroll: true });
   }
-  const working = appState.workingFrames.find((f) => f.assetToken === assetToken);
-  return working?.manualGrade ?? null;
 }
 
 function isCoverLocked(heroProps) {
@@ -453,7 +660,7 @@ function isCoverLocked(heroProps) {
 }
 
 /* ==========================================================================
-   MODE 1: Experience Mode Rendering & Interactive Guide Logic
+   MODE 1: Experience Mode — Stable DOM Updates, Drawers & Darkroom Zoom
    ========================================================================== */
 
 function evaluateExperienceGuardCase(caseId) {
@@ -463,411 +670,466 @@ function evaluateExperienceGuardCase(caseId) {
     const audit = evaluatePrivacyPayload(c.payload);
     return {
       caseId: c.id,
+      category: c.category,
       shortLabel: c.shortLabel,
       code: audit.code,
       title: audit.title,
       explanation: audit.explanation,
-      badge: "隐私防火墙 · 整批拦截",
+      badge: "隐私防火墙 · 已阻断未发送",
+      safePill: "已阻断未发送 · 原画册无损",
+    };
+  }
+  if (c.category === "action") {
+    const res = evaluateUpstreamAction(c.action);
+    return {
+      caseId: c.id,
+      category: c.category,
+      shortLabel: c.shortLabel,
+      code: res.code,
+      title: res.title,
+      explanation: res.explanation,
+      badge: "上行门禁 · 已阻断未发送",
+      safePill: "已阻断未发送 · 原画册无损",
     };
   }
   const replay = replaySessionToFrame(c.events, c.events.length - 1, CATALOG_SPEC);
   const v = replay.violations[0];
   return {
     caseId: c.id,
+    category: c.category,
     shortLabel: c.shortLabel,
     code: v?.code ?? c.expectedError,
     title: v?.title ?? c.title,
     explanation: v?.explanation ?? c.subtitle,
-    badge: "宿主原子回滚 · FallbackErrorCard",
+    badge: "宿主原子回滚 · 已阻断未渲染",
+    safePill: "已阻断未渲染 · 原画册无损",
   };
+}
+
+function closePhoneDrawers({ restoreFocus = true } = {}) {
+  const wasOpen = appState.expAuditOpen || Boolean(appState.expGuardCaseId);
+  appState.expAuditOpen = false;
+  appState.expGuardCaseId = null;
+  if (appState.expActiveStep === 3) {
+    appState.expActiveStep = 0;
+  }
+  renderExperienceMode(getLiveGradePlan());
+  if (wasOpen && restoreFocus && appState.drawerReturnFocus && document.contains(appState.drawerReturnFocus)) {
+    appState.drawerReturnFocus.focus({ preventScroll: true });
+    appState.drawerReturnFocus = null;
+  }
+}
+
+function openAuditDrawer(triggerEl) {
+  appState.drawerReturnFocus = triggerEl instanceof HTMLElement ? triggerEl : document.activeElement;
+  appState.expGuardCaseId = null; // mutually exclusive with guard drawer
+  appState.expAuditOpen = true;
+  renderExperienceMode(getLiveGradePlan());
+  const closeBtn = el.expAuditDrawer.querySelector(".phone-drawer-close");
+  closeBtn?.focus({ preventScroll: true });
+}
+
+function openGuardDrawer(caseId, triggerEl) {
+  if (!appState.expGuardCaseId) {
+    appState.drawerReturnFocus = triggerEl instanceof HTMLElement ? triggerEl : document.activeElement;
+  }
+  appState.expAuditOpen = false; // mutually exclusive with audit drawer
+  appState.expGuardCaseId = caseId;
+  renderExperienceMode(getLiveGradePlan());
+  const closeBtn = el.expGuardDrawer.querySelector(".phone-drawer-close");
+  closeBtn?.focus({ preventScroll: true });
+}
+
+function initPaletteBar() {
+  el.expPaletteBar.innerHTML = INITIAL_PALETTE.slice(0, 5)
+    .map(
+      (hex, idx) => `
+      <button
+        type="button"
+        class="palette-seg"
+        data-hex="${escapeHtml(hex)}"
+        data-idx="${idx}"
+        style="background: ${escapeHtml(hex)};"
+        aria-label="主色调 ${idx + 1}：${escapeHtml(hex)}"
+        title="${escapeHtml(hex)}"
+      ></button>`,
+    )
+    .join("");
+
+  const selectHex = (btn) => {
+    const hex = btn.getAttribute("data-hex");
+    const idx = Number(btn.getAttribute("data-idx"));
+    appState.expSelectedSwatch = { hex, idx };
+    updatePaletteReadout();
+  };
+
+  el.expPaletteBar.addEventListener("pointerenter", (e) => {
+    const seg = e.target.closest(".palette-seg");
+    if (seg) selectHex(seg);
+  }, true);
+
+  el.expPaletteBar.addEventListener("focusin", (e) => {
+    const seg = e.target.closest(".palette-seg");
+    if (seg) selectHex(seg);
+  });
+
+  el.expPaletteBar.addEventListener("click", (e) => {
+    const seg = e.target.closest(".palette-seg");
+    if (!seg) return;
+    selectHex(seg);
+  });
+
+  el.expPaletteReadout.addEventListener("click", async () => {
+    const hex = appState.expSelectedSwatch?.hex ?? INITIAL_PALETTE[3];
+    try {
+      await navigator.clipboard.writeText(hex);
+      showToast(`已复制色号 ${hex}`);
+    } catch {
+      showToast(`当前主色 ${hex}`);
+    }
+  });
+}
+
+function updatePaletteReadout() {
+  const segs = el.expPaletteBar.querySelectorAll(".palette-seg");
+  segs.forEach((seg) => {
+    const idx = Number(seg.getAttribute("data-idx"));
+    seg.classList.toggle("active", appState.expSelectedSwatch?.idx === idx);
+  });
+
+  if (appState.expSelectedSwatch) {
+    el.expPaletteDot.style.background = appState.expSelectedSwatch.hex;
+    el.expPaletteText.textContent = appState.expSelectedSwatch.hex;
+  } else {
+    el.expPaletteDot.style.background = INITIAL_PALETTE[3] ?? "#C9B99F";
+    el.expPaletteText.textContent = "5 色提取";
+  }
+}
+
+function renderAuditDrawerHtml() {
+  const kbLabel = formatKb(BASE_PRIVACY_AUDIT.payloadBytes);
+  const sampleHero = getSampleMeta(DEFAULT_HERO_TOKEN);
+  const heroFrame = SCENARIOS.kyoto_initial.outboundPayload.frames.find(
+    (f) => f.assetToken === DEFAULT_HERO_TOKEN,
+  );
+  const sampleExcerpt = {
+    assetToken: heroFrame.assetToken,
+    sceneCategory: heroFrame.sceneCategory,
+    capturedTimeBucket: heroFrame.capturedTimeBucket,
+    dominantPalette: heroFrame.dominantPalette.slice(0, 3),
+    relativeStopLabel: heroFrame.relativeStopLabel,
+  };
+
+  return `
+    <div class="phone-drawer-head">
+      <div class="phone-drawer-title-group">
+        <span class="phone-drawer-kicker">本地演示 · 拟发送的内容</span>
+        <h3 class="phone-drawer-title" id="exp-audit-drawer-title">隐私审计凭条（0 原图上传）</h3>
+      </div>
+      <button type="button" class="phone-drawer-close" aria-label="关闭隐私审计抽屉">${ICONS.close}</button>
+    </div>
+    <div class="phone-drawer-body">
+      <div class="drawer-stat-grid">
+        <div class="drawer-stat">
+          <span class="drawer-stat-label">原始照片像素</span>
+          <span class="drawer-stat-val ok mono">0 B</span>
+        </div>
+        <div class="drawer-stat">
+          <span class="drawer-stat-label">精确 GPS 坐标</span>
+          <span class="drawer-stat-val ok mono">0 条</span>
+        </div>
+        <div class="drawer-stat">
+          <span class="drawer-stat-label">拟发语义摘要</span>
+          <span class="drawer-stat-val mono">${BASE_PRIVACY_AUDIT.frameCount} 份 · ${kbLabel}</span>
+        </div>
+        <div class="drawer-stat">
+          <span class="drawer-stat-label">入册 / 端侧折叠</span>
+          <span class="drawer-stat-val mono">${BASE_PRIVACY_AUDIT.eligibleCount} 入册 / ${BASE_PRIVACY_AUDIT.culledCount} 折叠</span>
+        </div>
+      </div>
+
+      <div class="drawer-mapping-card">
+        <div class="drawer-mapping-head">
+          <img class="drawer-mapping-thumb" src="${sampleHero.src}" alt="${escapeHtml(sampleHero.title)}" />
+          <div>
+            <div class="drawer-mapping-label">样例映射：${escapeHtml(sampleHero.title)}</div>
+            <div class="drawer-mapping-sub">原图留在本机相册，仅拟发下方脱敏字段</div>
+          </div>
+        </div>
+        <pre class="drawer-mini-json">${highlightJson(sampleExcerpt)}</pre>
+      </div>
+
+      <p class="drawer-note">
+        当前色温预览（<strong class="mono">${formatKelvin(appState.kelvinDraft)}</strong>）仅在本机实时计算，不随摘要上传；本页为静态演示样例，不发起真实网络抓包或上传。
+      </p>
+
+      <div class="phone-drawer-actions">
+        <button type="button" class="phone-drawer-btn primary" data-audit-action="close">返回画册</button>
+        <button type="button" class="phone-drawer-btn" data-audit-action="inspector">查看完整 JSON 载荷</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderGuardDrawerHtml(guardResult) {
+  return `
+    <div class="phone-drawer-head">
+      <div class="phone-drawer-title-group">
+        <span class="phone-drawer-kicker">${escapeHtml(guardResult.badge)}</span>
+        <h3 class="phone-drawer-title" id="exp-guard-drawer-title">${escapeHtml(guardResult.title)}</h3>
+      </div>
+      <button type="button" class="phone-drawer-close" aria-label="关闭拦截抽屉">${ICONS.close}</button>
+    </div>
+    <div class="phone-drawer-body">
+      <div class="guard-status-row">
+        <span class="guard-pill guard-pill-danger">模拟违规输入</span>
+        <span class="guard-pill guard-pill-safe">${escapeHtml(guardResult.safePill)}</span>
+      </div>
+      <div class="guard-code-box">${escapeHtml(guardResult.code)}</div>
+      <p class="guard-desc">${escapeHtml(guardResult.explanation)}</p>
+      <p class="drawer-note">
+        您当前的封面锁定、色温手调（<strong class="mono">${formatKelvin(appState.kelvinDraft)}</strong>）与撤销历史均保持原样，未被违规响应污染。
+      </p>
+      <div class="phone-drawer-actions">
+        <button type="button" class="phone-drawer-btn primary" data-guard-action="dismiss">继续浏览</button>
+        <button type="button" class="phone-drawer-btn" data-guard-action="next">换一种拦截</button>
+        <button type="button" class="phone-drawer-btn" data-guard-action="inspector">看协议帧</button>
+      </div>
+    </div>
+  `;
 }
 
 function renderExperienceMode(livePlan) {
   const kbLabel = formatKb(BASE_PRIVACY_AUDIT.payloadBytes);
-  el.expLeadKb.textContent = kbLabel;
-  el.expEvidenceBytes.textContent = `0 B 原图 · ${kbLabel} 摘要`;
-  el.expEvidenceFootnote.textContent = `另有 ${BASE_PRIVACY_AUDIT.culledCount} 张连拍重复/模糊废片已在端侧自动折叠，未进入画册`;
+  const chaosCounts = getChaosCounts();
 
-  const activeReplay = appState.expRelayoutActive ? CACHED_RELAYOUT_REPLAY : CACHED_INITIAL_REPLAY;
+  el.expReceiptKb.textContent = kbLabel;
+  el.expReceiptCounts.innerHTML = `<span class="nowrap">${BASE_PRIVACY_AUDIT.frameCount} 份</span>摘要（<span class="nowrap">${BASE_PRIVACY_AUDIT.eligibleCount} 入册</span> / <span class="nowrap">${BASE_PRIVACY_AUDIT.culledCount} 折叠</span>）`;
+  el.expInspectorEntryLabel.textContent = `协议透视 · ${chaosCounts.total} 项反例`;
+  el.expEvidenceFootnote.textContent = `另有 ${BASE_PRIVACY_AUDIT.culledCount} 张连拍重复或模糊废片已在端侧自动折叠，未进入画册；共 ${BASE_PRIVACY_AUDIT.frameCount} 份脱敏摘要（${kbLabel}）。`;
+
   const isMinimal = appState.expRelayoutActive;
-  const heroProps = activeReplay.components.folio_root?.props ?? {};
-  const splitProps = activeReplay.components.split_midday?.props ?? {};
-  const noteProps =
-    activeReplay.components.note_opening?.props ??
-    activeReplay.components.note_midday?.props ??
-    {};
-  const palette = getByJsonPointer(activeReplay.dataModel, "/palette") ?? [
-    "#2D3236",
-    "#7A848C",
-    "#C9B99F",
-    "#E8E3DA",
-    "#C86D2E",
-  ];
-
-  // Top pills inside phone mockup
   const guardResult = appState.expGuardCaseId
     ? evaluateExperienceGuardCase(appState.expGuardCaseId)
     : null;
-  el.expZeroKbPill.classList.toggle("guard-active", Boolean(guardResult));
-  el.expZeroKbPill.innerHTML = guardResult
-    ? `<span class="pulse-dot" aria-hidden="true"></span><span>越权已拦截 · 0 损坏</span>`
-    : `<span class="pulse-dot" aria-hidden="true"></span><span>0 KB 原图上传</span>`;
 
-  el.expStylePill.textContent = isMinimal ? "极简留白风" : "经典杂志";
-  el.expStylePill.classList.toggle("minimal", isMinimal);
+  // Phone topbar controls
+  el.expZeroKbBtn.classList.toggle("guard-active", Boolean(guardResult));
+  el.expZeroKbBtn.setAttribute("aria-expanded", String(appState.expAuditOpen));
+  el.expZeroKbLabel.textContent = guardResult ? "越权已拦截 · 0 损坏" : "0 KB 原图上传";
 
-  // Guard sheet overlay when Step 3 is triggered
-  if (guardResult) {
-    el.expGuardSheet.hidden = false;
-    el.expGuardSheet.innerHTML = `
-      <div class="phone-guard-card">
-        <div class="phone-guard-head">
-          <span class="phone-guard-tag">${escapeHtml(guardResult.badge)}</span>
-          <span class="phone-guard-safe">✓ 原画册零损坏</span>
-        </div>
-        <h4 class="phone-guard-title">${escapeHtml(guardResult.title)}</h4>
-        <div class="phone-guard-code">${escapeHtml(guardResult.code)}</div>
-        <p class="phone-guard-desc">${escapeHtml(guardResult.explanation)}</p>
-        <div class="phone-guard-actions">
-          <button type="button" class="phone-guard-btn primary" id="exp-dismiss-guard">
-            收起并继续浏览原画册
-          </button>
-          <button type="button" class="phone-guard-btn" id="exp-switch-guard">
-            再试另一种越权
-          </button>
-        </div>
-      </div>
-    `;
-    document.getElementById("exp-dismiss-guard")?.addEventListener("click", () => {
-      appState.expGuardCaseId = null;
-      if (appState.expActiveStep === 3) appState.expActiveStep = 0;
-      renderAll();
-    });
-    document.getElementById("exp-switch-guard")?.addEventListener("click", () => {
-      triggerExperienceStep(3);
-    });
+  el.expStyleBtn.setAttribute("aria-pressed", String(isMinimal));
+  el.expStyleLabel.textContent = isMinimal ? "极简留白" : "经典杂志";
+
+  // Folio body layout classes (never rebuild DOM nodes, preserve CSS transitions!)
+  el.expPhoneFolio.classList.toggle("density-minimal", isMinimal);
+  el.expPhoneFolio.classList.toggle("dimmed", Boolean(guardResult || appState.expAuditOpen));
+  el.expHeroCard.classList.toggle("highlight-pulse", appState.expHeroPulse);
+
+  // Hero photo & controls
+  const heroLocked = Boolean(appState.coverLockedOverride);
+  const heroFilter = gradeToCssFilter(livePlan.referenceGrade, appState.compareOriginal);
+  el.expHeroImg.style.filter = heroFilter;
+  el.expHeroHud.textContent = appState.compareOriginal
+    ? "原图对照"
+    : `${formatKelvin(appState.kelvinDraft)} · 35mm`;
+  el.expLockToggle.classList.toggle("locked", heroLocked);
+  el.expLockToggle.setAttribute("aria-pressed", String(heroLocked));
+  el.expLockIcon.innerHTML = heroLocked ? ICONS.lock : ICONS.unlock;
+  el.expLockText.textContent = heroLocked ? "已锁封面" : "锁封面";
+
+  // Palette strip active state
+  updatePaletteReadout();
+
+  // Split spread — read ACTUAL applied grades from workingFrames (never livePlan draft!)
+  el.expSplitWrap.classList.toggle("minimal-framed", isMinimal);
+  el.expSplitGrid.classList.toggle("minimal", isMinimal);
+
+  const museumFrame = appState.workingFrames.find((f) => f.assetToken === MUSEUM_TOKEN);
+  const cafeFrame = appState.workingFrames.find((f) => f.assetToken === CAFE_TOKEN);
+  const museumApplied = museumFrame?.manualGrade ?? null;
+  const cafeApplied = cafeFrame?.manualGrade ?? null;
+
+  el.expSplitImg0.style.filter = gradeToCssFilter(museumApplied, appState.compareOriginal);
+  if (museumApplied && !appState.compareOriginal) {
+    el.expSplitBadge0.hidden = false;
+    el.expSplitBadge0.textContent = formatKelvin(museumApplied.tempDeltaK);
   } else {
-    el.expGuardSheet.hidden = true;
-    el.expGuardSheet.innerHTML = "";
+    el.expSplitBadge0.hidden = true;
   }
 
-  // Phone Folio Content
-  const heroSample = getSampleMeta(DEFAULT_HERO_TOKEN);
-  const heroLocked = Boolean(appState.coverLockedOverride);
-  const heroGrade = livePlan.referenceGrade;
-  const heroFilter = gradeToCssFilter(heroGrade, appState.compareOriginal);
+  el.expSplitImg1.style.filter = gradeToCssFilter(cafeApplied, appState.compareOriginal);
+  if (cafeApplied && !appState.compareOriginal) {
+    const damp = cafeFrame?.appliedDampingFactor;
+    el.expSplitBadge1.hidden = false;
+    el.expSplitBadge1.textContent = damp && damp < 1
+      ? `${formatKelvin(cafeApplied.tempDeltaK)} ×${damp}`
+      : formatKelvin(cafeApplied.tempDeltaK);
+  } else {
+    el.expSplitBadge1.hidden = true;
+  }
 
-  const splitItems = Array.isArray(splitProps.items) && splitProps.items.length >= 2
-    ? splitProps.items
-    : [
-        { assetToken: MUSEUM_TOKEN, caption: "午间清水混凝土庭院" },
-        { assetToken: CAFE_TOKEN, caption: "午后斜阳洞石咖啡馆" },
-      ];
+  // Night lantern card (always filter: none, highlights amber rim when daylight sync applied)
+  const hasSyncedDaylight = Boolean(museumApplied || cafeApplied);
+  el.expNightImg.style.filter = "none";
+  el.expNightCard.classList.toggle("protected", hasSyncedDaylight);
+  el.expNightBadge.textContent = hasSyncedDaylight ? "保留原色" : "夜景自动豁免";
 
-  const nightSample = getSampleMeta(NIGHT_TOKEN);
-  const nightProtectedActive = appState.appliedCount > 0 || appState.expActiveStep === 1;
+  // Integrated bottom Kelvin vernier
+  syncVernierVisuals();
+  el.expBtnApply.textContent = `同步日景 (${livePlan.targets.length} 张)`;
+  const canUndo = appState.undoStack.length > 0;
+  el.expBtnUndo.disabled = !canUndo;
+  el.expBtnUndo.textContent = canUndo ? `撤销 (${appState.undoStack.length})` : "撤销";
 
-  el.expPhoneFolio.className = `phone-folio-body ${isMinimal ? "density-minimal" : ""} ${
-    guardResult ? "dimmed" : ""
-  }`;
-  el.expPhoneFolio.innerHTML = `
-    <article class="phone-hero ${appState.expHeroPulse ? "highlight-pulse" : ""}">
-      <img
-        id="exp-hero-img"
-        src="${heroSample.src}"
-        alt="${escapeHtml(heroSample.title)}"
-        style="filter: ${heroFilter};"
-      />
-      <div class="phone-hero-overlay">
-        <div class="phone-hero-top">
-          <span class="phone-hud-chip" id="exp-hero-hud">
-            ${appState.compareOriginal ? "原图对照 · 0K" : `${formatKelvin(heroGrade.tempDeltaK)} · 35mm`}
-          </span>
-          <button
-            type="button"
-            class="phone-lock-chip ${heroLocked ? "locked" : ""}"
-            id="exp-lock-toggle"
-            title="点击切换封面锁图保护"
-          >
-            ${heroLocked ? "🔒 已锁定封面" : "🔓 锁定封面"}
-          </button>
-        </div>
-        <div>
-          <div class="phone-hero-kicker">${escapeHtml(heroProps.issueLabel ?? "KYOTO · 35MM EDITION")}</div>
-          <h2 class="phone-hero-title">${escapeHtml(heroProps.title ?? "KYOTO AFTER RAIN")}</h2>
-          <p class="phone-hero-sub">${escapeHtml(heroProps.subtitle ?? "石板雨痕、清水混凝土与雨夜灯笼的一日漫步")}</p>
-        </div>
-      </div>
-    </article>
+  // In-Phone Darkroom Zoom overlay state
+  el.expDarkroomZoom.hidden = !appState.expZoomOpen;
+  if (appState.expZoomOpen) {
+    syncZoomVisuals();
+  }
 
-    <div class="phone-palette-strip" aria-label="CoreImage 5 色色板">
-      <span class="phone-palette-label">5 色色板</span>
-      <div class="phone-swatches">
-        ${palette
-          .slice(0, 5)
-          .map(
-            (hex) => `
-          <span class="phone-swatch" title="${escapeHtml(hex)}">
-            <span class="phone-swatch-dot" style="background: ${escapeHtml(hex)};"></span>
-            <span class="phone-swatch-hex">${escapeHtml(hex)}</span>
-          </span>`,
-          )
-          .join("")}
-      </div>
-    </div>
+  // In-Phone Mutually Exclusive Drawers
+  const anyDrawer = appState.expAuditOpen || Boolean(guardResult);
+  el.expSheetBackdrop.hidden = !anyDrawer;
 
-    <section class="phone-split-card ${isMinimal ? "minimal-framed" : ""}">
-      <div class="phone-split-head">
-        <span class="phone-split-title">${escapeHtml(splitProps.title ?? "午间建筑与斜阳咖啡")}</span>
-        <span class="phone-split-meta">${isMinimal ? "极简留白装裱" : "非对称双页"}</span>
-      </div>
-      <div class="phone-split-grid ${isMinimal ? "minimal" : ""}">
-        ${splitItems
-          .map((item) => {
-            const sample = getSampleMeta(item.assetToken);
-            const appliedGrade = getEffectiveFrameGrade(item.assetToken, livePlan);
-            const targetMatch = livePlan.targets.find((t) => t.assetToken === item.assetToken);
-            const filterCss = gradeToCssFilter(appliedGrade, appState.compareOriginal);
-            return `
-              <figure class="phone-split-item">
-                <img src="${sample.src}" alt="${escapeHtml(sample.title)}" style="filter: ${filterCss};" />
-                ${
-                  appliedGrade
-                    ? `<span class="phone-sync-badge">${formatKelvin(appliedGrade.tempDeltaK)}${
-                        targetMatch && targetMatch.dampingFactor < 1
-                          ? ` ×${targetMatch.dampingFactor}`
-                          : ""
-                      }</span>`
-                    : ""
-                }
-                <figcaption>${escapeHtml(item.caption ?? sample.title)}</figcaption>
-              </figure>`;
-          })
-          .join("")}
-      </div>
-      <p class="phone-footnote">
-        ${escapeHtml(
-          noteProps.body ??
-            "清晨湿润石板巷定下冷调基色，午间混凝土几何光影与午后斜阳依次展开呼吸感。",
-        )}
-      </p>
-    </section>
-
-    <article class="phone-night-card ${nightProtectedActive ? "protected" : ""}" id="exp-night-card">
-      <img src="${nightSample.src}" alt="${escapeHtml(nightSample.title)}" style="filter: none;" />
-      <div class="phone-night-overlay">
-        <div class="phone-night-copy">
-          <span class="phone-night-title">${escapeHtml(nightSample.title)}</span>
-          <span class="phone-night-sub">20:00-20:30 · 3100K 暖光灯笼</span>
-        </div>
-        <span class="night-protect-badge">
-          ${nightProtectedActive ? "✦ 夜景保护 · 原色保留" : "夜景自动豁免"}
-        </span>
-      </div>
-    </article>
-  `;
-
-  document.getElementById("exp-lock-toggle")?.addEventListener("click", () => {
-    appState.coverLockedOverride = !appState.coverLockedOverride;
-    recordUserAction(appState.coverLockedOverride ? "lock_cover" : "unlock_cover", {
-      assetToken: DEFAULT_HERO_TOKEN,
+  if (appState.expAuditOpen) {
+    el.expAuditDrawer.hidden = false;
+    el.expAuditDrawer.innerHTML = renderAuditDrawerHtml();
+    el.expAuditDrawer.querySelector(".phone-drawer-close")?.addEventListener("click", () => {
+      closePhoneDrawers({ restoreFocus: true });
     });
-    showToast(
-      appState.coverLockedOverride
-        ? "已锁定封面主图（后续重排不会覆盖封面）"
-        : "已解除封面锁定",
-    );
-    renderAll();
-  });
+    el.expAuditDrawer.querySelector('[data-audit-action="close"]')?.addEventListener("click", () => {
+      closePhoneDrawers({ restoreFocus: true });
+    });
+    el.expAuditDrawer.querySelector('[data-audit-action="inspector"]')?.addEventListener("click", () => {
+      appState.payloadOpen = true;
+      el.privacyPayloadDrawer.hidden = false;
+      el.togglePayloadBtn.setAttribute("aria-expanded", "true");
+      el.togglePayloadBtn.textContent = "收起外发载荷";
+      appState.expAuditOpen = false;
+      switchViewMode("inspector", { scenarioId: "kyoto_initial" });
+    });
+  } else {
+    el.expAuditDrawer.hidden = true;
+  }
 
-  // Seamless Halide-Style Darkroom Dock
+  if (guardResult) {
+    el.expGuardDrawer.hidden = false;
+    el.expGuardDrawer.innerHTML = renderGuardDrawerHtml(guardResult);
+    el.expGuardDrawer.querySelector(".phone-drawer-close")?.addEventListener("click", () => {
+      closePhoneDrawers({ restoreFocus: true });
+    });
+    el.expGuardDrawer.querySelector('[data-guard-action="dismiss"]')?.addEventListener("click", () => {
+      closePhoneDrawers({ restoreFocus: true });
+    });
+    el.expGuardDrawer.querySelector('[data-guard-action="next"]')?.addEventListener("click", () => {
+      triggerExperienceStep(3);
+    });
+    el.expGuardDrawer.querySelector('[data-guard-action="inspector"]')?.addEventListener("click", () => {
+      const targetCase = appState.expGuardCaseId;
+      switchViewMode("inspector", { scenarioId: "chaos_suite", chaosCaseId: targetCase });
+    });
+  } else {
+    el.expGuardDrawer.hidden = true;
+  }
+
+  // Right column 3-Step cards & shared feedback strip
+  renderExperienceGuideCards();
+
+  // Collapsible Evidence Detail Panel
+  el.expToggleEvidenceBtn.setAttribute("aria-expanded", String(appState.expEvidenceOpen));
+  el.expToggleEvidenceLabel.textContent = appState.expEvidenceOpen ? "收起明细" : "查看明细";
+  el.expEvidenceDrawer.hidden = !appState.expEvidenceOpen;
+  if (appState.expEvidenceOpen) {
+    renderExperienceEvidenceList(livePlan);
+  }
+}
+
+function syncVernierVisuals() {
   const k = appState.kelvinDraft;
   const pct = ((k + 1500) / 3000) * 100;
   const toneClass = k > 0 ? "warm" : k < 0 ? "cool" : "neutral";
-  const canUndo = appState.undoStack.length > 0;
 
-  el.expDarkroomDock.innerHTML = `
-    <div class="dock-top-row">
-      <div class="dock-title-col">
-        <span class="dock-kicker">HALIDE · LOCAL KELVIN VERNIER</span>
-        <span class="dock-title">色温游标 · 0 网络请求</span>
-      </div>
-      <div class="dock-readout-row">
-        <button
-          type="button"
-          class="dock-compare-btn ${appState.compareOriginal ? "active" : ""}"
-          id="exp-btn-compare"
-        >
-          ${appState.compareOriginal ? "看调色" : "比原图"}
-        </button>
-        <span class="dock-kelvin ${toneClass}" id="exp-kelvin-readout">${formatKelvin(k)}</span>
-      </div>
-    </div>
-
-    <div class="vernier-wrap">
-      <div class="vernier-track">
-        <div class="vernier-center-mark"></div>
-        <div class="vernier-needle ${toneClass}" id="exp-vernier-needle" style="left: ${pct}%;"></div>
-        <input
-          type="range"
-          class="vernier-input"
-          id="exp-kelvin-slider"
-          min="-1500"
-          max="1500"
-          step="25"
-          value="${k}"
-          aria-label="端侧色温游标 -1500K 到 +1500K"
-        />
-      </div>
-      <div class="vernier-scale">
-        <span>-1500K 冷青</span>
-        <span>-650K</span>
-        <span>0K 原色</span>
-        <span>+750K</span>
-        <span>+1500K 暖阳</span>
-      </div>
-    </div>
-
-    <div class="dock-btn-row-full">
-      <button type="button" class="dock-btn-primary" id="exp-btn-apply">
-        应用到日景（${livePlan.targets.length} 张）
-      </button>
-      <button type="button" class="dock-btn-secondary" id="exp-btn-undo" ${canUndo ? "" : "disabled"}>
-        一键撤销${canUndo ? ` (${appState.undoStack.length})` : ""}
-      </button>
-    </div>
-
-    <button
-      type="button"
-      class="dock-btn-relayout ${isMinimal ? "is-minimal" : ""}"
-      id="exp-btn-relayout"
-    >
-      <span>${isMinimal ? "✦ 当前：极简留白（点此切回经典画册）" : "原地重排（保留封面）"}</span>
-    </button>
-  `;
-
-  document.getElementById("exp-kelvin-slider")?.addEventListener("input", (e) => {
-    appState.kelvinDraft = Number(e.target.value);
-    appState.compareOriginal = false;
-    updateExperienceLiveSlider();
-  });
-
-  document.getElementById("exp-btn-compare")?.addEventListener("click", () => {
-    appState.compareOriginal = !appState.compareOriginal;
-    renderAll();
-  });
-
-  document.getElementById("exp-btn-apply")?.addEventListener("click", () => {
-    appState.expGuardCaseId = null;
-    applyDaylightSync(false);
-    appState.expActiveStep = 1;
-    renderAll();
-  });
-
-  document.getElementById("exp-btn-undo")?.addEventListener("click", () => {
-    if (undoLastSync(false)) {
-      if (appState.appliedCount === 0 && appState.expActiveStep === 1) {
-        appState.expActiveStep = 0;
-      }
-      renderAll();
-    }
-  });
-
-  document.getElementById("exp-btn-relayout")?.addEventListener("click", () => {
-    appState.expGuardCaseId = null;
-    if (!appState.expRelayoutActive) {
-      appState.coverLockedOverride = true;
-      appState.expRelayoutActive = true;
-      appState.expActiveStep = 2;
-      recordUserAction("relayout_narrative", {
-        targetStyle: "minimal_whitespace",
-        preserveLockedCover: true,
-      });
-      showToast(`已原地重排为「极简留白风」，封面与 ${formatKelvin(appState.kelvinDraft)} 手调色温完整保留`);
-    } else {
-      appState.expRelayoutActive = false;
-      if (appState.expActiveStep === 2) appState.expActiveStep = 0;
-      showToast("已切回经典杂志画册，封面与色温继续保留");
-    }
-    renderAll();
-  });
-
-  // Update 3-Step Guide Cards active & live feedback
-  renderExperienceGuideCards(livePlan, guardResult);
-
-  // Live 0-Byte Privacy Evidence Card
-  renderExperienceEvidenceList(livePlan);
+  el.expKelvinSlider.value = String(k);
+  el.expVernierNeedle.style.left = `${pct}%`;
+  el.expVernierNeedle.className = `vernier-needle ${toneClass}`;
+  el.expKelvinReadout.textContent = appState.compareOriginal ? "原图" : formatKelvin(k);
+  el.expKelvinReadout.className = `dock-kelvin mono ${appState.compareOriginal ? "neutral" : toneClass}`;
+  el.expBtnCompare.setAttribute("aria-pressed", String(appState.compareOriginal));
+  el.expBtnCompare.textContent = appState.compareOriginal ? "看调色" : "对比";
 }
 
-function renderExperienceGuideCards(livePlan, guardResult) {
-  const stepCards = el.expGuidedSteps.querySelectorAll(".guide-card");
-  stepCards.forEach((card) => {
+function updateExperienceScrubFrame() {
+  const refGrade = buildDraftReferenceGrade(appState.kelvinDraft);
+  const filterCss = gradeToCssFilter(refGrade, appState.compareOriginal);
+
+  syncVernierVisuals();
+  el.expHeroImg.style.filter = filterCss;
+  el.expHeroHud.textContent = appState.compareOriginal
+    ? "原图对照"
+    : `${formatKelvin(appState.kelvinDraft)} · 35mm`;
+
+  if (appState.expZoomOpen) {
+    syncZoomVisuals();
+  }
+
+  // Update only hero thumbnail in expanded evidence drawer without rebuilding DOM list
+  const heroEvImg = el.expEvidenceList.querySelector('[data-ev-img="hero"]');
+  if (heroEvImg) {
+    heroEvImg.style.filter = filterCss;
+  }
+  const heroEvStatus = el.expEvidenceList.querySelector('[data-ev-status="hero"]');
+  if (heroEvStatus) {
+    heroEvStatus.textContent = `${appState.coverLockedOverride ? "封面已锁" : "封面主图"} · ${formatKelvin(appState.kelvinDraft)}`;
+  }
+}
+
+function renderExperienceGuideCards() {
+  const cards = el.expGuidedSteps.querySelectorAll(".guide-card");
+  cards.forEach((card) => {
     const num = Number(card.getAttribute("data-exp-step"));
-    card.classList.toggle("active", appState.expActiveStep === num);
+    const isActive = appState.expActiveStep === num;
+    const isCompleted = appState.expCompletedSteps.has(num);
+    card.classList.toggle("active", isActive);
+    card.classList.toggle("completed", isCompleted);
+
+    const badge = document.getElementById(`exp-step-num-${num}`);
+    if (badge) {
+      badge.innerHTML = isCompleted && !isActive ? ICONS.check : String(num);
+    }
   });
 
-  // Step 1 feedback
-  if (appState.expActiveStep === 1 || appState.appliedCount > 0) {
-    const cafeTarget = livePlan.targets.find((t) => t.assetToken === CAFE_TOKEN);
-    el.expFeedback1.hidden = false;
-    el.expFeedback1.textContent = `✓ 已同步 2 张日景（庭院 ${formatKelvin(
-      livePlan.referenceGrade.tempDeltaK,
-    )} · 咖啡馆 ${formatKelvin(cafeTarget?.appliedGrade?.tempDeltaK ?? -553)} ×0.85），雨夜灯笼原色保留`;
-  } else {
-    el.expFeedback1.hidden = true;
-  }
-
-  // Step 2 feedback
-  if (appState.expActiveStep === 2 || appState.expRelayoutActive) {
-    el.expFeedback2.hidden = false;
-    el.expFeedback2.textContent = `✓ 已切换「极简留白风」，🔒 锁定封面与 ${formatKelvin(
-      appState.kelvinDraft,
-    )} 手调参数纹丝不动`;
-  } else {
-    el.expFeedback2.hidden = true;
-  }
-
-  // Step 3 feedback
-  if (guardResult) {
-    el.expFeedback3.hidden = false;
-    el.expFeedback3.textContent = `✓ 已拦截「${guardResult.shortLabel}」（${guardResult.code}），左侧已亮兜底卡且原画册 0 损坏`;
-  } else {
-    el.expFeedback3.hidden = true;
-  }
+  el.expFeedbackBar.className = `guided-feedback-bar tone-${appState.expFeedback.tone}`;
+  el.expFeedbackText.textContent = appState.expFeedback.text;
 }
 
 function renderExperienceEvidenceList(livePlan) {
-  const targetMap = new Map(livePlan.targets.map((t) => [t.assetToken, t]));
-
   el.expEvidenceList.innerHTML = ORDERED_SAMPLE_TOKENS.map((tok) => {
     const sample = getSampleMeta(tok);
     const frame = appState.workingFrames.find((f) => f.assetToken === tok);
     const primaryHex = frame?.dominantPalette?.[2] ?? frame?.dominantPalette?.[0] ?? "#888888";
+    const sceneZh = SCENE_ZH_MAP[frame?.sceneCategory] ?? "日光场景";
     const isHero = tok === DEFAULT_HERO_TOKEN;
     const isNight = tok === NIGHT_TOKEN;
-    const appliedGrade = getEffectiveFrameGrade(tok, livePlan);
-    const target = targetMap.get(tok);
+    const appliedGrade = isHero ? livePlan.referenceGrade : getAppliedFrameGrade(tok);
 
     let statusText = "";
     let pillTone = "";
     if (isHero) {
-      statusText = `${appState.coverLockedOverride ? "已锁定" : "主图"} · ${formatKelvin(
-        livePlan.referenceGrade.tempDeltaK,
-      )}`;
-      pillTone = "accent-sky";
+      statusText = `${appState.coverLockedOverride ? "封面已锁" : "封面主图"} · ${formatKelvin(appState.kelvinDraft)}`;
+      pillTone = appState.kelvinDraft !== 0 ? "accent-sky" : "";
     } else if (isNight) {
-      statusText = appState.appliedCount > 0 ? "夜景保护 · 原色保留" : "夜景自动排除";
+      const hasSynced = Boolean(getAppliedFrameGrade(MUSEUM_TOKEN) || getAppliedFrameGrade(CAFE_TOKEN));
+      statusText = hasSynced ? "夜景保护 · 原色保留" : "夜景自动豁免";
       pillTone = "accent-amber";
     } else if (appliedGrade) {
-      statusText =
-        target && target.dampingFactor < 1
-          ? `已同步 ${formatKelvin(appliedGrade.tempDeltaK)} (×${target.dampingFactor})`
-          : `已同步 ${formatKelvin(appliedGrade.tempDeltaK)}`;
+      const damp = frame?.appliedDampingFactor;
+      statusText = damp && damp < 1
+        ? `已同步 ${formatKelvin(appliedGrade.tempDeltaK)} ×${damp}`
+        : `已同步 ${formatKelvin(appliedGrade.tempDeltaK)}`;
       pillTone = "accent-sky";
-    } else if (frame?.sceneCategory === "golden_hour") {
-      statusText = "跨光影 ×0.85 待同步";
     } else {
-      statusText = "日景可同步";
+      statusText = frame?.sceneCategory === "golden_hour" ? "待同步（跨光影 ×0.85）" : "待同步";
     }
 
     const thumbFilter = isNight ? "none" : gradeToCssFilter(appliedGrade, appState.compareOriginal);
@@ -875,98 +1137,289 @@ function renderExperienceEvidenceList(livePlan) {
     return `
       <div class="evidence-row ${isNight ? "night-row" : ""}">
         <div class="evidence-thumb">
-          <img src="${sample.src}" alt="${escapeHtml(sample.title)}" style="filter: ${thumbFilter};" />
+          <img
+            src="${sample.src}"
+            alt="${escapeHtml(sample.title)}"
+            ${isHero ? 'data-ev-img="hero"' : ""}
+            style="filter: ${thumbFilter};"
+          />
         </div>
-        <span class="evidence-arrow" aria-hidden="true">→</span>
-        <div class="evidence-tags-wrap">
+        <div class="evidence-copy">
           <span class="evidence-name">${escapeHtml(sample.title)}</span>
-          <span class="evidence-summary-pill ${pillTone}">
-            <span class="evidence-dot" style="background: ${escapeHtml(primaryHex)};"></span>
-            <span>${escapeHtml(frame?.sceneCategory ?? "daylight")} · ${escapeHtml(primaryHex)} · ${escapeHtml(statusText)}</span>
-          </span>
+          <span class="evidence-scene">${escapeHtml(sceneZh)} · ${escapeHtml(frame?.capturedTimeBucket ?? "")}</span>
         </div>
+        <span class="evidence-summary-pill ${pillTone}">
+          <span class="evidence-dot" style="background: ${escapeHtml(primaryHex)};"></span>
+          <span ${isHero ? 'data-ev-status="hero"' : ""}>${escapeHtml(statusText)}</span>
+        </span>
       </div>
     `;
   }).join("");
 }
 
-function updateExperienceLiveSlider() {
-  const plan = getLiveGradePlan();
-  const k = appState.kelvinDraft;
-  const pct = ((k + 1500) / 3000) * 100;
-  const toneClass = k > 0 ? "warm" : k < 0 ? "cool" : "neutral";
+function triggerExperienceStep(stepNum, triggerEl = null) {
+  cancelRevealAnimation();
 
-  const needle = document.getElementById("exp-vernier-needle");
-  if (needle) {
-    needle.style.left = `${pct}%`;
-    needle.className = `vernier-needle ${toneClass}`;
-  }
-  const readout = document.getElementById("exp-kelvin-readout");
-  if (readout) {
-    readout.textContent = formatKelvin(k);
-    readout.className = `dock-kelvin ${toneClass}`;
-  }
-  const heroImg = document.getElementById("exp-hero-img");
-  if (heroImg) {
-    heroImg.style.filter = gradeToCssFilter(plan.referenceGrade, false);
-  }
-  const heroHud = document.getElementById("exp-hero-hud");
-  if (heroHud) {
-    heroHud.textContent = `${formatKelvin(k)} · 35mm`;
-  }
-  renderExperienceEvidenceList(plan);
-}
-
-function triggerExperienceStep(stepNum) {
   if (stepNum === 1) {
+    appState.expAuditOpen = false;
     appState.expGuardCaseId = null;
     appState.compareOriginal = false;
-    appState.kelvinDraft = -650;
-    applyDaylightSync(true);
     appState.expActiveStep = 1;
     appState.expHeroPulse = false;
-    showToast("已设 -650K 并同步 2 张日景，雨夜灯笼已自动排除保护");
-    renderAll();
-    document.getElementById("exp-night-card")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+    const startK = appState.kelvinDraft;
+    const targetK = PRESET_COOL_GRADE.tempDeltaK; // -650K
+    const hadCustomDraft = startK !== 0 && startK !== targetK;
+    const previousDraftForUndo = hadCustomDraft ? startK : null;
+
+    const finalizeSync = () => {
+      appState.kelvinDraft = targetK;
+      el.expHeroImg.classList.remove("is-scrubbing");
+      const { plan } = applyDaylightSync({ silentToast: true, previousDraft: previousDraftForUndo });
+      appState.expCompletedSteps.add(1);
+
+      const museumApplied = getAppliedFrameGrade(MUSEUM_TOKEN);
+      const cafeApplied = getAppliedFrameGrade(CAFE_TOKEN);
+      appState.expFeedback = {
+        tone: "sky",
+        text: hadCustomDraft
+          ? `已试用 -650K 预设并同步 2 张日景（庭院 ${formatKelvin(museumApplied?.tempDeltaK ?? -650)} · 咖啡馆 ${formatKelvin(cafeApplied?.tempDeltaK ?? -553)}），雨夜保留原色，可点撤销回到 ${formatKelvin(startK)}。`
+          : `已同步 ${plan.targets.length} 张日景（庭院 ${formatKelvin(museumApplied?.tempDeltaK ?? -650)} · 咖啡馆 ${formatKelvin(cafeApplied?.tempDeltaK ?? -553)}），雨夜灯笼原色保留。`,
+      };
+      renderExperienceMode(getLiveGradePlan());
+    };
+
+    if (prefersReducedMotion()) {
+      finalizeSync();
+      return;
+    }
+
+    // 380ms reveal sweep (if already at -650K, briefly dip from 0K so visual shift is always legible)
+    const sweepFrom = startK === targetK ? 0 : startK;
+    const duration = 380;
+    const t0 = performance.now();
+    el.expHeroImg.classList.add("is-scrubbing");
+
+    const tick = (now) => {
+      const raw = Math.min(1, (now - t0) / duration);
+      const eased = 1 - Math.pow(1 - raw, 3);
+      appState.kelvinDraft = Math.round((sweepFrom + (targetK - sweepFrom) * eased) / 25) * 25;
+      updateExperienceScrubFrame();
+      if (raw < 1) {
+        appState.revealRafId = requestAnimationFrame(tick);
+      } else {
+        appState.revealRafId = null;
+        finalizeSync();
+      }
+    };
+    appState.revealRafId = requestAnimationFrame(tick);
     return;
   }
 
   if (stepNum === 2) {
+    appState.expAuditOpen = false;
     appState.expGuardCaseId = null;
     appState.compareOriginal = false;
     appState.coverLockedOverride = true;
-    appState.expRelayoutActive = true;
+    appState.expRelayoutActive = !appState.expRelayoutActive;
     appState.expActiveStep = 2;
+    appState.expCompletedSteps.add(2);
     appState.expHeroPulse = true;
+
+    const styleName = appState.expRelayoutActive ? "极简留白" : "经典杂志";
     recordUserAction("relayout_narrative", {
-      targetStyle: "minimal_whitespace",
+      targetStyle: appState.expRelayoutActive ? "minimal_whitespace" : "editorial_classic",
       preserveLockedCover: true,
       preservedKelvin: appState.kelvinDraft,
     });
-    showToast(`已锁定封面并原地切换极简留白风，${formatKelvin(appState.kelvinDraft)} 手调色温 0 丢失`);
-    renderAll();
+
+    appState.expFeedback = {
+      tone: "amber",
+      text: `已原地切换为「${styleName}」，封面保持锁定，当前色温 ${formatKelvin(appState.kelvinDraft)} 原样保留。`,
+    };
+    renderExperienceMode(getLiveGradePlan());
+
     setTimeout(() => {
       appState.expHeroPulse = false;
-      document.querySelector(".phone-hero")?.classList.remove("highlight-pulse");
-    }, 900);
+      el.expHeroCard.classList.remove("highlight-pulse");
+    }, 760);
     return;
   }
 
   if (stepNum === 3) {
     const caseId = EXPERIENCE_GUARD_CASES[appState.expGuardCursor % EXPERIENCE_GUARD_CASES.length];
     appState.expGuardCursor += 1;
-    appState.expGuardCaseId = caseId;
     appState.expActiveStep = 3;
+    appState.expCompletedSteps.add(3);
     appState.expHeroPulse = false;
+
     const res = evaluateExperienceGuardCase(caseId);
-    showToast(`宿主防火墙已拦截「${res?.shortLabel ?? "AI 越权"}」，原画册零损坏`);
-    renderAll();
-    el.expGuardSheet.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    appState.expFeedback = {
+      tone: "danger",
+      text: `已阻断「${res?.shortLabel ?? "越权输入"}」（${res?.code ?? "BLOCKED"}），原画册与 ${formatKelvin(appState.kelvinDraft)} 手调零损坏。`,
+    };
+    openGuardDrawer(caseId, triggerEl);
   }
 }
 
 /* ==========================================================================
-   MODE 2: Developer Protocol Inspector Mode (All Original Features Preserved)
+   In-Phone Darkroom Zoom: Hold 240ms for Original + Horizontal Wipe Compare
+   ========================================================================== */
+const zoomGesture = {
+  pointerId: null,
+  startX: 0,
+  startY: 0,
+  holdTimer: null,
+  holdingOrig: false,
+  wiping: false,
+  wipePct: 50,
+  suppressNextClick: false,
+};
+
+function resetZoomGestures() {
+  clearTimeout(zoomGesture.holdTimer);
+  zoomGesture.holdTimer = null;
+  zoomGesture.pointerId = null;
+  zoomGesture.holdingOrig = false;
+  zoomGesture.wiping = false;
+  zoomGesture.suppressNextClick = false;
+  if (el.expZoomStage) {
+    syncZoomVisuals();
+  }
+}
+
+function syncZoomVisuals() {
+  const refGrade = buildDraftReferenceGrade(appState.kelvinDraft);
+  const filterCss = gradeToCssFilter(refGrade, false);
+  el.expZoomOrigImg.style.filter = "none";
+  el.expZoomGradedImg.style.filter = filterCss;
+
+  if (zoomGesture.wiping) {
+    const pct = Math.max(4, Math.min(96, zoomGesture.wipePct));
+    el.expZoomGradedLayer.style.clipPath = `inset(0 0 0 ${pct}%)`;
+    el.expZoomDivider.hidden = false;
+    el.expZoomDivider.style.left = `${pct}%`;
+    el.expZoomBadgeLeft.hidden = false;
+    el.expZoomBadge.textContent = formatKelvin(appState.kelvinDraft);
+  } else if (zoomGesture.holdingOrig || appState.compareOriginal) {
+    el.expZoomGradedLayer.style.clipPath = "inset(0 0 0 100%)";
+    el.expZoomDivider.hidden = true;
+    el.expZoomBadgeLeft.hidden = true;
+    el.expZoomBadge.textContent = "原图对照";
+  } else {
+    el.expZoomGradedLayer.style.clipPath = "inset(0 0 0 0)";
+    el.expZoomDivider.hidden = true;
+    el.expZoomBadgeLeft.hidden = true;
+    el.expZoomBadge.textContent = appState.kelvinDraft === 0
+      ? "0K 无偏移"
+      : `${formatKelvin(appState.kelvinDraft)} · 调色预览`;
+  }
+}
+
+function openDarkroomZoom() {
+  appState.expAuditOpen = false;
+  appState.expGuardCaseId = null;
+  appState.expZoomOpen = true;
+  resetZoomGestures();
+  renderExperienceMode(getLiveGradePlan());
+  el.expZoomClose.focus({ preventScroll: true });
+}
+
+function closeDarkroomZoom() {
+  if (!appState.expZoomOpen) return;
+  appState.expZoomOpen = false;
+  resetZoomGestures();
+  renderExperienceMode(getLiveGradePlan());
+  el.expHeroTrigger.focus({ preventScroll: true });
+}
+
+function initZoomStageGestures() {
+  const stage = el.expZoomStage;
+
+  const endPointer = () => {
+    clearTimeout(zoomGesture.holdTimer);
+    zoomGesture.holdTimer = null;
+    if (zoomGesture.holdingOrig || zoomGesture.wiping) {
+      zoomGesture.suppressNextClick = true;
+    }
+    zoomGesture.pointerId = null;
+    zoomGesture.holdingOrig = false;
+    zoomGesture.wiping = false;
+    syncZoomVisuals();
+  };
+
+  stage.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    zoomGesture.pointerId = e.pointerId;
+    zoomGesture.startX = e.clientX;
+    zoomGesture.startY = e.clientY;
+    zoomGesture.holdingOrig = false;
+    zoomGesture.wiping = false;
+    zoomGesture.suppressNextClick = false;
+
+    try {
+      stage.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore capture failure on synthetic events
+    }
+
+    clearTimeout(zoomGesture.holdTimer);
+    zoomGesture.holdTimer = setTimeout(() => {
+      if (zoomGesture.pointerId === e.pointerId && !zoomGesture.wiping) {
+        zoomGesture.holdingOrig = true;
+        syncZoomVisuals();
+      }
+    }, 240);
+  });
+
+  stage.addEventListener("pointermove", (e) => {
+    if (zoomGesture.pointerId !== e.pointerId) return;
+    const dx = e.clientX - zoomGesture.startX;
+    const dy = e.clientY - zoomGesture.startY;
+
+    if (!zoomGesture.wiping) {
+      // Yield to vertical scroll when vertical gesture dominates
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
+        endPointer();
+        return;
+      }
+      if (Math.abs(dx) > 8) {
+        clearTimeout(zoomGesture.holdTimer);
+        zoomGesture.holdTimer = null;
+        zoomGesture.holdingOrig = false;
+        zoomGesture.wiping = true;
+      }
+    }
+
+    if (zoomGesture.wiping) {
+      const rect = stage.getBoundingClientRect();
+      if (rect.width > 0) {
+        zoomGesture.wipePct = ((e.clientX - rect.left) / rect.width) * 100;
+        syncZoomVisuals();
+      }
+    }
+  });
+
+  stage.addEventListener("pointerup", endPointer);
+  stage.addEventListener("pointercancel", endPointer);
+  stage.addEventListener("lostpointercapture", endPointer);
+  stage.addEventListener("click", (e) => {
+    if (zoomGesture.suppressNextClick) {
+      e.preventDefault();
+      e.stopPropagation();
+      zoomGesture.suppressNextClick = false;
+    }
+  });
+
+  window.addEventListener("blur", () => {
+    if (zoomGesture.pointerId !== null) {
+      endPointer();
+    }
+  });
+}
+
+/* ==========================================================================
+   MODE 2: Developer Protocol Inspector Mode (All Features Preserved + Dynamic 13 Count)
    ========================================================================== */
 
 function renderScenarioSwitcher() {
@@ -995,12 +1448,13 @@ function renderPrivacyAuditBar() {
     : `BLOCKED · ${audit.code}`;
   el.auditBytes.textContent = `${audit.payloadBytes.toLocaleString()} B 脱敏语义 JSON`;
   el.auditSubline.textContent = audit.passed
-    ? `Host Chrome · PrivacyAuditSheet 已确认外发 ${audit.frameCount} 帧摘要（${audit.eligibleCount} 帧入册，${audit.culledCount} 帧端侧预筛折叠）`
+    ? `Host Chrome · PrivacyAuditSheet 已预检 ${audit.frameCount} 帧摘要（${audit.eligibleCount} 帧入册，${audit.culledCount} 帧端侧预筛折叠）`
     : audit.explanation;
 
   const checks = [
     { label: "0 B Raw Image", ok: !audit.details.some((d) => d.includes("FORBIDDEN_IMAGE")) },
     { label: "0 Raw GPS", ok: !audit.details.some((d) => d.includes("FORBIDDEN_GPS")) },
+    { label: "0 Raw PII", ok: !audit.details.some((d) => d.includes("FORBIDDEN_PII")) },
     { label: "Opaque asset://", ok: !audit.details.some((d) => d.includes("INVALID_ASSET_TOKEN")) },
     { label: "userConfirmedAudit", ok: !audit.details.some((d) => d.includes("AUDIT_NOT_CONFIRMED")) },
     { label: "Strict Schema Keys", ok: !audit.details.some((d) => d.includes("UNKNOWN_OR_FORBIDDEN_KEY")) },
@@ -1018,13 +1472,28 @@ function renderChaosCasePanel() {
   if (!isChaos) return;
 
   const cases = SCENARIOS.chaos_suite.cases;
+  const counts = getChaosCounts();
   const groups = [
-    { key: "privacy", label: "A. 隐私防火墙外发反例 (4 项)" },
-    { key: "stream", label: "B. AG-UI 1.0 / A2UI v1.0 下行流反例 (6 项)" },
-    { key: "action", label: "C. 上行离散动作反例 (1 项)" },
+    { key: "privacy", label: `A. 隐私防火墙外发反例 (${counts.privacy} 项)` },
+    { key: "stream", label: `B. AG-UI 1.0 / A2UI v1.0 下行流反例 (${counts.stream} 项)` },
+    { key: "action", label: `C. 上行离散动作反例 (${counts.action} 项)` },
   ];
 
-  el.chaosPassBadge.textContent = `${cases.length} / ${cases.length} 确定性拦截`;
+  // Dynamically evaluate every case so badge reflects real verified pass count
+  let verifiedBlocked = 0;
+  for (const c of cases) {
+    if (c.category === "privacy") {
+      if (!evaluatePrivacyPayload(c.payload).passed) verifiedBlocked += 1;
+    } else if (c.category === "action") {
+      if (!evaluateUpstreamAction(c.action).passed) verifiedBlocked += 1;
+    } else if (c.category === "stream") {
+      const r = replaySessionToFrame(c.events, c.events.length - 1, CATALOG_SPEC);
+      if (r.status === "blocked") verifiedBlocked += 1;
+    }
+  }
+
+  el.chaosPanelTitle.textContent = `${counts.total} 项混沌与隐私防火墙反例自测`;
+  el.chaosPassBadge.textContent = `${verifiedBlocked} / ${counts.total} 实测拦截`;
   el.chaosCaseGroups.innerHTML = groups
     .map((g) => {
       const items = cases.filter((c) => c.category === g.key);
@@ -1115,8 +1584,15 @@ function renderTimeline(replayState) {
   el.currentFrameJson.innerHTML = currentEvent ? highlightJson(currentEvent) : "{}";
 
   const activeRow = el.timelineList.querySelector(".timeline-item.active");
-  if (activeRow && typeof activeRow.scrollIntoView === "function") {
-    activeRow.scrollIntoView({ block: "nearest" });
+  if (activeRow && el.timelineList) {
+    // Scroll only timeline container, never page window
+    const rowTop = activeRow.offsetTop;
+    const rowBottom = rowTop + activeRow.offsetHeight;
+    if (rowTop < el.timelineList.scrollTop) {
+      el.timelineList.scrollTop = rowTop;
+    } else if (rowBottom > el.timelineList.scrollTop + el.timelineList.clientHeight) {
+      el.timelineList.scrollTop = rowBottom - el.timelineList.clientHeight;
+    }
   }
 }
 
@@ -1146,7 +1622,7 @@ function renderA2UIComponent(nodeId, replayState, livePlan) {
         <div class="hero-vignette">
           <div class="hero-top-bar">
             <span class="hero-hud-badge" id="hero-grade-hud">
-              ${appState.compareOriginal ? "原图对照 · 0K" : `${formatKelvin(heroGrade.tempDeltaK)} · ${sample.cameraMeta}`}
+              ${appState.compareOriginal ? "原图对照" : `用户预览 ${formatKelvin(heroGrade.tempDeltaK)} · ${sample.cameraMeta}`}
             </span>
             <button
               type="button"
@@ -1154,7 +1630,7 @@ function renderA2UIComponent(nodeId, replayState, livePlan) {
               id="hero-lock-toggle"
               title="切换封面锁图保护状态（记录精简上行 userAction）"
             >
-              ${locked ? "🔒 已锁定封面" : "🔓 锁定封面"}
+              ${locked ? `${ICONS.lock}<span>已锁定封面</span>` : `${ICONS.unlock}<span>锁定封面</span>`}
             </button>
           </div>
           <div>
@@ -1204,8 +1680,8 @@ function renderA2UIComponent(nodeId, replayState, livePlan) {
             .map((it) => {
               const sample = getSampleMeta(it.assetToken);
               const frameMeta = appState.workingFrames.find((f) => f.assetToken === it.assetToken);
-              const appliedGrade = getEffectiveFrameGrade(it.assetToken, livePlan);
-              const targetMatch = livePlan.targets.find((t) => t.assetToken === it.assetToken);
+              const appliedGrade = getAppliedFrameGrade(it.assetToken);
+              const damp = frameMeta?.appliedDampingFactor;
               const filterCss = gradeToCssFilter(appliedGrade, appState.compareOriginal);
               return `
                 <figure class="split-figure">
@@ -1213,7 +1689,7 @@ function renderA2UIComponent(nodeId, replayState, livePlan) {
                   <span class="scene-tag">${escapeHtml((frameMeta?.sceneCategory ?? "daylight").toUpperCase())}</span>
                   ${
                     appliedGrade
-                      ? `<span class="sync-applied-tag">已同步 ${formatKelvin(appliedGrade.tempDeltaK)} (×${targetMatch?.dampingFactor ?? 1})</span>`
+                      ? `<span class="sync-applied-tag">已同步 ${formatKelvin(appliedGrade.tempDeltaK)}${damp && damp < 1 ? ` ×${damp}` : ""}</span>`
                       : ""
                   }
                   <figcaption>
@@ -1271,7 +1747,7 @@ function renderA2UIComponent(nodeId, replayState, livePlan) {
               const filterCss = gradeToCssFilter(effectiveGrade, appState.compareOriginal);
               const badgeText = isHero
                 ? isCoverLocked(replayState.components.folio_root?.props)
-                  ? "🔒 主图"
+                  ? "已锁主图"
                   : "主图"
                 : isNight
                   ? "夜景保护"
@@ -1303,11 +1779,11 @@ function renderA2UIComponent(nodeId, replayState, livePlan) {
     return `
       <section class="strategy-card" data-layer-tag="${tag}">
         <div class="strategy-head">
-          <span class="strategy-title">✦ ${escapeHtml(props.title ?? "同组调色对齐建议")}</span>
+          <span class="strategy-title">同组调色对齐建议</span>
           <span class="strategy-algo">grading-engine.mjs · ${livePlan.targets.length} 同步 / ${livePlan.excluded.length} 排除</span>
         </div>
         <p class="strategy-summary">
-          主图色温偏移 <strong>${formatKelvin(livePlan.referenceGrade.tempDeltaK)}</strong>：可确定性同步至
+          协议回放基准 <strong>-650K</strong> · 当前本地预览 <strong>${formatKelvin(livePlan.referenceGrade.tempDeltaK)}</strong>：可确定性同步至
           <strong>${livePlan.targets.length} 张日景/黄金时刻</strong>（跨光影自动 ×${livePlan.crossLightingDamping} 阻尼），
           已自动排除 <strong>1 张雨夜灯笼图</strong>（保护暖光暗部）与 2 张端侧预筛淘汰帧。
         </p>
@@ -1324,9 +1800,9 @@ function renderA2UIComponent(nodeId, replayState, livePlan) {
                 : null;
             const filterCss = gradeToCssFilter(previewGrade, appState.compareOriginal);
             const label = isHero
-              ? `主图 ${formatKelvin(livePlan.referenceGrade.tempDeltaK)}`
+              ? `预览 ${formatKelvin(livePlan.referenceGrade.tempDeltaK)}`
               : target
-                ? `同步 ${formatKelvin(target.appliedGrade.tempDeltaK)} (×${target.dampingFactor})`
+                ? `预计 ${formatKelvin(target.appliedGrade.tempDeltaK)} (×${target.dampingFactor})`
                 : "夜景自动排除";
             return `
               <div class="sthumb ${isNight ? "excluded-night" : ""}">
@@ -1368,8 +1844,8 @@ function renderDarkroomDeck(livePlan) {
     <section class="darkroom-deck" data-layer-tag="HOST CHROME · DarkroomGradingDeck + StrategySuggestionBar">
       <div class="deck-head">
         <div class="deck-label-group">
-          <span class="deck-kicker">HOST CHROME · DARKROOM VERNIER DIAL (-1500K .. +1500K)</span>
-          <span class="deck-title">端侧交互式色温游标刻度尺（实时 CSS Filter + 真实 grading-engine 计算）</span>
+          <span class="deck-kicker">HOST CHROME · LOCAL KELVIN VERNIER (样例基准 -650K · 当前预览 ${formatKelvin(k)})</span>
+          <span class="deck-title">端侧交互式色温偏移尺（实时 CSS Filter + 真实 grading-engine 计算）</span>
         </div>
         <div class="kelvin-readout">
           <button
@@ -1379,13 +1855,14 @@ function renderDarkroomDeck(livePlan) {
           >
             ${appState.compareOriginal ? "返回调色视图" : "对比原图"}
           </button>
-          <span class="kelvin-val ${toneClass}" id="kelvin-val-readout">${formatKelvin(k)}</span>
+          <span class="kelvin-val ${toneClass}" id="kelvin-val-readout">${appState.compareOriginal ? "原图" : formatKelvin(k)}</span>
         </div>
       </div>
 
       <div class="vernier-wrap">
         <div class="vernier-track">
           <div class="vernier-center-mark"></div>
+          <div class="vernier-preset-mark" title="-650K 协议样例基准"></div>
           <div class="vernier-needle ${toneClass}" id="vernier-needle" style="left: ${pct}%;"></div>
           <input
             type="range"
@@ -1395,15 +1872,15 @@ function renderDarkroomDeck(livePlan) {
             max="1500"
             step="25"
             value="${k}"
-            aria-label="色温游标刻度尺 -1500K 到 +1500K"
+            aria-label="色温偏移尺 -1500K 到 +1500K"
           />
         </div>
-        <div class="vernier-scale">
-          <span>-1500K 冷青胶片</span>
-          <span>-650K 默认</span>
-          <span>0K 原色</span>
-          <span>+750K 暖阳</span>
-          <span>+1500K 琥珀</span>
+        <div class="vernier-scale-positioned" aria-hidden="true">
+          <span class="v-tick v-t-start">-1500</span>
+          <span class="v-tick v-t-preset">-650</span>
+          <span class="v-tick v-t-zero">无偏移</span>
+          <span class="v-tick v-t-warm">+750</span>
+          <span class="v-tick v-t-end">+1500</span>
         </div>
       </div>
 
@@ -1416,14 +1893,14 @@ function renderDarkroomDeck(livePlan) {
             一键撤销${canUndo ? ` (${appState.undoStack.length})` : ""}
           </button>
           <button type="button" class="btn-secondary" id="btn-reset-kelvin">
-            恢复 -650K
+            恢复 -650K 样例基准
           </button>
         </div>
         <span class="deck-status-note" id="deck-status-note">
           ${
             appState.appliedCount > 0
-              ? `✓ 已同步至 ${targetCount} 张日景/黄金时刻 · 夜景灯笼图受保护`
-              : "拖动游标实时重算 · 0ms 网络请求"
+              ? `已同步至 ${targetCount} 张日景/黄金时刻 · 夜景灯笼图受保护`
+              : "拖动游标实时重算 · 0 网络请求"
           }
         </span>
       </div>
@@ -1443,7 +1920,7 @@ function renderDarkroomDeck(livePlan) {
   });
 
   document.getElementById("btn-apply-grade")?.addEventListener("click", () => {
-    applyDaylightSync(false);
+    applyDaylightSync({ silentToast: false });
     renderAll();
   });
 
@@ -1452,7 +1929,7 @@ function renderDarkroomDeck(livePlan) {
   });
 
   document.getElementById("btn-reset-kelvin")?.addEventListener("click", () => {
-    appState.kelvinDraft = -650;
+    appState.kelvinDraft = PRESET_COOL_GRADE.tempDeltaK;
     appState.compareOriginal = false;
     renderAll();
   });
@@ -1474,6 +1951,11 @@ function updateLiveGradingFeedback() {
     readout.textContent = formatKelvin(k);
     readout.className = `kelvin-val ${toneClass}`;
   }
+  const compareBtn = document.getElementById("btn-compare-original");
+  if (compareBtn) {
+    compareBtn.classList.remove("active");
+    compareBtn.textContent = "对比原图";
+  }
   const heroImg = document.getElementById("hero-preview-img");
   if (heroImg) {
     heroImg.style.filter = gradeToCssFilter(plan.referenceGrade, false);
@@ -1481,7 +1963,7 @@ function updateLiveGradingFeedback() {
   const heroHud = document.getElementById("hero-grade-hud");
   if (heroHud) {
     const sample = getSampleMeta(DEFAULT_HERO_TOKEN);
-    heroHud.textContent = `${formatKelvin(k)} · ${sample.cameraMeta}`;
+    heroHud.textContent = `用户预览 ${formatKelvin(k)} · ${sample.cameraMeta}`;
   }
   const replay = computeCurrentReplay();
   if (replay && replay.components.grade_strategy_card) {
@@ -1551,15 +2033,15 @@ function renderChaosMatrixHtml() {
   const cases = SCENARIOS.chaos_suite.cases;
   return `
     <div class="chaos-matrix">
-      <div class="chaos-matrix-title">全部 13 项混沌与防火墙反例验证总览（点击任意一项即时复现）</div>
+      <div class="chaos-matrix-title">全部 ${cases.length} 项混沌与防火墙反例验证总览（点击任意一项即时复现）</div>
       <div class="chaos-matrix-grid">
         ${cases
           .map(
             (c, i) => `
-            <div class="matrix-item ${c.id === appState.chaosCaseId ? "active" : ""}" data-matrix-id="${c.id}" title="${escapeHtml(c.expectedError)}">
+            <button type="button" class="matrix-item ${c.id === appState.chaosCaseId ? "active" : ""}" data-matrix-id="${c.id}" title="${escapeHtml(c.expectedError)}">
               <span>${i + 1}. ${escapeHtml(c.shortLabel)}</span>
-              <span class="matrix-item-code">✓ ${escapeHtml(c.expectedError)}</span>
-            </div>`,
+              <span class="matrix-item-code">${escapeHtml(c.expectedError)}</span>
+            </button>`,
           )
           .join("")}
       </div>
@@ -1637,13 +2119,14 @@ function renderInspectorMode(livePlan) {
         <strong>Patch-in-Place 保护已生效：</strong>
         ${
           patched
-            ? "已完成极简留白原地重排（editorial_classic → minimal_whitespace），锁定封面与 -650K 手调参数 100% 原样保留。"
-            : "准备执行增量重排：封面主图已锁定且携带 -650K 手调参数，播放至第 8–9 帧观察原地无损切换。"
+            ? "已完成极简留白原地重排（editorial_classic → minimal_whitespace），锁定封面与手调参数 100% 原样保留。"
+            : "准备执行增量重排：封面主图已锁定，播放至第 8–9 帧观察原地无损切换。"
         }
       </div>
       <div class="relayout-pills">
-        <span class="mono-pill success">🔒 kyoto_alley_hero</span>
-        <span class="mono-pill success">-650K Preserved</span>
+        <span class="mono-pill success">已锁 kyoto_alley_hero</span>
+        <span class="mono-pill">样例基准 -650K</span>
+        <span class="mono-pill success">用户预览 ${formatKelvin(appState.kelvinDraft)}</span>
       </div>
     `;
   } else {
@@ -1655,7 +2138,7 @@ function renderInspectorMode(livePlan) {
     if (replayState.reasoningSteps.length > 0) {
       parts.push(`
         <details class="reasoning-fold" data-layer-tag="HOST CHROME · ReasoningTrace">
-          <summary>✦ AG-UI 策展推理轨迹（${replayState.reasoningSteps.length} 步 · foliozero.reasoning.v1）</summary>
+          <summary>AG-UI 策展推理轨迹（${replayState.reasoningSteps.length} 步 · foliozero.reasoning.v1）</summary>
           <ol class="reasoning-list">
             ${replayState.reasoningSteps.map((s) => `<li>${escapeHtml(s)}</li>`).join("")}
           </ol>
@@ -1747,7 +2230,10 @@ function selectChaosCase(caseId) {
   renderAll();
 }
 
-// Topbar & View Switching Listeners
+/* ==========================================================================
+   Event Wiring (Experience Mode + Inspector Mode + Keyboard Accessibility)
+   ========================================================================== */
+
 el.toggleViewBtn.addEventListener("click", () => {
   switchViewMode(appState.viewMode === "experience" ? "inspector" : "experience");
 });
@@ -1766,17 +2252,132 @@ el.themeToggleBtn.addEventListener("click", () => {
   document.documentElement.setAttribute("data-theme", next);
   try {
     localStorage.setItem("foliozero-inspector-theme", next);
-  } catch (_e) {
+  } catch {
     // ignore storage errors
   }
   updateThemeUI();
 });
 
-// Experience Mode 3-Step Guide Cards
+// In-Phone Experience Controls
+el.expZeroKbBtn.addEventListener("click", () => {
+  if (appState.expAuditOpen) {
+    closePhoneDrawers({ restoreFocus: true });
+  } else {
+    openAuditDrawer(el.expZeroKbBtn);
+  }
+});
+
+el.expOpenAuditDrawerBtn.addEventListener("click", () => {
+  openAuditDrawer(el.expOpenAuditDrawerBtn);
+});
+
+el.expSheetBackdrop.addEventListener("click", () => {
+  closePhoneDrawers({ restoreFocus: true });
+});
+
+el.expStyleBtn.addEventListener("click", () => {
+  triggerExperienceStep(2, el.expStyleBtn);
+});
+
+el.expHeroTrigger.addEventListener("click", () => {
+  openDarkroomZoom();
+});
+
+el.expZoomClose.addEventListener("click", () => {
+  closeDarkroomZoom();
+});
+
+el.expLockToggle.addEventListener("click", () => {
+  appState.coverLockedOverride = !appState.coverLockedOverride;
+  recordUserAction(appState.coverLockedOverride ? "lock_cover" : "unlock_cover", {
+    assetToken: DEFAULT_HERO_TOKEN,
+  });
+  const msg = appState.coverLockedOverride
+    ? "已锁定封面主图，后续重排不会覆盖封面。"
+    : "已解除封面锁定。";
+  appState.expFeedback = { tone: "amber", text: msg };
+  showToast(msg);
+  renderExperienceMode(getLiveGradePlan());
+});
+
+// Integrated Kelvin Vernier — rAF throttled, zero filter lag while scrubbing
+el.expKelvinSlider.addEventListener("pointerdown", () => {
+  cancelRevealAnimation();
+  appState.isScrubbing = true;
+  el.expHeroImg.classList.add("is-scrubbing");
+  el.expZoomGradedImg.classList.add("is-scrubbing");
+});
+
+const endScrubbing = () => {
+  if (!appState.isScrubbing) return;
+  appState.isScrubbing = false;
+  el.expHeroImg.classList.remove("is-scrubbing");
+  el.expZoomGradedImg.classList.remove("is-scrubbing");
+};
+
+el.expKelvinSlider.addEventListener("pointerup", endScrubbing);
+el.expKelvinSlider.addEventListener("pointercancel", endScrubbing);
+el.expKelvinSlider.addEventListener("change", endScrubbing);
+
+el.expKelvinSlider.addEventListener("input", (e) => {
+  cancelRevealAnimation();
+  appState.kelvinDraft = Number(e.target.value);
+  // Dragging slider exits original compare mode and resets compare button + photo + readout together
+  appState.compareOriginal = false;
+
+  if (!appState.scrubRafId) {
+    appState.scrubRafId = requestAnimationFrame(() => {
+      appState.scrubRafId = null;
+      updateExperienceScrubFrame();
+    });
+  }
+});
+
+el.expBtnCompare.addEventListener("click", () => {
+  appState.compareOriginal = !appState.compareOriginal;
+  renderExperienceMode(getLiveGradePlan());
+});
+
+el.expBtnApply.addEventListener("click", () => {
+  cancelRevealAnimation();
+  appState.expAuditOpen = false;
+  appState.expGuardCaseId = null;
+  appState.compareOriginal = false;
+  const { plan, changed } = applyDaylightSync({ silentToast: false });
+  if (changed) {
+    appState.expActiveStep = 1;
+    appState.expCompletedSteps.add(1);
+    const museumApplied = getAppliedFrameGrade(MUSEUM_TOKEN);
+    const cafeApplied = getAppliedFrameGrade(CAFE_TOKEN);
+    appState.expFeedback = {
+      tone: "sky",
+      text: `已将 ${formatKelvin(plan.referenceGrade.tempDeltaK)} 同步至 2 张日景（庭院 ${formatKelvin(
+        museumApplied?.tempDeltaK ?? 0,
+      )} · 咖啡馆 ${formatKelvin(cafeApplied?.tempDeltaK ?? 0)}），雨夜灯笼保留原色。`,
+    };
+  } else {
+    showToast("当前两张日景已是该色温，无需重复同步");
+  }
+  renderExperienceMode(getLiveGradePlan());
+});
+
+el.expBtnUndo.addEventListener("click", () => {
+  cancelRevealAnimation();
+  if (undoLastSync(false)) {
+    renderExperienceMode(getLiveGradePlan());
+  }
+});
+
+// Right Column 3-Step Guide Cards & Evidence Toggle
 el.expGuidedSteps.addEventListener("click", (e) => {
   const card = e.target.closest("[data-exp-step]");
   if (!card) return;
-  triggerExperienceStep(Number(card.getAttribute("data-exp-step")));
+  triggerExperienceStep(Number(card.getAttribute("data-exp-step")), card);
+});
+
+el.expToggleEvidenceBtn.addEventListener("click", () => {
+  appState.expEvidenceOpen = !appState.expEvidenceOpen;
+  renderExperienceMode(getLiveGradePlan());
 });
 
 // Inspector Mode Event Listeners
@@ -1881,18 +2482,41 @@ el.clearActionLogBtn.addEventListener("click", () => {
   renderActionLog();
 });
 
-// Keyboard shortcuts (active in Protocol Inspector Mode)
+// Keyboard accessibility:
+// - Escape closes in-phone drawers or darkroom zoom in Experience Mode
+// - Space never steals button/link/input activation; Arrow keys never steal range slider
 window.addEventListener("keydown", (e) => {
-  if (appState.viewMode !== "inspector") return;
-  if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
+  if (appState.viewMode === "experience") {
+    if (e.key === "Escape") {
+      if (appState.expAuditOpen || appState.expGuardCaseId) {
+        e.preventDefault();
+        closePhoneDrawers({ restoreFocus: true });
+      } else if (appState.expZoomOpen) {
+        e.preventDefault();
+        closeDarkroomZoom();
+      }
+    }
+    return;
+  }
+
+  // Inspector mode shortcuts
+  const target = e.target;
+  const tag = target?.tagName ?? "";
+  const isInteractive =
+    ["INPUT", "TEXTAREA", "SELECT", "BUTTON", "A", "SUMMARY"].includes(tag) ||
+    target?.getAttribute?.("role") === "button";
+
   if (e.code === "Space") {
+    if (isInteractive) return;
     e.preventDefault();
     if (appState.playing) stopPlayback();
     else startPlayback();
   } else if (e.code === "ArrowRight") {
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;
     e.preventDefault();
     el.btnStep.click();
   } else if (e.code === "ArrowLeft") {
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;
     e.preventDefault();
     el.btnPrev.click();
   }
@@ -1929,13 +2553,15 @@ let initialExpStep = 0;
         initialExpStep = Number(step);
       }
     }
-  } catch (_e) {
+  } catch {
     // ignore invalid query
   }
 })();
 
+initPaletteBar();
+initZoomStageGestures();
 updateThemeUI();
-updateViewModeUI();
+updateViewModeUI(false);
 updatePlayButton();
 renderAll();
 if (appState.viewMode === "experience" && initialExpStep > 0) {
