@@ -164,6 +164,69 @@ export function validateStreamEvents(events) {
   return errors;
 }
 
+export function stripCodeComments(source) {
+  return source.replace(/"(?:\\.|[^"\\])*"|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (match) =>
+    match.startsWith('"') ? match : "",
+  );
+}
+
+export function extractSwiftStringCollection(source, identifier) {
+  const cleaned = stripCodeComments(source);
+  const re = new RegExp(
+    `\\b(?:let|var)\\s+${identifier}\\b[^=]*=\\s*(?:(?:Set|Array)\\s*\\(\\s*)?\\[([\\s\\S]*?)\\]`,
+  );
+  const match = cleaned.match(re);
+  if (!match) return null;
+  return [...match[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
+}
+
+function diffRegistrySets(targetLabel, constLabel, specNames, codeNames) {
+  const errors = [];
+  if (!codeNames) {
+    errors.push(`${targetLabel} missing constant: ${constLabel}`);
+    return errors;
+  }
+  const specSet = new Set(specNames);
+  const codeSet = new Set();
+  for (const name of codeNames) {
+    if (codeSet.has(name)) {
+      errors.push(`${targetLabel} ${constLabel} has duplicate item: ${name}`);
+    }
+    codeSet.add(name);
+  }
+  for (const s of specSet) {
+    if (!codeSet.has(s)) errors.push(`${targetLabel} ${constLabel} missing spec item: ${s}`);
+  }
+  for (const c of codeSet) {
+    if (!specSet.has(c)) errors.push(`${targetLabel} ${constLabel} has undeclared extra item: ${c}`);
+  }
+  return errors;
+}
+
+export function validateSwiftCatalogRegistry(swiftSource, catalog = a2uiCatalog) {
+  const hostChromeNames = catalog.hostChromeExcludedFromCatalog.map((x) => x.name);
+  return [
+    ...diffRegistrySets(
+      "iOS CatalogRegistry",
+      "a2uiPrimitives",
+      Object.keys(catalog.primitives),
+      extractSwiftStringCollection(swiftSource, "a2uiPrimitives"),
+    ),
+    ...diffRegistrySets(
+      "iOS CatalogRegistry",
+      "a2uiDomainComponents",
+      Object.keys(catalog.domainComponents),
+      extractSwiftStringCollection(swiftSource, "a2uiDomainComponents"),
+    ),
+    ...diffRegistrySets(
+      "iOS CatalogRegistry",
+      "hostChromeExcluded",
+      hostChromeNames,
+      extractSwiftStringCollection(swiftSource, "hostChromeExcluded"),
+    ),
+  ];
+}
+
 function main() {
   const failures = [];
 
@@ -240,26 +303,37 @@ function main() {
   // 6. Cross-layer registry diff check: apps/server/src/catalog.ts vs spec/a2ui-catalog.v1.json
   const serverCatalogPath = path.join(ROOT, "apps/server/src/catalog.ts");
   if (fs.existsSync(serverCatalogPath)) {
-    const src = fs.readFileSync(serverCatalogPath, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+    const src = stripCodeComments(fs.readFileSync(serverCatalogPath, "utf8"));
     const extractArray = (constName) => {
       const m = src.match(new RegExp(`export const ${constName}\\s*=\\s*\\[([\\s\\S]*?)\\]`));
       if (!m) return null;
       return [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
     };
-    const checkSetDiff = (label, specNames, codeNames) => {
-      if (!codeNames) {
-        failures.push(`Server catalog missing constant: ${label}`);
-        return;
-      }
-      const specSet = new Set(specNames);
-      const codeSet = new Set(codeNames);
-      for (const s of specSet) if (!codeSet.has(s)) failures.push(`Server ${label} missing spec item: ${s}`);
-      for (const c of codeSet) if (!specSet.has(c)) failures.push(`Server ${label} has undeclared extra item: ${c}`);
-    };
-    checkSetDiff("A2UI_PRIMITIVES", Object.keys(a2uiCatalog.primitives), extractArray("A2UI_PRIMITIVES"));
-    checkSetDiff("A2UI_DOMAIN_COMPONENTS", Object.keys(a2uiCatalog.domainComponents), extractArray("A2UI_DOMAIN_COMPONENTS"));
-    checkSetDiff("HOST_CHROME_EXCLUDED", Array.from(HOST_CHROME_SET), extractArray("HOST_CHROME_EXCLUDED"));
-    console.log("[OK] Cross-layer registry diff clean: spec/a2ui-catalog.v1.json <-> apps/server/src/catalog.ts");
+    const serverDiffs = [
+      ...diffRegistrySets("Server", "A2UI_PRIMITIVES", Object.keys(a2uiCatalog.primitives), extractArray("A2UI_PRIMITIVES")),
+      ...diffRegistrySets("Server", "A2UI_DOMAIN_COMPONENTS", Object.keys(a2uiCatalog.domainComponents), extractArray("A2UI_DOMAIN_COMPONENTS")),
+      ...diffRegistrySets("Server", "HOST_CHROME_EXCLUDED", Array.from(HOST_CHROME_SET), extractArray("HOST_CHROME_EXCLUDED")),
+    ];
+    if (serverDiffs.length > 0) {
+      failures.push(...serverDiffs);
+    } else {
+      console.log("[OK] Cross-layer registry diff clean: spec/a2ui-catalog.v1.json <-> apps/server/src/catalog.ts");
+    }
+  }
+
+  // 7. Cross-layer registry diff check: apps/ios/RollMorphKit/Sources/RollMorphKit/CatalogRegistry.swift vs spec/a2ui-catalog.v1.json
+  const iosCatalogRelPath = "apps/ios/RollMorphKit/Sources/RollMorphKit/CatalogRegistry.swift";
+  const iosCatalogPath = path.join(ROOT, iosCatalogRelPath);
+  if (fs.existsSync(iosCatalogPath)) {
+    const swiftSource = fs.readFileSync(iosCatalogPath, "utf8");
+    const iosDiffs = validateSwiftCatalogRegistry(swiftSource, a2uiCatalog);
+    if (iosDiffs.length > 0) {
+      failures.push(...iosDiffs);
+    } else {
+      console.log(`[OK] Cross-layer registry diff clean: spec/a2ui-catalog.v1.json <-> ${iosCatalogRelPath}`);
+    }
+  } else {
+    console.log(`[INFO] iOS registry pending integration (${iosCatalogRelPath} not found yet; auto-enforcement enabled once present).`);
   }
 
   if (failures.length > 0) {

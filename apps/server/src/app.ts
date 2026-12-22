@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
+import { registerMcpRoutes } from "./mcp.js";
 import { inspectPrivacyPayload } from "./privacy-firewall.js";
 import { projectSurface } from "./projector.js";
 import { RunStore, UserActionRequestSchema } from "./protocol.js";
@@ -237,6 +238,11 @@ export function createApp(deps: ServerDeps = {}) {
     }
     return c.text(jsonl, 200, { "Content-Type": "application/x-ndjson; charset=utf-8" });
   });
+
+  /**
+   * Standard MCP Streamable HTTP JSON-RPC 2.0 endpoint (/mcp).
+   */
+  registerMcpRoutes(app, { analyzer });
 
   return { app, store };
 }
