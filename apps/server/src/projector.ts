@@ -4,7 +4,12 @@ import {
   type GroupGradePlan,
 } from "../../../scripts/checks/grading-engine.mjs";
 import { CATALOG_ID } from "./catalog.js";
-import type { ManualGrade, PrivacyPayload, SemanticFrame } from "./privacy-firewall.js";
+import type {
+  ManualGrade,
+  PrivacyPayload,
+  SemanticFrame,
+  ToneKeyMood,
+} from "./privacy-firewall.js";
 import type { A2UIComponentNode, LockedAssetRecord } from "./protocol.js";
 import type { EditorialPlan, RelayoutPlan } from "./provider.js";
 
@@ -46,6 +51,45 @@ export interface ProjectedRelayoutPatch {
   preservedManualGrade: ManualGrade | null;
   dataUpdates: DataModelPatch[];
   components: A2UIComponentNode[];
+}
+
+function toneMoodBadge(mood: ToneKeyMood | undefined): string | null {
+  switch (mood) {
+    case "high_key":
+      return "明净高调";
+    case "low_key":
+      return "暗调微光";
+    case "high_contrast":
+      return "高反差";
+    case "balanced":
+      return "均衡影调";
+    default:
+      return null;
+  }
+}
+
+function formatFrameFootnote(frame: SemanticFrame): string {
+  const parts: string[] = [frame.relativeStopLabel];
+  const mood = toneMoodBadge(frame.toneProfile?.keyMood);
+  if (mood) parts.push(mood);
+  const firstKeyword = frame.ambientKeywords?.[0]?.trim();
+  if (firstKeyword) parts.push(firstKeyword);
+  return parts.join(" · ");
+}
+
+function summarizeVisualToneLine(frames: SemanticFrame[], narrativeAnchor?: string): string {
+  const moods = Array.from(
+    new Set(frames.map((f) => toneMoodBadge(f.toneProfile?.keyMood)).filter((m): m is string => Boolean(m))),
+  );
+  const keywords = Array.from(
+    new Set(frames.flatMap((f) => f.ambientKeywords ?? []).map((k) => k.trim()).filter(Boolean)),
+  ).slice(0, 3);
+
+  const segments: string[] = ["原图 0 字节外发"];
+  if (narrativeAnchor?.trim()) segments.push(`主题：${narrativeAnchor.trim()}`);
+  if (moods.length > 0) segments.push(`影调：${moods.slice(0, 2).join(" / ")}`);
+  if (keywords.length > 0) segments.push(`线索：${keywords.join(" · ")}`);
+  return segments.join(" · ");
 }
 
 function collectCompositePalette(frames: SemanticFrame[]): string[] {
@@ -181,8 +225,11 @@ export function projectEditorialSurface(
   const secondaryFrames = orderedEligible.slice(1, 3);
   const splitItems = (secondaryFrames.length > 0 ? secondaryFrames : [cover]).map((f) => ({
     assetToken: f.assetToken,
-    caption: f.relativeStopLabel,
+    caption: formatFrameFootnote(f),
   }));
+  const anchor = payload.narrativeAnchor?.trim();
+  const coverMoodEn = cover.toneProfile?.keyMood ? cover.toneProfile.keyMood.toUpperCase() : "DAYLIGHT";
+  const filmstripCaption = summarizeVisualToneLine(orderedEligible, anchor);
 
   const components: A2UIComponentNode[] = [
     {
@@ -213,7 +260,7 @@ export function projectEditorialSurface(
       id: "note_opening",
       component: {
         EditorialNote: {
-          kicker: "CURATOR NOTE",
+          kicker: anchor ? `ANCHOR · ${anchor}` : "CURATOR NOTE",
           headline: plan.openingHeadline,
           body: plan.openingNote,
           tone: "editorial",
@@ -225,7 +272,7 @@ export function projectEditorialSurface(
       id: "divider_daylight",
       component: {
         SectionDivider: {
-          label: "ACT I · DAYLIGHT & GEOMETRY",
+          label: `ACT I · ${coverMoodEn} & GEOMETRY`,
           chapterIndex: 1,
           timeBucket: orderedEligible[0].capturedTimeBucket,
           style: "hairline",
@@ -261,7 +308,7 @@ export function projectEditorialSurface(
       component: {
         FilmStrip: {
           title: "完整接触印相序列",
-          caption: "原图 0 字节外发，本地相册毫秒级渲染",
+          caption: filmstripCaption,
           itemsPath: "/frames",
           showExposureBadges: true,
           highlightLocked: true,
@@ -340,7 +387,7 @@ export function projectRelayoutPatch(
     .slice(0, 2);
   const splitItems = (secondaryFrames.length > 0 ? secondaryFrames : [coverFrame]).map((f) => ({
     assetToken: f.assetToken,
-    caption: f.relativeStopLabel,
+    caption: formatFrameFootnote(f),
   }));
 
   const isMinimal = relayoutPlan.narrativeStyle === "minimal_whitespace";
@@ -450,6 +497,7 @@ export function projectRelayoutPatch(
         narrativeStyle: relayoutPlan.narrativeStyle,
         whitespaceScale: relayoutPlan.whitespaceScale,
         preservedCoverToken,
+        ...(payload.narrativeAnchor ? { narrativeAnchor: payload.narrativeAnchor } : {}),
         ...(preservedManualGrade ? { preservedManualGrade } : {}),
       },
     },

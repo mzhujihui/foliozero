@@ -49,4 +49,42 @@ final class PrivacyFirewallTests: XCTestCase {
         let errors = PrivacyFirewall.validateUpstreamAction(maliciousAction)
         XCTAssertTrue(errors.contains("FULL_DATA_MODEL_ROUNDTRIP_FORBIDDEN"))
     }
+
+    func testBlocksPIIAndGPSInAmbientKeywordsAndNarrativeAnchor() {
+        var phoneFrame = BuiltInFixtures.kyotoFrames()[0]
+        phoneFrame.ambientKeywords = ["Coffee", "13800138000", "owner@cafe.jp", "https://secret.example.com"]
+        let phonePayload = OutboundPrivacyPayload(
+            tripId: "chaos_ambient_pii",
+            userConfirmedAudit: true,
+            narrativeAnchor: "京都建筑散步 35.0037, 135.7785",
+            frames: [phoneFrame]
+        )
+        let report = PrivacyFirewall.inspectOutboundPayload(phonePayload)
+        XCTAssertFalse(report.isAllowed)
+        XCTAssertTrue(report.violations.contains(where: { $0.hasPrefix("FORBIDDEN_PII_OR_RAW_OCR:ambientKeywords") }))
+        XCTAssertTrue(report.violations.contains(where: { $0.hasPrefix("FORBIDDEN_GPS_COORDINATES:narrativeAnchor") }))
+
+        // Verify ID number and base64 in ambientKeywords are also blocked
+        var idFrame = BuiltInFixtures.kyotoFrames()[0]
+        idFrame.ambientKeywords = ["11010119900101123X"]
+        let idReport = PrivacyFirewall.inspectOutboundPayload(
+            OutboundPrivacyPayload(tripId: "chaos_id_01", userConfirmedAudit: true, frames: [idFrame])
+        )
+        XCTAssertFalse(idReport.isAllowed)
+        XCTAssertTrue(idReport.violations.contains(where: { $0.hasPrefix("FORBIDDEN_PII_OR_RAW_OCR:ambientKeywords") }))
+
+        // Verify on-device OCR sanitizer strips PII/URL/GPS and caps at 4 clean short words
+        let sanitized = PrivacyFirewall.sanitizeAmbientKeywords([
+            "Coffee",
+            "Call 13800138000",
+            "Gallery | Roastery",
+            "visit https://example.com",
+            "owner@shop.jp",
+            "35.0037, 135.7785",
+            "Museum",
+            "Bookshop",
+            "ExtraWord",
+        ])
+        XCTAssertEqual(sanitized, ["Coffee", "Gallery", "Roastery", "Museum"])
+    }
 }

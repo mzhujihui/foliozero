@@ -13,6 +13,14 @@ public struct PrivacyAuditSheetView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var lastChaosMessage: String?
+    @State private var anchorDraft: String = ""
+    @State private var anchorWarning: String?
+
+    private static let narrativeAnchorPresets: [String] = [
+        "京都雨后建筑散步",
+        "午后胶片漫步",
+        "建筑几何与光影",
+    ]
 
     public init(
         store: SurfaceStore,
@@ -34,6 +42,7 @@ public struct PrivacyAuditSheetView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     headerBar
                     auditProofCard
+                    narrativeAnchorCard
                     wireMappingSection
                     localCullBasketCard
                     chaosSecuritySelfTestCard
@@ -43,6 +52,9 @@ public struct PrivacyAuditSheetView: View {
                 .padding(.top, 14)
                 .padding(.bottom, 30)
             }
+        }
+        .onAppear {
+            anchorDraft = store.snapshot.narrativeAnchor ?? ""
         }
     }
 
@@ -119,6 +131,133 @@ public struct PrivacyAuditSheetView: View {
         )
     }
 
+    // MARK: - Stage 3: Optional 3-Second Theme Anchor
+
+    private var narrativeAnchorCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text("主题锚点（可选）")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(palette.primaryText)
+                Spacer()
+                Text("≤ 64 字 · 防 PII/GPS")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(palette.secondaryText)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(Self.narrativeAnchorPresets, id: \.self) { preset in
+                        let isSelected = store.snapshot.narrativeAnchor == preset
+                        Button {
+                            if isSelected {
+                                anchorDraft = ""
+                                anchorWarning = nil
+                                _ = store.setNarrativeAnchor(nil)
+                            } else {
+                                anchorDraft = preset
+                                commitAnchorDraft(preset)
+                            }
+                        } label: {
+                            Text(preset)
+                                .font(.system(size: 10.5, weight: isSelected ? .bold : .medium))
+                                .lineLimit(1)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(isSelected ? palette.amberFill : palette.ghostButtonBg)
+                                .foregroundStyle(isSelected ? palette.amberText : palette.primaryText)
+                                .clipShape(Capsule())
+                                .overlay(
+                                    Capsule().stroke(
+                                        isSelected ? palette.amberStroke : Color.clear,
+                                        lineWidth: 0.75
+                                    )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                TextField("例：京都雨后建筑散步", text: $anchorDraft)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.primaryText)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7.5)
+                    .background(palette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .stroke(palette.border, lineWidth: 0.75)
+                    )
+                    .submitLabel(.done)
+                    .onSubmit {
+                        commitAnchorDraft(anchorDraft)
+                    }
+
+                Button("保存") {
+                    commitAnchorDraft(anchorDraft)
+                }
+                .font(.system(size: 11, weight: .semibold))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7.5)
+                .background(palette.primaryButtonBg)
+                .foregroundStyle(palette.primaryButtonFg)
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                if store.snapshot.narrativeAnchor != nil {
+                    Button("清除") {
+                        anchorDraft = ""
+                        anchorWarning = nil
+                        _ = store.setNarrativeAnchor(nil)
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 7.5)
+                    .background(palette.ghostButtonBg)
+                    .foregroundStyle(palette.secondaryText)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+            }
+
+            if let anchorWarning {
+                Text(anchorWarning)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(palette.dangerText)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.dangerBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } else {
+                Text(
+                    store.snapshot.narrativeAnchor.map { "narrativeAnchor: \"\($0)\"" }
+                        ?? "narrativeAnchor: null（未设定，仅按画面特征策展）"
+                )
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(palette.secondaryText)
+                .lineLimit(1)
+            }
+        }
+        .padding(14)
+        .background(palette.surfaceElevated)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(palette.border, lineWidth: 0.85)
+        )
+    }
+
+    private func commitAnchorDraft(_ value: String) {
+        let errs = store.setNarrativeAnchor(value)
+        if errs.isEmpty {
+            anchorWarning = nil
+        } else {
+            anchorWarning = "隐私防火墙已拦截（\(errs.first ?? "INVALID")）：禁止输入手机号、邮箱、链接或经纬度，且限 64 字以内"
+        }
+    }
+
     // MARK: - Local Thumb -> Opaque asset:// + Semantic JSON Mapping
 
     private var wireMappingSection: some View {
@@ -151,7 +290,7 @@ public struct PrivacyAuditSheetView: View {
                         .font(.system(size: 12, weight: .semibold, design: .monospaced))
                         .foregroundStyle(palette.secondaryText)
 
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 4) {
                             Text(frame.assetToken)
                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
@@ -174,10 +313,44 @@ public struct PrivacyAuditSheetView: View {
                         .font(.system(size: 9.5, design: .monospaced))
                         .foregroundStyle(palette.bodyText)
 
-                        Text("tags:[\(frame.semanticTags.prefix(3).joined(separator: ", "))]")
-                            .font(.system(size: 9.5, design: .monospaced))
-                            .foregroundStyle(palette.secondaryText)
-                            .lineLimit(1)
+                        if frame.toneProfile != nil || frame.subjectCoverage != nil || frame.containsPortrait != nil {
+                            HStack(spacing: 6) {
+                                if let tp = frame.toneProfile {
+                                    toneDistributionBar(tp)
+                                    Text(
+                                        "tone:\(tp.keyMood.displayName) S\(Int((tp.shadowRatio * 100).rounded()))/M\(Int((tp.midtoneRatio * 100).rounded()))/H\(Int((tp.highlightRatio * 100).rounded()))"
+                                    )
+                                    .font(.system(size: 9.2, design: .monospaced))
+                                    .foregroundStyle(palette.bodyText)
+                                    .lineLimit(1)
+                                }
+                                if let cov = frame.subjectCoverage {
+                                    Text("subject:\(Int((cov * 100).rounded()))%")
+                                        .font(.system(size: 9.2, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(palette.emeraldText)
+                                        .lineLimit(1)
+                                }
+                                if frame.containsPortrait == true {
+                                    Text("portrait:true")
+                                        .font(.system(size: 9.2, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(palette.warningAmber)
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+
+                        Text(
+                            {
+                                var line = "tags:[\(frame.semanticTags.prefix(3).joined(separator: ", "))]"
+                                if let kws = frame.ambientKeywords, !kws.isEmpty {
+                                    line += " · ambient:[\(kws.prefix(3).joined(separator: ", "))]"
+                                }
+                                return line
+                            }()
+                        )
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(palette.secondaryText)
+                        .lineLimit(1)
                     }
                     Spacer(minLength: 0)
                 }
@@ -397,6 +570,27 @@ public struct PrivacyAuditSheetView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(palette.border, lineWidth: 0.75)
         )
+    }
+
+    private func toneDistributionBar(_ tone: ToneProfile) -> some View {
+        let total = max(0.01, tone.shadowRatio + tone.midtoneRatio + tone.highlightRatio)
+        let width: CGFloat = 34
+        let sW = max(2, width * CGFloat(tone.shadowRatio / total))
+        let mW = max(2, width * CGFloat(tone.midtoneRatio / total))
+        let hW = max(2, width * CGFloat(tone.highlightRatio / total))
+
+        return HStack(spacing: 1) {
+            Capsule()
+                .fill(palette.isDark ? Color(hex: "#52525B") : Color(hex: "#292524"))
+                .frame(width: sW, height: 4.5)
+            Capsule()
+                .fill(palette.isDark ? Color(hex: "#A1A1AA") : Color(hex: "#A8A29E"))
+                .frame(width: mW, height: 4.5)
+            Capsule()
+                .fill(palette.isDark ? Color(hex: "#F4F2ED") : Color(hex: "#D6CFC3"))
+                .frame(width: hW, height: 4.5)
+        }
+        .accessibilityLabel("暗部、中间调、高光分布条")
     }
 }
 #endif

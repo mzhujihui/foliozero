@@ -55,15 +55,18 @@ public enum PrivacyFirewall {
     ]
 
     private static let allowedPayloadKeys: Set<String> = [
-        "tripId", "userConfirmedAudit", "editorialGoal", "narrativeStyle", "frames",
+        "tripId", "userConfirmedAudit", "editorialGoal", "narrativeAnchor", "narrativeStyle", "frames",
     ]
     private static let allowedFrameKeys: Set<String> = [
         "assetToken", "aspectRatio", "orientation", "aestheticsScore", "sharpnessScore",
         "sceneCategory", "semanticTags", "dominantPalette", "saliencyBox", "clusterId",
         "isCulled", "cullReason", "relativeStopLabel", "capturedTimeBucket", "locked", "manualGrade",
+        "toneProfile", "subjectCoverage", "containsPortrait", "ambientKeywords", "localCaption",
     ]
     private static let allowedSaliencyKeys: Set<String> = ["x", "y", "width", "height"]
     private static let allowedGradeKeys: Set<String> = ["tempDeltaK", "contrast", "fade", "grain", "exposureEv"]
+    private static let allowedToneProfileKeys: Set<String> = ["highlightRatio", "midtoneRatio", "shadowRatio", "keyMood"]
+    private static let allowedToneKeyMoods: Set<String> = ["high_key", "balanced", "low_key", "high_contrast"]
     private static let allowedOrientations: Set<String> = ["portrait", "landscape", "square"]
     private static let allowedSceneCategories: Set<String> = ["daylight", "golden_hour", "night_scene", "indoor", "portrait"]
     private static let allowedNarrativeStyles: Set<String> = [
@@ -74,12 +77,115 @@ public enum PrivacyFirewall {
         "grade_strategy", "cull_frame", "restore_frame", "stop_run", "undo_grade",
     ]
 
+    private static let piiTextPatterns: [String] = [
+        "(?<!\\d)(?:\\+?\\d{1,3}[\\s-]?)?1[3-9]\\d[\\s-]?\\d{4}[\\s-]?\\d{4}(?!\\d)",
+        "(?<!\\d)(?:\\+\\d{1,3}[\\s-]?)?\\d{3}[\\s-]\\d{3,4}[\\s-]\\d{4}(?!\\d)",
+        "(?<!\\d)\\d{10,15}(?!\\d)",
+        "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}",
+        "(?<!\\d)\\d{17}[\\dXx](?!\\d)",
+        "(?i)https?://\\S+",
+        "(?i)\\bwww\\.[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b",
+        "(?i)\\b[A-Za-z0-9-]+\\.(?:com|cn|net|org|io|dev|app|jp|co|me|gov|edu)(?:/\\S*)?\\b",
+    ]
+
+    private static let gpsTextPatterns: [String] = [
+        "(?<!\\d)-?(?:[1-8]?\\d(?:\\.\\d{3,})|90(?:\\.0{3,}))\\s*[,，/\\s]\\s*-?(?:1[0-7]\\d(?:\\.\\d{3,})|[1-9]?\\d(?:\\.\\d{3,})|180(?:\\.0{3,}))(?!\\d)",
+        "\\d{1,3}°\\s*\\d{1,2}['′]",
+    ]
+
+    private static let longBase64Pattern = "^[A-Za-z0-9+/]{32,}={0,2}$"
+
     public static func isValidAssetToken(_ token: String) -> Bool {
         matches(token, pattern: assetTokenPattern)
     }
 
     public static func isValidHexColor(_ hex: String) -> Bool {
         matches(hex, pattern: hexColorPattern)
+    }
+
+    public static func containsForbiddenBinary(_ text: String) -> Bool {
+        let lowered = text.lowercased()
+        if lowered.contains("data:image/")
+            || lowered.contains(";base64,")
+            || text.hasPrefix("/9j/")
+            || text.hasPrefix("iVBORw0KGgo")
+        {
+            return true
+        }
+        return matches(text.trimmingCharacters(in: .whitespacesAndNewlines), pattern: longBase64Pattern)
+    }
+
+    public static func containsForbiddenGPS(_ text: String) -> Bool {
+        gpsTextPatterns.contains { matches(text, pattern: $0) }
+    }
+
+    public static func containsForbiddenPII(_ text: String) -> Bool {
+        piiTextPatterns.contains { matches(text, pattern: $0) }
+    }
+
+    /// Audits an optional user-authored text field (such as narrativeAnchor or localCaption) and returns violation codes.
+    public static func validateSensitiveText(_ text: String, fieldLabel: String, maxLength: Int) -> [String] {
+        var errors: [String] = []
+        if containsForbiddenBinary(text) {
+            errors.append("FORBIDDEN_IMAGE_OR_RAW_CONTENT")
+        }
+        if containsForbiddenGPS(text) {
+            errors.append("FORBIDDEN_GPS_COORDINATES:\(fieldLabel)")
+        }
+        if containsForbiddenPII(text) {
+            errors.append("FORBIDDEN_PII_OR_RAW_OCR:\(fieldLabel)")
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || text.count > maxLength {
+            errors.append("INVALID_\(fieldLabel.uppercased())")
+        }
+        return deduplicate(errors)
+    }
+
+    /// Filters raw on-device OCR signage strings into at most 4 PII-safe public short ambient keywords.
+    public static func sanitizeAmbientKeywords(_ rawCandidates: [String], maxCount: Int = 4) -> [String] {
+        guard maxCount > 0 else { return [] }
+        var seen = Set<String>()
+        var result: [String] = []
+        let trimChars = CharacterSet.whitespacesAndNewlines
+            .union(.punctuationCharacters)
+            .union(.symbols)
+
+        for raw in rawCandidates {
+            let trimmedLine = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedLine.isEmpty else { continue }
+            // Drop the entire OCR line immediately if it contains any PII, URL, GPS, or base64 content
+            if containsForbiddenBinary(trimmedLine)
+                || containsForbiddenGPS(trimmedLine)
+                || containsForbiddenPII(trimmedLine)
+            {
+                continue
+            }
+
+            let tokens = trimmedLine.split(whereSeparator: { $0.isWhitespace || $0 == "|" || $0 == "·" || $0 == "/" })
+            for tokenSub in tokens {
+                let candidate = String(tokenSub).trimmingCharacters(in: trimChars)
+                guard candidate.count >= 2, candidate.count <= 24 else { continue }
+                // Skip pure numbers or codes without letters/ideographs
+                guard candidate.unicodeScalars.contains(where: { CharacterSet.letters.contains($0) }) else {
+                    continue
+                }
+                if containsForbiddenBinary(candidate)
+                    || containsForbiddenGPS(candidate)
+                    || containsForbiddenPII(candidate)
+                {
+                    continue
+                }
+                let dedupKey = candidate.lowercased()
+                if seen.insert(dedupKey).inserted {
+                    result.append(candidate)
+                    if result.count >= maxCount {
+                        return result
+                    }
+                }
+            }
+        }
+        return result
     }
 
     public static func inspectOutboundPayload(_ payload: OutboundPrivacyPayload) -> PrivacyAuditReport {
@@ -144,6 +250,14 @@ public enum PrivacyFirewall {
 
         if let style = root["narrativeStyle"]?.stringValue, !allowedNarrativeStyles.contains(style) {
             errors.append("INVALID_NARRATIVE_STYLE:\(style)")
+        }
+
+        if let anchorVal = root["narrativeAnchor"], anchorVal != .null {
+            if let anchorStr = anchorVal.stringValue {
+                errors.append(contentsOf: validateSensitiveText(anchorStr, fieldLabel: "narrativeAnchor", maxLength: 64))
+            } else {
+                errors.append("INVALID_NARRATIVE_ANCHOR")
+            }
         }
 
         guard let frames = root["frames"]?.arrayValue, !frames.isEmpty, frames.count <= 60 else {
@@ -290,6 +404,64 @@ public enum PrivacyFirewall {
                     errors.append("INVALID_MANUAL_GRADE")
                 }
             }
+
+            if let toneVal = frame["toneProfile"], toneVal != .null {
+                if let tp = toneVal.objectValue {
+                    for key in tp.keys where !allowedToneProfileKeys.contains(key) {
+                        errors.append("UNKNOWN_OR_FORBIDDEN_KEY:toneProfile.\(key)")
+                    }
+                    let h = tp["highlightRatio"]?.doubleValue ?? -1
+                    let m = tp["midtoneRatio"]?.doubleValue ?? -1
+                    let s = tp["shadowRatio"]?.doubleValue ?? -1
+                    let mood = tp["keyMood"]?.stringValue ?? ""
+                    if !h.isFinite || h < 0 || h > 1
+                        || !m.isFinite || m < 0 || m > 1
+                        || !s.isFinite || s < 0 || s > 1
+                        || !allowedToneKeyMoods.contains(mood)
+                    {
+                        errors.append("INVALID_TONE_PROFILE_VALUES")
+                    }
+                } else {
+                    errors.append("INVALID_TONE_PROFILE")
+                }
+            }
+
+            if let covVal = frame["subjectCoverage"], covVal != .null {
+                if let cov = covVal.doubleValue, cov.isFinite, cov >= 0, cov <= 1 {
+                    // valid
+                } else {
+                    errors.append("INVALID_SUBJECT_COVERAGE")
+                }
+            }
+
+            if let portraitVal = frame["containsPortrait"], portraitVal != .null {
+                if portraitVal.boolValue == nil {
+                    errors.append("INVALID_CONTAINS_PORTRAIT")
+                }
+            }
+
+            if let ambientVal = frame["ambientKeywords"], ambientVal != .null {
+                if let list = ambientVal.arrayValue, list.count <= 4 {
+                    for item in list {
+                        if let kw = item.stringValue {
+                            let textErrs = validateSensitiveText(kw, fieldLabel: "ambientKeywords", maxLength: 24)
+                            errors.append(contentsOf: textErrs)
+                        } else {
+                            errors.append("INVALID_AMBIENT_KEYWORDS")
+                        }
+                    }
+                } else {
+                    errors.append("INVALID_AMBIENT_KEYWORDS")
+                }
+            }
+
+            if let captionVal = frame["localCaption"], captionVal != .null {
+                if let cap = captionVal.stringValue {
+                    errors.append(contentsOf: validateSensitiveText(cap, fieldLabel: "localCaption", maxLength: 80))
+                } else {
+                    errors.append("INVALID_LOCAL_CAPTION")
+                }
+            }
         }
 
         let uniqueErrors = deduplicate(errors)
@@ -334,12 +506,7 @@ public enum PrivacyFirewall {
     private static func scanForbiddenRecursive(_ value: JSONValue, errors: inout [String]) {
         switch value {
         case .string(let s):
-            let lowered = s.lowercased()
-            if lowered.contains("data:image/")
-                || lowered.contains(";base64,")
-                || s.hasPrefix("/9j/")
-                || s.hasPrefix("iVBORw0KGgo")
-            {
+            if containsForbiddenBinary(s) {
                 errors.append("FORBIDDEN_IMAGE_OR_RAW_CONTENT")
             }
         case .array(let arr):

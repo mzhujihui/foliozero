@@ -16,7 +16,16 @@ public struct FolioZeroRootView: View {
     @State private var showPrivacyAuditSheet: Bool = false
     @State private var showRelayoutComposer: Bool = false
     @State private var relayoutPrompt: String = "改成极简留白风，保留封面"
+    @State private var anchorDraft: String = ""
+    @State private var anchorWarning: String?
     @State private var isExporting: Bool = false
+
+    private static let narrativeAnchorPresets: [String] = [
+        "京都雨后建筑散步",
+        "午后胶片漫步",
+        "建筑几何与光影",
+        "雨夜石板与灯火",
+    ]
     @State private var exportedResult: DarkroomRenderer.ExportResult?
     @State private var exportErrorText: String?
 
@@ -275,7 +284,100 @@ public struct FolioZeroRootView: View {
             }
 
             if showRelayoutComposer {
-                VStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 9) {
+                    // Stage 3: Restrained 3-Second Optional Theme Anchor
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Text("THEME ANCHOR · 可选")
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                .tracking(1.1)
+                                .foregroundStyle(palette.secondaryText)
+                            Spacer()
+                            if let activeAnchor = store.snapshot.narrativeAnchor, !activeAnchor.isEmpty {
+                                Button("清除") {
+                                    anchorDraft = ""
+                                    anchorWarning = nil
+                                    _ = store.setNarrativeAnchor(nil)
+                                }
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(palette.secondaryText)
+                            }
+                        }
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(Self.narrativeAnchorPresets, id: \.self) { preset in
+                                    let isSelected = store.snapshot.narrativeAnchor == preset
+                                    Button {
+                                        if isSelected {
+                                            anchorDraft = ""
+                                            anchorWarning = nil
+                                            _ = store.setNarrativeAnchor(nil)
+                                        } else {
+                                            anchorDraft = preset
+                                            applyNarrativeAnchorDraft(preset)
+                                        }
+                                    } label: {
+                                        Text(preset)
+                                            .font(.system(size: 10.5, weight: isSelected ? .bold : .medium))
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 5)
+                                            .background(isSelected ? palette.amberFill : palette.ghostButtonBg)
+                                            .foregroundStyle(isSelected ? palette.amberText : palette.primaryText)
+                                            .clipShape(Capsule())
+                                            .overlay(
+                                                Capsule().stroke(
+                                                    isSelected ? palette.amberStroke : Color.clear,
+                                                    lineWidth: 0.75
+                                                )
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            TextField("一句可选主题锚点（如：京都雨后建筑散步）", text: $anchorDraft)
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.primaryText)
+                                .submitLabel(.done)
+                                .onSubmit {
+                                    applyNarrativeAnchorDraft(anchorDraft)
+                                }
+
+                            Button("锚定") {
+                                applyNarrativeAnchorDraft(anchorDraft)
+                            }
+                            .font(.system(size: 11, weight: .semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(palette.ghostButtonBg)
+                            .foregroundStyle(palette.primaryText)
+                            .clipShape(Capsule())
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(palette.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(palette.border, lineWidth: 0.75)
+                        )
+
+                        if let anchorWarning {
+                            Text(anchorWarning)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(palette.dangerText)
+                                .lineLimit(2)
+                        }
+                    }
+
+                    Rectangle()
+                        .fill(palette.border)
+                        .frame(height: 0.75)
+
                     HStack(spacing: 6) {
                         ForEach(
                             [
@@ -341,6 +443,10 @@ public struct FolioZeroRootView: View {
             HStack(spacing: 10) {
                 Button {
                     withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                        if !showRelayoutComposer {
+                            anchorDraft = store.snapshot.narrativeAnchor ?? ""
+                            anchorWarning = nil
+                        }
                         showRelayoutComposer.toggle()
                     }
                 } label: {
@@ -419,6 +525,15 @@ public struct FolioZeroRootView: View {
     }
 
     // MARK: - Actions
+
+    private func applyNarrativeAnchorDraft(_ value: String) {
+        let errs = store.setNarrativeAnchor(value)
+        if errs.isEmpty {
+            anchorWarning = nil
+        } else {
+            anchorWarning = "已拦截：主题锚点限 64 字以内且禁止包含手机号、邮箱、链接或坐标"
+        }
+    }
 
     private func cycleThemePreference() {
         switch store.snapshot.themePreference {

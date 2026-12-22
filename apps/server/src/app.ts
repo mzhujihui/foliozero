@@ -400,6 +400,7 @@ export function createApp(deps: ServerDeps = {}) {
         tripId: rec.payload.tripId,
         prompt,
         currentStyle: rec.narrativeStyle,
+        narrativeAnchor: rec.payload.narrativeAnchor,
         lockedCoverToken: lockedCover ? rec.coverAssetToken : null,
         lockedManualGrade: lockedCover?.manualGrade,
         eligibleFrames: eligible,

@@ -77,4 +77,26 @@ final class SurfaceStoreTests: XCTestCase {
         XCTAssertTrue(store.undoLastLayout())
         XCTAssertEqual(store.snapshot.narrativeStyle, .editorialClassic)
     }
+
+    func testNarrativeAnchorPersistenceAndFirewallRejection() {
+        let storageURL = makeTempStorageURL()
+        let store = SurfaceStore(storageURL: storageURL)
+
+        let okErrors = store.setNarrativeAnchor("午后胶片漫步")
+        XCTAssertTrue(okErrors.isEmpty)
+        XCTAssertEqual(store.snapshot.narrativeAnchor, "午后胶片漫步")
+
+        // Verify persistence and outbound payload inclusion
+        let reloaded = SurfaceStore(storageURL: storageURL)
+        XCTAssertEqual(reloaded.snapshot.narrativeAnchor, "午后胶片漫步")
+        let outbound = reloaded.buildOutboundPrivacyPayload()
+        XCTAssertEqual(outbound.narrativeAnchor, "午后胶片漫步")
+        XCTAssertTrue(PrivacyFirewall.inspectOutboundPayload(outbound).isAllowed)
+
+        // Verify PII in narrativeAnchor is blocked without mutating previous valid anchor
+        let piiErrors = reloaded.setNarrativeAnchor("联系 13800138000 约拍")
+        XCTAssertFalse(piiErrors.isEmpty)
+        XCTAssertTrue(piiErrors.contains(where: { $0.hasPrefix("FORBIDDEN_PII_OR_RAW_OCR") }))
+        XCTAssertEqual(reloaded.snapshot.narrativeAnchor, "午后胶片漫步")
+    }
 }

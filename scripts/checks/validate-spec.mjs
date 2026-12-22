@@ -36,6 +36,7 @@ const ALLOWED_ASSET_TOKEN = /^asset:\/\/[a-z0-9_-]+\/[a-z0-9_-]+$/;
 const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
 const ALLOWED_ORIENTATIONS = new Set(["portrait", "landscape", "square"]);
 const ALLOWED_SCENE_CATEGORIES = new Set(["daylight", "golden_hour", "night_scene", "indoor", "portrait"]);
+const ALLOWED_TONE_KEY_MOODS = new Set(["high_key", "balanced", "low_key", "high_contrast"]);
 const ALLOWED_NARRATIVE_STYLES = new Set([
   "editorial_classic",
   "minimal_whitespace",
@@ -43,7 +44,27 @@ const ALLOWED_NARRATIVE_STYLES = new Set([
   "architectural_zine",
 ]);
 
-const FORBIDDEN_BINARY_PATTERNS = [/data:image\//i, /;base64,/i, /^\/9j\//, /^iVBORw0KGgo/];
+const FORBIDDEN_BINARY_PATTERNS = [
+  /data:image\//i,
+  /;base64,/i,
+  /^\/9j\//,
+  /^iVBORw0KGgo/,
+  /^[A-Za-z0-9+/]{32,}={0,2}$/,
+];
+const FORBIDDEN_PII_TEXT_PATTERNS = [
+  /(?<!\d)(?:\+?\d{1,3}[\s-]?)?1[3-9]\d[\s-]?\d{4}[\s-]?\d{4}(?!\d)/,
+  /(?<!\d)(?:\+\d{1,3}[\s-]?)?\d{3}[\s-]\d{3,4}[\s-]\d{4}(?!\d)/,
+  /(?<!\d)\d{10,15}(?!\d)/,
+  /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/,
+  /(?<!\d)\d{17}[\dXx](?!\d)/,
+  /https?:\/\/\S+/i,
+  /\bwww\.[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/i,
+  /\b[A-Za-z0-9-]+\.(?:com|cn|net|org|io|dev|app|jp|co|me|gov|edu)(?:\/\S*)?\b/i,
+];
+const FORBIDDEN_GPS_TEXT_PATTERNS = [
+  /(?<!\d)-?(?:[1-8]?\d(?:\.\d{3,})|90(?:\.0{3,}))\s*[,，/\s]\s*-?(?:1[0-7]\d(?:\.\d{3,})|[1-9]?\d(?:\.\d{3,})|180(?:\.0{3,}))(?!\d)/,
+  /\d{1,3}°\s*\d{1,2}['′]/,
+];
 const FORBIDDEN_GPS_KEYS = new Set([
   "lat",
   "lng",
@@ -60,6 +81,7 @@ const ALLOWED_PAYLOAD_KEYS = new Set([
   "tripId",
   "userConfirmedAudit",
   "editorialGoal",
+  "narrativeAnchor",
   "narrativeStyle",
   "frames",
 ]);
@@ -80,9 +102,36 @@ const ALLOWED_FRAME_KEYS = new Set([
   "capturedTimeBucket",
   "locked",
   "manualGrade",
+  "toneProfile",
+  "subjectCoverage",
+  "containsPortrait",
+  "ambientKeywords",
+  "localCaption",
 ]);
 const ALLOWED_SALIENCY_KEYS = new Set(["x", "y", "width", "height"]);
 const ALLOWED_GRADE_KEYS = new Set(["tempDeltaK", "contrast", "fade", "grain", "exposureEv"]);
+const ALLOWED_TONE_PROFILE_KEYS = new Set(["highlightRatio", "midtoneRatio", "shadowRatio", "keyMood"]);
+
+function scanTextForSensitiveContent(text, fieldLabel, errors) {
+  for (const re of FORBIDDEN_BINARY_PATTERNS) {
+    if (re.test(text)) {
+      errors.push("FORBIDDEN_IMAGE_OR_RAW_CONTENT");
+      return;
+    }
+  }
+  for (const re of FORBIDDEN_GPS_TEXT_PATTERNS) {
+    if (re.test(text)) {
+      errors.push(`FORBIDDEN_GPS_COORDINATES:${fieldLabel}`);
+      return;
+    }
+  }
+  for (const re of FORBIDDEN_PII_TEXT_PATTERNS) {
+    if (re.test(text)) {
+      errors.push(`FORBIDDEN_PII_OR_RAW_OCR:${fieldLabel}`);
+      return;
+    }
+  }
+}
 
 function scanForbiddenRecursive(value, errors) {
   if (typeof value === "string") {
@@ -135,6 +184,17 @@ export function validatePrivacyPayload(payload) {
 
   if (payload.narrativeStyle !== undefined && !ALLOWED_NARRATIVE_STYLES.has(payload.narrativeStyle)) {
     errors.push(`INVALID_NARRATIVE_STYLE:${payload.narrativeStyle}`);
+  }
+
+  if (payload.narrativeAnchor !== undefined) {
+    if (typeof payload.narrativeAnchor !== "string") {
+      errors.push("INVALID_NARRATIVE_ANCHOR");
+    } else {
+      scanTextForSensitiveContent(payload.narrativeAnchor, "narrativeAnchor", errors);
+      if (payload.narrativeAnchor.trim().length === 0 || payload.narrativeAnchor.length > 64) {
+        errors.push("INVALID_NARRATIVE_ANCHOR");
+      }
+    }
   }
 
   if (!Array.isArray(payload.frames) || payload.frames.length < 1 || payload.frames.length > 60) {
@@ -222,6 +282,64 @@ export function validatePrivacyPayload(payload) {
         }
         if (!Number.isInteger(mg.tempDeltaK) || mg.tempDeltaK < -2000 || mg.tempDeltaK > 2000) {
           errors.push("INVALID_MANUAL_GRADE_TEMP");
+        }
+      }
+    }
+    if (frame.toneProfile !== undefined) {
+      const tp = frame.toneProfile;
+      if (!tp || typeof tp !== "object" || Array.isArray(tp)) {
+        errors.push("INVALID_TONE_PROFILE");
+      } else {
+        for (const tk of Object.keys(tp)) {
+          if (!ALLOWED_TONE_PROFILE_KEYS.has(tk)) errors.push(`UNKNOWN_OR_FORBIDDEN_KEY:toneProfile.${tk}`);
+        }
+        const { highlightRatio, midtoneRatio, shadowRatio, keyMood } = tp;
+        if (
+          typeof highlightRatio !== "number" || !Number.isFinite(highlightRatio) || highlightRatio < 0 || highlightRatio > 1 ||
+          typeof midtoneRatio !== "number" || !Number.isFinite(midtoneRatio) || midtoneRatio < 0 || midtoneRatio > 1 ||
+          typeof shadowRatio !== "number" || !Number.isFinite(shadowRatio) || shadowRatio < 0 || shadowRatio > 1 ||
+          !ALLOWED_TONE_KEY_MOODS.has(keyMood)
+        ) {
+          errors.push("INVALID_TONE_PROFILE_VALUES");
+        }
+      }
+    }
+    if (frame.subjectCoverage !== undefined) {
+      if (
+        typeof frame.subjectCoverage !== "number" ||
+        !Number.isFinite(frame.subjectCoverage) ||
+        frame.subjectCoverage < 0 ||
+        frame.subjectCoverage > 1
+      ) {
+        errors.push(`INVALID_SUBJECT_COVERAGE:${frame.subjectCoverage}`);
+      }
+    }
+    if (frame.containsPortrait !== undefined && typeof frame.containsPortrait !== "boolean") {
+      errors.push("INVALID_CONTAINS_PORTRAIT");
+    }
+    if (frame.ambientKeywords !== undefined) {
+      if (!Array.isArray(frame.ambientKeywords) || frame.ambientKeywords.length > 4) {
+        errors.push("INVALID_AMBIENT_KEYWORDS");
+      } else {
+        for (const kw of frame.ambientKeywords) {
+          if (typeof kw !== "string") {
+            errors.push("INVALID_AMBIENT_KEYWORDS");
+          } else {
+            scanTextForSensitiveContent(kw, "ambientKeywords", errors);
+            if (kw.trim().length === 0 || kw.length > 24) {
+              errors.push("INVALID_AMBIENT_KEYWORDS");
+            }
+          }
+        }
+      }
+    }
+    if (frame.localCaption !== undefined) {
+      if (typeof frame.localCaption !== "string") {
+        errors.push("INVALID_LOCAL_CAPTION");
+      } else {
+        scanTextForSensitiveContent(frame.localCaption, "localCaption", errors);
+        if (frame.localCaption.trim().length === 0 || frame.localCaption.length > 80) {
+          errors.push("INVALID_LOCAL_CAPTION");
         }
       }
     }

@@ -3,13 +3,33 @@ import CoreImage
 import Foundation
 import Vision
 
+/// Stage 2 extension seam reserved for future on-device VLM eyes (e.g. FastVLM / MLX).
+/// Keeps v1.0 at 0 MB extra model weight while allowing clean runtime injection.
+public protocol VisionCaptionProvider: Sendable {
+    func caption(for cgImage: CGImage) async -> String?
+}
+
+/// Default zero-weight caption provider shipped in v1.0.
+public struct NoOpVisionCaptionProvider: VisionCaptionProvider {
+    public init() {}
+
+    public func caption(for cgImage: CGImage) async -> String? {
+        nil
+    }
+}
+
 /// Real 100% On-Device Photo Analyzer using Vision + CoreImage + Laplacian variance.
 /// Operates exclusively on 512px ImageIO downsampled buffers and produces zero-raw-pixel SemanticFrame records.
 public final class OnDevicePhotoAnalyzer: Sendable {
     private let assetStore: LocalAssetStore
+    private let captionProvider: any VisionCaptionProvider
 
-    public init(assetStore: LocalAssetStore = .shared) {
+    public init(
+        assetStore: LocalAssetStore = .shared,
+        captionProvider: any VisionCaptionProvider = NoOpVisionCaptionProvider()
+    ) {
         self.assetStore = assetStore
+        self.captionProvider = captionProvider
     }
 
     public struct BatchAnalysisResult: Sendable {
@@ -143,8 +163,17 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         // 2. Color stats & 5-color quantized dominant palette via CoreImage/bitmap sampling
         let colorStats = Self.analyzeColorAndPalette(cgImage: cgImage)
 
-        // 3. Vision requests: Saliency, Image Classification, Feature Print
+        // 2.5 Real CoreImage CIAreaHistogram 3-band tone profile (shadow / midtone / highlight + keyMood)
+        let toneProfile = Self.computeToneProfile(cgImage: cgImage)
+
+        // 3. Vision requests: Saliency, Image Classification, Feature Print, Face Presence, Signage OCR
         let visionOutput = Self.runCoreVisionRequests(cgImage: cgImage)
+
+        // 3.5 Foreground subject coverage ratio derived from saliency bounding box area
+        let subjectCoverage = min(
+            1.0,
+            max(0.0, GradingEngine.roundTo(visionOutput.saliencyBox.width * visionOutput.saliencyBox.height, decimals: 2))
+        )
 
         // 4. Scene category classification (combining Vision semantic labels + luminance/warmth metrics)
         let sceneCategory = Self.inferSceneCategory(
@@ -161,6 +190,10 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             colorStats: colorStats,
             saliency: visionOutput.saliencyBox
         )
+
+        // 6. Stage 2 optional local VLM caption seam (audited by PrivacyFirewall before attaching)
+        let rawLocalCaption = await captionProvider.caption(for: cgImage)
+        let safeLocalCaption = Self.sanitizeLocalCaption(rawLocalCaption)
 
         let tags = visionOutput.tags.isEmpty
             ? Self.fallbackTags(for: sceneCategory, orientation: orientation)
@@ -185,7 +218,12 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             relativeStopLabel: stopLabel,
             capturedTimeBucket: timeBucket,
             locked: false,
-            manualGrade: nil
+            manualGrade: nil,
+            toneProfile: toneProfile,
+            subjectCoverage: subjectCoverage,
+            containsPortrait: visionOutput.containsPortrait,
+            ambientKeywords: visionOutput.ambientKeywords.isEmpty ? nil : visionOutput.ambientKeywords,
+            localCaption: safeLocalCaption
         )
 
         return (frame, visionOutput.featurePrint)
@@ -240,27 +278,35 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         return min(0.99, max(0.05, normalized))
     }
 
-    // MARK: - Core Vision Requests (Saliency + Classification + FeaturePrint)
+    // MARK: - Core Vision Requests (Saliency + Classification + FeaturePrint + Face Presence + Signage OCR)
 
     private struct VisionAnalysisOutput {
         var saliencyBox: SaliencyBox
         var tags: [String]
         var featurePrint: VNFeaturePrintObservation?
+        var containsPortrait: Bool
+        var ambientKeywords: [String]
     }
 
     private static func runCoreVisionRequests(cgImage: CGImage) -> VisionAnalysisOutput {
         let saliencyReq = VNGenerateAttentionBasedSaliencyImageRequest()
         let classifyReq = VNClassifyImageRequest()
         let featureReq = VNGenerateImageFeaturePrintRequest()
+        let faceReq = VNDetectFaceRectanglesRequest()
+        let textReq = VNRecognizeTextRequest()
+        textReq.recognitionLevel = .fast
+        textReq.usesLanguageCorrection = false
 
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         do {
-            try handler.perform([saliencyReq, classifyReq, featureReq])
+            try handler.perform([saliencyReq, classifyReq, featureReq, faceReq, textReq])
         } catch {
             // Try individual requests so one unsupported model on simulator doesn't fail the others
             try? handler.perform([saliencyReq])
             try? handler.perform([classifyReq])
             try? handler.perform([featureReq])
+            try? handler.perform([faceReq])
+            try? handler.perform([textReq])
         }
 
         let saliencyBox: SaliencyBox
@@ -295,11 +341,143 @@ public final class OnDevicePhotoAnalyzer: Sendable {
 
         let featurePrint = featureReq.results?.first
 
+        // Strictly extract boolean presence only; face bounding boxes and landmarks are discarded immediately.
+        let containsPortrait = !(faceReq.results ?? []).isEmpty
+
+        // Extract public signage text and immediately pass through PrivacyFirewall PII sanitizer (max 4 short words).
+        let rawSignageStrings: [String] = (textReq.results ?? [])
+            .compactMap { observation in
+                guard let top = observation.topCandidates(1).first, top.confidence >= 0.45 else {
+                    return nil
+                }
+                return top.string
+            }
+        let ambientKeywords = PrivacyFirewall.sanitizeAmbientKeywords(rawSignageStrings, maxCount: 4)
+
         return VisionAnalysisOutput(
             saliencyBox: saliencyBox,
             tags: tags,
-            featurePrint: featurePrint
+            featurePrint: featurePrint,
+            containsPortrait: containsPortrait,
+            ambientKeywords: ambientKeywords
         )
+    }
+
+    // MARK: - Real CoreImage CIAreaHistogram Tone Profile (Stage 1)
+
+    public static func computeToneProfile(cgImage: CGImage) -> ToneProfile {
+        let bins = 64
+        let ciImage = CIImage(cgImage: cgImage)
+        var shadowWeight: Double = 0
+        var midtoneWeight: Double = 0
+        var highlightWeight: Double = 0
+
+        if let histFilter = CIFilter(name: "CIAreaHistogram") {
+            histFilter.setValue(ciImage, forKey: kCIInputImageKey)
+            histFilter.setValue(CIVector(cgRect: ciImage.extent), forKey: kCIInputExtentKey)
+            histFilter.setValue(bins, forKey: "inputCount")
+            histFilter.setValue(1.0, forKey: "inputScale")
+
+            if let output = histFilter.outputImage {
+                var rawBins = [Float](repeating: 0, count: bins * 4)
+                let colorSpace = CGColorSpaceCreateDeviceRGB()
+                DarkroomRenderer.shared.ciContext.render(
+                    output,
+                    toBitmap: &rawBins,
+                    rowBytes: bins * 4 * MemoryLayout<Float>.size,
+                    bounds: CGRect(x: 0, y: 0, width: bins, height: 1),
+                    format: .RGBAf,
+                    colorSpace: colorSpace
+                )
+
+                for i in 0..<bins {
+                    let base = i * 4
+                    let r = max(0, Double(rawBins[base]))
+                    let g = max(0, Double(rawBins[base + 1]))
+                    let b = max(0, Double(rawBins[base + 2]))
+                    let lumBinWeight = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    if i < 21 {
+                        shadowWeight += lumBinWeight
+                    } else if i < 43 {
+                        midtoneWeight += lumBinWeight
+                    } else {
+                        highlightWeight += lumBinWeight
+                    }
+                }
+            }
+        }
+
+        var total = shadowWeight + midtoneWeight + highlightWeight
+
+        // Fallback to direct bitmap luminance histogram only if CIAreaHistogram returned zero mass
+        if total <= 1e-6 {
+            let size = 48
+            var gray = [UInt8](repeating: 0, count: size * size)
+            if let ctx = CGContext(
+                data: &gray,
+                width: size,
+                height: size,
+                bitsPerComponent: 8,
+                bytesPerRow: size,
+                space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ) {
+                ctx.interpolationQuality = .low
+                ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: size, height: size))
+                for px in gray {
+                    if px < 85 {
+                        shadowWeight += 1
+                    } else if px < 170 {
+                        midtoneWeight += 1
+                    } else {
+                        highlightWeight += 1
+                    }
+                }
+                total = shadowWeight + midtoneWeight + highlightWeight
+            }
+        }
+
+        guard total > 0 else {
+            return ToneProfile(highlightRatio: 0.33, midtoneRatio: 0.34, shadowRatio: 0.33, keyMood: .balanced)
+        }
+
+        let rawShadow = min(1.0, max(0.0, shadowWeight / total))
+        let rawHighlight = min(1.0, max(0.0, highlightWeight / total))
+        let shadowRatio = GradingEngine.roundTo(rawShadow, decimals: 2)
+        let highlightRatio = GradingEngine.roundTo(rawHighlight, decimals: 2)
+        let midtoneRatio = GradingEngine.roundTo(max(0.0, min(1.0, 1.0 - shadowRatio - highlightRatio)), decimals: 2)
+
+        let keyMood: ToneKeyMood
+        if highlightRatio >= 0.48 && shadowRatio <= 0.25 {
+            keyMood = .highKey
+        } else if shadowRatio >= 0.48 && highlightRatio <= 0.25 {
+            keyMood = .lowKey
+        } else if highlightRatio >= 0.28 && shadowRatio >= 0.28 && midtoneRatio <= 0.44 {
+            keyMood = .highContrast
+        } else {
+            keyMood = .balanced
+        }
+
+        return ToneProfile(
+            highlightRatio: highlightRatio,
+            midtoneRatio: midtoneRatio,
+            shadowRatio: shadowRatio,
+            keyMood: keyMood
+        )
+    }
+
+    private static func sanitizeLocalCaption(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let clipped = String(trimmed.prefix(80))
+        if PrivacyFirewall.containsForbiddenBinary(clipped)
+            || PrivacyFirewall.containsForbiddenGPS(clipped)
+            || PrivacyFirewall.containsForbiddenPII(clipped)
+        {
+            return nil
+        }
+        return clipped
     }
 
     // MARK: - iOS 18+ CalculateImageAestheticsScoresRequest with Graceful Fallback

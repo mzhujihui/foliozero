@@ -43,6 +43,7 @@ const MCP_TOOLS = [
         tripId: { type: "string", pattern: "^[a-z0-9_-]{3,40}$" },
         userConfirmedAudit: { type: "boolean", const: true },
         editorialGoal: { type: "string", maxLength: 200 },
+        narrativeAnchor: { type: "string", minLength: 1, maxLength: 64 },
         narrativeStyle: {
           type: "string",
           enum: [

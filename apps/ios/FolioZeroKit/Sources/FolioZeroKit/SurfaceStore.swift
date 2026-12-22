@@ -49,6 +49,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
     public var surfaceId: String
     public var rootComponentId: String
     public var title: String
+    public var narrativeAnchor: String?
     public var narrativeStyle: NarrativeStyle
     public var whitespaceScale: Double
     public var frames: [SemanticFrame]
@@ -70,6 +71,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         surfaceId: String = BuiltInFixtures.surfaceId,
         rootComponentId: String = "folio_root",
         title: String = "午后杉木与斜阳",
+        narrativeAnchor: String? = nil,
         narrativeStyle: NarrativeStyle = .editorialClassic,
         whitespaceScale: Double = 1.0,
         frames: [SemanticFrame] = [],
@@ -90,6 +92,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         self.surfaceId = surfaceId
         self.rootComponentId = rootComponentId
         self.title = title
+        self.narrativeAnchor = narrativeAnchor
         self.narrativeStyle = narrativeStyle
         self.whitespaceScale = whitespaceScale
         self.frames = frames
@@ -182,6 +185,7 @@ public final class SurfaceStore: ObservableObject {
         if needsBuiltInSeed {
             let seedFrames = BuiltInFixtures.kyotoFrames()
             self.snapshot.frames = seedFrames
+            self.snapshot.narrativeAnchor = "京都雨后半日建筑散步"
             _ = applyEventBatchAtomically(BuiltInFixtures.initialKyotoEvents(), recordUndo: false, persistAfter: false)
             self.snapshot.frames = seedFrames
             self.recomputeGradeStrategy()
@@ -216,6 +220,7 @@ public final class SurfaceStore: ObservableObject {
         pushUndoSnapshot()
         let seedFrames = BuiltInFixtures.kyotoFrames()
         var fresh = FolioSnapshot(
+            narrativeAnchor: "京都雨后半日建筑散步",
             themePreference: snapshot.themePreference,
             serverBaseURL: snapshot.serverBaseURL
         )
@@ -794,30 +799,44 @@ public final class SurfaceStore: ObservableObject {
         let heroTitle: String
         let heroSub: String
         let issueLabel: String
+        let anchor = snapshot.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeAnchor = (anchor?.isEmpty == false) ? anchor : nil
+        let moodLabel = coverFrame?.toneProfile?.keyMood.displayName
+        let moodTag = coverFrame?.toneProfile?.keyMood.shortTag ?? "DAYLIGHT"
+        let ambientBadge = eligible.compactMap { $0.ambientKeywords?.first }.prefix(2).joined(separator: " / ")
+        let toneHint = [moodLabel, ambientBadge.isEmpty ? nil : ambientBadge].compactMap { $0 }.joined(separator: " · ")
+
         switch targetStyle {
         case .minimalWhitespace:
-            heroTitle = "午后杉木 · 留白版"
-            heroSub = isLocked ? "已 100% 保留锁定封面与暗房手调参数 · 极简留白装裱" : "极简留白装裱 · 收束文字呼吸感"
-            issueLabel = "ISSUE 04 · MINIMAL EDITION"
+            heroTitle = activeAnchor.map { "\($0) · 留白版" } ?? "午后杉木 · 留白版"
+            heroSub = isLocked
+                ? "已 100% 保留锁定封面与暗房手调参数\(toneHint.isEmpty ? "" : " · \(toneHint)")"
+                : "极简留白装裱 · 收束文字呼吸感\(toneHint.isEmpty ? "" : " · \(toneHint)")"
+            issueLabel = "ISSUE 04 · MINIMAL · \(moodTag)"
         case .architecturalZine:
-            heroTitle = "光影与几何"
-            heroSub = "建筑画册节奏 · 强化线条与冷暖对比"
-            issueLabel = "ISSUE 04 · ARCHITECTURAL ZINE"
+            heroTitle = activeAnchor ?? "光影与几何"
+            heroSub = "建筑画册节奏 · 强化线条与冷暖对比\(toneHint.isEmpty ? "" : " · \(toneHint)")"
+            issueLabel = "ISSUE 04 · ARCHITECTURAL · \(moodTag)"
         case .cinematicContact:
-            heroTitle = "35mm 接触印相"
-            heroSub = "电影分镜序列 · 突出胶片颗粒与时间轴"
-            issueLabel = "ISSUE 04 · CONTACT SHEET"
+            heroTitle = activeAnchor ?? "35mm 接触印相"
+            heroSub = "电影分镜序列 · 突出胶片颗粒与时间轴\(toneHint.isEmpty ? "" : " · \(toneHint)")"
+            issueLabel = "ISSUE 04 · CONTACT · \(moodTag)"
         case .editorialClassic:
-            heroTitle = "午后杉木与斜阳"
-            heroSub = "端侧已折叠 \(snapshot.culledFrames.count) 张重复与糊片 · \(eligible.count) 张精选"
-            issueLabel = "ISSUE 04 · \(eligible.count) FRAMES · DAYLIGHT"
+            heroTitle = activeAnchor ?? "午后杉木与斜阳"
+            heroSub = "端侧已折叠 \(snapshot.culledFrames.count) 张重复与糊片 · \(eligible.count) 张精选\(toneHint.isEmpty ? "" : " · \(toneHint)")"
+            issueLabel = "ISSUE 04 · \(eligible.count) FRAMES · \(moodTag)"
         }
 
         let secondary = eligible.filter { $0.assetToken != coverToken }
         let splitItems: [JSONValue] = secondary.prefix(2).map { f in
-            .object([
+            let parts = [
+                f.relativeStopLabel,
+                f.toneProfile?.keyMood.displayName,
+                f.ambientKeywords?.first,
+            ].compactMap { $0 }
+            return .object([
                 "assetToken": .string(f.assetToken),
-                "caption": .string("\(f.relativeStopLabel) · \(f.capturedTimeBucket)"),
+                "caption": .string(parts.joined(separator: " · ")),
             ])
         }
 
@@ -1042,6 +1061,45 @@ public final class SurfaceStore: ObservableObject {
         persistToDisk()
     }
 
+    /// Stage 3: Sets or clears the optional 3-second thematic anchor (≤ 64 chars) after PrivacyFirewall PII/GPS/Base64 auditing.
+    @discardableResult
+    public func setNarrativeAnchor(_ rawAnchor: String?) -> [String] {
+        let trimmed = rawAnchor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            snapshot.narrativeAnchor = nil
+            refreshAuditReport()
+            persistToDisk()
+            statusBanner = "已清除主题锚点"
+            return []
+        }
+
+        let violations = PrivacyFirewall.validateSensitiveText(trimmed, fieldLabel: "narrativeAnchor", maxLength: 64)
+        if !violations.isEmpty {
+            _ = triggerRollback(
+                errors: violations,
+                title: "主题锚点包含敏感信息已被防火墙拦截"
+            )
+            return violations
+        }
+
+        snapshot.narrativeAnchor = trimmed
+        if let root = snapshot.components[snapshot.rootComponentId],
+           root.componentName == "HeroSpread"
+        {
+            var props = root.props
+            props["title"] = .string(trimmed)
+            snapshot.components[snapshot.rootComponentId] = A2UIComponentNode(
+                id: root.id,
+                component: ["HeroSpread": .object(props)]
+            )
+            snapshot.title = trimmed
+        }
+        refreshAuditReport()
+        persistToDisk()
+        statusBanner = "已锚定主题「\(trimmed)」"
+        return []
+    }
+
     public func setUserConfirmedAudit(_ confirmed: Bool) {
         snapshot.userConfirmedAudit = confirmed
         refreshAuditReport()
@@ -1066,6 +1124,7 @@ public final class SurfaceStore: ObservableObject {
             tripId: snapshot.tripId,
             userConfirmedAudit: snapshot.userConfirmedAudit,
             editorialGoal: editorialGoal ?? "以暗房杂志美学编排画册并保持锁定封面与手调色温",
+            narrativeAnchor: snapshot.narrativeAnchor,
             narrativeStyle: snapshot.narrativeStyle,
             frames: snapshot.frames
         )
@@ -1213,6 +1272,7 @@ public final class SurfaceStore: ObservableObject {
             tripId: snap.tripId,
             userConfirmedAudit: snap.userConfirmedAudit,
             editorialGoal: "以暗房杂志美学编排画册并保持锁定封面与手调色温",
+            narrativeAnchor: snap.narrativeAnchor,
             narrativeStyle: snap.narrativeStyle,
             frames: snap.frames
         )
@@ -1234,6 +1294,9 @@ public final class SurfaceStore: ObservableObject {
         }
         if code.hasPrefix("FORBIDDEN_IMAGE_OR_RAW_CONTENT") || code.hasPrefix("FORBIDDEN_GPS_COORDINATES") {
             return "检测到违规外发原始图像数据或精确 GPS 坐标，零像素防火墙已硬拦截"
+        }
+        if code.hasPrefix("FORBIDDEN_PII_OR_RAW_OCR") {
+            return "检测到手机号、邮箱、身份证或外部链接等敏感信息，隐私防火墙已硬拦截"
         }
         if code.hasPrefix("FULL_DATA_MODEL_ROUNDTRIP_FORBIDDEN") {
             return "检测到违规的整包 DataModel 回传请求，已按协议拦截"

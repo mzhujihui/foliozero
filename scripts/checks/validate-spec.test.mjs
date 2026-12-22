@@ -100,3 +100,92 @@ test("validateUpstreamAction blocks full sendDataModel round-trip", () => {
   });
   assert.ok(errs.includes("FULL_DATA_MODEL_ROUNDTRIP_FORBIDDEN"));
 });
+
+test("validatePrivacyPayload accepts valid visual feature fields and blocks PII/URL/GPS in ambientKeywords and narrativeAnchor", () => {
+  const validErrs = validatePrivacyPayload({
+    tripId: "trip_visual_ok",
+    userConfirmedAudit: true,
+    narrativeAnchor: "京都雨后半日建筑散步",
+    frames: [
+      {
+        assetToken: "asset://trip_visual_ok/f1",
+        aspectRatio: 1.5,
+        orientation: "landscape",
+        aestheticsScore: 0.91,
+        sharpnessScore: 0.89,
+        sceneCategory: "daylight",
+        semanticTags: ["architecture", "rain"],
+        dominantPalette: ["#2D3236", "#C9B99F"],
+        saliencyBox: { x: 0.2, y: 0.2, width: 0.5, height: 0.6 },
+        clusterId: "c1",
+        isCulled: false,
+        relativeStopLabel: "Stop 01",
+        capturedTimeBucket: "09:00-09:30",
+        locked: false,
+        toneProfile: {
+          highlightRatio: 0.32,
+          midtoneRatio: 0.42,
+          shadowRatio: 0.26,
+          keyMood: "balanced",
+        },
+        subjectCoverage: 0.3,
+        containsPortrait: false,
+        ambientKeywords: ["Coffee", "Gallery"],
+        localCaption: "雨后清水混凝土墙面与湿润石阶",
+      },
+    ],
+  });
+  assert.deepEqual(validErrs, []);
+
+  const piiErrs = validatePrivacyPayload({
+    tripId: "trip_visual_pii",
+    userConfirmedAudit: true,
+    narrativeAnchor: "联系 test@example.com 散步",
+    frames: [
+      {
+        assetToken: "asset://trip_visual_pii/f1",
+        aspectRatio: 1.5,
+        orientation: "landscape",
+        aestheticsScore: 0.9,
+        sharpnessScore: 0.9,
+        sceneCategory: "daylight",
+        semanticTags: ["cafe"],
+        dominantPalette: ["#112233"],
+        saliencyBox: { x: 0.1, y: 0.1, width: 0.5, height: 0.5 },
+        clusterId: "c1",
+        isCulled: false,
+        relativeStopLabel: "Stop 01",
+        capturedTimeBucket: "09:00-09:30",
+        locked: false,
+        ambientKeywords: ["Coffee", "https://secret.example.com"],
+      },
+    ],
+  });
+  assert.ok(piiErrs.some((e) => e.startsWith("FORBIDDEN_PII_OR_RAW_OCR:narrativeAnchor")));
+  assert.ok(piiErrs.some((e) => e.startsWith("FORBIDDEN_PII_OR_RAW_OCR:ambientKeywords")));
+
+  const gpsErrs = validatePrivacyPayload({
+    tripId: "trip_visual_gps",
+    userConfirmedAudit: true,
+    narrativeAnchor: "散步坐标 35.0037, 135.7785",
+    frames: [
+      {
+        assetToken: "asset://trip_visual_gps/f1",
+        aspectRatio: 1.5,
+        orientation: "landscape",
+        aestheticsScore: 0.9,
+        sharpnessScore: 0.9,
+        sceneCategory: "daylight",
+        semanticTags: ["alley"],
+        dominantPalette: ["#112233"],
+        saliencyBox: { x: 0.1, y: 0.1, width: 0.5, height: 0.5 },
+        clusterId: "c1",
+        isCulled: false,
+        relativeStopLabel: "Stop 01",
+        capturedTimeBucket: "09:00-09:30",
+        locked: false,
+      },
+    ],
+  });
+  assert.ok(gpsErrs.some((e) => e.startsWith("FORBIDDEN_GPS_COORDINATES:narrativeAnchor")));
+});

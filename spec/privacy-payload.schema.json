@@ -19,6 +19,12 @@
       "type": "string",
       "maxLength": 200
     },
+    "narrativeAnchor": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Optional user-authored 3-second thematic anchor (e.g. '京都雨后半日建筑散步'). Strictly audited against PII, raw GPS coordinates, and binary/base64 payloads."
+    },
     "narrativeStyle": {
       "type": "string",
       "enum": [
@@ -59,6 +65,20 @@
         "fade": { "type": "number", "minimum": 0, "maximum": 1 },
         "grain": { "type": "number", "minimum": 0, "maximum": 1 },
         "exposureEv": { "type": "number", "minimum": -3, "maximum": 3 }
+      },
+      "additionalProperties": false
+    },
+    "toneProfile": {
+      "type": "object",
+      "required": ["highlightRatio", "midtoneRatio", "shadowRatio", "keyMood"],
+      "properties": {
+        "highlightRatio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "midtoneRatio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "shadowRatio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "keyMood": {
+          "type": "string",
+          "enum": ["high_key", "balanced", "low_key", "high_contrast"]
+        }
       },
       "additionalProperties": false
     },
@@ -156,6 +176,35 @@
         },
         "manualGrade": {
           "$ref": "#/$defs/manualGrade"
+        },
+        "toneProfile": {
+          "$ref": "#/$defs/toneProfile"
+        },
+        "subjectCoverage": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Normalized foreground subject coverage ratio derived from on-device saliency bounding box area."
+        },
+        "containsPortrait": {
+          "type": "boolean",
+          "description": "Boolean face presence indicator derived from face count > 0. Face coordinates, landmarks, and embeddings are strictly forbidden."
+        },
+        "ambientKeywords": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 24
+          },
+          "description": "Up to 4 PII-sanitized public signage short words (e.g. 'Coffee', 'Gallery'). Phones, emails, IDs, URLs, raw GPS, and base64 blobs are strictly forbidden."
+        },
+        "localCaption": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Optional short on-device visual summary reserved for local VLM extensions (e.g. FastVLM/MLX). Audited against PII, GPS, and binary data."
         }
       },
       "additionalProperties": false

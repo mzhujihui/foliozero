@@ -62,6 +62,50 @@ public enum GradeExclusionReasonCode: String, Codable, Sendable {
     }
 }
 
+public enum ToneKeyMood: String, Codable, Sendable, CaseIterable {
+    case highKey = "high_key"
+    case balanced
+    case lowKey = "low_key"
+    case highContrast = "high_contrast"
+
+    public var displayName: String {
+        switch self {
+        case .highKey: return "明净高调"
+        case .balanced: return "均衡影调"
+        case .lowKey: return "暗调微光"
+        case .highContrast: return "高反差"
+        }
+    }
+
+    public var shortTag: String {
+        switch self {
+        case .highKey: return "HIGH KEY"
+        case .balanced: return "BALANCED"
+        case .lowKey: return "LOW KEY"
+        case .highContrast: return "HIGH CONTRAST"
+        }
+    }
+}
+
+public struct ToneProfile: Codable, Sendable, Equatable {
+    public var highlightRatio: Double
+    public var midtoneRatio: Double
+    public var shadowRatio: Double
+    public var keyMood: ToneKeyMood
+
+    public init(
+        highlightRatio: Double,
+        midtoneRatio: Double,
+        shadowRatio: Double,
+        keyMood: ToneKeyMood
+    ) {
+        self.highlightRatio = highlightRatio
+        self.midtoneRatio = midtoneRatio
+        self.shadowRatio = shadowRatio
+        self.keyMood = keyMood
+    }
+}
+
 // MARK: - Geometry & Darkroom Grading Models
 
 public struct SaliencyBox: Codable, Sendable, Equatable {
@@ -147,6 +191,11 @@ public struct SemanticFrame: Codable, Sendable, Equatable, Identifiable {
     public var capturedTimeBucket: String
     public var locked: Bool
     public var manualGrade: ManualGrade?
+    public var toneProfile: ToneProfile?
+    public var subjectCoverage: Double?
+    public var containsPortrait: Bool?
+    public var ambientKeywords: [String]?
+    public var localCaption: String?
 
     public init(
         assetToken: String,
@@ -164,7 +213,12 @@ public struct SemanticFrame: Codable, Sendable, Equatable, Identifiable {
         relativeStopLabel: String,
         capturedTimeBucket: String,
         locked: Bool = false,
-        manualGrade: ManualGrade? = nil
+        manualGrade: ManualGrade? = nil,
+        toneProfile: ToneProfile? = nil,
+        subjectCoverage: Double? = nil,
+        containsPortrait: Bool? = nil,
+        ambientKeywords: [String]? = nil,
+        localCaption: String? = nil
     ) {
         self.assetToken = assetToken
         self.aspectRatio = aspectRatio
@@ -182,6 +236,11 @@ public struct SemanticFrame: Codable, Sendable, Equatable, Identifiable {
         self.capturedTimeBucket = capturedTimeBucket
         self.locked = locked
         self.manualGrade = manualGrade
+        self.toneProfile = toneProfile
+        self.subjectCoverage = subjectCoverage
+        self.containsPortrait = containsPortrait
+        self.ambientKeywords = ambientKeywords
+        self.localCaption = localCaption
     }
 }
 
@@ -189,6 +248,7 @@ public struct OutboundPrivacyPayload: Codable, Sendable, Equatable {
     public var tripId: String
     public var userConfirmedAudit: Bool
     public var editorialGoal: String?
+    public var narrativeAnchor: String?
     public var narrativeStyle: NarrativeStyle?
     public var frames: [SemanticFrame]
 
@@ -196,12 +256,14 @@ public struct OutboundPrivacyPayload: Codable, Sendable, Equatable {
         tripId: String,
         userConfirmedAudit: Bool,
         editorialGoal: String? = nil,
+        narrativeAnchor: String? = nil,
         narrativeStyle: NarrativeStyle? = nil,
         frames: [SemanticFrame]
     ) {
         self.tripId = tripId
         self.userConfirmedAudit = userConfirmedAudit
         self.editorialGoal = editorialGoal
+        self.narrativeAnchor = narrativeAnchor
         self.narrativeStyle = narrativeStyle
         self.frames = frames
     }

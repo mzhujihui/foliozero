@@ -490,3 +490,52 @@ test("POST /mcp supports initialize, tools/list, curate_folio (real A2UI v1.0 su
   const unknownMethodRes = await postMcp(app, { jsonrpc: "2.0", id: 99, method: "resources/list" });
   assert.equal((await unknownMethodRes.json()).error.code, -32601);
 });
+
+test("Provider and projector consume narrativeAnchor, toneProfile.keyMood, and ambientKeywords while firewall blocks PII/URL/GPS", async () => {
+  const { app } = createApp({ curator: new DeterministicFakeCurator() });
+  const kyoto = readFixture("fixtures/golden/kyoto-citywalk-input.json");
+
+  const curateRes = await postMcp(app, {
+    jsonrpc: "2.0",
+    id: "visual-1",
+    method: "tools/call",
+    params: { name: "curate_folio", arguments: kyoto },
+  });
+  assert.equal(curateRes.status, 200);
+  const sc = (await curateRes.json()).result.structuredContent;
+  assert.equal(sc.ok, true);
+  assert.equal(sc.surface.createSurface.title, "京都雨后半日建筑散步");
+
+  const heroNode = sc.surface.components.find((n: { id: string }) => n.id === "folio_root");
+  assert.equal(heroNode.component.HeroSpread.title, "京都雨后半日建筑散步");
+  assert.match(heroNode.component.HeroSpread.subtitle, /均衡影调/);
+  assert.match(heroNode.component.HeroSpread.subtitle, /Kyoto|Gallery|Coffee/);
+
+  const splitNode = sc.surface.components.find((n: { id: string }) => n.id === "split_midday");
+  assert.ok(splitNode.component.SplitSpread.items.some((item: { caption: string }) => item.caption.includes("明净高调")));
+  assert.ok(splitNode.component.SplitSpread.items.some((item: { caption: string }) => item.caption.includes("Gallery")));
+
+  const filmstripNode = sc.surface.components.find((n: { id: string }) => n.id === "filmstrip_sequence");
+  assert.match(filmstripNode.component.FilmStrip.caption, /京都雨后半日建筑散步/);
+
+  // Block email / URL / base64 inside ambientKeywords and narrativeAnchor
+  const badAmbient = structuredClone(kyoto);
+  badAmbient.frames[0].ambientKeywords = ["Coffee", "owner@cafe.jp"];
+  const badAmbientRes = await app.request("/v1/runs/stream", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(badAmbient),
+  });
+  assert.equal(badAmbientRes.status, 400);
+  assert.equal((await badAmbientRes.json()).code, "FORBIDDEN_PII_OR_RAW_OCR");
+
+  const badAnchorUrl = structuredClone(kyoto);
+  badAnchorUrl.narrativeAnchor = "京都散步 https://example.com/map";
+  const badAnchorRes = await app.request("/v1/runs/stream", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(badAnchorUrl),
+  });
+  assert.equal(badAnchorRes.status, 400);
+  assert.equal((await badAnchorRes.json()).code, "FORBIDDEN_PII_OR_RAW_OCR");
+});

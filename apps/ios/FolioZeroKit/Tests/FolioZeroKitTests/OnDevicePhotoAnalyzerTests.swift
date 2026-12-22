@@ -36,11 +36,29 @@ final class OnDevicePhotoAnalyzerTests: XCTestCase {
             XCTAssertGreaterThan(frame.saliencyBox.width, 0)
             XCTAssertGreaterThan(frame.saliencyBox.height, 0)
             XCTAssertFalse(frame.semanticTags.isEmpty)
+
+            // Stage 1: Real CIAreaHistogram toneProfile, saliency subjectCoverage, boolean containsPortrait
+            let tone = try XCTUnwrap(frame.toneProfile, "Expected real toneProfile for \(frame.assetToken)")
+            XCTAssertGreaterThanOrEqual(tone.highlightRatio, 0.0)
+            XCTAssertLessThanOrEqual(tone.highlightRatio, 1.0)
+            XCTAssertGreaterThanOrEqual(tone.midtoneRatio, 0.0)
+            XCTAssertLessThanOrEqual(tone.midtoneRatio, 1.0)
+            XCTAssertGreaterThanOrEqual(tone.shadowRatio, 0.0)
+            XCTAssertLessThanOrEqual(tone.shadowRatio, 1.0)
+            let toneSum = tone.highlightRatio + tone.midtoneRatio + tone.shadowRatio
+            XCTAssertEqual(toneSum, 1.0, accuracy: 0.03)
+
+            let coverage = try XCTUnwrap(frame.subjectCoverage, "Expected subjectCoverage for \(frame.assetToken)")
+            XCTAssertGreaterThan(coverage, 0.0)
+            XCTAssertLessThanOrEqual(coverage, 1.0)
+            XCTAssertNotNil(frame.containsPortrait)
+            XCTAssertNil(frame.localCaption, "Default NoOpVisionCaptionProvider should emit nil localCaption")
         }
 
-        // Verify night lantern sample is recognized as night_scene by real on-device pixel/Vision analysis
+        // Verify night lantern sample is recognized as night_scene with heavy shadow presence
         let nightFrame = try XCTUnwrap(batch.frames.first(where: { $0.assetToken == BuiltInFixtures.nightToken }))
         XCTAssertEqual(nightFrame.sceneCategory, .nightScene)
+        XCTAssertGreaterThan(try XCTUnwrap(nightFrame.toneProfile?.shadowRatio), 0.35)
 
         // Verify full analyzed batch passes PrivacyFirewall with 0 raw bytes
         let outbound = OutboundPrivacyPayload(
@@ -98,5 +116,50 @@ final class OnDevicePhotoAnalyzerTests: XCTestCase {
         XCTAssertGreaterThan(export.pixelHeight, 2400)
         XCTAssertGreaterThan(export.pngData.count, 50_000)
         XCTAssertTrue(FileManager.default.fileExists(atPath: export.fileURL.path))
+    }
+
+    func testInjectedMockVisionCaptionProviderPopulatesSafeLocalCaptionAndDropsPII() async throws {
+        struct MockVisionCaptionProvider: VisionCaptionProvider {
+            let output: String?
+            func caption(for cgImage: CGImage) async -> String? {
+                output
+            }
+        }
+
+        let image = try XCTUnwrap(
+            LocalAssetStore.shared.loadDownsampledCGImage(for: BuiltInFixtures.heroToken, tier: .analysis)
+        )
+
+        let safeAnalyzer = OnDevicePhotoAnalyzer(
+            assetStore: .shared,
+            captionProvider: MockVisionCaptionProvider(output: "湿润石板巷与清晨木檐光影")
+        )
+        let (safeFrame, _) = await safeAnalyzer.analyzeSingle(
+            assetToken: BuiltInFixtures.heroToken,
+            cgImage: image,
+            stopNumber: 1
+        )
+        XCTAssertEqual(safeFrame.localCaption, "湿润石板巷与清晨木檐光影")
+
+        let outbound = OutboundPrivacyPayload(
+            tripId: BuiltInFixtures.tripId,
+            userConfirmedAudit: true,
+            narrativeAnchor: "京都雨后建筑散步",
+            frames: [safeFrame]
+        )
+        let audit = PrivacyFirewall.inspectOutboundPayload(outbound)
+        XCTAssertTrue(audit.isAllowed, "Safe injected caption must pass firewall: \(audit.violations)")
+
+        // Unsafe VLM caption leaking PII must be dropped before attaching to frame
+        let unsafeAnalyzer = OnDevicePhotoAnalyzer(
+            assetStore: .shared,
+            captionProvider: MockVisionCaptionProvider(output: "招牌电话 13800138000 位于 35.0037, 135.7785")
+        )
+        let (sanitizedFrame, _) = await unsafeAnalyzer.analyzeSingle(
+            assetToken: BuiltInFixtures.heroToken,
+            cgImage: image,
+            stopNumber: 1
+        )
+        XCTAssertNil(sanitizedFrame.localCaption)
     }
 }

@@ -2,6 +2,7 @@
   "tripId": "kyoto_citywalk_01",
   "userConfirmedAudit": true,
   "editorialGoal": "将京都雨后漫步整理成一本克制、有光影节奏的旅行画册，并给出同组调色同步建议",
+  "narrativeAnchor": "京都雨后半日建筑散步",
   "narrativeStyle": "editorial_classic",
   "frames": [
     {
@@ -24,7 +25,16 @@
         "contrast": 0.16,
         "fade": 0.08,
         "grain": 0.12
-      }
+      },
+      "toneProfile": {
+        "highlightRatio": 0.24,
+        "midtoneRatio": 0.44,
+        "shadowRatio": 0.32,
+        "keyMood": "balanced"
+      },
+      "subjectCoverage": 0.33,
+      "containsPortrait": false,
+      "ambientKeywords": ["Kyoto", "Tea"]
     },
     {
       "assetToken": "asset://kyoto_citywalk_01/museum_concrete_sky",
@@ -40,7 +50,16 @@
       "isCulled": false,
       "relativeStopLabel": "Stop 02 · Concrete Courtyard",
       "capturedTimeBucket": "11:00-11:30",
-      "locked": false
+      "locked": false,
+      "toneProfile": {
+        "highlightRatio": 0.54,
+        "midtoneRatio": 0.31,
+        "shadowRatio": 0.15,
+        "keyMood": "high_key"
+      },
+      "subjectCoverage": 0.49,
+      "containsPortrait": false,
+      "ambientKeywords": ["Gallery", "Museum"]
     },
     {
       "assetToken": "asset://kyoto_citywalk_01/cafe_travertine_sun",
@@ -56,7 +75,16 @@
       "isCulled": false,
       "relativeStopLabel": "Stop 03 · Afternoon Window Cafe",
       "capturedTimeBucket": "16:30-17:00",
-      "locked": false
+      "locked": false,
+      "toneProfile": {
+        "highlightRatio": 0.34,
+        "midtoneRatio": 0.36,
+        "shadowRatio": 0.3,
+        "keyMood": "high_contrast"
+      },
+      "subjectCoverage": 0.31,
+      "containsPortrait": false,
+      "ambientKeywords": ["Coffee", "Roastery"]
     },
     {
       "assetToken": "asset://kyoto_citywalk_01/lantern_rain_night",
@@ -72,7 +100,16 @@
       "isCulled": false,
       "relativeStopLabel": "Stop 04 · Rainy Lantern Lane",
       "capturedTimeBucket": "20:00-20:30",
-      "locked": false
+      "locked": false,
+      "toneProfile": {
+        "highlightRatio": 0.14,
+        "midtoneRatio": 0.24,
+        "shadowRatio": 0.62,
+        "keyMood": "low_key"
+      },
+      "subjectCoverage": 0.27,
+      "containsPortrait": false,
+      "ambientKeywords": ["Lantern", "Bistro"]
     },
     {
       "assetToken": "asset://kyoto_citywalk_01/alley_burst_dup",

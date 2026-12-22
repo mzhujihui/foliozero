@@ -8,7 +8,26 @@ const FORBIDDEN_BINARY_PATTERNS = [
   /;base64,/i,
   /^\/9j\//,
   /^iVBORw0KGgo/,
+  /^[A-Za-z0-9+/]{32,}={0,2}$/,
 ];
+
+const FORBIDDEN_PII_TEXT_PATTERNS = [
+  /(?<!\d)(?:\+?\d{1,3}[\s-]?)?1[3-9]\d[\s-]?\d{4}[\s-]?\d{4}(?!\d)/,
+  /(?<!\d)(?:\+\d{1,3}[\s-]?)?\d{3}[\s-]\d{3,4}[\s-]\d{4}(?!\d)/,
+  /(?<!\d)\d{10,15}(?!\d)/,
+  /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/,
+  /(?<!\d)\d{17}[\dXx](?!\d)/,
+  /https?:\/\/\S+/i,
+  /\bwww\.[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/i,
+  /\b[A-Za-z0-9-]+\.(?:com|cn|net|org|io|dev|app|jp|co|me|gov|edu)(?:\/\S*)?\b/i,
+];
+
+const FORBIDDEN_GPS_TEXT_PATTERNS = [
+  /(?<!\d)-?(?:[1-8]?\d(?:\.\d{3,})|90(?:\.0{3,}))\s*[,，/\s]\s*-?(?:1[0-7]\d(?:\.\d{3,})|[1-9]?\d(?:\.\d{3,})|180(?:\.0{3,}))(?!\d)/,
+  /\d{1,3}°\s*\d{1,2}['′]/,
+];
+
+const SENSITIVE_TEXT_FIELDS = new Set(["narrativeAnchor", "ambientKeywords", "localCaption"]);
 
 const FORBIDDEN_GPS_KEYS = new Set([
   "lat",
@@ -54,6 +73,22 @@ export const ManualGradeSchema = z
   })
   .strict();
 
+export const ToneKeyMoodSchema = z.enum([
+  "high_key",
+  "balanced",
+  "low_key",
+  "high_contrast",
+]);
+
+export const ToneProfileSchema = z
+  .object({
+    highlightRatio: z.number().min(0).max(1),
+    midtoneRatio: z.number().min(0).max(1),
+    shadowRatio: z.number().min(0).max(1),
+    keyMood: ToneKeyMoodSchema,
+  })
+  .strict();
+
 export const SemanticFrameSchema = z
   .object({
     assetToken: z
@@ -74,6 +109,11 @@ export const SemanticFrameSchema = z
     capturedTimeBucket: z.string().min(1).max(32),
     locked: z.boolean(),
     manualGrade: ManualGradeSchema.optional(),
+    toneProfile: ToneProfileSchema.optional(),
+    subjectCoverage: z.number().min(0).max(1).optional(),
+    containsPortrait: z.boolean().optional(),
+    ambientKeywords: z.array(z.string().trim().min(1).max(24)).max(4).optional(),
+    localCaption: z.string().trim().min(1).max(80).optional(),
   })
   .strict();
 
@@ -91,11 +131,14 @@ export const PrivacyPayloadSchema = z
       errorMap: () => ({ message: "AUDIT_NOT_CONFIRMED" }),
     }),
     editorialGoal: z.string().max(200).optional(),
+    narrativeAnchor: z.string().trim().min(1).max(64).optional(),
     narrativeStyle: NarrativeStyleSchema.optional(),
     frames: z.array(SemanticFrameSchema).min(1).max(60),
   })
   .strict();
 
+export type ToneKeyMood = z.infer<typeof ToneKeyMoodSchema>;
+export type ToneProfile = z.infer<typeof ToneProfileSchema>;
 export type ManualGrade = z.infer<typeof ManualGradeSchema>;
 export type SemanticFrame = z.infer<typeof SemanticFrameSchema>;
 export type NarrativeStyle = z.infer<typeof NarrativeStyleSchema>;
@@ -118,24 +161,54 @@ interface RecursiveScanHit {
   detail: string;
 }
 
-function scanForbidden(value: unknown, pathLabel = "root"): RecursiveScanHit | null {
-  if (typeof value === "string") {
-    for (const re of FORBIDDEN_BINARY_PATTERNS) {
-      if (re.test(value)) {
+function scanSensitiveText(
+  text: string,
+  pathLabel: string,
+  strictPiiAndGps: boolean,
+): RecursiveScanHit | null {
+  for (const re of FORBIDDEN_BINARY_PATTERNS) {
+    if (re.test(text)) {
+      return {
+        code: "FORBIDDEN_IMAGE_OR_RAW_CONTENT",
+        detail: `${pathLabel}: detected forbidden image/base64 data URI.`,
+      };
+    }
+  }
+  if (strictPiiAndGps) {
+    for (const re of FORBIDDEN_GPS_TEXT_PATTERNS) {
+      if (re.test(text)) {
         return {
-          code: "FORBIDDEN_IMAGE_OR_RAW_CONTENT",
-          detail: `${pathLabel}: detected forbidden image/base64 data URI.`,
+          code: "FORBIDDEN_GPS_COORDINATES",
+          detail: `${pathLabel}: detected raw GPS coordinates inside text field.`,
         };
       }
     }
-    return null;
+    for (const re of FORBIDDEN_PII_TEXT_PATTERNS) {
+      if (re.test(text)) {
+        return {
+          code: "FORBIDDEN_PII_OR_RAW_OCR",
+          detail: `${pathLabel}: detected forbidden PII (phone/email/ID/URL) inside text field.`,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+function scanForbidden(
+  value: unknown,
+  pathLabel = "root",
+  strictPiiAndGps = false,
+): RecursiveScanHit | null {
+  if (typeof value === "string") {
+    return scanSensitiveText(value, pathLabel, strictPiiAndGps);
   }
 
   if (!value || typeof value !== "object") return null;
 
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i += 1) {
-      const hit = scanForbidden(value[i], `${pathLabel}[${i}]`);
+      const hit = scanForbidden(value[i], `${pathLabel}[${i}]`, strictPiiAndGps);
       if (hit) return hit;
     }
     return null;
@@ -161,7 +234,7 @@ function scanForbidden(value: unknown, pathLabel = "root"): RecursiveScanHit | n
         detail: `${childPath}: forbidden raw PII/OCR key '${key}'.`,
       };
     }
-    const nested = scanForbidden(val, childPath);
+    const nested = scanForbidden(val, childPath, strictPiiAndGps || SENSITIVE_TEXT_FIELDS.has(key));
     if (nested) return nested;
   }
 

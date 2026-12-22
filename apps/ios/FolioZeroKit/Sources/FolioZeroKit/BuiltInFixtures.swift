@@ -27,7 +27,11 @@ public enum BuiltInFixtures {
                 relativeStopLabel: "Stop 01 · Morning Stone Alley",
                 capturedTimeBucket: "07:30-08:00",
                 locked: true,
-                manualGrade: ManualGrade.portraCool
+                manualGrade: ManualGrade.portraCool,
+                toneProfile: ToneProfile(highlightRatio: 0.24, midtoneRatio: 0.44, shadowRatio: 0.32, keyMood: .balanced),
+                subjectCoverage: 0.33,
+                containsPortrait: false,
+                ambientKeywords: ["Kyoto", "Tea"]
             ),
             SemanticFrame(
                 assetToken: archToken,
@@ -44,7 +48,11 @@ public enum BuiltInFixtures {
                 relativeStopLabel: "Stop 02 · Concrete Courtyard",
                 capturedTimeBucket: "11:00-11:30",
                 locked: false,
-                manualGrade: nil
+                manualGrade: nil,
+                toneProfile: ToneProfile(highlightRatio: 0.54, midtoneRatio: 0.31, shadowRatio: 0.15, keyMood: .highKey),
+                subjectCoverage: 0.49,
+                containsPortrait: false,
+                ambientKeywords: ["Gallery", "Museum"]
             ),
             SemanticFrame(
                 assetToken: coffeeToken,
@@ -61,7 +69,11 @@ public enum BuiltInFixtures {
                 relativeStopLabel: "Stop 03 · Afternoon Window Cafe",
                 capturedTimeBucket: "16:30-17:00",
                 locked: false,
-                manualGrade: nil
+                manualGrade: nil,
+                toneProfile: ToneProfile(highlightRatio: 0.34, midtoneRatio: 0.36, shadowRatio: 0.30, keyMood: .highContrast),
+                subjectCoverage: 0.31,
+                containsPortrait: false,
+                ambientKeywords: ["Coffee", "Roastery"]
             ),
             SemanticFrame(
                 assetToken: nightToken,
@@ -78,7 +90,11 @@ public enum BuiltInFixtures {
                 relativeStopLabel: "Stop 04 · Rainy Lantern Lane",
                 capturedTimeBucket: "20:00-20:30",
                 locked: false,
-                manualGrade: nil
+                manualGrade: nil,
+                toneProfile: ToneProfile(highlightRatio: 0.14, midtoneRatio: 0.24, shadowRatio: 0.62, keyMood: .lowKey),
+                subjectCoverage: 0.27,
+                containsPortrait: false,
+                ambientKeywords: ["Lantern", "Bistro"]
             ),
             SemanticFrame(
                 assetToken: "asset://kyoto_citywalk_01/alley_burst_dup",
