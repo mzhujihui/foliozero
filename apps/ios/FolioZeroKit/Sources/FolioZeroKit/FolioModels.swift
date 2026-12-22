@@ -34,28 +34,28 @@ public enum NarrativeStyle: String, Codable, Sendable, CaseIterable {
 
     public var displayName: String {
         switch self {
-        case .editorialClassic: return "经典杂志风"
-        case .minimalWhitespace: return "极简留白风"
-        case .cinematicContact: return "胶片接触印相"
-        case .architecturalZine: return "建筑画册风"
+        case .editorialClassic: return "大图开场"
+        case .minimalWhitespace: return "留白"
+        case .cinematicContact: return "全部一览"
+        case .architecturalZine: return "规整对称"
         }
     }
 
     public var shortName: String {
         switch self {
-        case .editorialClassic: return "经典"
+        case .editorialClassic: return "大图"
         case .minimalWhitespace: return "留白"
-        case .cinematicContact: return "接触"
-        case .architecturalZine: return "建筑"
+        case .cinematicContact: return "一览"
+        case .architecturalZine: return "对称"
         }
     }
 
     public var layoutHint: String {
         switch self {
-        case .editorialClassic: return "封面呼吸感与不对称双栏"
-        case .minimalWhitespace: return "收束内边距，放大章节留白"
-        case .architecturalZine: return "硬边秩序与冷暖结构对照"
-        case .cinematicContact: return "压低封面，强化宽格底片序"
+        case .editorialClassic: return "大图封面开场，配图左右呼应"
+        case .minimalWhitespace: return "放大留白，让照片安静呼吸"
+        case .architecturalZine: return "干净线条，规整对称排布"
+        case .cinematicContact: return "紧凑开场，横向一览全部照片"
         }
     }
 
@@ -81,15 +81,15 @@ public enum PublishMode: String, Codable, Sendable, CaseIterable, Identifiable {
         switch self {
         case .momentsGrid: return "九宫格"
         case .xiaohongshuCarousel: return "3:4 轮播"
-        case .longFormZine: return "长图画册"
+        case .longFormZine: return "长图"
         }
     }
 
     public var fullTitle: String {
         switch self {
-        case .momentsGrid: return "朋友圈 · 九宫格"
-        case .xiaohongshuCarousel: return "小红书 · 3:4 轮播"
-        case .longFormZine: return "画册 · 经典长图"
+        case .momentsGrid: return "九宫格"
+        case .xiaohongshuCarousel: return "3:4 轮播"
+        case .longFormZine: return "长图"
         }
     }
 
@@ -112,8 +112,8 @@ public enum MomentsCopyStyle: String, Codable, Sendable, CaseIterable, Identifia
 
     public var label: String {
         switch self {
-        case .minimal: return "极简短句"
-        case .atmosphere: return "光影氛围"
+        case .minimal: return "简短一句"
+        case .atmosphere: return "氛围记录"
         case .whitespace: return "留白一句"
         }
     }
@@ -129,12 +129,12 @@ public enum GradeExclusionReasonCode: String, Codable, Sendable {
 
     public var shortBadge: String {
         switch self {
-        case .autoExcludedNightScene: return "夜景保留"
-        case .autoExcludedPortrait: return "人像保护"
-        case .autoExcludedIndoor: return "室内保留"
-        case .userLocked: return "已锁定"
-        case .userExcluded: return "手动取消"
-        case .culled: return "已筛除"
+        case .autoExcludedNightScene: return "夜景原样"
+        case .autoExcludedPortrait: return "人像原样"
+        case .autoExcludedIndoor: return "室内原样"
+        case .userLocked: return "已钉住"
+        case .userExcluded: return "保持原样"
+        case .culled: return "暂未选中"
         }
     }
 }
@@ -236,6 +236,13 @@ public struct ManualGrade: Codable, Sendable, Equatable {
         return "0 K"
     }
 
+    /// Plain-language temperature cue without technical Kelvin units for consumer UI.
+    public var humanTempCue: String {
+        if tempDeltaK > 0 { return "偏暖" }
+        if tempDeltaK < 0 { return "偏冷" }
+        return "中性"
+    }
+
     /// Exact parameter matching against known darkroom film presets (never guesses brand from temp alone).
     public func matchedPreset(isMonochrome: Bool = false) -> DarkroomPreset? {
         if isMonochrome {
@@ -270,11 +277,11 @@ public struct ManualGrade: Codable, Sendable, Equatable {
         if let preset = matchedPreset(isMonochrome: false) {
             return preset.displayName
         }
-        return "自定 · \(formattedTemp)"
+        return "已微调"
     }
 }
 
-/// Curated local darkroom film presets. Silver Mono uses a local-only monochrome flag (zero wire schema expansion).
+/// Curated local color presets. Raw values stay stable for backward snapshot compatibility.
 public enum DarkroomPreset: String, CaseIterable, Identifiable, Sendable {
     case original
     case portraCool
@@ -287,10 +294,10 @@ public enum DarkroomPreset: String, CaseIterable, Identifiable, Sendable {
     public var displayName: String {
         switch self {
         case .original: return "原图"
-        case .portraCool: return "Portra Cool"
-        case .kyotoGold: return "Kyoto Gold"
+        case .portraCool: return "清透"
+        case .kyotoGold: return "暖阳"
         case .softMist: return "柔雾"
-        case .silverMono: return "Silver Mono"
+        case .silverMono: return "黑白"
         }
     }
 
@@ -646,5 +653,105 @@ public struct LockedAssetRecord: Codable, Sendable, Equatable {
         self.locked = locked
         self.role = role
         self.manualGrade = manualGrade
+    }
+}
+
+/// Local-only on-device metadata stored inside FolioSnapshot, never serialized into OutboundPrivacyPayload.
+/// Keeps wire schema 100% unchanged while preserving true EXIF capture time, utility flags, face quality,
+/// and plain-language explainable selection / exclusion reasons.
+public struct FrameLocalMetadata: Codable, Sendable, Equatable {
+    public var capturedTimestamp: TimeInterval?
+    public var hasReliableCaptureTime: Bool
+    public var isUtility: Bool
+    public var faceCaptureQuality: Double?
+    public var primaryFaceAreaRatio: Double?
+    public var eyesOpenDetected: Bool?
+    public var selectionReason: String?
+    public var cullReasonTag: String?
+
+    public init(
+        capturedTimestamp: TimeInterval? = nil,
+        hasReliableCaptureTime: Bool = false,
+        isUtility: Bool = false,
+        faceCaptureQuality: Double? = nil,
+        primaryFaceAreaRatio: Double? = nil,
+        eyesOpenDetected: Bool? = nil,
+        selectionReason: String? = nil,
+        cullReasonTag: String? = nil
+    ) {
+        self.capturedTimestamp = capturedTimestamp
+        self.hasReliableCaptureTime = hasReliableCaptureTime
+        self.isUtility = isUtility
+        self.faceCaptureQuality = faceCaptureQuality
+        self.primaryFaceAreaRatio = primaryFaceAreaRatio
+        self.eyesOpenDetected = eyesOpenDetected
+        self.selectionReason = selectionReason
+        self.cullReasonTag = cullReasonTag
+    }
+
+    public var capturedDate: Date? {
+        guard hasReliableCaptureTime, let ts = capturedTimestamp else { return nil }
+        return Date(timeIntervalSince1970: ts)
+    }
+
+    /// Returns a display-safe time string only when the capture time is genuinely known (or part of built-in demo).
+    /// Never surfaces "unknown" or legacy guessed time buckets in UI or exports.
+    public static func displayTimeText(
+        for frame: SemanticFrame,
+        metadata: FrameLocalMetadata?,
+        isBuiltInDemo: Bool
+    ) -> String? {
+        let bucket = frame.capturedTimeBucket.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !bucket.isEmpty, bucket.lowercased() != "unknown" else { return nil }
+        if isBuiltInDemo {
+            return bucket
+        }
+        guard metadata?.hasReliableCaptureTime == true else { return nil }
+        return bucket
+    }
+
+    /// Maps internal or legacy cull reason strings into plain consumer-facing labels.
+    public static func plainCullReason(for frame: SemanticFrame, metadata: FrameLocalMetadata?) -> String {
+        if let tag = metadata?.cullReasonTag, !tag.isEmpty {
+            return tag
+        }
+        if metadata?.isUtility == true {
+            return "是截图 / 文档"
+        }
+        guard let raw = frame.cullReason?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return "暂未选中"
+        }
+        if raw.contains("截图") || raw.contains("文档") || raw.contains("工具") {
+            return "是截图 / 文档"
+        }
+        if raw.contains("闭眼") || raw.contains("眼睛闭") {
+            return "眼睛闭了"
+        }
+        if raw.contains("模糊") || raw.contains("糊") {
+            return "有点糊"
+        }
+        if raw.contains("连拍") || raw.contains("重复") || raw.contains("很像") {
+            return "和旁边那张很像"
+        }
+        if raw.contains("手动") || raw.contains("用户") || raw.contains("移入") || raw.contains("移回") {
+            return "手动放回暂未选中"
+        }
+        return raw
+    }
+}
+
+/// Real-time chapter segment derived from adjacent EXIF capture gaps (>2h or cross-day).
+public struct PhotoTimeChapter: Sendable, Equatable, Identifiable {
+    public var id: String { "\(index)_\(title)" }
+    public let index: Int
+    public let title: String
+    public let timeRangeText: String?
+    public let assetTokens: [String]
+
+    public init(index: Int, title: String, timeRangeText: String?, assetTokens: [String]) {
+        self.index = index
+        self.title = title
+        self.timeRangeText = timeRangeText
+        self.assetTokens = assetTokens
     }
 }

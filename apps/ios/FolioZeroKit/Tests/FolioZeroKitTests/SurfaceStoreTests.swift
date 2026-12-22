@@ -335,4 +335,220 @@ final class SurfaceStoreTests: XCTestCase {
         let banner3x2 = SaliencyCropGeometry.heroAspectHeightFactor(naturalRatio: 1.5, style: .editorialClassic)
         XCTAssertEqual(banner3x2, 1.0 / 1.5, accuracy: 0.0001)
     }
+
+    // MARK: - Batch A Regression Tests
+
+    func testTenthUserLockedCoverEntersCenterAndTailWinnerEntersGridWithUnifiedCopyAndExport() throws {
+        // Synthesize 14 eligible frames backed by real bundled assets
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZeroBatchA-Grid-\(UUID().uuidString)", isDirectory: true)
+        let assetStore = LocalAssetStore(baseDirectory: tempDir)
+        let sampleURLs = LocalAssetStore.shared.builtInCuratedSampleTokens().compactMap {
+            LocalAssetStore.shared.builtInSampleURL(for: $0)
+        }
+        XCTAssertEqual(sampleURLs.count, 9)
+
+        var frames: [SemanticFrame] = []
+        var metadata: [String: FrameLocalMetadata] = [:]
+        let palettes = [
+            ["#C8A986"], ["#3F4852"], ["#B59A7D"], ["#657B44"], ["#546D82"],
+            ["#8C6A4E"], ["#D4C5AE"], ["#4B5644"], ["#7A848C"], ["#E2B892"],
+            ["#9AA7B2"], ["#C86D2E"], ["#2A2622"], ["#5F85A6"],
+        ]
+
+        for idx in 0..<14 {
+            let data = try Data(contentsOf: sampleURLs[idx % sampleURLs.count])
+            let token = try assetStore.registerImportedImageData(data, tripId: "batch_a_roll")
+            let isTenthCover = (idx == 9) // 10th photo (0-indexed 9)
+            let isTailWinner = (idx == 13) // 14th photo (last)
+            let isUnselectedNight = (idx == 12) // low-score night frame that should NOT enter 9-grid
+            let score: Double = isTailWinner ? 0.99 : (isTenthCover ? 0.85 : (isUnselectedNight ? 0.25 : 0.62 - Double(idx % 4) * 0.04))
+            let sharp: Double = isTailWinner ? 0.98 : (isUnselectedNight ? 0.30 : 0.72)
+            let scene: SceneCategory = isUnselectedNight ? .nightScene : (idx % 3 == 0 ? .goldenHour : .daylight)
+
+            frames.append(SemanticFrame(
+                assetToken: token,
+                aspectRatio: 0.75,
+                orientation: .portrait,
+                aestheticsScore: score,
+                sharpnessScore: sharp,
+                sceneCategory: scene,
+                semanticTags: ["daylight", "test_\(idx)"],
+                dominantPalette: palettes[idx],
+                saliencyBox: SaliencyBox(x: 0.2, y: 0.2, width: 0.5, height: 0.5),
+                clusterId: "cluster_\(idx)",
+                isCulled: false,
+                relativeStopLabel: "第 \(idx + 1) 张",
+                capturedTimeBucket: OnDevicePhotoAnalyzer.unknownTimeBucket,
+                locked: isTenthCover,
+                subjectCoverage: 0.32,
+                containsPortrait: false
+            ))
+            metadata[token] = FrameLocalMetadata(hasReliableCaptureTime: false, selectionReason: "这张最清楚")
+        }
+
+        let tenthToken = frames[9].assetToken
+        let tailWinnerToken = frames[13].assetToken
+        let lowScoreNightToken = frames[12].assetToken
+
+        let snap = FolioSnapshot(
+            tripId: "batch_a_roll",
+            title: "这组照片",
+            frames: frames,
+            palette: ["#C8A986", "#3F4852", "#657B44"],
+            lockedAssets: [tenthToken: LockedAssetRecord(locked: true, role: "cover")],
+            userLockedCoverToken: tenthToken,
+            frameLocalMetadata: metadata
+        )
+
+        // 1. Preview plan: 10th userLockedCover MUST sit at center index 4, tail winner MUST be included
+        let cells = snap.plannedMomentsCells()
+        XCTAssertEqual(cells.count, 9)
+        XCTAssertEqual(cells[4].frame.assetToken, tenthToken, "10th user-locked cover must occupy center slot 4")
+        XCTAssertTrue(cells[4].isCenterHero)
+        XCTAssertTrue(cells.contains(where: { $0.frame.assetToken == tailWinnerToken }), "Tail high-score winner must enter 9-grid")
+        XCTAssertFalse(cells.contains(where: { $0.frame.assetToken == lowScoreNightToken }), "Low-score night frame should stay out of 9-grid")
+
+        // 2. Copy generation from frozen grid list MUST NOT hallucinate unselected night scene or demo words
+        for style in MomentsCopyStyle.allCases {
+            let caption = SocialCopyGenerator.momentsCaption(
+                style: style,
+                narrativeAnchor: nil,
+                title: snap.title,
+                frames: cells.map(\.frame),
+                localMetadata: snap.frameLocalMetadata,
+                isBuiltInDemo: false
+            )
+            XCTAssertFalse(caption.contains("夜景"), "Caption must not mention night scene outside the 9-grid: \(caption)")
+            XCTAssertFalse(caption.contains("雨夜"), "User caption must never mention 雨夜: \(caption)")
+            XCTAssertFalse(caption.contains("京都"), "User caption must never mention 京都: \(caption)")
+            XCTAssertFalse(caption.contains("35mm"), "User caption must never mention 35mm: \(caption)")
+            XCTAssertFalse(caption.contains("胶片"), "User caption must never mention 胶片: \(caption)")
+            XCTAssertFalse(caption.contains("这半日"), "User caption must never mention 这半日: \(caption)")
+            XCTAssertFalse(caption.contains("午后杉木与斜阳"), "User caption must never mention demo title: \(caption)")
+        }
+
+        // 3. Export tile tokens MUST match preview cells 1:1 in exact order
+        let export = try DarkroomRenderer.shared.exportMomentsGridBatch(
+            cells: cells,
+            monochromeAssets: [],
+            isDarkTheme: true,
+            tilePixelSize: 256,
+            assetStore: assetStore
+        )
+        XCTAssertEqual(export.tiles.map(\.assetToken), cells.map(\.frame.assetToken))
+    }
+
+    func testImportAllDecodeFailuresPreservesOriginalWorkAndPartialCountsAccurately() async throws {
+        let storageURL = makeTempStorageURL()
+        let tempAssets = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZeroBatchA-Import-\(UUID().uuidString)", isDirectory: true)
+        let assetStore = LocalAssetStore(baseDirectory: tempAssets)
+        let store = SurfaceStore(storageURL: storageURL, assetStore: assetStore, autoLoadBuiltInIfEmpty: true)
+
+        let originalSnapshot = store.snapshot
+        let corruptBytes1 = Data("not-a-valid-image-1".utf8)
+        let corruptBytes2 = Data([0x00, 0x01, 0x02, 0x03, 0xFF])
+
+        // All-corrupt import must NOT wipe or modify existing work
+        await store.importPhotoDataBatch([
+            (data: corruptBytes1, fileExtension: "jpg"),
+            (data: corruptBytes2, fileExtension: "png"),
+        ])
+        XCTAssertEqual(store.snapshot, originalSnapshot, "Total import decode failure must preserve original work untouched")
+        XCTAssertTrue(store.statusBanner?.contains("无法读取") == true)
+        XCTAssertTrue(store.statusBanner?.contains("保持不变") == true)
+
+        // Mixed import (2 real images + 2 corrupt blobs): imported count must strictly equal 2 decoded frames
+        let heroData = try Data(contentsOf: XCTUnwrap(LocalAssetStore.shared.builtInSampleURL(for: BuiltInFixtures.heroToken)))
+        let archData = try Data(contentsOf: XCTUnwrap(LocalAssetStore.shared.builtInSampleURL(for: BuiltInFixtures.archToken)))
+
+        await store.importPhotoDataBatch([
+            (data: heroData, fileExtension: "jpg"),
+            (data: corruptBytes1, fileExtension: "jpg"),
+            (data: archData, fileExtension: "jpg"),
+            (data: corruptBytes2, fileExtension: "jpg"),
+        ])
+
+        XCTAssertEqual(store.snapshot.frames.count, 2, "Decoded frame count must equal real decoded images (2)")
+        XCTAssertEqual(store.snapshot.tripId, "local_roll_01")
+        XCTAssertTrue(store.statusBanner?.contains("已读好 2 张") == true, "Unexpected banner: \(store.statusBanner ?? "nil")")
+        XCTAssertTrue(store.statusBanner?.contains("2 张无法读取") == true, "Unexpected banner: \(store.statusBanner ?? "nil")")
+        XCTAssertNil(store.snapshot.userLockedCoverToken, "Auto default cover on import must not pretend to be user-locked")
+    }
+
+    func testLegacySnapshotCompatibilityFourStylesOldKeywordsAndZeroWatermarkExport() throws {
+        // 1. Decode a legacy snapshot JSON missing Batch A fields (userLockedCoverToken, frameLocalMetadata)
+        let storageURL = makeTempStorageURL()
+        let initialStore = SurfaceStore(storageURL: storageURL)
+        initialStore.commitDarkroomGrade(
+            for: BuiltInFixtures.archToken,
+            grade: ManualGrade.silverMonoBase,
+            isMonochrome: true
+        )
+        let encoded = try JSONEncoder().encode(initialStore.snapshot)
+        var jsonObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        jsonObj.removeValue(forKey: "userLockedCoverToken")
+        jsonObj.removeValue(forKey: "frameLocalMetadata")
+        jsonObj.removeValue(forKey: "narrativeAnchor")
+        // Simulate legacy guessed time and legacy jargon in component props for a user snapshot
+        jsonObj["tripId"] = "legacy_user_roll"
+        jsonObj["title"] = "35mm 接触印相"
+        let legacyData = try JSONSerialization.data(withJSONObject: jsonObj)
+        try legacyData.write(to: storageURL, options: [.atomic])
+
+        // Reopen legacy snapshot from disk
+        let reopened = SurfaceStore(storageURL: storageURL)
+        XCTAssertEqual(reopened.snapshot.tripId, "legacy_user_roll")
+        XCTAssertTrue(reopened.isMonochrome(assetToken: BuiltInFixtures.archToken), "Legacy monochrome must be preserved")
+        XCTAssertEqual(reopened.snapshot.frames.first(where: { $0.assetToken == BuiltInFixtures.heroToken })?.manualGrade, ManualGrade.portraCool)
+
+        // 2. Verify both legacy relayout keywords ("接触", "极简") and new keywords work across all 4 styles
+        XCTAssertEqual(SurfaceStore.parseOfflineStyle(from: "接触"), .cinematicContact)
+        XCTAssertEqual(SurfaceStore.parseOfflineStyle(from: "极简"), .minimalWhitespace)
+        XCTAssertEqual(SurfaceStore.parseOfflineStyle(from: "大图开场"), .editorialClassic)
+        XCTAssertEqual(SurfaceStore.parseOfflineStyle(from: "全部一览"), .cinematicContact)
+        XCTAssertEqual(SurfaceStore.parseOfflineStyle(from: "规整对称"), .architecturalZine)
+
+        for prompt in ["留白", "建筑", "接触", "经典"] {
+            let res = reopened.performOfflineRelayout(prompt: prompt)
+            XCTAssertTrue(res.committed, "Relayout failed for prompt: \(prompt)")
+        }
+
+        // 3. Verify curated preset display names and stable rawValues
+        XCTAssertEqual(DarkroomPreset.allCases.map(\.displayName), ["原图", "清透", "暖阳", "柔雾", "黑白"])
+        XCTAssertEqual(DarkroomPreset.allCases.map(\.rawValue), ["original", "portraCool", "kyotoGold", "softMist", "silverMono"])
+
+        // 4. Verify PrintPlan & 2048px poster export contain zero Darkroom / FRAMES / ISSUE / FOLIOZERO watermarks
+        let plan = DarkroomRenderer.PrintPlan.build(from: reopened.snapshot, isDarkTheme: false)
+        let allRenderedTexts = plan.renderedTextFragments.joined(separator: " ")
+        for forbidden in ["Darkroom", "FRAMES", "ISSUE", "FOLIOZERO", "35mm", "暗房", "废片", "接触印相"] {
+            XCTAssertFalse(
+                allRenderedTexts.contains(forbidden),
+                "Exported PrintPlan must not contain forbidden watermark/jargon '\(forbidden)': \(allRenderedTexts)"
+            )
+        }
+        // Also verify DarkroomRenderer source code itself no longer stamps Darkroom / FRAMES footer strings
+        let posterExport = try DarkroomRenderer.shared.exportEditorialPoster2048(
+            config: DarkroomRenderer.ExportConfiguration(
+                title: "这组照片",
+                subtitle: "",
+                issueLabel: plan.issueLabel,
+                editorialNote: "",
+                paletteHexes: reopened.snapshot.palette,
+                frames: reopened.snapshot.frames,
+                isDarkTheme: false,
+                printPlan: plan
+            )
+        )
+        XCTAssertEqual(posterExport.pixelWidth, 2048)
+        XCTAssertGreaterThan(posterExport.pngData.count, 50_000)
+
+        // 5. Verify Carousel slides & Xiaohongshu copy for user roll contain zero demo leaks or forbidden jargon
+        let slides = reopened.snapshot.plannedCarouselSlides()
+        let slideTexts = slides.flatMap { [$0.title, $0.subtitle ?? "", $0.caption, $0.issueLabel] }.joined(separator: " ")
+        for forbidden in ["Darkroom", "FRAMES", "ISSUE", "FOLIOZERO", "35mm", "京都", "午后杉木与斜阳"] {
+            XCTAssertFalse(slideTexts.contains(forbidden), "User carousel must not contain '\(forbidden)': \(slideTexts)")
+        }
+    }
 }

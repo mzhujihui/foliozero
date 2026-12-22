@@ -9,8 +9,8 @@ public enum FolioThemePreference: String, Codable, Sendable, CaseIterable {
 
     public var label: String {
         switch self {
-        case .dark: return "暗房黑"
-        case .light: return "展馆白"
+        case .dark: return "深色"
+        case .light: return "浅色"
         case .system: return "跟随系统"
         }
     }
@@ -21,17 +21,19 @@ public enum UndoActionKind: String, Sendable, Equatable {
     case lock
     case cull
     case restore
+    case swap
     case importBatch
     case reset
 
     public var undoTitle: String {
         switch self {
-        case .relayout: return "撤销重排"
-        case .lock: return "撤销锁定"
-        case .cull: return "撤销移入废片"
-        case .restore: return "撤销恢复照片"
-        case .importBatch: return "撤销导入"
-        case .reset: return "撤销恢复样片"
+        case .relayout: return "撤回重排"
+        case .lock: return "撤回钉住"
+        case .cull: return "撤回移出"
+        case .restore: return "撤回放回"
+        case .swap: return "撤回换一张"
+        case .importBatch: return "撤回导入"
+        case .reset: return "撤回恢复示例"
         }
     }
 }
@@ -45,10 +47,10 @@ public enum OutboundTransmissionState: Sendable, Equatable {
 
     public var statusTitle: String {
         switch self {
-        case .localPreflight: return "本地预检 · 尚未发送"
-        case .blocked: return "已阻止发送"
-        case .sending: return "正在发送摘要…"
-        case .unconfirmedTimeout: return "未收到确认"
+        case .localPreflight: return "本机运行 · 尚未联网"
+        case .blocked: return "已拦下发送"
+        case .sending: return "正在发送文字信息…"
+        case .unconfirmedTimeout: return "未收到响应"
         case .serverConfirmed: return "服务已响应"
         }
     }
@@ -128,12 +130,18 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
     public var activeRunId: String?
     /// Local-only monochrome flags keyed by assetToken (never serialized into OutboundPrivacyPayload).
     public var monochromeAssets: Set<String>
+    /// Explicitly distinguishes a user-pinned cover from an automatically chosen cover.
+    public var userLockedCoverToken: String?
+    /// Local-only metadata (true EXIF timestamps, utility flags, face quality, plain reasons).
+    /// Never serialized into OutboundPrivacyPayload.
+    public var frameLocalMetadata: [String: FrameLocalMetadata]
 
     enum CodingKeys: String, CodingKey {
         case tripId, threadId, surfaceId, rootComponentId, title, narrativeAnchor, narrativeStyle, publishMode
         case whitespaceScale, frames, palette, components, dataModel, lockedAssets, gradeStrategy
         case lastAssistantSummary, lastReasoning, userConfirmedAudit, themePreference
         case serverBaseURL, activeRunId, monochromeAssets
+        case userLockedCoverToken, frameLocalMetadata
     }
 
     public init(
@@ -158,7 +166,9 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         themePreference: FolioThemePreference = .system,
         serverBaseURL: String = "http://127.0.0.1:8787",
         activeRunId: String? = nil,
-        monochromeAssets: Set<String> = []
+        monochromeAssets: Set<String> = [],
+        userLockedCoverToken: String? = nil,
+        frameLocalMetadata: [String: FrameLocalMetadata] = [:]
     ) {
         self.tripId = tripId
         self.threadId = threadId
@@ -182,6 +192,8 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         self.serverBaseURL = serverBaseURL
         self.activeRunId = activeRunId
         self.monochromeAssets = monochromeAssets
+        self.userLockedCoverToken = userLockedCoverToken
+        self.frameLocalMetadata = frameLocalMetadata
     }
 
     public init(from decoder: Decoder) throws {
@@ -208,6 +220,8 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         serverBaseURL = try c.decode(String.self, forKey: .serverBaseURL)
         activeRunId = try c.decodeIfPresent(String.self, forKey: .activeRunId)
         monochromeAssets = try c.decodeIfPresent(Set<String>.self, forKey: .monochromeAssets) ?? []
+        userLockedCoverToken = try c.decodeIfPresent(String.self, forKey: .userLockedCoverToken)
+        frameLocalMetadata = try c.decodeIfPresent([String: FrameLocalMetadata].self, forKey: .frameLocalMetadata) ?? [:]
     }
 
     public var isBuiltInDemo: Bool {
@@ -223,18 +237,59 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
     }
 
     public var coverAssetToken: String? {
+        let eligible = eligibleFrames
+        if let pinned = userLockedCoverToken,
+           eligible.contains(where: { $0.assetToken == pinned })
+        {
+            return pinned
+        }
         if let root = components[rootComponentId],
-           let token = root.props["assetToken"]?.stringValue
+           let token = root.props["assetToken"]?.stringValue,
+           eligible.contains(where: { $0.assetToken == token })
         {
             return token
         }
-        return eligibleFrames.first?.assetToken
+        return MomentsGridPlanner.selectAutoCover(from: eligible, localMetadata: frameLocalMetadata)?.assetToken
+            ?? eligible.first?.assetToken
     }
 
     public var isCoverLocked: Bool {
         guard let token = coverAssetToken else { return false }
+        if userLockedCoverToken == token { return true }
         if lockedAssets[token]?.locked == true { return true }
         return frames.first(where: { $0.assetToken == token })?.locked == true
+    }
+
+    /// Single frozen Moments 9-grid selection shared identically across preview, copy generation, and export.
+    public func plannedMomentsCells() -> [MomentsGridCell] {
+        MomentsGridPlanner.planGrid(
+            frames: frames,
+            coverAssetToken: coverAssetToken,
+            userLockedCoverToken: userLockedCoverToken,
+            localMetadata: frameLocalMetadata
+        )
+    }
+
+    /// Single frozen 3:4 carousel slide sequence shared across preview, copy generation, and export.
+    public func plannedCarouselSlides() -> [EditorialCarouselSlide] {
+        EditorialCarouselPlanner.planSlides(
+            frames: frames,
+            coverAssetToken: coverAssetToken,
+            title: title,
+            narrativeAnchor: narrativeAnchor,
+            paletteHexes: palette,
+            userLockedCoverToken: userLockedCoverToken,
+            localMetadata: frameLocalMetadata,
+            isBuiltInDemo: isBuiltInDemo
+        )
+    }
+
+    /// Real EXIF time chapters (>2h gap or cross-day). Empty when no reliable capture timestamps exist.
+    public func realTimeChapters() -> [PhotoTimeChapter] {
+        OnDevicePhotoAnalyzer.buildRealTimeChapters(
+            frames: eligibleFrames,
+            metadataByToken: frameLocalMetadata
+        )
     }
 }
 
@@ -321,12 +376,16 @@ public final class SurfaceStore: ObservableObject {
         if needsBuiltInSeed {
             let seedFrames = BuiltInFixtures.kyotoFrames()
             self.snapshot.frames = seedFrames
+            self.snapshot.frameLocalMetadata = BuiltInFixtures.kyotoLocalMetadata()
             self.snapshot.narrativeAnchor = "京都雨后半日建筑散步"
             _ = applyEventBatchAtomically(BuiltInFixtures.initialKyotoEvents(), recordUndo: false, persistAfter: false)
             self.snapshot.frames = seedFrames
+            self.snapshot.frameLocalMetadata = BuiltInFixtures.kyotoLocalMetadata()
             self.recomputeGradeStrategy()
             self.refreshAuditReport()
             self.persistToDisk()
+        } else if self.snapshot.isBuiltInDemo && self.snapshot.frameLocalMetadata.isEmpty {
+            self.snapshot.frameLocalMetadata = BuiltInFixtures.kyotoLocalMetadata()
         }
     }
 
@@ -353,13 +412,14 @@ public final class SurfaceStore: ObservableObject {
     }
 
     public func resetToBuiltInDemo() {
-        pushUndoSnapshot(kind: .reset, label: "撤销恢复样片")
+        pushUndoSnapshot(kind: .reset, label: "撤回恢复示例")
         let seedFrames = BuiltInFixtures.kyotoFrames()
         var fresh = FolioSnapshot(
             narrativeAnchor: "京都雨后半日建筑散步",
             publishMode: snapshot.publishMode,
             themePreference: snapshot.themePreference,
-            serverBaseURL: snapshot.serverBaseURL
+            serverBaseURL: snapshot.serverBaseURL,
+            frameLocalMetadata: BuiltInFixtures.kyotoLocalMetadata()
         )
         fresh.frames = seedFrames
         snapshot = fresh
@@ -367,11 +427,12 @@ public final class SurfaceStore: ObservableObject {
         invalidateRemoteSession()
         _ = applyEventBatchAtomically(BuiltInFixtures.initialKyotoEvents(), recordUndo: false, persistAfter: false)
         snapshot.frames = seedFrames
+        snapshot.frameLocalMetadata = BuiltInFixtures.kyotoLocalMetadata()
         recomputeGradeStrategy()
         fallbackAlert = nil
         refreshAuditReport()
         persistToDisk()
-        statusBanner = "已恢复京都 12 张 35mm 内置样片库"
+        statusBanner = "已恢复 12 张示例照片"
     }
 
     // MARK: - Atomic Transactional Event Validation & Commit
@@ -682,7 +743,7 @@ public final class SurfaceStore: ObservableObject {
         }
 
         if !errors.isEmpty {
-            return triggerRollback(errors: errors, title: "A2UI 协议安全门禁已拦截违规变更")
+            return triggerRollback(errors: errors, title: "这次改动已拦下")
         }
 
         if !streamedText.isEmpty {
@@ -690,7 +751,7 @@ public final class SurfaceStore: ObservableObject {
         }
 
         if recordUndo {
-            pushUndoSnapshot(kind: .relayout, label: "撤销重排")
+            pushUndoSnapshot(kind: .relayout, label: "撤回重排")
         }
         snapshot = working
         mutationGeneration += 1
@@ -728,19 +789,26 @@ public final class SurfaceStore: ObservableObject {
     }
 
     public func setFrameLocked(assetToken: String, locked: Bool, isCover: Bool = false) {
-        pushUndoSnapshot(kind: .lock, label: locked ? "撤销锁定" : "撤销解锁")
+        pushUndoSnapshot(kind: .lock, label: locked ? "撤回钉住" : "撤回取消钉住")
         var updated = snapshot
         guard let idx = updated.frames.firstIndex(where: { $0.assetToken == assetToken }) else { return }
         updated.frames[idx].locked = locked
+        let targetIsCover = isCover || assetToken == updated.coverAssetToken
 
         if locked {
             updated.lockedAssets[assetToken] = LockedAssetRecord(
                 locked: true,
-                role: isCover || assetToken == updated.coverAssetToken ? "cover" : "frame",
+                role: targetIsCover ? "cover" : "frame",
                 manualGrade: updated.frames[idx].manualGrade
             )
+            if targetIsCover {
+                updated.userLockedCoverToken = assetToken
+            }
         } else {
             updated.lockedAssets.removeValue(forKey: assetToken)
+            if updated.userLockedCoverToken == assetToken {
+                updated.userLockedCoverToken = nil
+            }
         }
 
         if let root = updated.components[updated.rootComponentId],
@@ -944,12 +1012,12 @@ public final class SurfaceStore: ObservableObject {
             $0.reasonCode == .autoExcludedNightScene && !(frameMap[$0.assetToken]?.isCulled ?? true)
         }.count
         var protectedParts: [String] = []
-        if portraitCount > 0 { protectedParts.append("\(portraitCount) 张人像肤色") }
-        if nightCount > 0 { protectedParts.append("\(nightCount) 张夜景暖光") }
+        if portraitCount > 0 { protectedParts.append("\(portraitCount) 张人像保持原样") }
+        if nightCount > 0 { protectedParts.append("\(nightCount) 张夜景保持原样") }
         if protectedParts.isEmpty {
-            return "已同步调色至 \(plan.targets.count) 张照片"
+            return "已统一 \(plan.targets.count) 张照片的颜色"
         }
-        return "已同步调色至 \(plan.targets.count) 张，自动保护 \(protectedParts.joined(separator: "与 "))"
+        return "已统一 \(plan.targets.count) 张照片颜色，\(protectedParts.joined(separator: "，"))"
     }
 
     @discardableResult
@@ -972,7 +1040,7 @@ public final class SurfaceStore: ObservableObject {
         invalidateSessionConsent()
         refreshAuditReport()
         persistToDisk()
-        statusBanner = "已还原被同步的 \(record.undoSnapshot.affectedTokens.count) 张照片，当前主图保留"
+        statusBanner = "已撤回 \(record.undoSnapshot.affectedTokens.count) 张照片的批量调色，当前这张保留"
         return true
     }
 
@@ -989,48 +1057,115 @@ public final class SurfaceStore: ObservableObject {
         return true
     }
 
-    // MARK: - Local Cull Basket
+    // MARK: - Unselected Pool ("暂未选中") & One-Tap Swap
 
-    public func cullFrame(assetToken: String, reason: String = "手动移入废片篮") {
+    public func cullFrame(assetToken: String, reason: String = "手动移至暂未选中") {
         guard snapshot.lockedAssets[assetToken]?.locked != true,
               snapshot.frames.first(where: { $0.assetToken == assetToken })?.locked != true
         else {
             _ = triggerRollback(
                 errors: ["LOCKED_FRAME_OVERWRITE_FORBIDDEN:\(assetToken)"],
-                title: "已锁定照片受保护"
+                title: "已钉住的照片受保护"
             )
             return
         }
-        pushUndoSnapshot(kind: .cull, label: "撤销移入废片")
+        pushUndoSnapshot(kind: .cull, label: "撤回移出")
         guard let idx = snapshot.frames.firstIndex(where: { $0.assetToken == assetToken }) else { return }
         snapshot.frames[idx].isCulled = true
         snapshot.frames[idx].cullReason = reason
+        var meta = snapshot.frameLocalMetadata[assetToken] ?? FrameLocalMetadata()
+        meta.cullReasonTag = reason
+        snapshot.frameLocalMetadata[assetToken] = meta
+        if snapshot.userLockedCoverToken == assetToken {
+            snapshot.userLockedCoverToken = nil
+        }
         gradeUndoStack.removeAll()
         invalidateSessionConsent()
         rebuildEditorialSurfaceFromFrames(narrativeStyle: snapshot.narrativeStyle)
         persistToDisk()
-        statusBanner = "已移入废片篮，相册原图保持不变"
+        statusBanner = "已放进暂未选中，原图仍在你的相册里"
     }
 
     @discardableResult
     public func restoreCulledFrame(assetToken: String) -> Bool {
         guard let idx = snapshot.frames.firstIndex(where: { $0.assetToken == assetToken }) else { return false }
         guard assetStore.hasAsset(for: assetToken) else {
-            statusBanner = "该记录缺少本地原片文件，无法恢复到画册"
+            statusBanner = "这张照片缺少本机文件，暂时无法放回"
             return false
         }
-        pushUndoSnapshot(kind: .restore, label: "撤销恢复照片")
+        pushUndoSnapshot(kind: .restore, label: "撤回放回")
         snapshot.frames[idx].isCulled = false
         snapshot.frames[idx].cullReason = nil
+        if var meta = snapshot.frameLocalMetadata[assetToken] {
+            meta.cullReasonTag = nil
+            snapshot.frameLocalMetadata[assetToken] = meta
+        }
         gradeUndoStack.removeAll()
         invalidateSessionConsent()
         rebuildEditorialSurfaceFromFrames(narrativeStyle: snapshot.narrativeStyle)
         persistToDisk()
-        statusBanner = "已从废片篮恢复照片到画册"
+        statusBanner = "已放回这组照片"
         return true
     }
 
-    // MARK: - Real Imported Photos Pipeline (Appending with Stable IDs, Never Wiping)
+    /// Replaces one frame in the active selection with another candidate (from unselected pool or overflow eligible).
+    @discardableResult
+    public func swapFrameInGrid(replacing oldToken: String, with newToken: String) -> Bool {
+        guard oldToken != newToken,
+              let oldIdx = snapshot.frames.firstIndex(where: { $0.assetToken == oldToken }),
+              let newIdx = snapshot.frames.firstIndex(where: { $0.assetToken == newToken }),
+              assetStore.hasAsset(for: newToken)
+        else {
+            return false
+        }
+        pushUndoSnapshot(kind: .swap, label: "撤回换一张")
+        var working = snapshot
+        let wasCover = (working.coverAssetToken == oldToken) || (working.userLockedCoverToken == oldToken)
+
+        // Ensure incoming candidate is active and explicitly retained
+        working.frames[newIdx].isCulled = false
+        working.frames[newIdx].cullReason = nil
+        working.frames[newIdx].locked = true
+        if var newMeta = working.frameLocalMetadata[newToken] {
+            newMeta.cullReasonTag = nil
+            working.frameLocalMetadata[newToken] = newMeta
+        }
+
+        // Move replaced frame to unselected pool so it leaves the 9-grid cleanly (reversible via Undo or 暂未选中)
+        working.frames[oldIdx].locked = false
+        working.lockedAssets.removeValue(forKey: oldToken)
+        working.frames[oldIdx].isCulled = true
+        working.frames[oldIdx].cullReason = "手动替换"
+        var oldMeta = working.frameLocalMetadata[oldToken] ?? FrameLocalMetadata()
+        oldMeta.cullReasonTag = "手动替换"
+        working.frameLocalMetadata[oldToken] = oldMeta
+
+        if wasCover {
+            working.userLockedCoverToken = newToken
+            working.lockedAssets[newToken] = LockedAssetRecord(
+                locked: true,
+                role: "cover",
+                manualGrade: working.frames[newIdx].manualGrade
+            )
+        } else {
+            working.lockedAssets[newToken] = LockedAssetRecord(
+                locked: true,
+                role: "frame",
+                manualGrade: working.frames[newIdx].manualGrade
+            )
+        }
+
+        snapshot = working
+        mutationGeneration += 1
+        gradeUndoStack.removeAll()
+        invalidateSessionConsent()
+        rebuildEditorialSurfaceFromFrames(narrativeStyle: snapshot.narrativeStyle)
+        persistToDisk()
+        statusBanner = wasCover ? "已更换封面照片" : "已换成所选照片"
+        return true
+    }
+
+    // MARK: - Real Imported Photos Pipeline (Accurate Decode Count, Safe on Total Failure)
 
     public func setBusyState(_ busy: Bool, message: String? = nil) {
         isBusy = busy
@@ -1039,8 +1174,9 @@ public final class SurfaceStore: ObservableObject {
 
     public func importPhotoDataBatch(_ items: [(data: Data, fileExtension: String)]) async {
         guard !items.isEmpty else { return }
+        let cappedItems = Array(items.prefix(24))
         isBusy = true
-        busyMessage = "正在分析选中的 \(min(items.count, 24)) 张照片…"
+        busyMessage = "正在查看选中的 \(cappedItems.count) 张照片…"
         defer {
             isBusy = false
             busyMessage = nil
@@ -1049,7 +1185,13 @@ public final class SurfaceStore: ObservableObject {
         let targetTripId = "local_roll_01"
         var newTokens: [String] = []
         var failedCount = 0
-        for item in items.prefix(24) {
+
+        for item in cappedItems {
+            // Verify real decodability before registering so success count == genuine decoded count
+            guard LocalAssetStore.canDecodeImageData(item.data) else {
+                failedCount += 1
+                continue
+            }
             if let token = try? assetStore.registerImportedImageData(
                 item.data,
                 tripId: targetTripId,
@@ -1060,8 +1202,9 @@ public final class SurfaceStore: ObservableObject {
                 failedCount += 1
             }
         }
+
         guard !newTokens.isEmpty else {
-            statusBanner = "未能读取选中照片，原画册保持不变"
+            statusBanner = "所选的 \(cappedItems.count) 张照片都无法读取，原作品保持不变"
             return
         }
 
@@ -1073,44 +1216,55 @@ public final class SurfaceStore: ObservableObject {
             existingFrames: existingNonBuiltIn
         )
 
-        pushUndoSnapshot(kind: .importBatch, label: "撤销导入")
+        // Remove any registered files that unexpectedly failed downstream decoding
+        let decodedTokens = Set(analysis.frames.map(\.assetToken))
+        for token in newTokens where !decodedTokens.contains(token) {
+            assetStore.removeRegisteredAsset(for: token)
+            failedCount += 1
+        }
+
+        // Critical invariant: if ALL imports fail to decode, keep the original work 100% intact
+        guard !analysis.frames.isEmpty else {
+            statusBanner = "所选的 \(cappedItems.count) 张照片都无法读取，原作品保持不变"
+            return
+        }
+
+        pushUndoSnapshot(kind: .importBatch, label: "撤回导入")
         gradeUndoStack.removeAll()
         invalidateRemoteSession()
 
         if existingNonBuiltIn.isEmpty {
-            // Transition cleanly from built-in sample showcase to user's own photo roll
+            // Transition cleanly from built-in showcase to user's own photos
             snapshot.tripId = targetTripId
             snapshot.threadId = "thread_\(targetTripId)"
             snapshot.surfaceId = "surf_\(targetTripId)"
             snapshot.narrativeAnchor = nil
+            snapshot.userLockedCoverToken = nil
             snapshot.lockedAssets = [:]
             snapshot.monochromeAssets = []
             snapshot.gradeStrategy = nil
             snapshot.frames = analysis.frames
-            if let firstEligibleIdx = snapshot.frames.firstIndex(where: { !$0.isCulled }) {
-                snapshot.frames[firstEligibleIdx].locked = true
-                let token = snapshot.frames[firstEligibleIdx].assetToken
-                snapshot.lockedAssets[token] = LockedAssetRecord(locked: true, role: "cover", manualGrade: nil)
-            }
+            snapshot.frameLocalMetadata = analysis.localMetadataByToken
         } else {
             // Append stably without clearing or reusing old IDs
             snapshot.frames.append(contentsOf: analysis.frames)
+            for (token, meta) in analysis.localMetadataByToken {
+                snapshot.frameLocalMetadata[token] = meta
+            }
         }
 
         snapshot.palette = OnDevicePhotoAnalyzer.aggregateDominantPalette(from: snapshot.eligibleFrames)
         rebuildEditorialSurfaceFromFrames(narrativeStyle: snapshot.narrativeStyle)
         persistToDisk()
 
-        var summary = "已导入 \(newTokens.count) 张照片"
-        let folded = analysis.duplicateCount + analysis.blurryCount
+        let decodedCount = analysis.frames.count
+        let folded = analysis.duplicateCount + analysis.blurryCount + analysis.utilityCount
+        var summary = "已读好 \(decodedCount) 张照片"
         if folded > 0 {
-            summary += " · 折叠 \(folded) 张重复或模糊"
+            summary += " · \(folded) 张放入暂未选中"
         }
         if failedCount > 0 {
-            summary += " · \(failedCount) 张读取失败"
-        }
-        if snapshot.frames.count > 60 {
-            summary += "（超过 60 张远端上限，仅在本机编排）"
+            summary += " · \(failedCount) 张无法读取"
         }
         statusBanner = summary
     }
@@ -1123,13 +1277,13 @@ public final class SurfaceStore: ObservableObject {
         if trimmed.contains("留白") || trimmed.contains("极简") || lowered.contains("minimal") {
             return .minimalWhitespace
         }
-        if trimmed.contains("建筑") || lowered.contains("architect") {
+        if trimmed.contains("建筑") || trimmed.contains("对称") || trimmed.contains("规整") || lowered.contains("architect") {
             return .architecturalZine
         }
-        if trimmed.contains("胶片") || trimmed.contains("接触") || lowered.contains("contact") {
+        if trimmed.contains("胶片") || trimmed.contains("接触") || trimmed.contains("一览") || lowered.contains("contact") {
             return .cinematicContact
         }
-        if trimmed.contains("经典") || trimmed.contains("恢复") || lowered.contains("classic") {
+        if trimmed.contains("经典") || trimmed.contains("大图") || trimmed.contains("恢复") || lowered.contains("classic") {
             return .editorialClassic
         }
         return nil
@@ -1144,7 +1298,7 @@ public final class SurfaceStore: ObservableObject {
         } else if trimmed.isEmpty {
             targetStyle = snapshot.narrativeStyle
         } else {
-            statusBanner = "离线排版仅支持「经典 / 留白 / 建筑 / 接触」四种版式，请先点选样张"
+            statusBanner = "本机排版支持「大图开场 / 留白 / 全部一览 / 规整对称」四种版式，请先点选样式"
             return BatchValidationResult(committed: false, errors: ["UNRECOGNIZED_OFFLINE_STYLE"], appliedEventCount: 0)
         }
 
@@ -1156,8 +1310,22 @@ public final class SurfaceStore: ObservableObject {
         }
 
         let eligible = snapshot.eligibleFrames
-        guard let coverToken = snapshot.coverAssetToken ?? eligible.first?.assetToken else {
-            return triggerRollback(errors: ["NO_ELIGIBLE_FRAMES"], title: "无可排版照片")
+        let resolvedCoverToken: String? = {
+            if let pinned = snapshot.userLockedCoverToken,
+               eligible.contains(where: { $0.assetToken == pinned })
+            {
+                return pinned
+            }
+            if let current = snapshot.coverAssetToken,
+               eligible.contains(where: { $0.assetToken == current })
+            {
+                return current
+            }
+            return MomentsGridPlanner.selectAutoCover(from: eligible, localMetadata: snapshot.frameLocalMetadata)?.assetToken
+                ?? eligible.first?.assetToken
+        }()
+        guard let coverToken = resolvedCoverToken else {
+            return triggerRollback(errors: ["NO_ELIGIBLE_FRAMES"], title: "没有可排版的照片")
         }
         let previousCover = snapshot.coverAssetToken
         let coverFrame = snapshot.frames.first(where: { $0.assetToken == coverToken })
@@ -1168,29 +1336,29 @@ public final class SurfaceStore: ObservableObject {
         let isDemo = snapshot.isBuiltInDemo
         let anchor = snapshot.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines)
         let activeAnchor = (anchor?.isEmpty == false) ? anchor : nil
+        let chapters = isDemo ? [] : snapshot.realTimeChapters()
+
+        let countLabel = isDemo ? "示例 · \(eligible.count) 张" : "精选 · \(eligible.count) 张"
+        let defaultUserTitle: String = {
+            if let firstChapter = chapters.first {
+                return "\(firstChapter.title) · \(eligible.count) 张精选"
+            }
+            return "这组照片"
+        }()
 
         let heroTitle: String
-        let heroSub: String
-        let issueLabel: String
-        let countLabel = isDemo ? "样片 · \(eligible.count) 张" : "\(eligible.count) 张精选"
+        let heroSub: String = ""
+        let issueLabel: String = countLabel
 
         switch targetStyle {
         case .minimalWhitespace:
-            heroTitle = activeAnchor ?? (isDemo ? "午后杉木与斜阳" : "光影留白选集")
-            heroSub = ""
-            issueLabel = "ISSUE 04 · \(countLabel)"
+            heroTitle = activeAnchor ?? (isDemo ? "午后杉木与斜阳" : defaultUserTitle)
         case .architecturalZine:
-            heroTitle = activeAnchor ?? (isDemo ? "光影与几何" : "建筑与光线")
-            heroSub = ""
-            issueLabel = "ISSUE 04 · ARCHITECTURAL · \(eligible.count) FRAMES"
+            heroTitle = activeAnchor ?? (isDemo ? "光影与几何" : defaultUserTitle)
         case .cinematicContact:
-            heroTitle = activeAnchor ?? (isDemo ? "35mm 接触印相" : "35mm 接触印相")
-            heroSub = ""
-            issueLabel = "ISSUE 04 · CONTACT · \(eligible.count) FRAMES"
+            heroTitle = activeAnchor ?? (isDemo ? "午后杉木与斜阳" : defaultUserTitle)
         case .editorialClassic:
-            heroTitle = activeAnchor ?? (isDemo ? "午后杉木与斜阳" : "精选摄影集")
-            heroSub = ""
-            issueLabel = "ISSUE 04 · \(countLabel)"
+            heroTitle = activeAnchor ?? (isDemo ? "午后杉木与斜阳" : defaultUserTitle)
         }
 
         let secondary = eligible.filter { $0.assetToken != coverToken }
@@ -1204,10 +1372,17 @@ public final class SurfaceStore: ObservableObject {
                 } else if f.assetToken == BuiltInFixtures.coffeeToken {
                     captionParts.append("斜阳落进手冲杯沿。")
                 } else {
-                    captionParts.append("\(f.sceneCategory.displayName) · \(f.capturedTimeBucket)")
+                    captionParts.append(f.sceneCategory.displayName)
                 }
             } else {
-                captionParts.append("\(f.sceneCategory.displayName) · \(f.capturedTimeBucket)")
+                captionParts.append(f.sceneCategory.displayName)
+                if let timeText = FrameLocalMetadata.displayTimeText(
+                    for: f,
+                    metadata: snapshot.frameLocalMetadata[f.assetToken],
+                    isBuiltInDemo: false
+                ) {
+                    captionParts.append(timeText)
+                }
             }
             return .object([
                 "assetToken": .string(f.assetToken),
@@ -1227,13 +1402,15 @@ public final class SurfaceStore: ObservableObject {
                 .string("filmstrip_sequence"),
                 .string("grade_strategy_card"),
             ]
+            let openingLabel = isDemo ? "清晨到夜色" : (chapters.first?.title ?? "这组精选")
+            let openingTime = isDemo ? "07:30-20:30" : (chapters.first?.timeRangeText ?? "")
             components.append(.object([
                 "id": .string("divider_minimal"),
                 "component": .object([
                     "SectionDivider": .object([
-                        "label": .string("01 / 留白序章"),
+                        "label": .string(openingLabel),
                         "chapterIndex": .int(1),
-                        "timeBucket": .string(isDemo ? "07:30-20:30" : (coverFrame?.capturedTimeBucket ?? "")),
+                        "timeBucket": .string(openingTime),
                         "style": .string("spacious"),
                         "whitespaceScale": .double(whitespaceScale),
                     ]),
@@ -1243,12 +1420,12 @@ public final class SurfaceStore: ObservableObject {
                 "id": .string("note_opening"),
                 "component": .object([
                     "EditorialNote": .object([
-                        "kicker": .string("MINIMAL EDIT"),
+                        "kicker": .string(""),
                         "headline": .string("留白即呼吸"),
                         "body": .string(
                             isDemo
-                                ? "收束旁白并拉大页边距，让湿润石板、清水混凝土与雨夜微光以更大留白独立发声。"
-                                : "拉大页边距并克制文字干扰，让画面本身的构图、影调与节奏成为唯一主角。"
+                                ? "收起多余文字、放大四周留白，让石板巷、清水墙与夜灯各自安静呈现。"
+                                : "放大页边距，减少多余装饰，让每一张照片的光线与构图成为主角。"
                         ),
                         "tone": .string("minimal"),
                         "align": .string("center"),
@@ -1270,13 +1447,16 @@ public final class SurfaceStore: ObservableObject {
                 .string("filmstrip_sequence"),
                 .string("grade_strategy_card"),
             ]
+            let secondChapter = chapters.count >= 2 ? chapters[1] : chapters.first
+            let dividerLabel = isDemo ? "雨后夜色" : (secondChapter?.title ?? "精选细节")
+            let dividerTime = isDemo ? "19:45-21:00" : (secondChapter?.timeRangeText ?? "")
             components.append(.object([
                 "id": .string("divider_night"),
                 "component": .object([
                     "SectionDivider": .object([
-                        "label": .string(isDemo ? "02 / 雨夜与暖灯" : "02 / 接触印相"),
+                        "label": .string(dividerLabel),
                         "chapterIndex": .int(2),
-                        "timeBucket": .string(isDemo ? "20:00-20:30" : (eligible.last?.capturedTimeBucket ?? "")),
+                        "timeBucket": .string(dividerTime),
                         "style": .string("hairline"),
                     ]),
                 ]),
@@ -1304,7 +1484,7 @@ public final class SurfaceStore: ObservableObject {
             "id": .string("palette_strip"),
             "component": .object([
                 "PaletteStrip": .object([
-                    "title": .string("画册主色"),
+                    "title": .string("这组配色"),
                     "palettePath": .string("/palette"),
                     "showHexLabels": .bool(targetStyle == .architecturalZine),
                 ]),
@@ -1325,7 +1505,7 @@ public final class SurfaceStore: ObservableObject {
             "component": .object([
                 "SplitSpread": .object([
                     "layout": .string(targetStyle == .minimalWhitespace ? "minimal_framed" : "asymmetric_60_40"),
-                    "title": .string(isDemo ? "光影对位" : "画面对位"),
+                    "title": .string(isDemo ? "光影对位" : "画面呼应"),
                     "caption": .string(splitCaption),
                     "ratio": .string(targetStyle == .minimalWhitespace ? "1:1" : "3:2"),
                     "spacing": .int(targetStyle == .minimalWhitespace ? 20 : 12),
@@ -1339,7 +1519,7 @@ public final class SurfaceStore: ObservableObject {
             "id": .string("filmstrip_sequence"),
             "component": .object([
                 "FilmStrip": .object([
-                    "title": .string(targetStyle == .cinematicContact ? "35mm 宽格印相" : "接触印相"),
+                    "title": .string("全部照片"),
                     "itemsPath": .string("/frames"),
                     "showExposureBadges": .bool(targetStyle != .minimalWhitespace),
                     "highlightLocked": .bool(true),
@@ -1352,7 +1532,7 @@ public final class SurfaceStore: ObservableObject {
             "id": .string("grade_strategy_card"),
             "component": .object([
                 "GradeStrategyCard": .object([
-                    "title": .string("色调对齐建议"),
+                    "title": .string("统一颜色"),
                     "strategyPath": .string("/gradeStrategy"),
                     "actionId": .string("grade_strategy"),
                     "showExcludedReasons": .bool(true),
@@ -1420,8 +1600,8 @@ public final class SurfaceStore: ObservableObject {
         if result.committed {
             let coverUnchanged = previousCover == snapshot.coverAssetToken
             statusBanner = coverUnchanged
-                ? "已改为\(targetStyle.shortName) · 封面未变"
-                : "已改为\(targetStyle.shortName)"
+                ? "已切换为「\(targetStyle.displayName)」· 封面未变"
+                : "已切换为「\(targetStyle.displayName)」"
         }
         return result
     }
@@ -1492,7 +1672,7 @@ public final class SurfaceStore: ObservableObject {
                     passed: passed,
                     primaryErrorCode: report.violations.first,
                     snapshotPreserved: preserved,
-                    detail: passed ? "已拦截原图与经纬度偷渡" : "自测未通过：防火墙未返回预期错误"
+                    detail: passed ? "已拦截原图与经纬度偷渡" : "自测未通过：安全校验未返回预期结果"
                 ))
             } else {
                 let lockedToken = sandbox.snapshot.coverAssetToken ?? BuiltInFixtures.heroToken
@@ -1532,7 +1712,7 @@ public final class SurfaceStore: ObservableObject {
 
     public func setCoverAsset(assetToken: String) {
         guard let idx = snapshot.frames.firstIndex(where: { $0.assetToken == assetToken && !$0.isCulled }) else { return }
-        pushUndoSnapshot(kind: .relayout, label: "撤销更换封面")
+        pushUndoSnapshot(kind: .relayout, label: "撤回更换封面")
         var updated = snapshot
         // Unlock previous cover role entry if different
         if let prevCover = updated.coverAssetToken, prevCover != assetToken {
@@ -1542,6 +1722,7 @@ public final class SurfaceStore: ObservableObject {
             updated.lockedAssets.removeValue(forKey: prevCover)
         }
         updated.frames[idx].locked = true
+        updated.userLockedCoverToken = assetToken
         updated.lockedAssets[assetToken] = LockedAssetRecord(
             locked: true,
             role: "cover",
@@ -1562,7 +1743,7 @@ public final class SurfaceStore: ObservableObject {
         recomputeGradeStrategy(referenceToken: assetToken)
         refreshAuditReport()
         persistToDisk()
-        statusBanner = "已将所选照片设为 C 位锁定封面"
+        statusBanner = "已钉住为封面，九宫格居中显示"
     }
 
     /// Sets or clears the optional 3-second thematic anchor (≤ 64 chars) after PrivacyFirewall PII/GPS/Base64 auditing.
@@ -1699,7 +1880,7 @@ public final class SurfaceStore: ObservableObject {
         OutboundPrivacyPayload(
             tripId: snapshot.tripId,
             userConfirmedAudit: confirmedOverride ?? snapshot.userConfirmedAudit,
-            editorialGoal: editorialGoal ?? "以暗房杂志美学编排画册并保持锁定封面与手调色温",
+            editorialGoal: editorialGoal ?? "以克制留白杂志感编排这组照片，并保留已钉住的封面与手动调色",
             narrativeAnchor: snapshot.narrativeAnchor,
             narrativeStyle: snapshot.narrativeStyle,
             frames: snapshot.frames
@@ -1732,7 +1913,21 @@ public final class SurfaceStore: ObservableObject {
 
     private func rebuildEditorialSurfaceFromFrames(narrativeStyle: NarrativeStyle) {
         let eligible = snapshot.eligibleFrames
-        guard let hero = eligible.first else {
+        let hero: SemanticFrame? = {
+            if let pinned = snapshot.userLockedCoverToken,
+               let matched = eligible.first(where: { $0.assetToken == pinned })
+            {
+                return matched
+            }
+            if let current = snapshot.coverAssetToken,
+               let matched = eligible.first(where: { $0.assetToken == current && $0.locked })
+            {
+                return matched
+            }
+            return MomentsGridPlanner.selectAutoCover(from: eligible, localMetadata: snapshot.frameLocalMetadata)
+                ?? eligible.first
+        }()
+        guard let hero else {
             snapshot.components = [:]
             snapshot.gradeStrategy = nil
             snapshot.palette = []
@@ -1742,15 +1937,23 @@ public final class SurfaceStore: ObservableObject {
         snapshot.palette = OnDevicePhotoAnalyzer.aggregateDominantPalette(from: eligible)
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let isDemo = snapshot.isBuiltInDemo
+        let chapters = isDemo ? [] : snapshot.realTimeChapters()
 
-        let splitItems: [JSONValue] = eligible.dropFirst().map { f in
+        let secondary = eligible.filter { $0.assetToken != hero.assetToken }
+        let splitItems: [JSONValue] = secondary.map { f in
             let cap: String
             if let localCap = f.localCaption, !localCap.isEmpty {
                 cap = localCap
             } else if isDemo && f.assetToken == BuiltInFixtures.coffeeToken {
                 cap = "斜阳落进手冲杯沿。"
+            } else if let timeText = FrameLocalMetadata.displayTimeText(
+                for: f,
+                metadata: snapshot.frameLocalMetadata[f.assetToken],
+                isBuiltInDemo: isDemo
+            ) {
+                cap = "\(f.sceneCategory.displayName) · \(timeText)"
             } else {
-                cap = "\(f.sceneCategory.displayName) · \(f.capturedTimeBucket)"
+                cap = f.sceneCategory.displayName
             }
             return .object([
                 "assetToken": .string(f.assetToken),
@@ -1758,28 +1961,28 @@ public final class SurfaceStore: ObservableObject {
             ])
         }
 
-        let defaultTitle = snapshot.narrativeAnchor ?? (isDemo ? "午后杉木与斜阳" : "精选摄影集")
-        let countLabel = isDemo ? "样片 · \(eligible.count) 张" : "\(eligible.count) 张精选"
+        let defaultUserTitle = chapters.first.map { "\($0.title) · \(eligible.count) 张精选" } ?? "这组照片"
+        let defaultTitle = snapshot.narrativeAnchor ?? (isDemo ? "午后杉木与斜阳" : defaultUserTitle)
+        let countLabel = isDemo ? "示例 · \(eligible.count) 张" : "精选 · \(eligible.count) 张"
 
-        let components: [JSONValue] = [
+        var children: [JSONValue] = [
+            .string("palette_strip"),
+            .string("split_midday"),
+        ]
+        var components: [JSONValue] = [
             .object([
                 "id": .string("folio_root"),
                 "component": .object([
                     "HeroSpread": .object([
                         "title": .string(defaultTitle),
                         "subtitle": .string(""),
-                        "issueLabel": .string("ISSUE 04 · \(countLabel)"),
+                        "issueLabel": .string(countLabel),
                         "assetToken": .string(hero.assetToken),
                         "aspectRatio": .double(hero.aspectRatio),
                         "locked": .bool(hero.locked),
                         "gradeBindingPath": .string("/frames/0/manualGrade"),
                         "layoutDensity": .string(narrativeStyle.rawValue),
-                        "children": .array([
-                            .string("palette_strip"),
-                            .string("split_midday"),
-                            .string("filmstrip_sequence"),
-                            .string("grade_strategy_card"),
-                        ]),
+                        "children": .array([]),
                     ]),
                 ]),
             ]),
@@ -1787,7 +1990,7 @@ public final class SurfaceStore: ObservableObject {
                 "id": .string("palette_strip"),
                 "component": .object([
                     "PaletteStrip": .object([
-                        "title": .string("画册主色"),
+                        "title": .string("这组配色"),
                         "palettePath": .string("/palette"),
                         "showHexLabels": .bool(false),
                     ]),
@@ -1798,19 +2001,52 @@ public final class SurfaceStore: ObservableObject {
                 "component": .object([
                     "SplitSpread": .object([
                         "layout": .string("asymmetric_60_40"),
-                        "title": .string("画面对位"),
-                        "caption": .string(isDemo ? "斜阳落进手冲杯沿。" : (eligible.dropFirst(2).first?.localCaption ?? "")),
+                        "title": .string("画面呼应"),
+                        "caption": .string(isDemo ? "斜阳落进手冲杯沿。" : (secondary.dropFirst().first?.localCaption ?? "")),
                         "ratio": .string("3:2"),
                         "spacing": .int(12),
                         "items": .array(splitItems),
                     ]),
                 ]),
             ]),
+        ]
+
+        // Add real EXIF chapter divider when >= 2 time chapters are detected
+        if !isDemo && chapters.count >= 2 {
+            let second = chapters[1]
+            children.append(.string("divider_chapter_2"))
+            components.append(.object([
+                "id": .string("divider_chapter_2"),
+                "component": .object([
+                    "SectionDivider": .object([
+                        "label": .string(second.title),
+                        "chapterIndex": .int(2),
+                        "timeBucket": .string(second.timeRangeText ?? ""),
+                        "style": .string("hairline"),
+                    ]),
+                ]),
+            ]))
+        }
+
+        children.append(contentsOf: [.string("filmstrip_sequence"), .string("grade_strategy_card")])
+
+        // Update root children array
+        if var rootObj = components[0].objectValue,
+           var compObj = rootObj["component"]?.objectValue,
+           var heroProps = compObj["HeroSpread"]?.objectValue
+        {
+            heroProps["children"] = .array(children)
+            compObj["HeroSpread"] = .object(heroProps)
+            rootObj["component"] = .object(compObj)
+            components[0] = .object(rootObj)
+        }
+
+        components.append(contentsOf: [
             .object([
                 "id": .string("filmstrip_sequence"),
                 "component": .object([
                     "FilmStrip": .object([
-                        "title": .string("接触印相"),
+                        "title": .string("全部照片"),
                         "itemsPath": .string("/frames"),
                         "showExposureBadges": .bool(true),
                         "highlightLocked": .bool(true),
@@ -1822,14 +2058,14 @@ public final class SurfaceStore: ObservableObject {
                 "id": .string("grade_strategy_card"),
                 "component": .object([
                     "GradeStrategyCard": .object([
-                        "title": .string("色调对齐建议"),
+                        "title": .string("统一颜色"),
                         "strategyPath": .string("/gradeStrategy"),
                         "actionId": .string("grade_strategy"),
                         "showExcludedReasons": .bool(true),
                     ]),
                 ]),
             ]),
-        ]
+        ])
 
         let events: [AgUiEvent] = [
             AgUiEvent(type: "RUN_STARTED", seq: 1, timestamp: nowMs, threadId: snapshot.threadId, runId: "run_local_rebuild"),
@@ -1878,7 +2114,7 @@ public final class SurfaceStore: ObservableObject {
         let payload = OutboundPrivacyPayload(
             tripId: snap.tripId,
             userConfirmedAudit: snap.userConfirmedAudit,
-            editorialGoal: "以暗房杂志美学编排画册并保持锁定封面与手调色温",
+            editorialGoal: "以克制留白杂志感编排这组照片，并保留已钉住的封面与手动调色",
             narrativeAnchor: snap.narrativeAnchor,
             narrativeStyle: snap.narrativeStyle,
             frames: snap.frames
@@ -1888,26 +2124,26 @@ public final class SurfaceStore: ObservableObject {
 
     private static func humanReadableReason(for code: String) -> String {
         if code.hasPrefix("HOST_CHROME_FORBIDDEN_IN_CATALOG") {
-            return "检测到模型企图接管调色或隐私等安全面板，已按白名单拦截"
+            return "检测到企图接管调色或隐私面板，已自动拦下"
         }
         if code.hasPrefix("UNKNOWN_A2UI_COMPONENT") {
-            return "检测到未登记的画册组件类型，已拒绝渲染"
+            return "检测到未允许的版面元素，已拒绝显示"
         }
         if code.hasPrefix("SEQ_GAP_DETECTED") || code.hasPrefix("NON_MONOTONIC_SEQ") {
-            return "检测到事件序列跳号或乱序，已中止本次更新"
+            return "检测到更新顺序不连续，已中止本次改动"
         }
         if code.hasPrefix("LOCKED_FRAME_OVERWRITE_FORBIDDEN") {
-            return "已保护锁定照片与手调参数，未允许覆盖"
+            return "已保护你钉住的照片和调色，未允许覆盖"
         }
         if code.hasPrefix("FORBIDDEN_IMAGE_OR_RAW_CONTENT") || code.hasPrefix("FORBIDDEN_GPS_COORDINATES") {
-            return "检测到包含原图数据或精确坐标，已在本地拦下"
+            return "检测到包含原图数据或精确位置，已在手机端拦下"
         }
         if code.hasPrefix("FORBIDDEN_PII_OR_RAW_OCR") {
             return "检测到手机号、邮箱、证件号或链接等敏感信息，已拦下"
         }
         if code.hasPrefix("FULL_DATA_MODEL_ROUNDTRIP_FORBIDDEN") {
-            return "检测到违规的整包数据回传请求，已拦截"
+            return "检测到违规的整包回传请求，已拦下"
         }
-        return "检测到不符合协议约束的更新：\(code)"
+        return "检测到不符合安全规则的更新：\(code)"
     }
 }

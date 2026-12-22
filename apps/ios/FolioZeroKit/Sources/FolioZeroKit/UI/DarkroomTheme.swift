@@ -425,7 +425,7 @@ public struct StrategyPreviewRow: View {
                                 HStack(spacing: 2) {
                                     Image(systemName: "person.fill")
                                         .font(.system(size: 8, weight: .semibold))
-                                    Text("护肤色")
+                                    Text("原样")
                                         .font(.system(size: 9, weight: .semibold))
                                 }
                                 .padding(.horizontal, 5)
@@ -438,7 +438,7 @@ public struct StrategyPreviewRow: View {
                                 HStack(spacing: 2) {
                                     Image(systemName: "moon.fill")
                                         .font(.system(size: 8, weight: .semibold))
-                                    Text("护暖光")
+                                    Text("原样")
                                         .font(.system(size: 9, weight: .semibold))
                                 }
                                 .padding(.horizontal, 5)
@@ -493,7 +493,7 @@ public struct StrategyPreviewRow: View {
         if let ref = frameByToken[referenceToken] {
             appendUnique(Slot(
                 frame: ref,
-                roleLabel: "参考主图",
+                roleLabel: "当前这张",
                 isExcluded: false,
                 isNightProtected: false,
                 isPortraitProtected: false,
@@ -528,9 +528,9 @@ public struct StrategyPreviewRow: View {
             if !enabled {
                 label = "保持原样"
             } else if abs(target.dampingFactor - 1.0) < 0.01 {
-                label = "日景同步"
+                label = "跟随统一"
             } else {
-                label = "跨光 \(target.appliedGrade.formattedTemp)"
+                label = "柔和跟随"
             }
             appendUnique(Slot(
                 frame: f,
@@ -550,7 +550,7 @@ public struct StrategyPreviewRow: View {
         if let portrait = portraitExcluded, let f = frameByToken[portrait.assetToken] {
             appendUnique(Slot(
                 frame: f,
-                roleLabel: "人像护肤色",
+                roleLabel: "人像原样",
                 isExcluded: true,
                 isNightProtected: false,
                 isPortraitProtected: true,
@@ -566,7 +566,7 @@ public struct StrategyPreviewRow: View {
         if let night = nightExcluded, let f = frameByToken[night.assetToken] {
             appendUnique(Slot(
                 frame: f,
-                roleLabel: "夜景护暖光",
+                roleLabel: "夜景原样",
                 isExcluded: true,
                 isNightProtected: true,
                 isPortraitProtected: false,
@@ -584,7 +584,7 @@ public struct StrategyPreviewRow: View {
             let enabled = !disabledTargetTokens.contains(target.assetToken)
             appendUnique(Slot(
                 frame: f,
-                roleLabel: enabled ? "同步" : "保持原样",
+                roleLabel: enabled ? "跟随统一" : "保持原样",
                 isExcluded: false,
                 isNightProtected: false,
                 isPortraitProtected: false,

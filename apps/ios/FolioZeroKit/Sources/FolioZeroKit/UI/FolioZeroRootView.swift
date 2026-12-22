@@ -212,7 +212,15 @@ public struct FolioZeroRootView: View {
             }
         }
         .fullScreenCover(item: $darkroomTarget) { item in
-            DarkroomGradingDeckView(store: store, assetToken: item.token, palette: palette)
+            DarkroomGradingDeckView(
+                store: store,
+                assetToken: item.token,
+                palette: palette,
+                onSwitchToFrame: { nextToken in
+                    darkroomTarget = DarkroomTargetItem(id: nextToken)
+                }
+            )
+            .id(item.token)
         }
         .sheet(isPresented: $showPrivacyAuditSheet, onDismiss: {
             pendingRemotePromptForAudit = nil
@@ -265,11 +273,11 @@ public struct FolioZeroRootView: View {
             Text(exportErrorText ?? "")
         }
         .confirmationDialog(
-            "恢复示例画册将替换当前画册排版与选片，相册原图不受影响。",
+            "恢复示例会替换当前的排版与选片，相册里的原图不受影响。",
             isPresented: $showResetDemoConfirm,
             titleVisibility: .visible
         ) {
-            Button("恢复示例画册", role: .destructive) {
+            Button("恢复示例", role: .destructive) {
                 store.resetToBuiltInDemo()
             }
             Button("取消", role: .cancel) {}
@@ -308,14 +316,14 @@ public struct FolioZeroRootView: View {
                     pendingRemotePromptForAudit = nil
                     showPrivacyAuditSheet = true
                 } label: {
-                    Label(culledCount > 0 ? "废片篮（\(culledCount)）" : "废片篮", systemImage: "tray")
+                    Label(culledCount > 0 ? "暂未选中（\(culledCount)）" : "暂未选中", systemImage: "tray")
                 }
 
                 if !store.snapshot.isBuiltInDemo {
                     Button {
                         showResetDemoConfirm = true
                     } label: {
-                        Label("恢复示例画册", systemImage: "arrow.counterclockwise")
+                        Label("看看示例", systemImage: "arrow.counterclockwise")
                     }
                 }
             } label: {
@@ -334,11 +342,11 @@ public struct FolioZeroRootView: View {
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
-            .accessibilityLabel("FolioZero 菜单，切换外观或查看废片篮")
+            .accessibilityLabel("FolioZero 菜单，切换深浅外观或查看暂未选中")
 
             Spacer(minLength: 4)
 
-            // Right: Privacy, Import, Export (all >= 44pt hit height; only Export uses solid ink fill)
+            // Right: Privacy, Pick Photos, Export (all >= 44pt hit height; only Export uses solid ink fill)
             HStack(spacing: isNarrow ? 6 : 10) {
                 Button {
                     FolioHaptics.selection()
@@ -362,7 +370,7 @@ public struct FolioZeroRootView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("privacy_zero_kb_pill")
-                .accessibilityLabel("隐私与摘要检查，原图 0 字节外发")
+                .accessibilityLabel("隐私与权限，原图不离手机")
 
                 PhotosPicker(
                     selection: $selectedPhotoItems,
@@ -374,7 +382,7 @@ public struct FolioZeroRootView: View {
                         Image(systemName: "photo.badge.plus")
                             .font(.system(size: 14, weight: .medium))
                         if !isNarrow {
-                            Text("导入")
+                            Text("选照片")
                                 .font(.system(size: 14, weight: .medium))
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
@@ -384,7 +392,7 @@ public struct FolioZeroRootView: View {
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
                 }
-                .accessibilityLabel("导入照片，最多 24 张")
+                .accessibilityLabel("选照片，单次最多 24 张")
 
                 Button {
                     FolioHaptics.selection()
@@ -404,7 +412,7 @@ public struct FolioZeroRootView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!canExport)
-                .accessibilityLabel("导出当前\(store.snapshot.publishMode.fullTitle)成品")
+                .accessibilityLabel("导出当前\(store.snapshot.publishMode.fullTitle)成片")
             }
         }
     }
@@ -645,7 +653,7 @@ public struct FolioZeroRootView: View {
                         .submitLabel(.done)
                 }
 
-                TextField("补充排版说明（选填，本机支持经典/留白/建筑/接触）", text: $draftCustomPrompt)
+                TextField("补充排版想法（选填，本机支持大图/留白/一览/对称）", text: $draftCustomPrompt)
                     .font(.system(size: 13.5))
                     .foregroundStyle(palette.primaryText)
                     .padding(.horizontal, 12)
@@ -668,10 +676,10 @@ public struct FolioZeroRootView: View {
                 }
             }
 
-            // Row 4: Preserve locked toggle + Apply CTA
+            // Row 4: Preserve pinned toggle + Apply CTA
             HStack(spacing: 12) {
                 Toggle(isOn: $draftPreserveLocked) {
-                    Text("保留已锁定照片")
+                    Text("保留已钉住的照片")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(palette.primaryText)
                 }
@@ -753,6 +761,18 @@ public struct FolioZeroRootView: View {
                 store.setThemePreference(.dark)
             } else if arg == "--folio-theme=light" {
                 store.setThemePreference(.light)
+            } else if arg == "--folio-sheet=cull" {
+                privacyInitialTab = .cullBasket
+                pendingRemotePromptForAudit = nil
+                showPrivacyAuditSheet = true
+            } else if arg == "--folio-sheet=privacy" {
+                privacyInitialTab = .summary
+                pendingRemotePromptForAudit = nil
+                showPrivacyAuditSheet = true
+            } else if arg == "--folio-open-darkroom=1" {
+                if let token = store.snapshot.coverAssetToken ?? store.snapshot.eligibleFrames.first?.assetToken {
+                    darkroomTarget = DarkroomTargetItem(id: token)
+                }
             }
         }
     }
@@ -970,10 +990,11 @@ public struct FolioZeroRootView: View {
     private func triggerMomentsExport() {
         guard !isExporting, !store.snapshot.eligibleFrames.isEmpty else { return }
         isExporting = true
-        exportProgressMessage = "正在批量渲染九宫格高清成品…"
+        exportProgressMessage = "正在生成九宫格成片…"
         let snap = store.snapshot
         let isDark = resolvedIsDark
-        let cells = MomentsGridPlanner.planGrid(frames: snap.frames, coverAssetToken: snap.coverAssetToken)
+        // Strictly reuse the SAME frozen grid selection shown on screen & used by copy generator
+        let cells = snap.plannedMomentsCells()
         let mono = snap.monochromeAssets
 
         Task.detached(priority: .userInitiated) {
@@ -1001,16 +1022,10 @@ public struct FolioZeroRootView: View {
     private func triggerCarouselExport() {
         guard !isExporting, !store.snapshot.eligibleFrames.isEmpty else { return }
         isExporting = true
-        exportProgressMessage = "正在渲染 3:4 杂志轮播卡片组…"
+        exportProgressMessage = "正在生成 3:4 轮播卡片…"
         let snap = store.snapshot
         let isDark = resolvedIsDark
-        let slides = EditorialCarouselPlanner.planSlides(
-            frames: snap.frames,
-            coverAssetToken: snap.coverAssetToken,
-            title: snap.title,
-            narrativeAnchor: snap.narrativeAnchor,
-            paletteHexes: snap.palette
-        )
+        let slides = snap.plannedCarouselSlides()
         let mono = snap.monochromeAssets
 
         Task.detached(priority: .userInitiated) {
@@ -1226,7 +1241,7 @@ private struct MomentsExportPreviewSheet: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 6)
 
-                    Text("\(result.tiles.count) 张已调色成品 · 每张 \(result.tilePixelSize) × \(result.tilePixelSize) px · 显著性居中裁切")
+                    Text("\(result.tiles.count) 张成片 · 每张 \(result.tilePixelSize) × \(result.tilePixelSize) px · 主体居中裁切")
                         .font(FolioFonts.indexMono())
                         .foregroundStyle(palette.secondaryText)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1284,7 +1299,7 @@ private struct MomentsExportPreviewSheet: View {
                                     } else {
                                         Image(systemName: savedCount != nil ? "checkmark" : "square.and.arrow.down.on.square")
                                     }
-                                    Text(savedCount.map { "已保存全部 \($0) 张" } ?? "批量保存 \(result.tiles.count) 张到相册")
+                                    Text(savedCount.map { "已存到相册 · \($0) 张" } ?? "存到相册（\(result.tiles.count) 张）")
                                         .font(FolioFonts.action())
                                 }
                                 .frame(maxWidth: .infinity, minHeight: 50)
@@ -1426,7 +1441,7 @@ private struct CarouselExportPreviewSheet: View {
                                     } else {
                                         Image(systemName: savedCount != nil ? "checkmark" : "square.and.arrow.down.on.square")
                                     }
-                                    Text(savedCount.map { "已保存全部 \($0) 页" } ?? "批量保存 \(result.slides.count) 页到相册")
+                                    Text(savedCount.map { "已存到相册 · \($0) 页" } ?? "存到相册（\(result.slides.count) 页）")
                                         .font(FolioFonts.action())
                                 }
                                 .frame(maxWidth: .infinity, minHeight: 50)
@@ -1585,7 +1600,7 @@ private struct ExportPosterPreviewSheet: View {
                                     } else {
                                         Image(systemName: didSaveToPhotos ? "checkmark" : "square.and.arrow.down")
                                     }
-                                    Text(didSaveToPhotos ? "已保存到相册" : "保存到相册")
+                                    Text(didSaveToPhotos ? "已存到相册" : "存到相册")
                                         .font(FolioFonts.action())
                                 }
                                 .frame(maxWidth: .infinity, minHeight: 50)

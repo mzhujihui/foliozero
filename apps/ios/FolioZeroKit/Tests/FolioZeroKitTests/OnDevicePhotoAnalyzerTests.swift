@@ -1,3 +1,4 @@
+import ImageIO
 import XCTest
 @testable import FolioZeroKit
 
@@ -178,5 +179,187 @@ final class OnDevicePhotoAnalyzerTests: XCTestCase {
             stopNumber: 1
         )
         XCTAssertNil(sanitizedFrame.localCaption)
+    }
+
+    // MARK: - Batch A Regression Tests (EXIF Time, Utility Auto-Exclusion, Subject-ROI Sharpness)
+
+    func testRealExifCaptureTimeParsingNoFabricationAndChapterSegmentation() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZeroBatchA-EXIF-\(UUID().uuidString)", isDirectory: true)
+        let assetStore = LocalAssetStore(baseDirectory: tempDir)
+
+        let baseCG = try XCTUnwrap(LocalAssetStore.shared.loadDownsampledCGImage(for: BuiltInFixtures.heroToken, tier: .analysis))
+        let morningJPEG = try makeJPEGData(from: baseCG, exifDateTimeOriginal: "2026:06:08 08:25:00")
+        let afternoonJPEG = try makeJPEGData(from: baseCG, exifDateTimeOriginal: "2026:06:08 14:40:00")
+        let noExifJPEG = try makeJPEGData(from: baseCG, exifDateTimeOriginal: nil)
+
+        let morningToken = try assetStore.registerImportedImageData(morningJPEG, tripId: "exif_test")
+        let afternoonToken = try assetStore.registerImportedImageData(afternoonJPEG, tripId: "exif_test")
+        let noExifToken = try assetStore.registerImportedImageData(noExifJPEG, tripId: "exif_test")
+
+        let analyzer = OnDevicePhotoAnalyzer(assetStore: assetStore)
+        let morningRes = await analyzer.analyzeSingleDetailed(
+            assetToken: morningToken,
+            cgImage: baseCG,
+            stopNumber: 1,
+            captureDate: assetStore.captureDate(for: morningToken)
+        )
+        let afternoonRes = await analyzer.analyzeSingleDetailed(
+            assetToken: afternoonToken,
+            cgImage: baseCG,
+            stopNumber: 2,
+            captureDate: assetStore.captureDate(for: afternoonToken)
+        )
+        let noExifRes = await analyzer.analyzeSingleDetailed(
+            assetToken: noExifToken,
+            cgImage: baseCG,
+            stopNumber: 3,
+            captureDate: assetStore.captureDate(for: noExifToken)
+        )
+
+        // True EXIF dates produce reliable coarse buckets
+        XCTAssertTrue(morningRes.metadata.hasReliableCaptureTime)
+        XCTAssertEqual(morningRes.frame.capturedTimeBucket, "08:00-09:00")
+        XCTAssertEqual(
+            FrameLocalMetadata.displayTimeText(for: morningRes.frame, metadata: morningRes.metadata, isBuiltInDemo: false),
+            "08:00-09:00"
+        )
+
+        XCTAssertTrue(afternoonRes.metadata.hasReliableCaptureTime)
+        XCTAssertEqual(afternoonRes.frame.capturedTimeBucket, "14:00-15:00")
+
+        // Missing EXIF must NEVER fabricate a time bucket and must hide time in UI
+        XCTAssertFalse(noExifRes.metadata.hasReliableCaptureTime)
+        XCTAssertNil(noExifRes.metadata.capturedTimestamp)
+        XCTAssertEqual(noExifRes.frame.capturedTimeBucket, OnDevicePhotoAnalyzer.unknownTimeBucket)
+        XCTAssertNil(FrameLocalMetadata.displayTimeText(for: noExifRes.frame, metadata: noExifRes.metadata, isBuiltInDemo: false))
+
+        // Outbound schema still passes with "unknown" protocol placeholder
+        let audit = PrivacyFirewall.inspectOutboundPayload(
+            OutboundPrivacyPayload(tripId: "exif_test", userConfirmedAudit: true, frames: [morningRes.frame, noExifRes.frame])
+        )
+        XCTAssertTrue(audit.isAllowed, "Unknown time bucket must pass schema: \(audit.violations)")
+
+        // >2h real EXIF gap splits into two real chapters ("清晨", "午后")
+        let chapters = OnDevicePhotoAnalyzer.buildRealTimeChapters(
+            frames: [morningRes.frame, afternoonRes.frame, noExifRes.frame],
+            metadataByToken: [
+                morningToken: morningRes.metadata,
+                afternoonToken: afternoonRes.metadata,
+                noExifToken: noExifRes.metadata,
+            ]
+        )
+        XCTAssertEqual(chapters.count, 2)
+        XCTAssertEqual(chapters[0].title, "清晨")
+        XCTAssertEqual(chapters[1].title, "午后")
+    }
+
+    func testUtilityImageAutoMovesToUnselectedWithPlainReason() async throws {
+        struct StubUtilityProvider: ImageAestheticsProvider {
+            let utilityWidth: Int
+            func evaluate(cgImage: CGImage) async -> (score: Double?, isUtility: Bool)? {
+                if cgImage.width == utilityWidth {
+                    return (0.25, true)
+                }
+                return (0.85, false)
+            }
+        }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZeroBatchA-Util-\(UUID().uuidString)", isDirectory: true)
+        let assetStore = LocalAssetStore(baseDirectory: tempDir)
+
+        let normalCG = try XCTUnwrap(LocalAssetStore.shared.loadDownsampledCGImage(for: BuiltInFixtures.heroToken, tier: .analysis))
+        let utilCG = try makeSolidImageWithSharpCenter(width: 320, height: 480)
+        let normalData = try makeJPEGData(from: normalCG, exifDateTimeOriginal: nil)
+        let utilData = try makeJPEGData(from: utilCG, exifDateTimeOriginal: nil)
+
+        let normalToken = try assetStore.registerImportedImageData(normalData, tripId: "util_test")
+        let utilToken = try assetStore.registerImportedImageData(utilData, tripId: "util_test")
+
+        let analyzer = OnDevicePhotoAnalyzer(
+            assetStore: assetStore,
+            aestheticsProvider: StubUtilityProvider(utilityWidth: 320)
+        )
+        let batch = await analyzer.analyzeBatch(assetTokens: [normalToken, utilToken])
+        XCTAssertEqual(batch.utilityCount, 1)
+
+        let utilFrame = try XCTUnwrap(batch.frames.first(where: { $0.assetToken == utilToken }))
+        XCTAssertTrue(utilFrame.isCulled, "Utility screenshot/document must auto-move to 暂未选中")
+        XCTAssertEqual(utilFrame.cullReason, "是截图 / 文档")
+        XCTAssertEqual(batch.localMetadataByToken[utilToken]?.isUtility, true)
+        XCTAssertEqual(batch.localMetadataByToken[utilToken]?.cullReasonTag, "是截图 / 文档")
+
+        let normalFrame = try XCTUnwrap(batch.frames.first(where: { $0.assetToken == normalToken }))
+        XCTAssertFalse(normalFrame.isCulled)
+        XCTAssertNotNil(batch.localMetadataByToken[normalToken]?.selectionReason)
+    }
+
+    func testSubjectROISharpnessSavesBokehPortraitFromFalseBlurCulling() throws {
+        // Create an image with 85% smooth creamy bokeh background and a sharp crisp center subject
+        let bokehImage = try makeSolidImageWithSharpCenter(width: 240, height: 240)
+        let fullSharpness = OnDevicePhotoAnalyzer.computeLaplacianSharpness(cgImage: bokehImage, roi: nil)
+        let subjectBox = SaliencyBox(x: 0.35, y: 0.35, width: 0.30, height: 0.30)
+        let roiSharpness = OnDevicePhotoAnalyzer.computeLaplacianSharpness(cgImage: bokehImage, roi: subjectBox)
+
+        XCTAssertGreaterThan(roiSharpness, fullSharpness, "Subject-ROI sharpness must outscore full-frame bokeh average")
+        XCTAssertGreaterThan(roiSharpness, 0.50, "Sharp subject with smooth bokeh must never be flagged as blurry")
+    }
+
+    // MARK: - Synthetic Image Helpers
+
+    private func makeJPEGData(from cgImage: CGImage, exifDateTimeOriginal: String?) throws -> Data {
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else {
+            throw NSError(domain: "Test", code: 1)
+        }
+        var props: [CFString: Any] = [:]
+        if let exifDateTimeOriginal {
+            props[kCGImagePropertyExifDictionary] = [
+                kCGImagePropertyExifDateTimeOriginal: exifDateTimeOriginal,
+            ]
+        }
+        CGImageDestinationAddImage(dest, cgImage, props.isEmpty ? nil : (props as CFDictionary))
+        guard CGImageDestinationFinalize(dest) else {
+            throw NSError(domain: "Test", code: 2)
+        }
+        return data as Data
+    }
+
+    private func makeSolidImageWithSharpCenter(width: Int, height: Int) throws -> CGImage {
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            throw NSError(domain: "Test", code: 3)
+        }
+        // Smooth uniform bokeh background
+        ctx.setFillColor(CGColor(colorSpace: cs, components: [0.42, 0.44, 0.46, 1.0])!)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+
+        // Crisp moderate-contrast subject detail strictly inside center ~6% area (simulating shallow-DOF portrait bokeh)
+        let cx0 = Int(Double(width) * 0.40)
+        let cx1 = Int(Double(width) * 0.60)
+        let cy0 = Int(Double(height) * 0.40)
+        let cy1 = Int(Double(height) * 0.60)
+        let step = 4
+        for y in stride(from: cy0, to: cy1, by: step) {
+            for x in stride(from: cx0, to: cx1, by: step) {
+                let bright = ((x / step) + (y / step)) % 2 == 0
+                let v: CGFloat = bright ? 0.56 : 0.34
+                ctx.setFillColor(CGColor(colorSpace: cs, components: [v, v, v, 1.0])!)
+                ctx.fill(CGRect(x: x, y: y, width: step, height: step))
+            }
+        }
+        guard let img = ctx.makeImage() else {
+            throw NSError(domain: "Test", code: 4)
+        }
+        return img
     }
 }

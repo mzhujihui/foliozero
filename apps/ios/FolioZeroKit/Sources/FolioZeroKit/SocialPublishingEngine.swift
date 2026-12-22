@@ -9,51 +9,132 @@ public struct MomentsGridCell: Sendable, Equatable, Identifiable {
     public let isCenterHero: Bool
     public let isPortraitProtected: Bool
     public let isNightProtected: Bool
+    public let selectionReason: String?
 
     public init(
         slotIndex: Int,
         frame: SemanticFrame,
         isCenterHero: Bool,
         isPortraitProtected: Bool,
-        isNightProtected: Bool
+        isNightProtected: Bool,
+        selectionReason: String? = nil
     ) {
         self.slotIndex = slotIndex
         self.frame = frame
         self.isCenterHero = isCenterHero
         self.isPortraitProtected = isPortraitProtected
         self.isNightProtected = isNightProtected
+        self.selectionReason = selectionReason
     }
 }
 
 public enum MomentsGridPlanner {
-    /// Arranges up to 9 curated frames into a balanced 3×3 Moments grid:
-    /// - When >= 5 frames exist, the locked/cover hero is anchored at center C-slot (index 4).
-    /// - Remaining outer 8 slots alternate warm/cool and separate night scenes diagonally so
-    ///   visual weight stays centered and balanced.
+    /// Selects the best automatic cover across the entire eligible set (highest combined aesthetics,
+    /// sharpness, and balanced subject coverage) instead of blindly taking the first frame.
+    public static func selectAutoCover(
+        from eligible: [SemanticFrame],
+        localMetadata: [String: FrameLocalMetadata] = [:]
+    ) -> SemanticFrame? {
+        eligible.max { a, b in
+            autoCoverScore(for: a, metadata: localMetadata[a.assetToken])
+                < autoCoverScore(for: b, metadata: localMetadata[b.assetToken])
+        }
+    }
+
+    private static func autoCoverScore(for frame: SemanticFrame, metadata: FrameLocalMetadata?) -> Double {
+        let coverage = frame.subjectCoverage ?? (frame.saliencyBox.width * frame.saliencyBox.height)
+        let coverageBonus: Double = (coverage >= 0.16 && coverage <= 0.72) ? 1.0 : 0.45
+        let faceBonus = metadata?.faceCaptureQuality ?? (frame.containsPortrait == true ? 0.65 : 0.5)
+        var score = frame.aestheticsScore * 0.55
+            + frame.sharpnessScore * 0.25
+            + coverageBonus * 0.14
+            + faceBonus * 0.06
+        if metadata?.eyesOpenDetected == false {
+            score -= 0.28
+        }
+        if metadata?.isUtility == true {
+            score *= 0.50
+        }
+        return score
+    }
+
+    /// Plans up to 9 curated frames across the ENTIRE eligible set (never truncating with `prefix(9)`):
+    /// 1. Always includes the user-locked cover (even if at index 10 or 24) and all explicitly locked frames.
+    /// 2. Fills remaining slots by greedy quality × diversity (penalizing duplicate clusters, repeated scenes,
+    ///    and clashing dominant colors while rewarding uncovered time buckets).
+    /// 3. Anchors the hero cover at center slot (index 4 when >= 5 frames) and balances outer 8 slots diagonally.
     public static func planGrid(
         frames: [SemanticFrame],
-        coverAssetToken: String?
+        coverAssetToken: String?,
+        userLockedCoverToken: String? = nil,
+        localMetadata: [String: FrameLocalMetadata] = [:]
     ) -> [MomentsGridCell] {
         let eligible = frames.filter { !$0.isCulled }
         guard !eligible.isEmpty else { return [] }
 
-        let capped = Array(eligible.prefix(9))
+        // 1. Resolve hero across the ENTIRE eligible set
         let heroFrame: SemanticFrame = {
-            if let cover = coverAssetToken,
-               let matched = capped.first(where: { $0.assetToken == cover })
+            if let pinned = userLockedCoverToken,
+               let matched = eligible.first(where: { $0.assetToken == pinned })
             {
                 return matched
             }
-            if let locked = capped.first(where: \.locked) {
-                return locked
+            if let cover = coverAssetToken,
+               let matched = eligible.first(where: { $0.assetToken == cover })
+            {
+                return matched
             }
-            return capped[0]
+            let lockedCandidates = eligible.filter(\.locked)
+            if let bestLocked = selectAutoCover(from: lockedCandidates, localMetadata: localMetadata) {
+                return bestLocked
+            }
+            return selectAutoCover(from: eligible, localMetadata: localMetadata) ?? eligible[0]
         }()
 
-        let others = capped.filter { $0.assetToken != heroFrame.assetToken }
+        let targetCount = min(9, eligible.count)
+
+        // 2. Always include hero + every explicitly locked frame across the full eligible set
+        var selected: [SemanticFrame] = [heroFrame]
+        var selectedTokens = Set<String>([heroFrame.assetToken])
+
+        let otherLocked = eligible
+            .filter { $0.locked && !selectedTokens.contains($0.assetToken) }
+            .sorted {
+                frameQualityScore(for: $0, metadata: localMetadata[$0.assetToken])
+                    > frameQualityScore(for: $1, metadata: localMetadata[$1.assetToken])
+            }
+        for lockedFrame in otherLocked where selected.count < targetCount {
+            selected.append(lockedFrame)
+            selectedTokens.insert(lockedFrame.assetToken)
+        }
+
+        // 3. Fill remaining slots across the full eligible pool via quality × diversity
+        var remainingPool = eligible.filter { !selectedTokens.contains($0.assetToken) }
+        while selected.count < targetCount && !remainingPool.isEmpty {
+            var bestIdx = 0
+            var bestScore = -Double.greatestFiniteMagnitude
+            for (idx, candidate) in remainingPool.enumerated() {
+                let quality = frameQualityScore(for: candidate, metadata: localMetadata[candidate.assetToken])
+                let diversity = diversityMultiplier(
+                    for: candidate,
+                    alreadySelected: selected,
+                    localMetadata: localMetadata
+                )
+                let combined = quality * diversity
+                if combined > bestScore {
+                    bestScore = combined
+                    bestIdx = idx
+                }
+            }
+            let winner = remainingPool.remove(at: bestIdx)
+            selected.append(winner)
+            selectedTokens.insert(winner.assetToken)
+        }
+
+        let others = selected.filter { $0.assetToken != heroFrame.assetToken }
 
         // If fewer than 5 frames, keep hero first without forcing an empty center
-        if capped.count < 5 {
+        if selected.count < 5 {
             let ordered = [heroFrame] + others
             return ordered.enumerated().map { idx, f in
                 MomentsGridCell(
@@ -61,12 +142,13 @@ public enum MomentsGridPlanner {
                     frame: f,
                     isCenterHero: idx == 0,
                     isPortraitProtected: f.sceneCategory == .portrait || f.containsPortrait == true,
-                    isNightProtected: f.sceneCategory == .nightScene
+                    isNightProtected: f.sceneCategory == .nightScene,
+                    selectionReason: localMetadata[f.assetToken]?.selectionReason
                 )
             }
         }
 
-        // Partition outer frames into cool/daylight, warm/golden, portrait, and night pools
+        // 4. Visual-balance outer ring around center hero (slot 4)
         var coolPool = others.filter { $0.sceneCategory == .daylight || $0.sceneCategory == .indoor }
         var warmPool = others.filter { $0.sceneCategory == .goldenHour }
         var portraitPool = others.filter { $0.sceneCategory == .portrait }
@@ -85,19 +167,10 @@ public enum MomentsGridPlanner {
             return nil
         }
 
-        // Outer ring slot positions around C-slot (4):
-        //   0 (TL)   1 (T)    2 (TR)
-        //   3 (L)   [4 HERO]  5 (R)
-        //   6 (BL)   7 (B)    8 (BR)
-        // Place cool/warm across orthogonal anchors, portrait at top-center/upper-right breathing space,
-        // and split multiple night scenes onto opposite corners (BL & TR or TL & BR) so they never clump.
-        let totalSlots = capped.count
+        let totalSlots = selected.count
         var slots = Array<SemanticFrame?>(repeating: nil, count: totalSlots)
         slots[4] = heroFrame
 
-        // Preferred semantic assignment for full 3x3 outer ring:
-        // 0: cool/arch, 1: warm/cafe, 2: night #1 (or cool), 3: portrait (or warm),
-        // 5: cool/matcha, 6: warm/tram, 7: cool/bamboo, 8: night #2 (or warm)
         let preferredPools: [(slot: Int, selector: () -> SemanticFrame?)] = [
             (0, { takeFirst(from: &coolPool) }),
             (1, { takeFirst(from: &warmPool) }),
@@ -124,13 +197,92 @@ public enum MomentsGridPlanner {
                 frame: f,
                 isCenterHero: idx == 4,
                 isPortraitProtected: f.sceneCategory == .portrait || f.containsPortrait == true,
-                isNightProtected: f.sceneCategory == .nightScene
+                isNightProtected: f.sceneCategory == .nightScene,
+                selectionReason: localMetadata[f.assetToken]?.selectionReason
             )
         }
     }
+
+    private static func frameQualityScore(for frame: SemanticFrame, metadata: FrameLocalMetadata?) -> Double {
+        let coverage = frame.subjectCoverage ?? (frame.saliencyBox.width * frame.saliencyBox.height)
+        let coverageBonus: Double = (coverage >= 0.15 && coverage <= 0.78) ? 1.0 : 0.55
+        let faceBonus = metadata?.faceCaptureQuality ?? (frame.containsPortrait == true ? 0.65 : 0.50)
+        var score = frame.aestheticsScore * 0.50
+            + frame.sharpnessScore * 0.30
+            + coverageBonus * 0.12
+            + faceBonus * 0.08
+        if metadata?.eyesOpenDetected == false {
+            score -= 0.25
+        }
+        if metadata?.isUtility == true {
+            score *= 0.65
+        }
+        return max(0.05, score)
+    }
+
+    private static func diversityMultiplier(
+        for candidate: SemanticFrame,
+        alreadySelected: [SemanticFrame],
+        localMetadata: [String: FrameLocalMetadata]
+    ) -> Double {
+        var factor = 1.0
+
+        // 1. Strongly penalize duplicate clusters
+        let sameClusterCount = alreadySelected.filter { $0.clusterId == candidate.clusterId }.count
+        if sameClusterCount == 1 {
+            factor *= 0.38
+        } else if sameClusterCount >= 2 {
+            factor *= 0.20
+        }
+
+        // 2. Mildly balance scene categories across the 9 slots without letting very low-quality frames sneak in
+        let sameSceneCount = alreadySelected.filter { $0.sceneCategory == candidate.sceneCategory }.count
+        factor *= max(0.72, 1.0 - Double(sameSceneCount) * 0.05)
+
+        // 3. Penalize near-identical dominant primary colors
+        if let candHex = candidate.dominantPalette.first,
+           let candRGB = parseHexRGB(candHex)
+        {
+            let hasVerySimilarColor = alreadySelected.contains { existing in
+                guard let exHex = existing.dominantPalette.first,
+                      let exRGB = parseHexRGB(exHex)
+                else { return false }
+                let dr = candRGB.0 - exRGB.0
+                let dg = candRGB.1 - exRGB.1
+                let db = candRGB.2 - exRGB.2
+                return sqrt(dr * dr + dg * dg + db * db) < 0.14
+            }
+            if hasVerySimilarColor {
+                factor *= 0.80
+            }
+        }
+
+        // 4. Reward covering an unseen real time bucket
+        if let meta = localMetadata[candidate.assetToken], meta.hasReliableCaptureTime,
+           candidate.capturedTimeBucket != OnDevicePhotoAnalyzer.unknownTimeBucket
+        {
+            let bucketAlreadyCovered = alreadySelected.contains {
+                $0.capturedTimeBucket == candidate.capturedTimeBucket
+            }
+            if !bucketAlreadyCovered {
+                factor *= 1.08
+            }
+        }
+
+        return factor
+    }
+
+    private static func parseHexRGB(_ hex: String) -> (Double, Double, Double)? {
+        let cleaned = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        guard cleaned.count == 6, let val = UInt64(cleaned, radix: 16) else { return nil }
+        let r = Double((val & 0xFF0000) >> 16) / 255.0
+        let g = Double((val & 0x00FF00) >> 8) / 255.0
+        let b = Double(val & 0x0000FF) / 255.0
+        return (r, g, b)
+    }
 }
 
-// MARK: - Editorial 3:4 Carousel Deck Planner (Xiaohongshu / Magazine Cards)
+// MARK: - Editorial 3:4 Carousel Deck Planner (Magazine Cards)
 
 public struct EditorialCarouselSlide: Sendable, Equatable, Identifiable {
     public enum Kind: String, Sendable, Equatable {
@@ -176,36 +328,60 @@ public struct EditorialCarouselSlide: Sendable, Equatable, Identifiable {
 }
 
 public enum EditorialCarouselPlanner {
-    /// Plans a cinema-grade sequence of 3:4 magazine cards covering all curated frames:
-    /// - Page 1: Full editorial 3:4 serif cover with locked hero + 5-color palette swatches.
-    /// - Portrait & hero night frames get standalone framed single plates; adjacent pairs compose refined diptychs.
+    /// Plans a restrained, zero-jargon sequence of 3:4 magazine cards covering curated frames.
+    /// Demo-specific titles & scene copy NEVER leak to user-imported photo sets.
     public static func planSlides(
         frames: [SemanticFrame],
         coverAssetToken: String?,
         title: String,
         narrativeAnchor: String?,
-        paletteHexes: [String]
+        paletteHexes: [String],
+        userLockedCoverToken: String? = nil,
+        localMetadata: [String: FrameLocalMetadata] = [:],
+        isBuiltInDemo: Bool? = nil
     ) -> [EditorialCarouselSlide] {
         let eligible = frames.filter { !$0.isCulled }
         guard !eligible.isEmpty else { return [] }
+
+        let isDemo = isBuiltInDemo ?? eligible.allSatisfy { $0.assetToken.hasPrefix("asset://\(BuiltInFixtures.tripId)/") }
 
         let swatches = paletteHexes.isEmpty
             ? ["#C8A986", "#8C6A4E", "#546D82", "#657B44", "#2A2622"]
             : Array(paletteHexes.prefix(5))
 
-        let coverFrame = eligible.first(where: { $0.assetToken == coverAssetToken })
-            ?? eligible.first(where: \.locked)
-            ?? eligible[0]
+        let coverFrame: SemanticFrame = {
+            if let pinned = userLockedCoverToken,
+               let matched = eligible.first(where: { $0.assetToken == pinned })
+            {
+                return matched
+            }
+            if let cover = coverAssetToken,
+               let matched = eligible.first(where: { $0.assetToken == cover })
+            {
+                return matched
+            }
+            if let locked = eligible.first(where: \.locked) {
+                return locked
+            }
+            return MomentsGridPlanner.selectAutoCover(from: eligible, localMetadata: localMetadata) ?? eligible[0]
+        }()
+
         let remaining = eligible.filter { $0.assetToken != coverFrame.assetToken }
 
         let resolvedTitle: String = {
             let trimmedAnchor = narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !trimmedAnchor.isEmpty { return trimmedAnchor }
             let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmedTitle.isEmpty ? "午后杉木与斜阳" : trimmedTitle
+            if !trimmedTitle.isEmpty {
+                if !isDemo && isLegacyDemoTitle(trimmedTitle) {
+                    return defaultUserTitle(for: eligible, localMetadata: localMetadata)
+                }
+                return trimmedTitle
+            }
+            return isDemo ? "午后杉木与斜阳" : defaultUserTitle(for: eligible, localMetadata: localMetadata)
         }()
 
-        let issueLabel = String(format: "ISSUE 04 · %02d FRAMES", eligible.count)
+        let countLabel = "\(eligible.count) 张精选"
 
         struct DraftSlide {
             let kind: EditorialCarouselSlide.Kind
@@ -220,14 +396,19 @@ public enum EditorialCarouselPlanner {
                 kind: .cover,
                 frames: [coverFrame],
                 title: resolvedTitle,
-                subtitle: "\(eligible.count) 张 35mm 光影精选",
-                caption: shortCaption(for: coverFrame)
+                subtitle: nil,
+                caption: shortCaption(for: coverFrame, metadata: localMetadata[coverFrame.assetToken], isDemo: isDemo)
             ),
         ]
 
         var idx = 0
         while idx < remaining.count {
             let current = remaining[idx]
+            let currentTime = FrameLocalMetadata.displayTimeText(
+                for: current,
+                metadata: localMetadata[current.assetToken],
+                isBuiltInDemo: isDemo
+            )
             let isStandaloneHero = current.sceneCategory == .portrait
                 || (current.sceneCategory == .nightScene && idx == remaining.count - 1)
                 || idx + 1 >= remaining.count
@@ -236,30 +417,49 @@ public enum EditorialCarouselPlanner {
                 drafts.append(DraftSlide(
                     kind: .singlePlate,
                     frames: [current],
-                    title: slideHeading(for: current),
-                    subtitle: current.capturedTimeBucket,
-                    caption: shortCaption(for: current)
+                    title: slideHeading(for: current, isDemo: isDemo),
+                    subtitle: currentTime,
+                    caption: shortCaption(for: current, metadata: localMetadata[current.assetToken], isDemo: isDemo)
                 ))
                 idx += 1
             } else {
                 let next = remaining[idx + 1]
-                // If next frame is portrait, give current a single plate so portrait stands alone cleanly
                 if next.sceneCategory == .portrait {
                     drafts.append(DraftSlide(
                         kind: .singlePlate,
                         frames: [current],
-                        title: slideHeading(for: current),
-                        subtitle: current.capturedTimeBucket,
-                        caption: shortCaption(for: current)
+                        title: slideHeading(for: current, isDemo: isDemo),
+                        subtitle: currentTime,
+                        caption: shortCaption(for: current, metadata: localMetadata[current.assetToken], isDemo: isDemo)
                     ))
                     idx += 1
                 } else {
+                    let nextTime = FrameLocalMetadata.displayTimeText(
+                        for: next,
+                        metadata: localMetadata[next.assetToken],
+                        isBuiltInDemo: isDemo
+                    )
+                    let combinedSub: String? = {
+                        switch (currentTime, nextTime) {
+                        case (let a?, let b?) where a == b: return a
+                        case (let a?, let b?): return "\(a) / \(b)"
+                        case (let a?, nil): return a
+                        case (nil, let b?): return b
+                        case (nil, nil): return nil
+                        }
+                    }()
                     drafts.append(DraftSlide(
                         kind: .diptych,
                         frames: [current, next],
                         title: "\(current.sceneCategory.displayName) · \(next.sceneCategory.displayName)",
-                        subtitle: "\(current.capturedTimeBucket) / \(next.capturedTimeBucket)",
-                        caption: diptychCaption(left: current, right: next)
+                        subtitle: combinedSub,
+                        caption: diptychCaption(
+                            left: current,
+                            right: next,
+                            leftMeta: localMetadata[current.assetToken],
+                            rightMeta: localMetadata[next.assetToken],
+                            isDemo: isDemo
+                        )
                     ))
                     idx += 2
                 }
@@ -277,62 +477,106 @@ public enum EditorialCarouselPlanner {
                 title: draft.title,
                 subtitle: draft.subtitle,
                 caption: draft.caption,
-                issueLabel: issueLabel,
+                issueLabel: countLabel,
                 paletteHexes: swatches
             )
         }
     }
 
-    private static func slideHeading(for frame: SemanticFrame) -> String {
-        switch frame.assetToken {
-        case BuiltInFixtures.portraitToken: return "白川桥畔"
-        case BuiltInFixtures.nightToken: return "雨夜暖灯"
-        case BuiltInFixtures.rainWindowToken: return "雨窗微光"
-        case BuiltInFixtures.archToken: return "清水与晴空"
-        case BuiltInFixtures.coffeeToken: return "午后斜阳"
-        case BuiltInFixtures.matchaToken: return "茶席片刻"
-        case BuiltInFixtures.bambooToken: return "墙面竹影"
-        case BuiltInFixtures.tramToken: return "黄昏电车"
-        default:
-            return frame.sceneCategory.displayName
-        }
+    private static func isLegacyDemoTitle(_ text: String) -> Bool {
+        text.contains("午后杉木与斜阳") || text.contains("京都") || text.contains("35mm")
     }
 
-    private static func shortCaption(for frame: SemanticFrame) -> String {
+    private static func defaultUserTitle(
+        for eligible: [SemanticFrame],
+        localMetadata: [String: FrameLocalMetadata]
+    ) -> String {
+        let chapters = OnDevicePhotoAnalyzer.buildRealTimeChapters(frames: eligible, metadataByToken: localMetadata)
+        if let first = chapters.first {
+            return "\(first.title) · \(eligible.count) 张精选"
+        }
+        return "这组照片 · \(eligible.count) 张精选"
+    }
+
+    private static func slideHeading(for frame: SemanticFrame, isDemo: Bool) -> String {
+        if isDemo {
+            switch frame.assetToken {
+            case BuiltInFixtures.portraitToken: return "白川桥畔"
+            case BuiltInFixtures.nightToken: return "雨夜暖灯"
+            case BuiltInFixtures.rainWindowToken: return "雨窗微光"
+            case BuiltInFixtures.archToken: return "清水与晴空"
+            case BuiltInFixtures.coffeeToken: return "午后斜阳"
+            case BuiltInFixtures.matchaToken: return "茶席片刻"
+            case BuiltInFixtures.bambooToken: return "墙面竹影"
+            case BuiltInFixtures.tramToken: return "黄昏电车"
+            default: break
+            }
+        }
+        return frame.sceneCategory.displayName
+    }
+
+    private static func shortCaption(
+        for frame: SemanticFrame,
+        metadata: FrameLocalMetadata?,
+        isDemo: Bool
+    ) -> String {
         if let cap = frame.localCaption, !cap.isEmpty { return cap }
-        switch frame.assetToken {
-        case BuiltInFixtures.heroToken: return "清晨石板巷与杉木屋檐，空气里还有雨后微凉。"
-        case BuiltInFixtures.archToken: return "清水混凝土切开晴空，留下干净的几何投影。"
-        case BuiltInFixtures.coffeeToken: return "斜阳斜切洞石桌面，暖光落进手冲杯沿。"
-        case BuiltInFixtures.portraitToken: return "白川水岸的自然光，保留肤色原本的温润通透。"
-        case BuiltInFixtures.matchaToken: return "木桌茶席的一束日光，抹茶与和菓子刚好安静。"
-        case BuiltInFixtures.bambooToken: return "灰泥素墙上缓慢移动的竹影，是午后最轻的构图。"
-        case BuiltInFixtures.tramToken: return "黄昏有轨电车驶过河桥，整片水面泛起琥珀色。"
-        case BuiltInFixtures.nightToken: return "雨落灯笼巷，保留暖光与湿润石板的夜间氛围。"
-        case BuiltInFixtures.rainWindowToken: return "隔着雨滴玻璃望向街灯，蓝调与暖光各自成立。"
-        default:
-            return "\(frame.sceneCategory.displayName) · \(frame.capturedTimeBucket)"
+        if isDemo {
+            switch frame.assetToken {
+            case BuiltInFixtures.heroToken: return "清晨石板巷与杉木屋檐，空气里还有雨后微凉。"
+            case BuiltInFixtures.archToken: return "清水混凝土切开晴空，留下干净的几何投影。"
+            case BuiltInFixtures.coffeeToken: return "斜阳斜切洞石桌面，暖光落进手冲杯沿。"
+            case BuiltInFixtures.portraitToken: return "白川水岸的自然光，保留肤色原本的温润通透。"
+            case BuiltInFixtures.matchaToken: return "木桌茶席的一束日光，抹茶与和菓子刚好安静。"
+            case BuiltInFixtures.bambooToken: return "灰泥素墙上缓慢移动的竹影，是午后最轻的构图。"
+            case BuiltInFixtures.tramToken: return "黄昏有轨电车驶过河桥，整片水面泛起琥珀色。"
+            case BuiltInFixtures.nightToken: return "雨落灯笼巷，保留暖光与湿润石板的夜间氛围。"
+            case BuiltInFixtures.rainWindowToken: return "隔着雨滴玻璃望向街灯，蓝调与暖光各自成立。"
+            default: break
+            }
         }
+        var parts = [frame.sceneCategory.displayName]
+        if let timeText = FrameLocalMetadata.displayTimeText(for: frame, metadata: metadata, isBuiltInDemo: false) {
+            parts.append(timeText)
+        }
+        if let reason = metadata?.selectionReason, !reason.isEmpty {
+            parts.append(reason)
+        }
+        return parts.joined(separator: " · ")
     }
 
-    private static func diptychCaption(left: SemanticFrame, right: SemanticFrame) -> String {
-        if left.assetToken == BuiltInFixtures.archToken && right.assetToken == BuiltInFixtures.coffeeToken {
-            return "清水混凝土的冷蓝晴空，与午后洞石桌面的手冲斜阳。"
+    private static func diptychCaption(
+        left: SemanticFrame,
+        right: SemanticFrame,
+        leftMeta: FrameLocalMetadata?,
+        rightMeta: FrameLocalMetadata?,
+        isDemo: Bool
+    ) -> String {
+        if isDemo {
+            if left.assetToken == BuiltInFixtures.archToken && right.assetToken == BuiltInFixtures.coffeeToken {
+                return "清水混凝土的冷蓝晴空，与午后洞石桌面的手冲斜阳。"
+            }
+            if left.assetToken == BuiltInFixtures.matchaToken && right.assetToken == BuiltInFixtures.bambooToken {
+                return "木台一盏抹茶，墙面一斜竹影，午后节奏刚好放慢。"
+            }
+            if left.assetToken == BuiltInFixtures.tramToken && right.assetToken == BuiltInFixtures.nightToken {
+                return "从黄昏电车过桥到雨夜灯笼亮起，光线自然过渡。"
+            }
+            if left.assetToken == BuiltInFixtures.nightToken && right.assetToken == BuiltInFixtures.rainWindowToken {
+                return "两张雨夜保留原本暖光，不被日景冷调误伤。"
+            }
         }
-        if left.assetToken == BuiltInFixtures.matchaToken && right.assetToken == BuiltInFixtures.bambooToken {
-            return "木台一盏抹茶，墙面一斜竹影，午后节奏刚好放慢。"
+        if left.sceneCategory == right.sceneCategory {
+            if let time = FrameLocalMetadata.displayTimeText(for: left, metadata: leftMeta, isBuiltInDemo: false) {
+                return "\(left.sceneCategory.displayName) · \(time)"
+            }
+            return "同一组光线下的两张\(left.sceneCategory.displayName)"
         }
-        if left.assetToken == BuiltInFixtures.tramToken && right.assetToken == BuiltInFixtures.nightToken {
-            return "从黄昏电车过桥到雨夜灯笼亮起，光线自然过渡。"
-        }
-        if left.assetToken == BuiltInFixtures.nightToken && right.assetToken == BuiltInFixtures.rainWindowToken {
-            return "两帧雨夜保留原本暖光，不被日景冷调误伤。"
-        }
-        return "\(left.sceneCategory.displayName)与\(right.sceneCategory.displayName)的一组光影对位。"
+        return "\(left.sceneCategory.displayName)与\(right.sceneCategory.displayName)的画面呼应"
     }
 }
 
-// MARK: - Restrained Copy Generator (Moments 3 Styles + Xiaohongshu Editorial Post)
+// MARK: - Fact-Grounded Copy Generator (Zero Hallucinated Locations / Time / Film Claims)
 
 public struct XiaohongshuPostCopy: Sendable, Equatable {
     public let title: String
@@ -346,45 +590,108 @@ public struct XiaohongshuPostCopy: Sendable, Equatable {
 }
 
 public enum SocialCopyGenerator {
+    /// Generates truthful, restrained Moments copy strictly from the FROZEN selected grid frames.
+    /// Never references scenes outside the selected frames and never injects Kyoto / 35mm / guessed time into user photos.
     public static func momentsCaption(
         style: MomentsCopyStyle,
         narrativeAnchor: String?,
         title: String,
-        frames: [SemanticFrame]
+        frames: [SemanticFrame],
+        localMetadata: [String: FrameLocalMetadata] = [:],
+        isBuiltInDemo: Bool? = nil
     ) -> String {
-        let eligible = frames.filter { !$0.isCulled }
-        let count = min(9, max(1, eligible.count))
-        let anchor = normalizedAnchor(narrativeAnchor: narrativeAnchor, fallbackTitle: title)
-        let hasNight = eligible.contains { $0.sceneCategory == .nightScene }
-        let hasPortrait = eligible.contains { $0.sceneCategory == .portrait || $0.containsPortrait == true }
-        let hasGolden = eligible.contains { $0.sceneCategory == .goldenHour }
+        let selected = frames.filter { !$0.isCulled }
+        let count = max(1, selected.count)
+        let isDemo = isBuiltInDemo ?? (!selected.isEmpty && selected.allSatisfy { $0.assetToken.hasPrefix("asset://\(BuiltInFixtures.tripId)/") })
 
+        let anchor = normalizedAnchor(
+            narrativeAnchor: narrativeAnchor,
+            fallbackTitle: title,
+            isDemo: isDemo
+        )
+        let hasNight = selected.contains { $0.sceneCategory == .nightScene }
+        let hasPortrait = selected.contains { $0.sceneCategory == .portrait || $0.containsPortrait == true }
+        let hasGolden = selected.contains { $0.sceneCategory == .goldenHour }
+        let chapters = isDemo ? [] : OnDevicePhotoAnalyzer.buildRealTimeChapters(frames: selected, metadataByToken: localMetadata)
+        let timeSpanText: String? = {
+            guard !isDemo else { return nil }
+            if chapters.count >= 2, let first = chapters.first?.title, let last = chapters.last?.title, first != last {
+                return "从\(first)到\(last)"
+            }
+            return chapters.first?.title
+        }()
+
+        // Built-in demo retains its authentic Kyoto sample context without forbidden jargon
+        if isDemo {
+            let demoAnchor = anchor ?? "午后杉木与斜阳"
+            switch style {
+            case .minimal:
+                if hasNight && hasGolden {
+                    return "\(demoAnchor)，从清晨走到夜色，挑出 \(count) 张留存。"
+                }
+                return "\(demoAnchor)，挑出 \(count) 张慢下来的光影记录。"
+            case .atmosphere:
+                var parts: [String] = ["沿着「\(demoAnchor)」挑出 \(count) 张。"]
+                if hasPortrait && hasNight {
+                    parts.append("日景走清透冷调，人像保持自然肤色，夜景保留原本暖灯。")
+                } else if hasNight {
+                    parts.append("白日线条干净利落，入夜后把暖光留给画面自己说话。")
+                } else if hasGolden {
+                    parts.append("在正午明影与黄昏斜阳之间，把安静的质感排成一组。")
+                } else {
+                    parts.append("只留下光线刚好落在心里的几张。")
+                }
+                return parts.joined()
+            case .whitespace:
+                return count == 9 ? "把这一程的光线，折成九格安静。" : "留白多一点，\(demoAnchor)就更像记忆本身。"
+            }
+        }
+
+        // User-imported photos: 100% factual (only count, true EXIF time if present, actual scenes, user anchor)
         switch style {
         case .minimal:
-            if hasNight && hasGolden {
-                return "\(anchor)，从日光走到雨夜，挑出 \(count) 帧留存。"
+            if let anchor {
+                if let timeSpanText {
+                    return "\(anchor)，\(timeSpanText)，挑出 \(count) 张留下来。"
+                }
+                return "\(anchor)，挑出 \(count) 张留下来。"
             }
-            return "\(anchor)，\(count) 帧慢下来的光影记录。"
+            if let timeSpanText {
+                return "\(timeSpanText)，挑出 \(count) 张留下来。"
+            }
+            return "这一组里，挑出 \(count) 张留下来。"
 
         case .atmosphere:
             var parts: [String] = []
-            parts.append("沿着「\(anchor)」收拢了一卷 \(count) 张 35mm。")
-            if hasPortrait && hasNight {
-                parts.append("日景走清冷通透，人像守住自然肤色，雨夜留给原本的琥珀暖灯。")
-            } else if hasNight {
-                parts.append("白日线条干净利落，入夜后把暖光与雨意留给画面自己说话。")
-            } else if hasGolden {
-                parts.append("在正午明影与黄昏斜阳之间，把安静的质感排成九格。")
+            if let anchor {
+                parts.append("「\(anchor)」挑出 \(count) 张。")
+            } else if let timeSpanText {
+                parts.append("\(timeSpanText)拍的一组照片，挑出 \(count) 张。")
             } else {
-                parts.append("滤掉连拍与晃动，只留下光线刚好落在心里的几张。")
+                parts.append("这一组挑出 \(count) 张。")
+            }
+
+            if hasPortrait && hasNight {
+                parts.append("日景统一了色调，人像保留自然肤色，夜景也留着原本的灯光。")
+            } else if hasPortrait {
+                parts.append("整体统一了色调，有人像的几张保持自然肤色。")
+            } else if hasNight {
+                parts.append("白天画面调得清透，夜景保留原本的灯光氛围。")
+            } else if hasGolden {
+                parts.append("光线柔和，整组统一了干净的暖冷节奏。")
+            } else {
+                parts.append("去掉了重复和拍糊的，留下最清楚的几张。")
             }
             return parts.joined()
 
         case .whitespace:
-            if count == 9 {
-                return "把半日的光线，折成九格安静。"
+            if let anchor {
+                return count == 9 ? "\(anchor)，九格刚好。" : "\(anchor)，\(count) 张刚好。"
             }
-            return "留白多一点，\(anchor)就更像记忆本身。"
+            if let timeSpanText {
+                return count == 9 ? "\(timeSpanText)的九格记录。" : "\(timeSpanText)，留下这 \(count) 张。"
+            }
+            return count == 9 ? "挑出 9 张，刚好够看。" : "留下这 \(count) 张，刚好。"
         }
     }
 
@@ -392,39 +699,61 @@ public enum SocialCopyGenerator {
         narrativeAnchor: String?,
         title: String,
         frames: [SemanticFrame],
-        slideCount: Int
+        slideCount: Int,
+        totalInputCount: Int? = nil,
+        localMetadata: [String: FrameLocalMetadata] = [:],
+        isBuiltInDemo: Bool? = nil
     ) -> XiaohongshuPostCopy {
         let eligible = frames.filter { !$0.isCulled }
-        let culledCount = frames.filter(\.isCulled).count
+        let totalCount = totalInputCount ?? frames.count
+        let culledCount = max(0, totalCount - eligible.count)
         let nightCount = eligible.filter { $0.sceneCategory == .nightScene }.count
         let portraitCount = eligible.filter { $0.sceneCategory == .portrait || $0.containsPortrait == true }.count
-        let anchor = normalizedAnchor(narrativeAnchor: narrativeAnchor, fallbackTitle: title)
+        let isDemo = isBuiltInDemo ?? (!eligible.isEmpty && eligible.allSatisfy { $0.assetToken.hasPrefix("asset://\(BuiltInFixtures.tripId)/") })
 
-        let postTitle = "\(anchor)｜用 \(slideCount) 页 3:4 胶片画册收尾这半日"
+        let anchor = normalizedAnchor(narrativeAnchor: narrativeAnchor, fallbackTitle: title, isDemo: isDemo)
+        let chapters = isDemo ? [] : OnDevicePhotoAnalyzer.buildRealTimeChapters(frames: eligible, metadataByToken: localMetadata)
+        let timeTitle = chapters.first?.title
+
+        let postTitle: String
+        if isDemo {
+            let demoAnchor = anchor ?? "午后杉木与斜阳"
+            postTitle = "\(demoAnchor)｜\(slideCount) 页 3:4 精选图集"
+        } else if let anchor {
+            postTitle = "\(anchor)｜挑出 \(eligible.count) 张排成 \(slideCount) 页"
+        } else if let timeTitle {
+            postTitle = "\(timeTitle)记录｜挑出 \(eligible.count) 张排成 \(slideCount) 页"
+        } else {
+            postTitle = "挑出 \(eligible.count) 张照片，排成 \(slideCount) 页 3:4 图集"
+        }
 
         var lines: [String] = []
         if culledCount > 0 {
-            lines.append("从 \(frames.count) 张里筛掉了 \(culledCount) 张连拍与微糊片，留下 \(eligible.count) 张按光影节奏排成 \(slideCount) 页 3:4 杂志卡片。")
+            lines.append("从 \(totalCount) 张里挑出 \(eligible.count) 张最清楚的，其余 \(culledCount) 张暂未选中，按节奏排成 \(slideCount) 页 3:4 卡片。")
         } else {
-            lines.append("把这组 \(eligible.count) 张照片按冷暖与呼吸感排成 \(slideCount) 页 3:4 杂志卡片。")
+            lines.append("把这组 \(eligible.count) 张照片排成 \(slideCount) 页 3:4 留白卡片。")
         }
 
         if portraitCount > 0 && nightCount > 0 {
-            lines.append("日景统一走微冷清透胶片调，同时保留了 \(portraitCount) 张人像自然肤色与 \(nightCount) 张雨夜暖灯，整组翻下来不跳戏。")
+            lines.append("日景统一了色调，\(portraitCount) 张人像保留自然肤色，\(nightCount) 张夜景也保留原本灯光，整组翻下来很顺眼。")
+        } else if portraitCount > 0 {
+            lines.append("整体统一了色调，\(portraitCount) 张人像保持自然肤色，不偏色。")
         } else if nightCount > 0 {
-            lines.append("日景统一通透胶片色温，\(nightCount) 张夜景单独保留原始暖光。")
+            lines.append("日景统一了色调，\(nightCount) 张夜景单独保留原本灯光。")
         } else {
-            lines.append("统一色温与细腻颗粒，每页保留一点留白与色卡标记。")
+            lines.append("整组统一了色调，每页留了干净的白边和配色条。")
         }
 
-        var tags = ["#35mm胶片", "#摄影画册", "#光影美学", "#极简排版"]
-        if anchor.contains("京都") {
-            tags.insert("#京都漫步", at: 1)
+        var tags: [String]
+        if isDemo {
+            tags = ["#照片排版", "#调色记录", "#京都漫步", "#极简留白"]
         } else {
-            tags.insert("#城市散步", at: 1)
+            tags = ["#照片排版", "#调色记录", "#日常记录", "#极简留白"]
         }
-        if nightCount > 0 {
-            tags.append("#雨夜光影")
+        if portraitCount > 0 {
+            tags.append("#人像摄影")
+        } else if nightCount > 0 {
+            tags.append("#夜景记录")
         }
 
         return XiaohongshuPostCopy(
@@ -434,10 +763,21 @@ public enum SocialCopyGenerator {
         )
     }
 
-    private static func normalizedAnchor(narrativeAnchor: String?, fallbackTitle: String) -> String {
+    private static func normalizedAnchor(
+        narrativeAnchor: String?,
+        fallbackTitle: String,
+        isDemo: Bool
+    ) -> String? {
         let a = narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !a.isEmpty { return a }
         let t = fallbackTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.isEmpty ? "午后杉木与斜阳" : t
+        guard !t.isEmpty else { return isDemo ? "午后杉木与斜阳" : nil }
+        if !isDemo {
+            let legacyMarkers = ["午后杉木与斜阳", "京都", "35mm", "精选摄影集", "光影留白选集", "建筑与光线", "接触印相", "这组照片"]
+            if legacyMarkers.contains(where: { t.contains($0) }) {
+                return nil
+            }
+        }
+        return t
     }
 }

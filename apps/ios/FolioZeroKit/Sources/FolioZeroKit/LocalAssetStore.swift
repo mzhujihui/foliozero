@@ -141,6 +141,124 @@ public final class LocalAssetStore: @unchecked Sendable {
         fileURL(for: assetToken) != nil
     }
 
+    public func removeRegisteredAsset(for assetToken: String) {
+        lock.lock()
+        let url = tokenToFileURL.removeValue(forKey: assetToken)
+        if url != nil {
+            saveRegistryToDiskLocked()
+        }
+        lock.unlock()
+        if let url {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    /// Validates that raw image bytes can genuinely be decoded by ImageIO before committing registration.
+    public static func canDecodeImageData(_ data: Data) -> Bool {
+        guard !data.isEmpty else { return false }
+        return downsampleImage(data: data, maxPixelSize: 64) != nil
+    }
+
+    /// Extracts true capture date from ImageIO EXIF (DateTimeOriginal / DateTimeDigitized / TIFF DateTime).
+    /// Returns nil when EXIF date metadata is absent or malformed (never fabricates a date).
+    public func captureDate(for assetToken: String) -> Date? {
+        guard let url = fileURL(for: assetToken) else { return nil }
+        return Self.extractCaptureDate(from: url)
+    }
+
+    public static func extractCaptureDate(from url: URL) -> Date? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return extractCaptureDate(from: source)
+    }
+
+    public static func extractCaptureDate(from data: Data) -> Date? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return extractCaptureDate(from: source)
+    }
+
+    private static func extractCaptureDate(from source: CGImageSource) -> Date? {
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else {
+            return nil
+        }
+        let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any]
+        let tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+
+        let candidates: [(raw: String?, offset: String?)] = [
+            (
+                exif?[kCGImagePropertyExifDateTimeOriginal] as? String,
+                exif?[kCGImagePropertyExifOffsetTimeOriginal] as? String
+            ),
+            (
+                exif?[kCGImagePropertyExifDateTimeDigitized] as? String,
+                exif?[kCGImagePropertyExifOffsetTimeDigitized] as? String
+            ),
+            (
+                tiff?[kCGImagePropertyTIFFDateTime] as? String,
+                exif?[kCGImagePropertyExifOffsetTime] as? String
+            ),
+        ]
+
+        for entry in candidates {
+            if let raw = entry.raw, let parsed = parseExifDateString(raw, offset: entry.offset) {
+                return parsed
+            }
+        }
+        return nil
+    }
+
+    public static func parseExifDateString(_ raw: String, offset: String? = nil) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("0000") else { return nil }
+
+        let tz: TimeZone = {
+            if let offset = offset?.trimmingCharacters(in: .whitespacesAndNewlines),
+               let parsedTZ = parseTimeZoneOffset(offset)
+            {
+                return parsedTZ
+            }
+            return TimeZone.current
+        }()
+
+        let formats = [
+            "yyyy:MM:dd HH:mm:ss",
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy:MM:dd HH:mm:ss.SSS",
+        ]
+        for format in formats {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = tz
+            formatter.dateFormat = format
+            if let date = formatter.date(from: trimmed) {
+                return date
+            }
+        }
+        return nil
+    }
+
+    private static func parseTimeZoneOffset(_ offset: String) -> TimeZone? {
+        if offset == "Z" || offset == "z" { return TimeZone(secondsFromGMT: 0) }
+        guard offset.count == 6 else { return nil }
+        let sign: Int
+        if offset.hasPrefix("+") {
+            sign = 1
+        } else if offset.hasPrefix("-") {
+            sign = -1
+        } else {
+            return nil
+        }
+        let parts = offset.dropFirst().split(separator: ":")
+        guard parts.count == 2,
+              let hours = Int(parts[0]),
+              let minutes = Int(parts[1]),
+              hours >= 0, hours <= 14,
+              minutes >= 0, minutes < 60
+        else {
+            return nil
+        }
+        return TimeZone(secondsFromGMT: sign * (hours * 3600 + minutes * 60))
+    }
+
     public func pixelDimensions(for assetToken: String) -> CGSize? {
         guard let url = fileURL(for: assetToken),
               let source = CGImageSourceCreateWithURL(url as CFURL, nil),

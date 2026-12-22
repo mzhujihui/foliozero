@@ -11,10 +11,10 @@ public final class AgUiClient: Sendable {
 
         public var errorDescription: String? {
             switch self {
-            case .invalidURL(let s): return "无效服务端地址：\(s)"
-            case .privacyFirewallBlocked(let errs): return "零像素防火墙拦截：\(errs.joined(separator: ", "))"
-            case .httpError(let code, let body): return "服务端返回 HTTP \(code)：\(body)"
-            case .emptyStream: return "服务端未返回有效 AG-UI 事件"
+            case .invalidURL(let s): return "服务地址格式不正确：\(s)"
+            case .privacyFirewallBlocked(let errs): return "已拦下不合规内容：\(errs.joined(separator: ", "))"
+            case .httpError(let code, let body): return "远端服务返回异常（\(code)）：\(body)"
+            case .emptyStream: return "远端服务没有返回有效结果"
             }
         }
     }

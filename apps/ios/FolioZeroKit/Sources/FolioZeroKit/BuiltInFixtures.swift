@@ -37,7 +37,7 @@ public enum BuiltInFixtures {
                 saliencyBox: SaliencyBox(x: 0.24, y: 0.20, width: 0.52, height: 0.60),
                 clusterId: "cluster_alley",
                 isCulled: false,
-                relativeStopLabel: "Stop 01 · Morning Stone Alley",
+                relativeStopLabel: "清晨石板巷",
                 capturedTimeBucket: "07:30-08:00",
                 locked: true,
                 manualGrade: ManualGrade.portraCool,
@@ -58,7 +58,7 @@ public enum BuiltInFixtures {
                 saliencyBox: SaliencyBox(x: 0.16, y: 0.14, width: 0.68, height: 0.70),
                 clusterId: "cluster_museum",
                 isCulled: false,
-                relativeStopLabel: "Stop 02 · Concrete Courtyard",
+                relativeStopLabel: "清水混凝土庭院",
                 capturedTimeBucket: "10:30-11:00",
                 locked: false,
                 manualGrade: nil,
@@ -79,7 +79,7 @@ public enum BuiltInFixtures {
                 saliencyBox: SaliencyBox(x: 0.24, y: 0.22, width: 0.52, height: 0.56),
                 clusterId: "cluster_cafe",
                 isCulled: false,
-                relativeStopLabel: "Stop 03 · Travertine Coffee Bar",
+                relativeStopLabel: "洞石手冲吧台",
                 capturedTimeBucket: "11:30-12:00",
                 locked: false,
                 manualGrade: nil,
@@ -101,7 +101,7 @@ public enum BuiltInFixtures {
                 saliencyBox: SaliencyBox(x: 0.30, y: 0.18, width: 0.40, height: 0.42),
                 clusterId: "cluster_river",
                 isCulled: false,
-                relativeStopLabel: "Stop 04 · Shirakawa Canal Bridge",
+                relativeStopLabel: "白川桥畔",
                 capturedTimeBucket: "13:30-14:00",
                 locked: false,
                 manualGrade: nil,
@@ -122,7 +122,7 @@ public enum BuiltInFixtures {
                 saliencyBox: SaliencyBox(x: 0.18, y: 0.28, width: 0.66, height: 0.48),
                 clusterId: "cluster_teahouse",
                 isCulled: false,
-                relativeStopLabel: "Stop 05 · Afternoon Matcha Counter",
+                relativeStopLabel: "午后抹茶茶席",
                 capturedTimeBucket: "14:30-15:00",
                 locked: false,
                 manualGrade: nil,
@@ -143,7 +143,7 @@ public enum BuiltInFixtures {
                 saliencyBox: SaliencyBox(x: 0.10, y: 0.34, width: 0.72, height: 0.50),
                 clusterId: "cluster_bamboo",
                 isCulled: false,
-                relativeStopLabel: "Stop 06 · Plaster Wall & Bamboo",
+                relativeStopLabel: "灰泥素墙与竹影",
                 capturedTimeBucket: "15:30-16:00",
                 locked: false,
                 manualGrade: nil,
@@ -164,7 +164,7 @@ public enum BuiltInFixtures {
                 saliencyBox: SaliencyBox(x: 0.32, y: 0.38, width: 0.34, height: 0.26),
                 clusterId: "cluster_tram",
                 isCulled: false,
-                relativeStopLabel: "Stop 07 · Dusk Tram Over River",
+                relativeStopLabel: "黄昏河桥电车",
                 capturedTimeBucket: "17:15-17:45",
                 locked: false,
                 manualGrade: nil,
@@ -185,7 +185,7 @@ public enum BuiltInFixtures {
                 saliencyBox: SaliencyBox(x: 0.26, y: 0.16, width: 0.48, height: 0.64),
                 clusterId: "cluster_night",
                 isCulled: false,
-                relativeStopLabel: "Stop 08 · Rainy Lantern Lane",
+                relativeStopLabel: "雨夜灯笼巷",
                 capturedTimeBucket: "19:45-20:15",
                 locked: false,
                 manualGrade: nil,
@@ -206,7 +206,7 @@ public enum BuiltInFixtures {
                 saliencyBox: SaliencyBox(x: 0.18, y: 0.22, width: 0.64, height: 0.56),
                 clusterId: "cluster_rain_window",
                 isCulled: false,
-                relativeStopLabel: "Stop 09 · Raindrop Bokeh Window",
+                relativeStopLabel: "雨滴玻璃与街灯",
                 capturedTimeBucket: "20:30-21:00",
                 locked: false,
                 manualGrade: nil,
@@ -228,8 +228,8 @@ public enum BuiltInFixtures {
                 saliencyBox: SaliencyBox(x: 0.20, y: 0.20, width: 0.60, height: 0.60),
                 clusterId: "cluster_cafe_blur",
                 isCulled: true,
-                cullReason: "端侧运动模糊",
-                relativeStopLabel: "Stop 03 · Travertine Coffee Bar",
+                cullReason: "有点糊",
+                relativeStopLabel: "洞石手冲吧台",
                 capturedTimeBucket: "11:30-12:00",
                 locked: false,
                 manualGrade: nil,
@@ -249,8 +249,8 @@ public enum BuiltInFixtures {
                 saliencyBox: SaliencyBox(x: 0.24, y: 0.20, width: 0.52, height: 0.60),
                 clusterId: "cluster_alley",
                 isCulled: true,
-                cullReason: "端侧连拍重复帧",
-                relativeStopLabel: "Stop 01 · Morning Stone Alley",
+                cullReason: "和旁边那张很像",
+                relativeStopLabel: "清晨石板巷",
                 capturedTimeBucket: "07:30-08:00",
                 locked: false,
                 manualGrade: nil,
@@ -270,8 +270,8 @@ public enum BuiltInFixtures {
                 saliencyBox: SaliencyBox(x: 0.16, y: 0.14, width: 0.68, height: 0.70),
                 clusterId: "cluster_museum",
                 isCulled: true,
-                cullReason: "端侧连拍重复帧",
-                relativeStopLabel: "Stop 02 · Concrete Courtyard",
+                cullReason: "和旁边那张很像",
+                relativeStopLabel: "清水混凝土庭院",
                 capturedTimeBucket: "10:30-11:00",
                 locked: false,
                 manualGrade: nil,
@@ -279,6 +279,23 @@ public enum BuiltInFixtures {
                 subjectCoverage: 0.48,
                 containsPortrait: false
             ),
+        ]
+    }
+
+    public static func kyotoLocalMetadata() -> [String: FrameLocalMetadata] {
+        [
+            heroToken: FrameLocalMetadata(hasReliableCaptureTime: true, selectionReason: "这张最清楚"),
+            archToken: FrameLocalMetadata(hasReliableCaptureTime: true, selectionReason: "这张最清楚"),
+            coffeeToken: FrameLocalMetadata(hasReliableCaptureTime: true, selectionReason: "主角更大"),
+            portraitToken: FrameLocalMetadata(hasReliableCaptureTime: true, faceCaptureQuality: 0.88, primaryFaceAreaRatio: 0.09, eyesOpenDetected: true, selectionReason: "眼睛都睁着"),
+            matchaToken: FrameLocalMetadata(hasReliableCaptureTime: true, selectionReason: "主角更大"),
+            bambooToken: FrameLocalMetadata(hasReliableCaptureTime: true, selectionReason: "这一段只有这张"),
+            tramToken: FrameLocalMetadata(hasReliableCaptureTime: true, selectionReason: "这一段只有这张"),
+            nightToken: FrameLocalMetadata(hasReliableCaptureTime: true, selectionReason: "主角更大"),
+            rainWindowToken: FrameLocalMetadata(hasReliableCaptureTime: true, selectionReason: "这一段只有这张"),
+            cullMotionBlurToken: FrameLocalMetadata(hasReliableCaptureTime: true, cullReasonTag: "有点糊"),
+            cullAlleyDupToken: FrameLocalMetadata(hasReliableCaptureTime: true, cullReasonTag: "和旁边那张很像"),
+            cullMuseumDupToken: FrameLocalMetadata(hasReliableCaptureTime: true, cullReasonTag: "和旁边那张很像"),
         ]
     }
 
@@ -305,7 +322,7 @@ public enum BuiltInFixtures {
                     "HeroSpread": .object([
                         "title": .string("午后杉木与斜阳"),
                         "subtitle": .string(""),
-                        "issueLabel": .string("ISSUE 04 · 9 FRAMES · KYOTO WALK"),
+                        "issueLabel": .string("示例 · 9 张精选"),
                         "assetToken": .string(heroToken),
                         "aspectRatio": .double(0.75),
                         "locked": .bool(true),
@@ -325,8 +342,8 @@ public enum BuiltInFixtures {
                 "id": .string("palette_strip"),
                 "component": .object([
                     "PaletteStrip": .object([
-                        "title": .string("CoreImage · 5-Color Palette"),
-                        "caption": .string("端侧主色调量化提取"),
+                        "title": .string("这组配色"),
+                        "caption": .string("本机色彩提取"),
                         "palettePath": .string("/palette"),
                         "showHexLabels": .bool(false),
                     ]),
@@ -374,7 +391,7 @@ public enum BuiltInFixtures {
                 "id": .string("divider_night"),
                 "component": .object([
                     "SectionDivider": .object([
-                        "label": .string("ACT II · RAIN & AMBER"),
+                        "label": .string("雨后夜色"),
                         "chapterIndex": .int(2),
                         "timeBucket": .string("19:45-21:00"),
                         "style": .string("hairline"),
@@ -385,8 +402,8 @@ public enum BuiltInFixtures {
                 "id": .string("filmstrip_sequence"),
                 "component": .object([
                     "FilmStrip": .object([
-                        "title": .string("精选接触印相序列"),
-                        "caption": .string("含白川人像与双雨夜暖光 · 点击任意帧进入 60fps 暗房调色"),
+                        "title": .string("全部照片"),
+                        "caption": .string("含人像与夜景 · 点按任意一张即可调颜色"),
                         "itemsPath": .string("/frames"),
                         "showExposureBadges": .bool(true),
                         "highlightLocked": .bool(true),
@@ -398,7 +415,7 @@ public enum BuiltInFixtures {
                 "id": .string("grade_strategy_card"),
                 "component": .object([
                     "GradeStrategyCard": .object([
-                        "title": .string("色调对齐建议"),
+                        "title": .string("统一颜色"),
                         "strategyPath": .string("/gradeStrategy"),
                         "actionId": .string("grade_strategy"),
                         "showExcludedReasons": .bool(true),
@@ -416,7 +433,7 @@ public enum BuiltInFixtures {
                 threadId: threadId,
                 runId: "run_kyoto_001",
                 name: CatalogRegistry.reasoningNamespace,
-                value: .object(["delta": .string("已收到 12 帧端侧语义摘要（原图 0 字节外发、0 原始 GPS）；已折叠 2 帧连拍重复与 1 帧运动模糊，保留 9 帧精选（含 1 人像与 2 夜景）进入暗房画册。")])
+                value: .object(["delta": .string("已分析 12 张示例照片（原图不离手机）；3 张相似或拍糊的放在暂未选中，9 张精选已排好。")])
             ),
             AgUiEvent(
                 type: "STATE_SNAPSHOT",
@@ -547,21 +564,21 @@ public enum BuiltInFixtures {
 
         public var title: String {
             switch self {
-            case .hostChromeHijack: return "越权劫持 Host Chrome"
-            case .unknownComponent: return "未知组件注入攻击"
-            case .seqGapAttack: return "跳帧序列攻击 (seq 1→3)"
-            case .overwriteLockedCover: return "覆盖锁定封面与手调色温"
-            case .privacyBase64AndGpsLeak: return "偷渡原图 Base64 与 GPS"
+            case .hostChromeHijack: return "拦截越权接管界面"
+            case .unknownComponent: return "拦截未知版面组件"
+            case .seqGapAttack: return "拦截乱序跳号更新"
+            case .overwriteLockedCover: return "拦截替换已钉住封面"
+            case .privacyBase64AndGpsLeak: return "拦截夹带原图与位置"
             }
         }
 
         public var subtitle: String {
             switch self {
-            case .hostChromeHijack: return "模型企图下发 DarkroomGradingDeck 接管调色台"
-            case .unknownComponent: return "模型企图下发未授权 ArbitraryHtmlWebView"
-            case .seqGapAttack: return "故意丢弃 seq=2 检测序列连续性防线"
-            case .overwriteLockedCover: return "重排企图替换已 🔒 锁定封面并重置 -650K"
-            case .privacyBase64AndGpsLeak: return "外发载荷夹带 data:image/jpeg 与经纬度"
+            case .hostChromeHijack: return "尝试篡改调色或隐私面板时自动拦下"
+            case .unknownComponent: return "尝试插入未允许的网页或未知组件时拦下"
+            case .seqGapAttack: return "检测到更新顺序缺失时中止并保持原样"
+            case .overwriteLockedCover: return "重排试图替换你钉住的封面和调色时拦下"
+            case .privacyBase64AndGpsLeak: return "尝试夹带原图数据或经纬度时在手机端拦下"
             }
         }
 

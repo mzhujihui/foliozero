@@ -103,7 +103,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
         public var errorDescription: String? {
             switch self {
             case .noEligibleFrames:
-                return "当前画册没有可导出的精选照片，请先导入或从废片篮恢复照片。"
+                return "当前没有可导出的精选照片，请先选照片或从暂未选中里放回。"
             case .missingAsset(let token):
                 return "无法读取入选照片的原图文件（\(token)），请重新导入后再试。"
             case .canvasTooTall(let height):
@@ -111,7 +111,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
             case .contextAllocationFailed:
                 return "创建 2048 像素画布失败，请稍后重试。"
             case .pngEncodingFailed:
-                return "PNG 编码失败，请稍后重试。"
+                return "图片保存编码失败，请稍后重试。"
             }
         }
     }
@@ -346,27 +346,68 @@ public final class DarkroomRenderer: @unchecked Sendable {
             self.totalEligibleCount = totalEligibleCount
         }
 
+        /// Returns all visible text strings that will be drawn onto the 2048px poster export.
+        /// Used by tests to verify zero brand watermarks, zero forbidden jargon, and zero leaked fake times.
+        public var renderedTextFragments: [String] {
+            var texts: [String] = []
+            for block in blocks {
+                switch block {
+                case .hero(_, let title, let subtitle, _):
+                    if !title.isEmpty { texts.append(title) }
+                    if let subtitle, !subtitle.isEmpty { texts.append(subtitle) }
+                case .editorialNote(let kicker, let headline, let body, _):
+                    if let kicker, !kicker.isEmpty { texts.append(kicker) }
+                    if let headline, !headline.isEmpty { texts.append(headline) }
+                    if !body.isEmpty { texts.append(body) }
+                case .split(let items, let caption, _):
+                    if let caption, !caption.isEmpty { texts.append(caption) }
+                    for item in items {
+                        if let c = item.caption, !c.isEmpty { texts.append(c) }
+                        if let m = item.metaLabel, !m.isEmpty { texts.append(m) }
+                    }
+                case .divider(let label, let timeBucket):
+                    if !label.isEmpty { texts.append(label) }
+                    if let timeBucket, !timeBucket.isEmpty { texts.append(timeBucket) }
+                case .contactSheet(let frames, _):
+                    for (idx, item) in frames.enumerated() {
+                        texts.append(String(format: "%02d · %@", idx + 1, item.frame.sceneCategory.displayName))
+                    }
+                case .palette:
+                    break
+                }
+            }
+            return texts
+        }
+
         /// Resolves the validated A2UI component tree in exact visual order against the committed snapshot.
         public static func build(from snapshot: FolioSnapshot, isDarkTheme: Bool) -> PrintPlan {
             let eligible = snapshot.eligibleFrames
             let frameMap = Dictionary(uniqueKeysWithValues: eligible.map { ($0.assetToken, $0) })
             let indexMap = Dictionary(uniqueKeysWithValues: eligible.enumerated().map { ($0.element.assetToken, $0.offset + 1) })
             let mono = snapshot.monochromeAssets
+            let hasAnyReliableTime = snapshot.isBuiltInDemo
+                || eligible.contains { snapshot.frameLocalMetadata[$0.assetToken]?.hasReliableCaptureTime == true }
 
             var blocks: [PrintBlock] = []
             var visited = Set<String>()
             var uniqueTokens = Set<String>()
-            var resolvedIssueLabel = "ISSUE 04"
+            var resolvedIssueLabel = "\(eligible.count) 张精选"
 
             func makeItem(_ token: String, caption: String? = nil) -> PrintFrameItem? {
                 guard let frame = frameMap[token] else { return nil }
                 uniqueTokens.insert(token)
                 let idx = indexMap[token] ?? 1
                 let meta = String(format: "%02d · %@", idx, frame.sceneCategory.displayName)
+                let cleanCap = sanitizeItemCaptionForPrint(
+                    caption,
+                    frame: frame,
+                    metadata: snapshot.frameLocalMetadata[token],
+                    isDemo: snapshot.isBuiltInDemo
+                )
                 return PrintFrameItem(
                     frame: frame,
                     isMonochrome: mono.contains(token),
-                    caption: caption,
+                    caption: cleanCap,
                     metaLabel: meta
                 )
             }
@@ -383,13 +424,11 @@ public final class DarkroomRenderer: @unchecked Sendable {
                 switch name {
                 case "HeroSpread":
                     let token = node.props["assetToken"]?.stringValue ?? snapshot.coverAssetToken ?? eligible.first?.assetToken ?? ""
-                    let title = node.props["title"]?.stringValue ?? snapshot.title
+                    let rawTitle = node.props["title"]?.stringValue ?? snapshot.title
+                    let title = sanitizeTitleForPrint(rawTitle, eligibleCount: eligible.count, isDemo: snapshot.isBuiltInDemo)
                     let rawSubtitle = node.props["subtitle"]?.stringValue
                     let cleanSubtitle = sanitizeSubtitleForPrint(rawSubtitle)
-                    let issue = compactIssueLabel(
-                        from: node.props["issueLabel"]?.stringValue,
-                        eligibleCount: eligible.count
-                    )
+                    let issue = "\(eligible.count) 张精选"
                     resolvedIssueLabel = issue
                     if let item = makeItem(token) {
                         blocks.append(.hero(frame: item, title: title, subtitle: cleanSubtitle, issueLabel: issue))
@@ -404,8 +443,10 @@ public final class DarkroomRenderer: @unchecked Sendable {
                 case "EditorialNote":
                     let body = node.props["body"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     if !body.isEmpty {
+                        let rawKicker = node.props["kicker"]?.stringValue
+                        let cleanKicker = sanitizeKickerForPrint(rawKicker)
                         blocks.append(.editorialNote(
-                            kicker: node.props["kicker"]?.stringValue,
+                            kicker: cleanKicker,
                             headline: node.props["headline"]?.stringValue,
                             body: body,
                             centered: node.props["align"]?.stringValue == "center"
@@ -430,9 +471,17 @@ public final class DarkroomRenderer: @unchecked Sendable {
                     }
 
                 case "SectionDivider":
-                    let label = node.props["label"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    if !label.isEmpty {
-                        blocks.append(.divider(label: label, timeBucket: node.props["timeBucket"]?.stringValue))
+                    let rawLabel = node.props["label"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let cleanLabel = sanitizeDividerLabelForPrint(rawLabel, isDemo: snapshot.isBuiltInDemo)
+                    let rawTime = node.props["timeBucket"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let cleanTime: String? = {
+                        guard hasAnyReliableTime, let rawTime, !rawTime.isEmpty, rawTime.lowercased() != "unknown" else {
+                            return nil
+                        }
+                        return rawTime
+                    }()
+                    if !cleanLabel.isEmpty {
+                        blocks.append(.divider(label: cleanLabel, timeBucket: cleanTime))
                     }
 
                 case "FilmStrip":
@@ -445,7 +494,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
                     }
 
                 case "GradeStrategyCard":
-                    // Interactive darkroom strategy card never prints on the gallery poster.
+                    // Interactive grading strategy card never prints on the gallery poster.
                     break
 
                 default:
@@ -481,13 +530,58 @@ public final class DarkroomRenderer: @unchecked Sendable {
             return snapshot.palette.filter(PrivacyFirewall.isValidHexColor)
         }
 
+        private static func sanitizeTitleForPrint(_ raw: String, eligibleCount: Int, isDemo: Bool) -> String {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { return isDemo ? "午后杉木与斜阳" : "这组照片" }
+            if trimmed == "35mm 接触印相" {
+                return isDemo ? "午后杉木与斜阳" : "这组照片 · \(eligibleCount) 张"
+            }
+            if !isDemo && (trimmed == "午后杉木与斜阳" || trimmed == "精选摄影集") {
+                return "这组照片"
+            }
+            return trimmed
+        }
+
+        private static func sanitizeKickerForPrint(_ raw: String?) -> String? {
+            guard let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+                return nil
+            }
+            if text.uppercased() == "MINIMAL EDIT" { return nil }
+            return text
+        }
+
+        private static func sanitizeDividerLabelForPrint(_ raw: String, isDemo: Bool) -> String {
+            if raw.contains("接触印相") { return "精选细节" }
+            if raw == "01 / 留白序章" { return isDemo ? "清晨到夜色" : "这组精选" }
+            if raw.uppercased().contains("ACT II") { return "雨后夜色" }
+            return raw
+        }
+
         private static func sanitizeSubtitleForPrint(_ raw: String?) -> String? {
             guard let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
                 return nil
             }
-            let technicalMarkers = ["端侧已折叠", "端侧已筛选", "连拍重复", "运动模糊", "已 100% 保留", "零像素外发"]
+            let technicalMarkers = ["端侧已折叠", "端侧已筛选", "连拍重复", "运动模糊", "已 100% 保留", "零像素外发", "35mm", "胶片精选"]
             if technicalMarkers.contains(where: { text.contains($0) }) {
                 return nil
+            }
+            return text
+        }
+
+        private static func sanitizeItemCaptionForPrint(
+            _ raw: String?,
+            frame: SemanticFrame,
+            metadata: FrameLocalMetadata?,
+            isDemo: Bool
+        ) -> String? {
+            guard let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+                return nil
+            }
+            if text.lowercased().contains("unknown") {
+                return frame.sceneCategory.displayName
+            }
+            if !isDemo && metadata?.hasReliableCaptureTime != true && text.contains("·") && text.contains(":") {
+                return frame.sceneCategory.displayName
             }
             return text
         }
@@ -503,16 +597,6 @@ public final class DarkroomRenderer: @unchecked Sendable {
                 return nil
             }
             return text
-        }
-
-        private static func compactIssueLabel(from raw: String?, eligibleCount: Int) -> String {
-            if let raw, !raw.isEmpty {
-                let first = raw.split(separator: "·").first?.trimmingCharacters(in: .whitespaces) ?? raw
-                if first.uppercased().hasPrefix("ISSUE") {
-                    return first.uppercased()
-                }
-            }
-            return String(format: "ISSUE %02d", max(1, eligibleCount))
         }
     }
 
@@ -663,7 +747,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
         }
 
         var drawOps: [LayoutDrawOp] = []
-        var cursorY: CGFloat = 240 // Masthead y 112 (h 56), hairline y 190, gap 50 -> hero starts at 240
+        var cursorY: CGFloat = 172 // Clean top margin (112) + subtle 2px hairline (124) + breathing room (48) -> zero brand watermark
 
         for block in plan.blocks {
             switch block {
@@ -1004,31 +1088,9 @@ public final class DarkroomRenderer: @unchecked Sendable {
         ctx.setFillColor(bgColor)
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: CGFloat(totalHeight)))
 
-        // Masthead (y 112, height 56) + Hairline (y 190, 2px)
-        drawBrandMark(in: ctx, rect: CGRect(x: margin, y: 118, width: 42, height: 34), ink: primaryInk)
-        let wordmarkAttr = makeEditorialAttributedString(
-            "FOLIOZERO",
-            fontSize: 36,
-            lineHeight: 56,
-            tracking: 6.0,
-            color: primaryInk,
-            style: .semibold
-        )
-        drawCoreText(wordmarkAttr, in: ctx, rect: CGRect(x: margin + 62, y: 112, width: 900, height: 56))
-
-        let issueAttr = makeEditorialAttributedString(
-            plan.issueLabel,
-            fontSize: 30,
-            lineHeight: 56,
-            tracking: 2.2,
-            color: secondaryInk,
-            style: .monospaced,
-            alignment: .right
-        )
-        drawCoreText(issueAttr, in: ctx, rect: CGRect(x: margin + 900, y: 116, width: contentWidth - 900, height: 56))
-
+        // Clean minimal top rule with generous breathing room (zero brand or English watermark)
         ctx.setFillColor(hairlineInk)
-        ctx.fill(CGRect(x: margin, y: 190, width: contentWidth, height: 2))
+        ctx.fill(CGRect(x: margin, y: 124, width: contentWidth, height: 2))
 
         // Execute measured layout ops
         for op in drawOps {
@@ -1119,31 +1181,9 @@ public final class DarkroomRenderer: @unchecked Sendable {
             }
         }
 
-        // Footer colophon
+        // Clean editorial closing rule + quiet whitespace margin (zero watermark, zero Darkroom / FRAMES text)
         ctx.setFillColor(hairlineInk)
         ctx.fill(CGRect(x: margin, y: footerY - 28, width: contentWidth, height: 2))
-
-        let footerLeft = makeEditorialAttributedString(
-            "FolioZero / Darkroom",
-            fontSize: 28,
-            lineHeight: 48,
-            tracking: 3.0,
-            color: secondaryInk,
-            style: .monospaced
-        )
-        drawCoreText(footerLeft, in: ctx, rect: CGRect(x: margin, y: footerY, width: 900, height: 48))
-
-        let footerRightText = String(format: "%02d FRAMES", plan.includedFrameCount)
-        let footerRight = makeEditorialAttributedString(
-            footerRightText,
-            fontSize: 28,
-            lineHeight: 48,
-            tracking: 3.0,
-            color: secondaryInk,
-            style: .monospaced,
-            alignment: .right
-        )
-        drawCoreText(footerRight, in: ctx, rect: CGRect(x: margin + 900, y: footerY, width: contentWidth - 900, height: 48))
 
         guard let outputCG = ctx.makeImage() else {
             throw ExportError.contextAllocationFailed
@@ -1310,7 +1350,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
             try data.write(to: url, options: [.atomic])
             renderedSquareCGs.append(squareCG)
 
-            let roleSuffix = cell.isCenterHero ? " · C位封面" : (cell.isPortraitProtected ? " · 人像护色" : (cell.isNightProtected ? " · 夜景护光" : ""))
+            let roleSuffix = cell.isCenterHero ? " · 封面主图" : (cell.isPortraitProtected ? " · 人像原样" : (cell.isNightProtected ? " · 夜景原样" : ""))
             tiles.append(BatchRenderedTile(
                 id: "\(idx)_\(cell.frame.assetToken)",
                 index: idx + 1,
@@ -1450,18 +1490,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
             ctx.setFillColor(bgColor)
             ctx.fill(CGRect(x: 0, y: 0, width: cardW, height: cardH))
 
-            // Top masthead
-            drawBrandMark(in: ctx, rect: CGRect(x: margin, y: 66, width: 32, height: 26), ink: primaryInk)
-            let brandAttr = makeEditorialAttributedString(
-                "FOLIOZERO",
-                fontSize: 24,
-                lineHeight: 34,
-                tracking: 4.5,
-                color: primaryInk,
-                style: .semibold
-            )
-            drawCoreText(brandAttr, in: ctx, rect: CGRect(x: margin + 46, y: 62, width: 420, height: 34))
-
+            // Clean top rule + quiet page number (zero brand watermark)
             let pageText = String(format: "%02d / %02d", slide.pageIndex, slide.totalPages)
             let pageAttr = makeEditorialAttributedString(
                 pageText,
@@ -1484,15 +1513,15 @@ public final class DarkroomRenderer: @unchecked Sendable {
                     let item = PrintFrameItem(frame: hero, isMonochrome: monochromeAssets.contains(hero.assetToken))
                     try drawPrintImage(in: ctx, rect: photoRect, item: item, tier: .export, assetStore: assetStore)
                 }
-                let issueAttr = makeEditorialAttributedString(
+                let countAttr = makeEditorialAttributedString(
                     slide.issueLabel,
                     fontSize: 22,
                     lineHeight: 32,
-                    tracking: 2.4,
+                    tracking: 1.6,
                     color: secondaryInk,
-                    style: .monospaced
+                    style: .body
                 )
-                drawCoreText(issueAttr, in: ctx, rect: CGRect(x: margin, y: 1212, width: contentW, height: 34))
+                drawCoreText(countAttr, in: ctx, rect: CGRect(x: margin, y: 1212, width: contentW, height: 34))
 
                 let titleAttr = makeEditorialAttributedString(
                     slide.title,
@@ -1568,16 +1597,18 @@ public final class DarkroomRenderer: @unchecked Sendable {
                 ctx.fill(sRect)
             }
 
-            let footerMeta = makeEditorialAttributedString(
-                slide.subtitle ?? slide.issueLabel,
-                fontSize: 20,
-                lineHeight: 28,
-                tracking: 1.4,
-                color: secondaryInk,
-                style: .monospaced,
-                alignment: .right
-            )
-            drawCoreText(footerMeta, in: ctx, rect: CGRect(x: margin + 320, y: 1484, width: contentW - 320, height: 32))
+            if let sub = slide.subtitle, !sub.isEmpty {
+                let footerMeta = makeEditorialAttributedString(
+                    sub,
+                    fontSize: 20,
+                    lineHeight: 28,
+                    tracking: 1.2,
+                    color: secondaryInk,
+                    style: .body,
+                    alignment: .right
+                )
+                drawCoreText(footerMeta, in: ctx, rect: CGRect(x: margin + 320, y: 1484, width: contentW - 320, height: 32))
+            }
 
             guard let cardCG = ctx.makeImage() else {
                 throw ExportError.contextAllocationFailed
@@ -1729,44 +1760,6 @@ public final class DarkroomRenderer: @unchecked Sendable {
         if let missingToken {
             throw ExportError.missingAsset(missingToken)
         }
-    }
-
-    /// Vector masthead mark mirroring the FolioZero AppIcon silhouette.
-    private func drawBrandMark(in ctx: CGContext, rect: CGRect, ink: CGColor) {
-        ctx.saveGState()
-        let strokeW: CGFloat = max(3.5, rect.height * 0.125)
-        let corner: CGFloat = rect.height * 0.24
-        let insetRect = rect.insetBy(dx: strokeW * 0.5, dy: strokeW * 0.5)
-        let framePath = CGPath(roundedRect: insetRect, cornerWidth: corner, cornerHeight: corner, transform: nil)
-        ctx.setStrokeColor(ink)
-        ctx.setLineWidth(strokeW)
-        ctx.addPath(framePath)
-        ctx.strokePath()
-
-        // Center spine
-        ctx.setFillColor(ink.copy(alpha: 0.45) ?? ink)
-        let spineW = strokeW * 0.65
-        ctx.fill(CGRect(x: rect.midX - spineW * 0.5, y: rect.minY + strokeW * 0.6, width: spineW, height: rect.height - strokeW * 1.2))
-
-        // Left dot (aperture / focus point)
-        let dotD = rect.height * 0.24
-        ctx.setFillColor(ink)
-        ctx.fillEllipse(in: CGRect(
-            x: rect.minX + rect.width * 0.21,
-            y: rect.minY + rect.height * 0.30,
-            width: dotD,
-            height: dotD
-        ))
-
-        // Right two typographic bars
-        let barH = strokeW * 0.72
-        let barX = rect.midX + rect.width * 0.10
-        let bar1 = CGPath(roundedRect: CGRect(x: barX, y: rect.minY + rect.height * 0.34, width: rect.width * 0.24, height: barH), cornerWidth: barH * 0.5, cornerHeight: barH * 0.5, transform: nil)
-        let bar2 = CGPath(roundedRect: CGRect(x: barX, y: rect.minY + rect.height * 0.55, width: rect.width * 0.19, height: barH), cornerWidth: barH * 0.5, cornerHeight: barH * 0.5, transform: nil)
-        ctx.addPath(bar1)
-        ctx.addPath(bar2)
-        ctx.fillPath()
-        ctx.restoreGState()
     }
 
     // MARK: - Core Text Two-Pass Measurement & Rendering (iOS + macOS Unified)

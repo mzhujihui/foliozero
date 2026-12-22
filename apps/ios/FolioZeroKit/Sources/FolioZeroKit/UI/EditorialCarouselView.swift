@@ -40,21 +40,18 @@ public struct EditorialCarouselView: View {
     }
 
     private var slides: [EditorialCarouselSlide] {
-        EditorialCarouselPlanner.planSlides(
-            frames: store.snapshot.frames,
-            coverAssetToken: store.snapshot.coverAssetToken,
-            title: store.snapshot.title,
-            narrativeAnchor: store.snapshot.narrativeAnchor,
-            paletteHexes: store.snapshot.palette
-        )
+        store.snapshot.plannedCarouselSlides()
     }
 
     private var postCopy: XiaohongshuPostCopy {
         SocialCopyGenerator.xiaohongshuCopy(
             narrativeAnchor: store.snapshot.narrativeAnchor,
             title: store.snapshot.title,
-            frames: store.snapshot.frames,
-            slideCount: max(1, slides.count)
+            frames: slides.flatMap(\.frames),
+            slideCount: max(1, slides.count),
+            totalInputCount: store.snapshot.frames.count,
+            localMetadata: store.snapshot.frameLocalMetadata,
+            isBuiltInDemo: store.snapshot.isBuiltInDemo
         )
     }
 
@@ -94,11 +91,10 @@ public struct EditorialCarouselView: View {
     private var carouselHeader: some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("EDITORIAL 3:4  /  \(slides.count) SLIDES")
-                    .font(FolioFonts.issueMono())
-                    .tracking(1.3)
+                Text("3:4 轮播 · 共 \(slides.count) 页")
+                    .font(FolioFonts.secondary())
                     .foregroundStyle(palette.secondaryText)
-                Text("小红书 · 电影感杂志轮播")
+                Text("留白杂志卡片")
                     .font(FolioFonts.chapterTitle())
                     .foregroundStyle(palette.primaryText)
             }
@@ -143,15 +139,8 @@ public struct EditorialCarouselView: View {
         let innerW = width - pad * 2
 
         return VStack(alignment: .leading, spacing: 0) {
-            // Card top masthead
+            // Clean minimal card header matching zero-watermark export
             HStack {
-                HStack(spacing: 5) {
-                    FolioBrandMark(size: 13, color: palette.primaryText)
-                    Text("FOLIOZERO")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .tracking(1.8)
-                        .foregroundStyle(palette.primaryText)
-                }
                 Spacer()
                 Text(String(format: "%02d / %02d", slide.pageIndex, slide.totalPages))
                     .font(.system(size: 9.5, weight: .medium, design: .monospaced))
@@ -173,7 +162,7 @@ public struct EditorialCarouselView: View {
 
             Spacer(minLength: 8)
 
-            // Bottom 5-color palette corner badge + issue/time stamp
+            // Bottom 5-color palette corner badge + clean metadata
             Rectangle().fill(palette.border).frame(height: hairline)
                 .padding(.bottom, 8)
 
@@ -186,10 +175,12 @@ public struct EditorialCarouselView: View {
                     }
                 }
                 Spacer()
-                Text(slide.subtitle ?? slide.issueLabel)
-                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(palette.secondaryText)
-                    .lineLimit(1)
+                if let sub = slide.subtitle, !sub.isEmpty {
+                    Text(sub)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(palette.secondaryText)
+                        .lineLimit(1)
+                }
             }
         }
         .padding(pad)
@@ -283,7 +274,7 @@ public struct EditorialCarouselView: View {
             .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
         }
         .buttonStyle(FolioPhotoPressStyle())
-        .accessibilityLabel("\(frame.sceneCategory.displayName)，点按进入暗房调色")
+        .accessibilityLabel("\(frame.sceneCategory.displayName)，点按调颜色")
     }
 
     // MARK: - Page Indicator Dots
@@ -308,7 +299,7 @@ public struct EditorialCarouselView: View {
         let copy = postCopy
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("小红书配文")
+                Text("配套文案")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(palette.secondaryText)
                 Spacer()
@@ -328,7 +319,7 @@ public struct EditorialCarouselView: View {
                     .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("复制小红书标题正文与标签")
+                .accessibilityLabel("复制标题正文与标签")
             }
 
             Text(copy.title)
@@ -390,7 +381,7 @@ public struct EditorialCarouselView: View {
             FolioHaptics.lightImpact()
         }
         copiedRecently = true
-        onShowToast("已复制小红书标题、正文与标签")
+        onShowToast("已复制标题、正文与标签")
     }
 
     private var emptyState: some View {
@@ -398,10 +389,10 @@ public struct EditorialCarouselView: View {
             Image(systemName: "rectangle.portrait.on.rectangle.portrait")
                 .font(.system(size: 28, weight: .light))
                 .foregroundStyle(palette.secondaryText)
-            Text("当前没有可生成 3:4 轮播的照片")
+            Text("当前没有选中的照片")
                 .font(FolioFonts.action())
                 .foregroundStyle(palette.primaryText)
-            Button("从废片篮恢复") {
+            Button("从暂未选中放回") {
                 onOpenCullBasket()
             }
             .font(FolioFonts.action())

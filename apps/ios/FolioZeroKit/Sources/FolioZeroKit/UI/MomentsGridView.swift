@@ -4,10 +4,9 @@ import SwiftUI
 import CoreHaptics
 import UIKit
 
-/// Format ①: WeChat Moments 3×3 Grid Studio ("朋友圈 · 九宫格").
-/// Keeps 100x Kinfolk/Halide paper & obsidian aesthetics: zero clutter, C-slot center anchor,
-/// saliency-cropped 1:1 tiles, restrained 3-tone copy bar, and one-tap group grading with
-/// explicit portrait + dual night protection.
+/// Format ①: Curated 3×3 Grid Studio ("九宫格").
+/// Uses the single frozen `store.snapshot.plannedMomentsCells()` across preview, copy, and export,
+/// surfaces explainable editorial margin-note reasons, and lets users swap any tile in one tap.
 public struct MomentsGridView: View {
     @ObservedObject public var store: SurfaceStore
     public let palette: DarkroomPalette
@@ -21,6 +20,7 @@ public struct MomentsGridView: View {
 
     @State private var copyStyle: MomentsCopyStyle = .minimal
     @State private var copiedRecently: Bool = false
+    @State private var swapTargetCell: MomentsGridCell?
 
     public init(
         store: SurfaceStore,
@@ -43,19 +43,27 @@ public struct MomentsGridView: View {
     }
 
     private var cells: [MomentsGridCell] {
-        MomentsGridPlanner.planGrid(
-            frames: store.snapshot.frames,
-            coverAssetToken: store.snapshot.coverAssetToken
-        )
+        store.snapshot.plannedMomentsCells()
     }
 
     private var currentCaption: String {
+        // Strictly derived from the SAME frozen grid selection shown on screen & exported
         SocialCopyGenerator.momentsCaption(
             style: copyStyle,
             narrativeAnchor: store.snapshot.narrativeAnchor,
             title: store.snapshot.title,
-            frames: store.snapshot.frames
+            frames: cells.map(\.frame),
+            localMetadata: store.snapshot.frameLocalMetadata,
+            isBuiltInDemo: store.snapshot.isBuiltInDemo
         )
+    }
+
+    /// Replacement candidates: frames not currently in the 9-grid (overflow eligible + unselected pool).
+    private var replacementCandidates: [SemanticFrame] {
+        let activeTokens = Set(cells.map(\.frame.assetToken))
+        let overflowEligible = store.snapshot.eligibleFrames.filter { !activeTokens.contains($0.assetToken) }
+        let unselected = store.snapshot.culledFrames.filter { LocalAssetStore.shared.hasAsset(for: $0.assetToken) }
+        return overflowEligible + unselected
     }
 
     public var body: some View {
@@ -72,29 +80,50 @@ public struct MomentsGridView: View {
                 emptyState
             } else {
                 nineGridPlate
+                selectionReasonsRibbon
                 momentsCopyCard
                 gradeSyncBriefCard
             }
         }
         .padding(.horizontal, metrics.horizontalMargin)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .sheet(item: $swapTargetCell) { target in
+            SwapGridCandidateSheet(
+                store: store,
+                targetCell: target,
+                candidates: replacementCandidates,
+                palette: palette,
+                onPick: { newToken in
+                    let ok = store.swapFrameInGrid(replacing: target.frame.assetToken, with: newToken)
+                    swapTargetCell = nil
+                    if ok {
+                        FolioHaptics.lightImpact()
+                    }
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
     }
 
     // MARK: - Editorial Masthead Row
 
     private var headerRow: some View {
         let total = store.snapshot.frames.count
-        let eligibleCount = store.snapshot.eligibleFrames.count
         let culledCount = store.snapshot.culledFrames.count
-        let activeTitle = store.snapshot.narrativeAnchor?.isEmpty == false
-            ? (store.snapshot.narrativeAnchor ?? store.snapshot.title)
-            : store.snapshot.title
+        let activeTitle: String = {
+            if let anchor = store.snapshot.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !anchor.isEmpty
+            {
+                return anchor
+            }
+            return store.snapshot.title
+        }()
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 8) {
-                Text("MOMENTS 3×3  /  \(min(9, eligibleCount)) FRAMES")
-                    .font(FolioFonts.issueMono())
-                    .tracking(1.3)
+                Text("从 \(total) 张里挑出 \(cells.count) 张")
+                    .font(FolioFonts.secondary())
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)
 
@@ -108,7 +137,7 @@ public struct MomentsGridView: View {
                         HStack(spacing: 4) {
                             Image(systemName: "tray")
                                 .font(.system(size: 10.5, weight: .semibold))
-                            Text("已筛 \(culledCount) 废片 / 共 \(total) 张")
+                            Text("暂未选中 \(culledCount)")
                                 .font(.system(size: 11.5, weight: .medium))
                         }
                         .padding(.horizontal, 9)
@@ -119,7 +148,7 @@ public struct MomentsGridView: View {
                         .overlay(Capsule().stroke(palette.copperStroke, lineWidth: hairline))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("查看本地废片篮，当前折叠 \(culledCount) 张废片")
+                    .accessibilityLabel("查看暂未选中的 \(culledCount) 张照片")
                 }
             }
 
@@ -129,14 +158,15 @@ public struct MomentsGridView: View {
                     .foregroundStyle(palette.primaryText)
                     .lineLimit(2)
                 Spacer(minLength: 8)
-                Text("点任意格进暗房")
+                Text("点照片调颜色 · 长按换一张")
                     .font(.system(size: 11.5))
                     .foregroundStyle(palette.secondaryText)
+                    .lineLimit(1)
             }
         }
     }
 
-    // MARK: - 3×3 Curated Moments Grid (C-Slot Center + Saliency Anchored)
+    // MARK: - 3×3 Curated Grid (Center Hero + Saliency Anchored)
 
     private var nineGridPlate: some View {
         let gap: CGFloat = 4
@@ -160,10 +190,10 @@ public struct MomentsGridView: View {
             // Quiet visual-balance footer legend
             HStack(spacing: 12) {
                 HStack(spacing: 4) {
-                    Image(systemName: "lock.fill")
+                    Image(systemName: "pin.fill")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(palette.copperAccent)
-                    Text("C位主图居中")
+                    Text("封面居中")
                 }
 
                 let portraitCount = cells.filter(\.isPortraitProtected).count
@@ -173,7 +203,7 @@ public struct MomentsGridView: View {
                         Image(systemName: "person.fill")
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(palette.copperAccent)
-                        Text("\(portraitCount) 人像护色")
+                        Text("人像保持原样")
                     }
                 }
                 if nightCount > 0 {
@@ -181,7 +211,7 @@ public struct MomentsGridView: View {
                         Image(systemName: "moon.fill")
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(palette.copperAccent)
-                        Text("\(nightCount) 夜景护光")
+                        Text("夜景保持原样")
                     }
                 }
                 Spacer(minLength: 0)
@@ -194,6 +224,7 @@ public struct MomentsGridView: View {
     private func gridTile(cell: MomentsGridCell, side: CGFloat) -> some View {
         let frame = cell.frame
         let isMono = store.isMonochrome(assetToken: frame.assetToken)
+        let canSwap = !replacementCandidates.isEmpty
 
         return Button {
             FolioHaptics.selection()
@@ -216,9 +247,9 @@ public struct MomentsGridView: View {
                         Spacer()
                         if cell.isCenterHero {
                             HStack(spacing: 3) {
-                                Image(systemName: frame.locked ? "lock.fill" : "star.fill")
+                                Image(systemName: frame.locked ? "pin.fill" : "star.fill")
                                     .font(.system(size: 8.5, weight: .bold))
-                                Text("C位")
+                                Text("封面")
                                     .font(.system(size: 9.5, weight: .semibold))
                             }
                             .padding(.horizontal, 6)
@@ -267,7 +298,16 @@ public struct MomentsGridView: View {
             Button {
                 onOpenDarkroom(frame.assetToken)
             } label: {
-                Label("在暗房调色", systemImage: "dial.low")
+                Label("调颜色", systemImage: "dial.low")
+            }
+
+            if canSwap {
+                Button {
+                    FolioHaptics.selection()
+                    swapTargetCell = cell
+                } label: {
+                    Label("换一张", systemImage: "arrow.triangle.2.circlepath")
+                }
             }
 
             if !cell.isCenterHero {
@@ -275,7 +315,7 @@ public struct MomentsGridView: View {
                     FolioHaptics.lightImpact()
                     store.setCoverAsset(assetToken: frame.assetToken)
                 } label: {
-                    Label("设为 C 位封面", systemImage: "star")
+                    Label("设为封面", systemImage: "star")
                 }
             }
 
@@ -283,21 +323,96 @@ public struct MomentsGridView: View {
                 FolioHaptics.lightImpact()
                 store.setFrameLocked(assetToken: frame.assetToken, locked: !frame.locked, isCover: cell.isCenterHero)
             } label: {
-                Label(frame.locked ? "解除锁定" : "锁定参数", systemImage: frame.locked ? "lock.open" : "lock")
+                Label(frame.locked ? "取消钉住" : "钉住这张", systemImage: frame.locked ? "pin.slash" : "pin")
             }
 
             if !frame.locked {
                 Button(role: .destructive) {
-                    store.cullFrame(assetToken: frame.assetToken, reason: "手动移入废片篮")
+                    store.cullFrame(assetToken: frame.assetToken, reason: "手动移至暂未选中")
                 } label: {
-                    Label("移入废片篮（原图保留）", systemImage: "tray.and.arrow.down")
+                    Label("放到暂未选中", systemImage: "tray.and.arrow.down")
                 }
             }
         }
-        .accessibilityLabel("九宫格第 \(cell.slotIndex + 1) 格，\(frame.sceneCategory.displayName)\(cell.isCenterHero ? "，C位主图" : "")，点按进入暗房调色")
+        .accessibilityLabel(tileAccessibilityLabel(cell: cell))
     }
 
-    // MARK: - Restrained 3-Tone Moments Copy Strip
+    private func tileAccessibilityLabel(cell: MomentsGridCell) -> String {
+        var parts = [
+            "九宫格第 \(cell.slotIndex + 1) 格",
+            cell.frame.sceneCategory.displayName,
+        ]
+        if cell.isCenterHero { parts.append("封面") }
+        if let reason = cell.selectionReason, !reason.isEmpty {
+            parts.append("入选理由：\(reason)")
+        }
+        parts.append("点按调颜色")
+        return parts.joined(separator: "，")
+    }
+
+    // MARK: - Editorial Margin-Note Reasons Strip ("挑得有理由")
+
+    @ViewBuilder
+    private var selectionReasonsRibbon: some View {
+        let annotated = cells.compactMap { cell -> (index: Int, reason: String, cell: MomentsGridCell)? in
+            guard let reason = cell.selectionReason, !reason.isEmpty else { return nil }
+            return (cell.slotIndex + 1, reason, cell)
+        }
+        if !annotated.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("为什么挑这 \(cells.count) 张")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.secondaryText)
+                    Spacer()
+                    if !replacementCandidates.isEmpty {
+                        Button("换一张") {
+                            FolioHaptics.selection()
+                            swapTargetCell = cells.first(where: { !$0.isCenterHero }) ?? cells.first
+                        }
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.copperAccent)
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(annotated, id: \.cell.id) { item in
+                            Button {
+                                FolioHaptics.selection()
+                                if !replacementCandidates.isEmpty {
+                                    swapTargetCell = item.cell
+                                } else {
+                                    onOpenDarkroom(item.cell.frame.assetToken)
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Text(String(format: "%02d", item.index))
+                                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(palette.copperAccent)
+                                    Text(item.reason)
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(palette.bodyText)
+                                }
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(palette.surface)
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .stroke(palette.border, lineWidth: hairline)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Restrained 3-Tone Copy Strip
 
     private var momentsCopyCard: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -345,7 +460,7 @@ public struct MomentsGridView: View {
                     .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("复制朋友圈配文")
+                .accessibilityLabel("复制配文")
             }
 
             Text(currentCaption)
@@ -372,7 +487,7 @@ public struct MomentsGridView: View {
         UIPasteboard.general.string = currentCaption
         triggerCopyHaptic()
         copiedRecently = true
-        onShowToast("已复制朋友圈配文（\(copyStyle.label)）")
+        onShowToast("已复制配文（\(copyStyle.label)）")
     }
 
     private func triggerCopyHaptic() {
@@ -400,7 +515,7 @@ public struct MomentsGridView: View {
         FolioHaptics.lightImpact()
     }
 
-    // MARK: - Group Grading Card (Explicit Portrait + Dual Night Protection)
+    // MARK: - Unified Color Card (Plain Explanation for Portrait & Night Protection)
 
     @ViewBuilder
     private var gradeSyncBriefCard: some View {
@@ -420,28 +535,34 @@ public struct MomentsGridView: View {
                 referenceMonochrome: store.isMonochrome(assetToken: plan.referenceAssetToken),
                 monochromeAssets: store.snapshot.monochromeAssets
             )
+            let styleCue = plan.referenceGrade.matchedPreset(
+                isMonochrome: store.isMonochrome(assetToken: plan.referenceAssetToken)
+            )?.displayName ?? plan.referenceGrade.humanTempCue
 
             VStack(alignment: .leading, spacing: 12) {
                 Rectangle().fill(palette.border).frame(height: hairline)
 
                 HStack(alignment: .firstTextBaseline) {
-                    Text("九宫格色温同步")
+                    Text("统一这组颜色")
                         .font(FolioFonts.action())
                         .foregroundStyle(palette.primaryText)
                     Spacer()
-                    Text(plan.referenceGrade.formattedTemp)
-                        .font(FolioFonts.issueMono())
+                    Text(styleCue)
+                        .font(FolioFonts.secondary())
                         .foregroundStyle(palette.copperAccent)
                 }
 
-                let protectionText: String = {
-                    var items: [String] = []
-                    if portraitCount > 0 { items.append("\(portraitCount) 张人像肤色") }
-                    if nightCount > 0 { items.append("\(nightCount) 张夜景暖光") }
-                    return items.isEmpty ? "。" : "，同时自动保护 \(items.joined(separator: " + "))。"
+                let explanationText: String = {
+                    var notes: [String] = []
+                    if portraitCount > 0 { notes.append("有人像的照片先保持原样，避免肤色变奇怪") }
+                    if nightCount > 0 { notes.append("夜景照片先保持原样，保留原本灯光") }
+                    if notes.isEmpty {
+                        return "可把 \(plan.targets.count) 张光线接近的照片统一到同样色调。"
+                    }
+                    return notes.joined(separator: "；") + "。点缩略图可单独微调。"
                 }()
 
-                Text("主图同步至 \(plan.targets.count) 张日景/黄昏照\(protectionText)")
+                Text(explanationText)
                     .font(FolioFonts.secondary())
                     .foregroundStyle(palette.secondaryText)
                     .lineSpacing(3)
@@ -456,7 +577,7 @@ public struct MomentsGridView: View {
                         FolioHaptics.lightImpact()
                         _ = store.applyGroupGradeStrategy()
                     } label: {
-                        Text(plan.targets.isEmpty ? "无可同步照片" : "同步 \(plan.targets.count) 张日景色调")
+                        Text(plan.targets.isEmpty ? "没有可统一的照片" : "统一颜色（\(plan.targets.count) 张）")
                             .font(FolioFonts.action())
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .background(plan.targets.isEmpty ? palette.ghostButtonBg : palette.primaryButtonBg)
@@ -470,7 +591,7 @@ public struct MomentsGridView: View {
                             FolioHaptics.selection()
                             _ = store.undoLastGradeSync()
                         } label: {
-                            Text("撤销")
+                            Text("撤回")
                                 .font(FolioFonts.action())
                                 .padding(.horizontal, 16)
                                 .frame(minHeight: 44)
@@ -490,10 +611,10 @@ public struct MomentsGridView: View {
             Image(systemName: "square.grid.3x3")
                 .font(.system(size: 28, weight: .light))
                 .foregroundStyle(palette.secondaryText)
-            Text("当前没有可排入九宫格的照片")
+            Text("当前没有选中的照片")
                 .font(FolioFonts.action())
                 .foregroundStyle(palette.primaryText)
-            Button("从废片篮恢复") {
+            Button("从暂未选中放回") {
                 onOpenCullBasket()
             }
             .font(FolioFonts.action())
@@ -505,6 +626,79 @@ public struct MomentsGridView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 48)
+    }
+}
+
+// MARK: - One-Tap Grid Tile Replacement Sheet ("换一张")
+
+private struct SwapGridCandidateSheet: View {
+    @ObservedObject var store: SurfaceStore
+    let targetCell: MomentsGridCell
+    let candidates: [SemanticFrame]
+    let palette: DarkroomPalette
+    let onPick: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                palette.canvas.ignoresSafeArea()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("挑一张替换第 \(targetCell.slotIndex + 1) 格（原照片会移到暂未选中，可随时放回）")
+                            .font(FolioFonts.secondary())
+                            .foregroundStyle(palette.secondaryText)
+
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 10)], spacing: 12) {
+                            ForEach(candidates) { frame in
+                                let meta = store.snapshot.frameLocalMetadata[frame.assetToken]
+                                let reason = frame.isCulled
+                                    ? FrameLocalMetadata.plainCullReason(for: frame, metadata: meta)
+                                    : (meta?.selectionReason ?? frame.sceneCategory.displayName)
+                                Button {
+                                    onPick(frame.assetToken)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        GradedPhotoView(
+                                            assetToken: frame.assetToken,
+                                            grade: frame.manualGrade,
+                                            isMonochrome: store.isMonochrome(assetToken: frame.assetToken),
+                                            tier: .analysis,
+                                            saliencyBox: frame.saliencyBox
+                                        )
+                                        .frame(height: 118)
+                                        .frame(maxWidth: .infinity)
+                                        .clipped()
+                                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+
+                                        Text(reason)
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(palette.primaryText)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        Text("都还在你的相册里，FolioZero 不会删除任何照片")
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.secondaryText)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.top, 8)
+                    }
+                    .padding(16)
+                }
+            }
+            .navigationTitle("换一张")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("取消") { dismiss() }
+                        .foregroundStyle(palette.secondaryText)
+                }
+            }
+        }
     }
 }
 #endif

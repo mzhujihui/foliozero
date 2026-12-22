@@ -18,26 +18,70 @@ public struct NoOpVisionCaptionProvider: VisionCaptionProvider {
     }
 }
 
-/// Real 100% On-Device Photo Analyzer using Vision + CoreImage + Laplacian variance.
+/// Evaluates image aesthetics and utility (screenshot/document/QR) status on-device.
+/// Allows deterministic test injection while defaulting to Apple's iOS 18+ CalculateImageAestheticsScoresRequest.
+public protocol ImageAestheticsProvider: Sendable {
+    func evaluate(cgImage: CGImage) async -> (score: Double?, isUtility: Bool)?
+}
+
+/// Default on-device aesthetics provider using iOS 18+ / macOS 15+ CalculateImageAestheticsScoresRequest.
+public struct SystemImageAestheticsProvider: ImageAestheticsProvider {
+    public init() {}
+
+    public func evaluate(cgImage: CGImage) async -> (score: Double?, isUtility: Bool)? {
+        if #available(iOS 18.0, macOS 15.0, *) {
+            do {
+                let request = CalculateImageAestheticsScoresRequest()
+                let observation = try await request.perform(on: cgImage)
+                if observation.isUtility {
+                    let utilityScore = min(0.45, max(0.15, Double((observation.overallScore + 1.0) * 0.25)))
+                    return (utilityScore, true)
+                }
+                let mapped = Double((observation.overallScore + 1.0) / 2.0)
+                return (min(0.98, max(0.15, mapped)), false)
+            } catch {
+                return nil
+            }
+        }
+        return nil
+    }
+}
+
+/// Real 100% On-Device Photo Analyzer using Vision + CoreImage + Subject-ROI Laplacian variance + EXIF ImageIO.
 /// Operates exclusively on 512px ImageIO downsampled buffers and produces zero-raw-pixel SemanticFrame records.
 public final class OnDevicePhotoAnalyzer: Sendable {
     private let assetStore: LocalAssetStore
     private let captionProvider: any VisionCaptionProvider
+    private let aestheticsProvider: any ImageAestheticsProvider
 
     public init(
         assetStore: LocalAssetStore = .shared,
-        captionProvider: any VisionCaptionProvider = NoOpVisionCaptionProvider()
+        captionProvider: any VisionCaptionProvider = NoOpVisionCaptionProvider(),
+        aestheticsProvider: any ImageAestheticsProvider = SystemImageAestheticsProvider()
     ) {
         self.assetStore = assetStore
         self.captionProvider = captionProvider
+        self.aestheticsProvider = aestheticsProvider
     }
 
     public struct BatchAnalysisResult: Sendable {
         public let frames: [SemanticFrame]
+        public let localMetadataByToken: [String: FrameLocalMetadata]
         public let aggregatedPalette: [String]
         public let duplicateCount: Int
         public let blurryCount: Int
+        public let utilityCount: Int
+        public let failedDecodeCount: Int
     }
+
+    /// Neutral protocol-compliant placeholder when true EXIF capture time is unavailable.
+    /// Never displayed in consumer UI or exports.
+    public static let unknownTimeBucket = "unknown"
+
+    /// Minimum face bounding-box area ratio (or max edge ratio) required to classify a frame as a primary portrait.
+    /// Distant passersby with tiny background faces remain street/daylight scenes.
+    public static let primaryPortraitAreaThreshold: Double = 0.018
+    public static let primaryPortraitEdgeThreshold: Double = 0.12
 
     // MARK: - Single & Batch Analysis
 
@@ -46,34 +90,50 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         startingStopIndex: Int = 1,
         existingFrames: [SemanticFrame] = []
     ) async -> BatchAnalysisResult {
-        var rawObservations: [(token: String, cgImage: CGImage, featurePrint: VNFeaturePrintObservation?, frame: SemanticFrame)] = []
+        struct RawEntry {
+            let token: String
+            let featurePrint: VNFeaturePrintObservation?
+            var frame: SemanticFrame
+            var metadata: FrameLocalMetadata
+        }
+
+        var rawEntries: [RawEntry] = []
+        var failedDecodeCount = 0
 
         for (offset, token) in assetTokens.enumerated() {
             guard let cgImage = assetStore.loadDownsampledCGImage(for: token, tier: .analysis) else {
+                failedDecodeCount += 1
                 continue
             }
             let stopNumber = startingStopIndex + offset
-            let (frame, featurePrint) = await analyzeSingle(
+            let captureDate = assetStore.captureDate(for: token)
+            let analyzed = await analyzeSingleDetailed(
                 assetToken: token,
                 cgImage: cgImage,
-                stopNumber: stopNumber
+                stopNumber: stopNumber,
+                captureDate: captureDate
             )
-            rawObservations.append((token, cgImage, featurePrint, frame))
+            rawEntries.append(RawEntry(
+                token: token,
+                featurePrint: analyzed.featurePrint,
+                frame: analyzed.frame,
+                metadata: analyzed.metadata
+            ))
         }
 
         // Near-duplicate clustering via VNFeaturePrintObservation distance
-        var clusterAssignments = Array(repeating: -1, count: rawObservations.count)
+        var clusterAssignments = Array(repeating: -1, count: rawEntries.count)
         var nextCluster = 1
         let duplicateDistanceThreshold: Float = 0.42
 
-        for i in 0..<rawObservations.count {
+        for i in 0..<rawEntries.count {
             if clusterAssignments[i] == -1 {
                 clusterAssignments[i] = nextCluster
                 nextCluster += 1
             }
-            guard let fpA = rawObservations[i].featurePrint else { continue }
-            for j in (i + 1)..<rawObservations.count {
-                guard clusterAssignments[j] == -1, let fpB = rawObservations[j].featurePrint else { continue }
+            guard let fpA = rawEntries[i].featurePrint else { continue }
+            for j in (i + 1)..<rawEntries.count {
+                guard clusterAssignments[j] == -1, let fpB = rawEntries[j].featurePrint else { continue }
                 var distance: Float = 1.0
                 if (try? fpA.computeDistance(&distance, to: fpB)) != nil, distance < duplicateDistanceThreshold {
                     clusterAssignments[j] = clusterAssignments[i]
@@ -81,7 +141,6 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             }
         }
 
-        // Group by cluster and keep sharpest/highest aesthetics frame per cluster; mark rest as culled
         var clusterGroups: [Int: [Int]] = [:]
         for (idx, cid) in clusterAssignments.enumerated() {
             clusterGroups[cid, default: []].append(idx)
@@ -89,62 +148,144 @@ public final class OnDevicePhotoAnalyzer: Sendable {
 
         var duplicateCount = 0
         var blurryCount = 0
-        var finalizedFrames = rawObservations.map(\.frame)
+        var utilityCount = 0
 
+        // 1. Utility images (screenshots / documents / QR) go straight to "暂未选中" with clear reason
+        for idx in rawEntries.indices where rawEntries[idx].metadata.isUtility {
+            rawEntries[idx].frame.isCulled = true
+            rawEntries[idx].frame.cullReason = "是截图 / 文档"
+            rawEntries[idx].metadata.cullReasonTag = "是截图 / 文档"
+            utilityCount += 1
+        }
+
+        // 2. Cluster dedup: pick best expression / face quality + sharpness + aesthetics per cluster
         for (cid, indices) in clusterGroups {
             let clusterLabel = String(format: "cluster_%02d", cid)
             for idx in indices {
-                finalizedFrames[idx].clusterId = clusterLabel
+                rawEntries[idx].frame.clusterId = clusterLabel
             }
-            if indices.count > 1 {
-                let bestIdx = indices.max { a, b in
-                    let scoreA = finalizedFrames[a].aestheticsScore * 0.6 + finalizedFrames[a].sharpnessScore * 0.4
-                    let scoreB = finalizedFrames[b].aestheticsScore * 0.6 + finalizedFrames[b].sharpnessScore * 0.4
-                    return scoreA < scoreB
+
+            let nonUtilityIndices = indices.filter { !rawEntries[$0].metadata.isUtility }
+            guard nonUtilityIndices.count > 1 else { continue }
+
+            let bestIdx = nonUtilityIndices.max { a, b in
+                Self.clusterCandidateScore(frame: rawEntries[a].frame, metadata: rawEntries[a].metadata)
+                    < Self.clusterCandidateScore(frame: rawEntries[b].frame, metadata: rawEntries[b].metadata)
+            }
+
+            for idx in nonUtilityIndices where idx != bestIdx {
+                rawEntries[idx].frame.isCulled = true
+                if rawEntries[idx].metadata.eyesOpenDetected == false {
+                    rawEntries[idx].frame.cullReason = "眼睛闭了"
+                    rawEntries[idx].metadata.cullReasonTag = "眼睛闭了"
+                } else {
+                    rawEntries[idx].frame.cullReason = "和旁边那张很像"
+                    rawEntries[idx].metadata.cullReasonTag = "和旁边那张很像"
                 }
-                for idx in indices where idx != bestIdx {
-                    finalizedFrames[idx].isCulled = true
-                    finalizedFrames[idx].cullReason = "端侧连拍重复帧"
-                    duplicateCount += 1
+                duplicateCount += 1
+            }
+
+            if let bestIdx {
+                let bestSharpness = rawEntries[bestIdx].frame.sharpnessScore
+                let bestHasSharpEdge = nonUtilityIndices.allSatisfy { idx in
+                    idx == bestIdx || bestSharpness >= rawEntries[idx].frame.sharpnessScore + 0.03
+                }
+                if rawEntries[bestIdx].frame.containsPortrait == true,
+                   rawEntries[bestIdx].metadata.eyesOpenDetected == true
+                {
+                    rawEntries[bestIdx].metadata.selectionReason = "眼睛都睁着"
+                } else if bestHasSharpEdge {
+                    rawEntries[bestIdx].metadata.selectionReason = "这张最清楚"
                 }
             }
         }
 
-        // Blur culling for frames with very low Laplacian sharpness
-        for idx in finalizedFrames.indices where !finalizedFrames[idx].isCulled {
-            if finalizedFrames[idx].sharpnessScore < 0.22 {
-                finalizedFrames[idx].isCulled = true
-                finalizedFrames[idx].cullReason = "端侧运动模糊"
+        // 3. Subject-ROI blur culling for remaining frames with very low sharpness
+        for idx in rawEntries.indices where !rawEntries[idx].frame.isCulled {
+            if rawEntries[idx].frame.sharpnessScore < 0.22 {
+                rawEntries[idx].frame.isCulled = true
+                rawEntries[idx].frame.cullReason = "有点糊"
+                rawEntries[idx].metadata.cullReasonTag = "有点糊"
                 blurryCount += 1
+            } else if rawEntries[idx].frame.containsPortrait == true,
+                      rawEntries[idx].metadata.eyesOpenDetected == false,
+                      rawEntries.filter({ !$0.frame.isCulled }).count > 1
+            {
+                rawEntries[idx].frame.isCulled = true
+                rawEntries[idx].frame.cullReason = "眼睛闭了"
+                rawEntries[idx].metadata.cullReasonTag = "眼睛闭了"
             }
         }
 
-        // Guard against culling every single frame in tiny batches
-        if !finalizedFrames.isEmpty && finalizedFrames.allSatisfy(\.isCulled) {
-            if let bestIdx = finalizedFrames.indices.max(by: {
-                finalizedFrames[$0].aestheticsScore < finalizedFrames[$1].aestheticsScore
+        // 4. Guard against culling every single non-utility frame in tiny batches
+        if !rawEntries.isEmpty && rawEntries.allSatisfy({ $0.frame.isCulled }) {
+            let nonUtilityIndices = rawEntries.indices.filter { !rawEntries[$0].metadata.isUtility }
+            let rescuePool = nonUtilityIndices.isEmpty ? Array(rawEntries.indices) : nonUtilityIndices
+            if let bestIdx = rescuePool.max(by: {
+                Self.clusterCandidateScore(frame: rawEntries[$0].frame, metadata: rawEntries[$0].metadata)
+                    < Self.clusterCandidateScore(frame: rawEntries[$1].frame, metadata: rawEntries[$1].metadata)
             }) {
-                finalizedFrames[bestIdx].isCulled = false
-                finalizedFrames[bestIdx].cullReason = nil
+                rawEntries[bestIdx].frame.isCulled = false
+                rawEntries[bestIdx].frame.cullReason = nil
+                rawEntries[bestIdx].metadata.cullReasonTag = nil
             }
         }
 
+        // 5. Assign truthful plain-language selection reasons for remaining selected frames
+        let clusterCounts = Dictionary(grouping: rawEntries, by: { $0.frame.clusterId }).mapValues(\.count)
+        for idx in rawEntries.indices where !rawEntries[idx].frame.isCulled {
+            if rawEntries[idx].metadata.selectionReason != nil { continue }
+            let frame = rawEntries[idx].frame
+            let meta = rawEntries[idx].metadata
+            if frame.containsPortrait == true && meta.eyesOpenDetected == true {
+                rawEntries[idx].metadata.selectionReason = "眼睛都睁着"
+            } else if (meta.primaryFaceAreaRatio ?? 0) >= 0.05 || (frame.subjectCoverage ?? 0) >= 0.28 {
+                rawEntries[idx].metadata.selectionReason = "主角更大"
+            } else if (clusterCounts[frame.clusterId] ?? 1) == 1 {
+                rawEntries[idx].metadata.selectionReason = "这一段只有这张"
+            } else {
+                rawEntries[idx].metadata.selectionReason = "这张最清楚"
+            }
+        }
+
+        let finalizedFrames = rawEntries.map(\.frame)
+        let metadataMap = Dictionary(uniqueKeysWithValues: rawEntries.map { ($0.token, $0.metadata) })
         let allFrames = existingFrames + finalizedFrames
         let palette = Self.aggregateDominantPalette(from: allFrames.filter { !$0.isCulled })
 
         return BatchAnalysisResult(
             frames: finalizedFrames,
+            localMetadataByToken: metadataMap,
             aggregatedPalette: palette,
             duplicateCount: duplicateCount,
-            blurryCount: blurryCount
+            blurryCount: blurryCount,
+            utilityCount: utilityCount,
+            failedDecodeCount: failedDecodeCount
         )
     }
 
     public func analyzeSingle(
         assetToken: String,
         cgImage: CGImage,
-        stopNumber: Int = 1
+        stopNumber: Int = 1,
+        captureDate: Date? = nil
     ) async -> (SemanticFrame, VNFeaturePrintObservation?) {
+        let resolvedDate = captureDate ?? assetStore.captureDate(for: assetToken)
+        let result = await analyzeSingleDetailed(
+            assetToken: assetToken,
+            cgImage: cgImage,
+            stopNumber: stopNumber,
+            captureDate: resolvedDate
+        )
+        return (result.frame, result.featurePrint)
+    }
+
+    public func analyzeSingleDetailed(
+        assetToken: String,
+        cgImage: CGImage,
+        stopNumber: Int = 1,
+        captureDate: Date? = nil
+    ) async -> (frame: SemanticFrame, metadata: FrameLocalMetadata, featurePrint: VNFeaturePrintObservation?) {
         let width = Double(cgImage.width)
         let height = Double(cgImage.height)
         let ratio = max(0.2, min(5.0, GradingEngine.roundTo(width / max(1, height), decimals: 2)))
@@ -157,39 +298,41 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             orientation = .portrait
         }
 
-        // 1. Laplacian sharpness variance
-        let sharpness = Self.computeLaplacianSharpness(cgImage: cgImage)
-
-        // 2. Color stats & 5-color quantized dominant palette via CoreImage/bitmap sampling
-        let colorStats = Self.analyzeColorAndPalette(cgImage: cgImage)
-
-        // 2.5 Real CoreImage CIAreaHistogram 3-band tone profile (shadow / midtone / highlight + keyMood)
-        let toneProfile = Self.computeToneProfile(cgImage: cgImage)
-
-        // 3. Vision requests: Saliency, Image Classification, Feature Print, Face Presence, Signage OCR
+        // 1. Vision requests first so saliencyBox & face quality/landmarks guide sharpness & portrait checks
         let visionOutput = Self.runCoreVisionRequests(cgImage: cgImage)
 
-        // 3.5 Foreground subject coverage ratio derived from saliency bounding box area
+        // 2. Subject-ROI Laplacian sharpness (saves shallow-DOF bokeh portraits from false blur culling)
+        let sharpness = Self.computeLaplacianSharpness(cgImage: cgImage, roi: visionOutput.saliencyBox)
+
+        // 3. Color stats & 5-color quantized dominant palette via CoreImage/bitmap sampling
+        let colorStats = Self.analyzeColorAndPalette(cgImage: cgImage)
+
+        // 3.5 Real CoreImage CIAreaHistogram 3-band tone profile
+        let toneProfile = Self.computeToneProfile(cgImage: cgImage)
+
+        // 3.6 Foreground subject coverage ratio derived from saliency bounding box area
         let subjectCoverage = min(
             1.0,
             max(0.0, GradingEngine.roundTo(visionOutput.saliencyBox.width * visionOutput.saliencyBox.height, decimals: 2))
         )
 
-        // 4. Scene category classification (combining Vision semantic labels + face presence + luminance/warmth metrics)
+        // 4. Scene category classification (distinguishing primary portraits from tiny distant passersby)
         let sceneCategory = Self.inferSceneCategory(
             tags: visionOutput.tags,
-            containsPortrait: visionOutput.containsPortrait,
+            containsPrimaryPortrait: visionOutput.containsPrimaryPortrait,
             averageLuminance: colorStats.averageLuminance,
             warmthRatio: colorStats.warmthRatio,
             darkPixelFraction: colorStats.darkPixelFraction
         )
 
-        // 5. iOS 18+ / macOS 15+ CalculateImageAestheticsScoresRequest with graceful fallback
-        let aesthetics = await Self.computeAestheticsScore(
+        // 5. Aesthetics + utility (screenshot/document/QR) evaluation
+        let (aesthetics, isUtility) = await computeAestheticsAndUtility(
             cgImage: cgImage,
             sharpness: sharpness,
             colorStats: colorStats,
-            saliency: visionOutput.saliencyBox
+            saliency: visionOutput.saliencyBox,
+            textLineCount: visionOutput.rawTextLineCount,
+            tags: visionOutput.tags
         )
 
         // 6. Stage 2 optional local VLM caption seam (audited by PrivacyFirewall before attaching)
@@ -200,8 +343,10 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             ? Self.fallbackTags(for: sceneCategory, orientation: orientation)
             : Array(visionOutput.tags.prefix(6))
 
-        let timeBucket = Self.defaultTimeBucket(for: sceneCategory, stopNumber: stopNumber)
-        let stopLabel = String(format: "Stop %02d · %@", stopNumber, Self.stopDescriptor(for: sceneCategory))
+        // 7. Real EXIF capture time only — NEVER fabricate a time bucket from scene category
+        let hasReliableCaptureTime = (captureDate != nil)
+        let timeBucket: String = captureDate.map { Self.coarseTimeBucket(from: $0) } ?? Self.unknownTimeBucket
+        let stopLabel = String(format: "第 %02d 张 · %@", stopNumber, sceneCategory.displayName)
 
         let frame = SemanticFrame(
             assetToken: assetToken,
@@ -214,25 +359,160 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             dominantPalette: colorStats.palette,
             saliencyBox: visionOutput.saliencyBox,
             clusterId: String(format: "cluster_%02d", stopNumber),
-            isCulled: false,
-            cullReason: nil,
+            isCulled: isUtility,
+            cullReason: isUtility ? "是截图 / 文档" : nil,
             relativeStopLabel: stopLabel,
             capturedTimeBucket: timeBucket,
             locked: false,
             manualGrade: nil,
             toneProfile: toneProfile,
             subjectCoverage: subjectCoverage,
-            containsPortrait: visionOutput.containsPortrait,
+            containsPortrait: visionOutput.containsPrimaryPortrait,
             ambientKeywords: visionOutput.ambientKeywords.isEmpty ? nil : visionOutput.ambientKeywords,
             localCaption: safeLocalCaption
         )
 
-        return (frame, visionOutput.featurePrint)
+        let metadata = FrameLocalMetadata(
+            capturedTimestamp: captureDate?.timeIntervalSince1970,
+            hasReliableCaptureTime: hasReliableCaptureTime,
+            isUtility: isUtility,
+            faceCaptureQuality: visionOutput.faceCaptureQuality,
+            primaryFaceAreaRatio: visionOutput.primaryFaceAreaRatio,
+            eyesOpenDetected: visionOutput.eyesOpenDetected,
+            selectionReason: nil,
+            cullReasonTag: isUtility ? "是截图 / 文档" : nil
+        )
+
+        return (frame, metadata, visionOutput.featurePrint)
     }
 
-    // MARK: - Laplacian Sharpness Score
+    private static func clusterCandidateScore(frame: SemanticFrame, metadata: FrameLocalMetadata) -> Double {
+        var score = frame.aestheticsScore * 0.50 + frame.sharpnessScore * 0.35
+        if let fq = metadata.faceCaptureQuality {
+            score = frame.aestheticsScore * 0.42 + frame.sharpnessScore * 0.30 + fq * 0.28
+        }
+        if metadata.eyesOpenDetected == false {
+            score -= 0.35
+        } else if metadata.eyesOpenDetected == true {
+            score += 0.06
+        }
+        return score
+    }
 
-    public static func computeLaplacianSharpness(cgImage: CGImage) -> Double {
+    // MARK: - Real EXIF Time Coarse Bucketing & Chapter Segmentation
+
+    public static func coarseTimeBucket(from date: Date, calendar: Calendar = .current) -> String {
+        let hour = calendar.component(.hour, from: date)
+        let nextHour = (hour + 1) % 24
+        return String(format: "%02d:00-%02d:00", hour, nextHour)
+    }
+
+    /// Segments frames into natural chapters using real EXIF timestamps (>2 hours gap or cross-day).
+    /// Returns empty when no reliable EXIF timestamps exist (never fabricates chapters).
+    public static func buildRealTimeChapters(
+        frames: [SemanticFrame],
+        metadataByToken: [String: FrameLocalMetadata],
+        calendar: Calendar = .current
+    ) -> [PhotoTimeChapter] {
+        let dated: [(frame: SemanticFrame, date: Date)] = frames.compactMap { frame in
+            guard let date = metadataByToken[frame.assetToken]?.capturedDate else { return nil }
+            return (frame, date)
+        }.sorted { $0.date < $1.date }
+
+        guard !dated.isEmpty else { return [] }
+
+        let allSameDay: Bool = {
+            guard let first = dated.first?.date, let last = dated.last?.date else { return true }
+            return calendar.isDate(first, inSameDayAs: last)
+        }()
+
+        var groups: [[(frame: SemanticFrame, date: Date)]] = []
+        let gapThreshold: TimeInterval = 2 * 3600 // 2 hours
+
+        for item in dated {
+            if let lastGroup = groups.last, let prev = lastGroup.last {
+                let gap = item.date.timeIntervalSince(prev.date)
+                let sameDay = calendar.isDate(prev.date, inSameDayAs: item.date)
+                if gap > gapThreshold || !sameDay {
+                    groups.append([item])
+                } else {
+                    groups[groups.count - 1].append(item)
+                }
+            } else {
+                groups.append([item])
+            }
+        }
+
+        return groups.enumerated().map { idx, group in
+            let start = group.first!.date
+            let end = group.last!.date
+            let dayPart = timeOfDayTitle(for: start, calendar: calendar)
+            let title: String
+            if allSameDay {
+                title = dayPart
+            } else {
+                let month = calendar.component(.month, from: start)
+                let day = calendar.component(.day, from: start)
+                title = "\(month)月\(day)日 · \(dayPart)"
+            }
+            let startBucket = coarseTimeBucket(from: start, calendar: calendar)
+            let endBucket = coarseTimeBucket(from: end, calendar: calendar)
+            let rangeText = startBucket == endBucket ? startBucket : "\(startBucket.prefix(5))-\(endBucket.suffix(5))"
+            return PhotoTimeChapter(
+                index: idx + 1,
+                title: title,
+                timeRangeText: rangeText,
+                assetTokens: group.map(\.frame.assetToken)
+            )
+        }
+    }
+
+    private static func timeOfDayTitle(for date: Date, calendar: Calendar) -> String {
+        let hour = calendar.component(.hour, from: date)
+        switch hour {
+        case 5..<9: return "清晨"
+        case 9..<12: return "上午"
+        case 12..<14: return "午间"
+        case 14..<17: return "午后"
+        case 17..<20: return "傍晚"
+        default: return "夜晚"
+        }
+    }
+
+    // MARK: - Subject-ROI Laplacian Sharpness Score
+
+    public static func computeLaplacianSharpness(cgImage: CGImage, roi: SaliencyBox? = nil) -> Double {
+        let fullScore = computeLaplacianVarianceScore(cgImage: cgImage)
+        guard let roi,
+              roi.width >= 0.15, roi.height >= 0.15,
+              roi.width * roi.height >= 0.04,
+              roi.width * roi.height < 0.92
+        else {
+            return fullScore
+        }
+
+        let imgW = CGFloat(cgImage.width)
+        let imgH = CGFloat(cgImage.height)
+        let cropRect = CGRect(
+            x: max(0, floor(CGFloat(roi.x) * imgW)),
+            y: max(0, floor(CGFloat(roi.y) * imgH)),
+            width: max(24, ceil(CGFloat(roi.width) * imgW)),
+            height: max(24, ceil(CGFloat(roi.height) * imgH))
+        ).intersection(CGRect(x: 0, y: 0, width: imgW, height: imgH))
+
+        guard cropRect.width >= 24, cropRect.height >= 24,
+              let cropped = cgImage.cropping(to: cropRect)
+        else {
+            return fullScore
+        }
+
+        let roiScore = computeLaplacianVarianceScore(cgImage: cropped)
+        // Prefer the sharper subject region so shallow-DOF portrait bokeh is never misflagged as motion blur,
+        // while uniformly blurred frames remain low in both ROI and full-frame metrics.
+        return max(roiScore, fullScore * 0.85)
+    }
+
+    private static func computeLaplacianVarianceScore(cgImage: CGImage) -> Double {
         let sampleWidth = min(192, max(24, cgImage.width))
         let sampleHeight = min(192, max(24, cgImage.height))
         var gray = [UInt8](repeating: 0, count: sampleWidth * sampleHeight)
@@ -274,46 +554,55 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         guard count > 0 else { return 0.5 }
         let mean = sum / count
         let variance = max(0, (sumSq / count) - (mean * mean))
-        // Smooth asymptotic mapping into [0, 1] tuned for 35mm film grain + crisp optics
         let normalized = 1.0 - exp(-variance / 420.0)
         return min(0.99, max(0.05, normalized))
     }
 
-    // MARK: - Core Vision Requests (Saliency + Classification + FeaturePrint + Face Presence + Signage OCR)
+    // MARK: - Core Vision Requests (Saliency + Classification + FeaturePrint + Face Quality/Landmarks + Signage OCR)
 
     private struct VisionAnalysisOutput {
         var saliencyBox: SaliencyBox
         var tags: [String]
         var featurePrint: VNFeaturePrintObservation?
-        var containsPortrait: Bool
+        var containsPrimaryPortrait: Bool
+        var primaryFaceAreaRatio: Double?
+        var faceCaptureQuality: Double?
+        var eyesOpenDetected: Bool?
         var ambientKeywords: [String]
+        var rawTextLineCount: Int
     }
 
     private static func runCoreVisionRequests(cgImage: CGImage) -> VisionAnalysisOutput {
         let saliencyReq = VNGenerateAttentionBasedSaliencyImageRequest()
         let classifyReq = VNClassifyImageRequest()
         let featureReq = VNGenerateImageFeaturePrintRequest()
-        let faceReq = VNDetectFaceRectanglesRequest()
+        let faceQualityReq = VNDetectFaceCaptureQualityRequest()
         let textReq = VNRecognizeTextRequest()
         textReq.recognitionLevel = .fast
         textReq.usesLanguageCorrection = false
 
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         do {
-            try handler.perform([saliencyReq, classifyReq, featureReq, faceReq, textReq])
+            try handler.perform([saliencyReq, classifyReq, featureReq, faceQualityReq, textReq])
         } catch {
-            // Try individual requests so one unsupported model on simulator doesn't fail the others
             try? handler.perform([saliencyReq])
             try? handler.perform([classifyReq])
             try? handler.perform([featureReq])
-            try? handler.perform([faceReq])
+            try? handler.perform([faceQualityReq])
             try? handler.perform([textReq])
+        }
+
+        // Fallback to plain face rectangle detection if capture quality request returned empty on an older simulator
+        var faceObservations: [VNFaceObservation] = faceQualityReq.results ?? []
+        if faceObservations.isEmpty {
+            let fallbackFaceReq = VNDetectFaceRectanglesRequest()
+            try? handler.perform([fallbackFaceReq])
+            faceObservations = fallbackFaceReq.results ?? []
         }
 
         let saliencyBox: SaliencyBox
         if let obs = saliencyReq.results?.first, let salientObj = obs.salientObjects?.first {
             let rect = salientObj.boundingBox
-            // Convert Vision lower-left origin to normalized top-left SaliencyBox
             let x = min(max(Double(rect.origin.x), 0.0), 0.95)
             let y = min(max(Double(1.0 - rect.origin.y - rect.size.height), 0.0), 0.95)
             let w = min(max(Double(rect.size.width), 0.05), 1.0 - x)
@@ -342,10 +631,39 @@ public final class OnDevicePhotoAnalyzer: Sendable {
 
         let featurePrint = featureReq.results?.first
 
-        // Strictly extract boolean presence only; face bounding boxes and landmarks are discarded immediately.
-        let containsPortrait = !(faceReq.results ?? []).isEmpty
+        // Evaluate primary portrait vs tiny distant passerby; face boxes & landmarks are discarded immediately after ratios.
+        var maxAreaRatio: Double = 0
+        var maxEdgeRatio: Double = 0
+        var primaryQuality: Double?
+        for face in faceObservations {
+            let w = Double(face.boundingBox.width)
+            let h = Double(face.boundingBox.height)
+            let area = w * h
+            if area > maxAreaRatio {
+                maxAreaRatio = area
+                maxEdgeRatio = max(w, h)
+                if let q = face.faceCaptureQuality {
+                    primaryQuality = min(1.0, max(0.0, Double(q)))
+                }
+            }
+        }
+        let containsPrimaryPortrait = !faceObservations.isEmpty
+            && (maxAreaRatio >= primaryPortraitAreaThreshold || maxEdgeRatio >= primaryPortraitEdgeThreshold)
 
-        // Extract public signage text and immediately pass through PrivacyFirewall PII sanitizer (max 4 short words).
+        // Optional 0 MB on-device eye-openness check for primary portraits (landmarks discarded immediately)
+        var eyesOpenDetected: Bool? = nil
+        if containsPrimaryPortrait {
+            let landmarksReq = VNDetectFaceLandmarksRequest()
+            if (try? handler.perform([landmarksReq])) != nil,
+               let primaryLandmarkFace = (landmarksReq.results ?? []).max(by: {
+                   ($0.boundingBox.width * $0.boundingBox.height) < ($1.boundingBox.width * $1.boundingBox.height)
+               }),
+               let landmarks = primaryLandmarkFace.landmarks
+            {
+                eyesOpenDetected = Self.estimateEyesOpen(from: landmarks)
+            }
+        }
+
         let rawSignageStrings: [String] = (textReq.results ?? [])
             .compactMap { observation in
                 guard let top = observation.topCandidates(1).first, top.confidence >= 0.45 else {
@@ -359,9 +677,35 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             saliencyBox: saliencyBox,
             tags: tags,
             featurePrint: featurePrint,
-            containsPortrait: containsPortrait,
-            ambientKeywords: ambientKeywords
+            containsPrimaryPortrait: containsPrimaryPortrait,
+            primaryFaceAreaRatio: maxAreaRatio > 0 ? GradingEngine.roundTo(maxAreaRatio, decimals: 3) : nil,
+            faceCaptureQuality: primaryQuality.map { GradingEngine.roundTo($0, decimals: 2) },
+            eyesOpenDetected: eyesOpenDetected,
+            ambientKeywords: ambientKeywords,
+            rawTextLineCount: rawSignageStrings.count
         )
+    }
+
+    /// Computes Eye Aspect Ratio (EAR) locally and immediately discards all landmark coordinates.
+    private static func estimateEyesOpen(from landmarks: VNFaceLandmarks2D) -> Bool? {
+        func eyeAspectRatio(_ region: VNFaceLandmarkRegion2D?) -> Double? {
+            guard let pts = region?.normalizedPoints, pts.count >= 4 else { return nil }
+            let xs = pts.map { Double($0.x) }
+            let ys = pts.map { Double($0.y) }
+            guard let minX = xs.min(), let maxX = xs.max(),
+                  let minY = ys.min(), let maxY = ys.max()
+            else { return nil }
+            let width = maxX - minX
+            guard width > 0.001 else { return nil }
+            return (maxY - minY) / width
+        }
+
+        let ears = [eyeAspectRatio(landmarks.leftEye), eyeAspectRatio(landmarks.rightEye)].compactMap { $0 }
+        guard !ears.isEmpty else { return nil }
+        let avgEAR = ears.reduce(0, +) / Double(ears.count)
+        if avgEAR >= 0.19 { return true }
+        if avgEAR <= 0.14 { return false }
+        return nil
     }
 
     // MARK: - Real CoreImage CIAreaHistogram Tone Profile (Stage 1)
@@ -481,35 +825,45 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         return clipped
     }
 
-    // MARK: - iOS 18+ CalculateImageAestheticsScoresRequest with Graceful Fallback
+    // MARK: - iOS 18+ CalculateImageAestheticsScoresRequest with Utility Detection & Fallback
 
-    private static func computeAestheticsScore(
+    private func computeAestheticsAndUtility(
         cgImage: CGImage,
         sharpness: Double,
         colorStats: ColorStatistics,
-        saliency: SaliencyBox
-    ) async -> Double {
-        if #available(iOS 18.0, macOS 15.0, *) {
-            do {
-                let request = CalculateImageAestheticsScoresRequest()
-                let observation = try await request.perform(on: cgImage)
-                if observation.isUtility {
-                    return min(0.45, max(0.15, Double((observation.overallScore + 1.0) * 0.25)))
-                }
-                // Map overallScore (-1...1) into [0.15, 0.98]
-                let mapped = Double((observation.overallScore + 1.0) / 2.0)
-                return min(0.98, max(0.15, mapped))
-            } catch {
-                // Simulator or restricted runtime fallback below
+        saliency: SaliencyBox,
+        textLineCount: Int,
+        tags: [String]
+    ) async -> (score: Double, isUtility: Bool) {
+        if let provided = await aestheticsProvider.evaluate(cgImage: cgImage) {
+            if let score = provided.score {
+                return (score, provided.isUtility)
+            }
+            if provided.isUtility {
+                return (0.25, true)
             }
         }
 
-        // Deterministic photographic aesthetics fallback (iOS 17 or simulator without ANE model)
+        // Heuristic fallback for screenshots / documents / QR codes when ANE aesthetics model is unavailable
+        let joinedTags = tags.joined(separator: " ")
+        let hasUtilityTag = joinedTags.contains("screenshot")
+            || joinedTags.contains("document")
+            || joinedTags.contains("receipt")
+            || joinedTags.contains("barcode")
+            || joinedTags.contains("qr")
+            || joinedTags.contains("text")
+        let looksLikeDocument = (textLineCount >= 6 && colorStats.averageLuminance >= 0.78 && colorStats.luminanceStdDev <= 0.24)
+            || (hasUtilityTag && textLineCount >= 4)
+
+        if looksLikeDocument {
+            return (0.28, true)
+        }
+
         let contrastScore = min(1.0, colorStats.luminanceStdDev / 0.26)
         let exposureBalance = max(0.2, 1.0 - abs(colorStats.averageLuminance - 0.46) * 1.4)
         let compositionBalance = (saliency.width >= 0.22 && saliency.width <= 0.85) ? 0.9 : 0.72
         let composite = sharpness * 0.42 + contrastScore * 0.24 + exposureBalance * 0.18 + compositionBalance * 0.16
-        return min(0.96, max(0.32, composite))
+        return (min(0.96, max(0.32, composite)), false)
     }
 
     // MARK: - CoreImage & Quantized 5-Color Dominant Palette Extraction
@@ -684,14 +1038,16 @@ public final class OnDevicePhotoAnalyzer: Sendable {
 
     private static func inferSceneCategory(
         tags: [String],
-        containsPortrait: Bool,
+        containsPrimaryPortrait: Bool,
         averageLuminance: Double,
         warmthRatio: Double,
         darkPixelFraction: Double
     ) -> SceneCategory {
         let joined = tags.joined(separator: " ")
 
-        if containsPortrait || joined.contains("portrait") || joined.contains("people") || joined.contains("person") || joined.contains("face") || joined.contains("human") {
+        // Only primary portraits (large enough foreground face) classify as .portrait;
+        // distant passersby no longer hijack street/landscape photos.
+        if containsPrimaryPortrait || joined.contains("portrait") {
             return .portrait
         }
         if averageLuminance < 0.34 || darkPixelFraction > 0.45 || joined.contains("night") || joined.contains("lantern") || joined.contains("neon") || joined.contains("bokeh") {
@@ -715,26 +1071,6 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         case .nightScene: return ["night_scene", "ambient_glow", orientation.rawValue]
         case .indoor: return ["indoor", "interior_light", orientation.rawValue]
         case .portrait: return ["portrait", "natural_skin", orientation.rawValue]
-        }
-    }
-
-    private static func defaultTimeBucket(for scene: SceneCategory, stopNumber: Int) -> String {
-        switch scene {
-        case .daylight: return stopNumber <= 1 ? "08:00-09:00" : "11:00-12:00"
-        case .goldenHour: return "16:30-17:30"
-        case .nightScene: return "20:00-21:00"
-        case .indoor: return "14:00-15:00"
-        case .portrait: return "15:00-16:00"
-        }
-    }
-
-    private static func stopDescriptor(for scene: SceneCategory) -> String {
-        switch scene {
-        case .daylight: return "Daylight Walk"
-        case .goldenHour: return "Golden Hour Light"
-        case .nightScene: return "Night Lantern Glow"
-        case .indoor: return "Interior Stillness"
-        case .portrait: return "Portrait Study"
         }
     }
 

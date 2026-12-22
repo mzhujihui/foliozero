@@ -178,16 +178,18 @@ private final class DarkroomRenderCoordinator: @unchecked Sendable {
 
 public struct DarkroomGradingDeckView: View {
     public enum DialChannel: String, CaseIterable, Identifiable {
-        case temperature = "色温"
-        case contrast = "对比度"
-        case fade = "褪色"
-        case grain = "颗粒"
+        case temperature = "冷暖"
+        case exposure = "明暗"
+        case contrast = "对比"
+        case fade = "柔和"
+        case grain = "颗粒感"
 
         public var id: String { rawValue }
 
         var stepSize: Double {
             switch self {
             case .temperature: return 50.0
+            case .exposure: return 0.05
             case .contrast: return 0.01
             case .fade: return 0.01
             case .grain: return 0.01
@@ -197,6 +199,7 @@ public struct DarkroomGradingDeckView: View {
         var pitch: CGFloat {
             switch self {
             case .temperature: return 8.0
+            case .exposure: return 7.0
             case .contrast: return 6.0
             case .fade: return 7.0
             case .grain: return 7.0
@@ -205,7 +208,8 @@ public struct DarkroomGradingDeckView: View {
 
         var minStep: Int {
             switch self {
-            case .temperature: return -40 // -2000 K
+            case .temperature: return -40 // -2000
+            case .exposure: return -60    // -3.00
             case .contrast: return -100   // -1.00
             case .fade: return 0          // 0%
             case .grain: return 0         // 0%
@@ -214,7 +218,8 @@ public struct DarkroomGradingDeckView: View {
 
         var maxStep: Int {
             switch self {
-            case .temperature: return 40  // +2000 K
+            case .temperature: return 40  // +2000
+            case .exposure: return 60     // +3.00
             case .contrast: return 100    // +1.00
             case .fade: return 100        // 100%
             case .grain: return 100       // 100%
@@ -222,13 +227,14 @@ public struct DarkroomGradingDeckView: View {
         }
 
         var isBipolar: Bool {
-            self == .temperature || self == .contrast
+            self == .temperature || self == .exposure || self == .contrast
         }
     }
 
     @ObservedObject public var store: SurfaceStore
     public let assetToken: String
     public let palette: DarkroomPalette
+    public let onSwitchToFrame: ((String) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -252,6 +258,7 @@ public struct DarkroomGradingDeckView: View {
     @State private var fillViewport: Bool = false
     @State private var manualShowOriginal: Bool = false
     @GestureState private var isLongPressingOriginal: Bool = false
+    @GestureState private var isRevealingNumericReadout: Bool = false
 
     // Dial & haptics state
     @State private var activeChannel: DialChannel = .temperature
@@ -271,10 +278,16 @@ public struct DarkroomGradingDeckView: View {
 
     @State private var renderCoordinator = DarkroomRenderCoordinator()
 
-    public init(store: SurfaceStore, assetToken: String, palette: DarkroomPalette) {
+    public init(
+        store: SurfaceStore,
+        assetToken: String,
+        palette: DarkroomPalette,
+        onSwitchToFrame: ((String) -> Void)? = nil
+    ) {
         self.store = store
         self.assetToken = assetToken
         self.palette = palette
+        self.onSwitchToFrame = onSwitchToFrame
         let existing = store.snapshot.frames.first(where: { $0.assetToken == assetToken })?.manualGrade
         let existingMono = store.isMonochrome(assetToken: assetToken)
         _baselineGrade = State(initialValue: existing)
@@ -427,9 +440,9 @@ public struct DarkroomGradingDeckView: View {
             return preset == .original && !hasModifiedDraft && baselineGrade == nil ? "原图" : preset.displayName
         }
         if draftMonochrome {
-            return "黑白 · 自定"
+            return "黑白 · 微调"
         }
-        return "自定"
+        return "已微调"
     }
 
     // MARK: - Comparison Viewport (Same Coordinate System Split Wipe + True Long Press)
@@ -697,10 +710,10 @@ public struct DarkroomGradingDeckView: View {
         let slots = currentStrategySlots
 
         let protectionSummary: String = {
-            var parts: [String] = []
-            if portraitCount > 0 { parts.append("\(portraitCount) 人像") }
-            if nightCount > 0 { parts.append("\(nightCount) 夜景") }
-            return parts.isEmpty ? "" : " · 护 " + parts.joined(separator: " + ")
+            if portraitCount > 0 && nightCount > 0 { return " · 人像/夜景原样" }
+            if portraitCount > 0 { return " · 人像原样" }
+            if nightCount > 0 { return " · 夜景原样" }
+            return ""
         }()
 
         return Button {
@@ -709,20 +722,20 @@ public struct DarkroomGradingDeckView: View {
                 isStrategyExpanded.toggle()
             }
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     if isEffectivelyUngraded && baselineGrade == nil {
-                        Text("调整这张后，可按光线同步同组照片")
+                        Text("调好这张后，可以一键统一整组颜色")
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(deckSecondary)
                             .lineLimit(1)
                     } else if activeTargets.isEmpty {
-                        Text(protectionSummary.isEmpty ? "当前无其他可同步照片" : "无同光目标\(protectionSummary)")
+                        Text(protectionSummary.isEmpty ? "没有其他可统一的照片" : "其余照片保持原样\(protectionSummary)")
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(deckSecondary)
                             .lineLimit(1)
                     } else {
-                        Text("同步到 \(activeTargets.count) 张\(protectionSummary)")
+                        Text("统一 \(activeTargets.count) 张\(protectionSummary)")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(deckInk)
                             .lineLimit(1)
@@ -762,7 +775,7 @@ public struct DarkroomGradingDeckView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("展开或收起同组色调对齐建议")
+        .accessibilityLabel("展开或收起统一颜色预览")
     }
 
     private var strategyExpandedOverlay: some View {
@@ -779,25 +792,31 @@ public struct DarkroomGradingDeckView: View {
 
         let detailLine: String = {
             if isEffectivelyUngraded && baselineGrade == nil {
-                return "先调整一张照片，再决定是否同步给同组照片"
+                return "先调好当前这张，再一键统一整组颜色"
             }
-            var protected: [String] = []
-            if portraitCount > 0 { protected.append("\(portraitCount) 张人像护肤色") }
-            if nightCount > 0 { protected.append("\(nightCount) 张夜景护暖光") }
-            let suffix = protected.isEmpty ? "" : " · " + protected.joined(separator: "、")
-            return "\(activeTargets.count) 张可同步\(suffix)"
+            var lines: [String] = []
+            if portraitCount > 0 {
+                lines.append("有人像的照片先保持原样，避免肤色变奇怪")
+            }
+            if nightCount > 0 {
+                lines.append("夜景照片先保持原样，保留原本暖光")
+            }
+            if lines.isEmpty {
+                return "可将 \(activeTargets.count) 张光线接近的照片统一成这个风格"
+            }
+            return lines.joined(separator: "；") + "（点缩略图可单独微调）"
         }()
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("跟随这张的色调")
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("统一颜色")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(deckInk)
                     Text(detailLine)
                         .font(.system(size: 12))
                         .foregroundStyle(deckSecondary)
-                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
                 Button {
@@ -819,6 +838,19 @@ public struct DarkroomGradingDeckView: View {
                         } else {
                             disabledSyncTargets.insert(slot.frame.assetToken)
                         }
+                    } else if (slot.isPortraitProtected || slot.isNightProtected),
+                              let onSwitchToFrame
+                    {
+                        FolioHaptics.selection()
+                        if hasModifiedDraft {
+                            let finalGrade: ManualGrade? = isEffectivelyUngraded ? nil : draftGrade
+                            store.commitDarkroomGrade(
+                                for: assetToken,
+                                grade: finalGrade,
+                                isMonochrome: draftMonochrome
+                            )
+                        }
+                        onSwitchToFrame(slot.frame.assetToken)
                     }
                 }
             }
@@ -828,11 +860,11 @@ public struct DarkroomGradingDeckView: View {
                     HStack {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundStyle(Color(hex: "#6EE7B7"))
-                        Text("已同步 \(syncedCount) 张")
+                        Text("已统一 \(syncedCount) 张")
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(deckInk)
                         Spacer()
-                        Button("撤销同步") {
+                        Button("撤回") {
                             FolioHaptics.selection()
                             if store.undoLastGradeSync(keepingReferenceToken: assetToken) {
                                 justSyncedCount = nil
@@ -850,7 +882,7 @@ public struct DarkroomGradingDeckView: View {
                     Button {
                         performCommitAndSync()
                     } label: {
-                        Text(activeTargets.isEmpty ? "当前无可同步照片" : "保存本张并同步 \(activeTargets.count) 张")
+                        Text(activeTargets.isEmpty ? "当前没有可统一的照片" : "保存并统一颜色（\(activeTargets.count) 张）")
                             .font(.system(size: 14, weight: .semibold))
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .background(activeTargets.isEmpty || isDraggingDial ? Color.white.opacity(0.10) : deckInk)
@@ -943,43 +975,74 @@ public struct DarkroomGradingDeckView: View {
         }
     }
 
-    // MARK: - Vernier Readout Row (Channel | Numeric Readout | Reset + Full Restore Menu)
+    // MARK: - Vernier Readout Row (Intuitive Position Bar + Warm/Cool Cue; Long Press Reveals Exact Value, Zero Kelvin)
 
     private var vernierReadoutRow: some View {
-        HStack(alignment: .center, spacing: 8) {
+        let revealNumberGesture = LongPressGesture(minimumDuration: 0.25)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .updating($isRevealingNumericReadout) { value, state, _ in
+                switch value {
+                case .second(true, _):
+                    state = true
+                default:
+                    state = false
+                }
+            }
+
+        return HStack(alignment: .center, spacing: 8) {
             Text(activeChannel.rawValue)
                 .font(.system(size: 13.5, weight: .medium))
                 .foregroundStyle(deckSecondary)
-                .frame(minWidth: 64, alignment: .leading)
+                .frame(minWidth: 52, alignment: .leading)
 
             Spacer()
 
-            // Center precision numeric readout (double-tap resets current channel)
-            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                Text(channelSignPrefix)
-                    .font(.system(size: 24, weight: .medium, design: .monospaced))
-                    .foregroundStyle(isChannelNeutral ? deckSecondary : copperInk)
-                Text(channelUnsignedNumber)
-                    .font(.system(size: 26, weight: .medium, design: .monospaced))
-                    .monospacedDigit()
-                    .contentTransition(.numericText(value: currentNumericValueForTransition))
-                    .foregroundStyle(isChannelNeutral ? deckInk : copperInk)
-                if !channelUnitSuffix.isEmpty {
-                    Text(channelUnitSuffix)
-                        .font(.system(size: 14, weight: .medium, design: .monospaced))
-                        .foregroundStyle(deckSecondary)
-                        .padding(.leading, 2)
+            // Center intuitive position bar + warm/cool hint; long-press reveals exact step readout without "K"
+            Group {
+                if isRevealingNumericReadout {
+                    Text(longPressNumericReadout)
+                        .font(.system(size: 18, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(isChannelNeutral ? deckInk : copperInk)
+                } else {
+                    HStack(spacing: 8) {
+                        if activeChannel == .temperature {
+                            Text("冷")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(Color(hex: "#89B6DC").opacity(0.85))
+                        }
+
+                        intuitivePositionBar
+                            .frame(width: 84, height: 6)
+
+                        if activeChannel == .temperature {
+                            Text("暖")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(Color(hex: "#E5AB73").opacity(0.85))
+                        }
+
+                        Text(intuitiveDirectionCue)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(isChannelNeutral ? deckSecondary : copperInk)
+                            .frame(minWidth: 36, alignment: .leading)
+                    }
                 }
             }
+            .frame(minHeight: 40)
+            .contentShape(Rectangle())
             .onTapGesture(count: 2) {
                 resetCurrentChannel()
             }
-            .accessibilityLabel(voiceOverReadout)
+            .gesture(revealNumberGesture)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(activeChannel.rawValue)调节读数")
+            .accessibilityValue(voiceOverReadout)
+            .accessibilityHint("长按可查看数值，双击还原当前项")
 
             Spacer()
 
             HStack(spacing: 4) {
-                Button("重置") {
+                Button("还原") {
                     resetCurrentChannel()
                 }
                 .font(.system(size: 13, weight: .medium))
@@ -988,10 +1051,10 @@ public struct DarkroomGradingDeckView: View {
                 .frame(minWidth: 40, minHeight: 44, alignment: .trailing)
 
                 Menu {
-                    Button("归零当前通道（\(activeChannel.rawValue)）") {
+                    Button("还原当前项（\(activeChannel.rawValue)）") {
                         resetCurrentChannel()
                     }
-                    Button("还原全图至原图") {
+                    Button("全部还原到原图") {
                         applyPreset(.original)
                     }
                 } label: {
@@ -1000,8 +1063,104 @@ public struct DarkroomGradingDeckView: View {
                         .foregroundStyle(deckSecondary)
                         .frame(width: 28, height: 44)
                 }
-                .accessibilityLabel("更多重置选项")
+                .accessibilityLabel("更多还原选项")
             }
+        }
+    }
+
+    private var intuitivePositionBar: some View {
+        let minS = Double(activeChannel.minStep)
+        let maxS = Double(activeChannel.maxStep)
+        let cur = liveVisualStepFloat ?? currentChannelStepFloat()
+        let fraction = max(0.0, min(1.0, (cur - minS) / max(1.0, maxS - minS)))
+
+        return GeometryReader { geo in
+            let w = max(1, geo.size.width)
+            let h = geo.size.height
+            ZStack(alignment: .leading) {
+                if activeChannel == .temperature {
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color(hex: "#89B6DC").opacity(0.45),
+                                    Color.white.opacity(0.16),
+                                    Color(hex: "#E5AB73").opacity(0.45),
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(height: 3)
+                } else {
+                    Capsule()
+                        .fill(Color.white.opacity(0.16))
+                        .frame(height: 3)
+                }
+
+                if activeChannel.isBipolar {
+                    Rectangle()
+                        .fill(Color.white.opacity(0.45))
+                        .frame(width: 1, height: h)
+                        .offset(x: w * 0.5 - 0.5)
+                }
+
+                Circle()
+                    .fill(isChannelNeutral ? deckInk : copperInk)
+                    .frame(width: 8, height: 8)
+                    .offset(x: max(0, min(w - 8, w * CGFloat(fraction) - 4)))
+            }
+            .frame(maxHeight: .infinity)
+        }
+    }
+
+    private var intuitiveDirectionCue: String {
+        switch activeChannel {
+        case .temperature:
+            if draftGrade.tempDeltaK < 0 { return "偏冷" }
+            if draftGrade.tempDeltaK > 0 { return "偏暖" }
+            return "原色"
+        case .exposure:
+            let ev = draftGrade.exposureEv ?? 0
+            if ev > 0.01 { return "偏亮" }
+            if ev < -0.01 { return "偏暗" }
+            return "原图"
+        case .contrast:
+            if draftGrade.contrast > 0.005 { return "更通透" }
+            if draftGrade.contrast < -0.005 { return "更柔" }
+            return "原图"
+        case .fade:
+            if draftGrade.fade > 0.16 { return "柔雾" }
+            if draftGrade.fade > 0.005 { return "微柔" }
+            return "无"
+        case .grain:
+            if draftGrade.grain > 0.25 { return "明显" }
+            if draftGrade.grain > 0.005 { return "细腻" }
+            return "无"
+        }
+    }
+
+    private var longPressNumericReadout: String {
+        switch activeChannel {
+        case .temperature:
+            let steps = Int((Double(draftGrade.tempDeltaK) / 50.0).rounded())
+            if steps > 0 { return "偏暖 +\(steps)" }
+            if steps < 0 { return "偏冷 −\(abs(steps))" }
+            return "0"
+        case .exposure:
+            let ev = draftGrade.exposureEv ?? 0
+            if ev > 0.005 { return String(format: "+%.2f", ev) }
+            if ev < -0.005 { return String(format: "−%.2f", abs(ev)) }
+            return "0.00"
+        case .contrast:
+            let pct = Int((draftGrade.contrast * 100).rounded())
+            if pct > 0 { return "+\(pct)" }
+            if pct < 0 { return "−\(abs(pct))" }
+            return "0"
+        case .fade:
+            return String(format: "%.0f%%", draftGrade.fade * 100)
+        case .grain:
+            return String(format: "%.0f%%", draftGrade.grain * 100)
         }
     }
 
@@ -1217,6 +1376,8 @@ public struct DarkroomGradingDeckView: View {
         switch activeChannel {
         case .temperature:
             return Double(draftGrade.tempDeltaK) / 50.0
+        case .exposure:
+            return (draftGrade.exposureEv ?? 0) / 0.05
         case .contrast:
             return draftGrade.contrast * 100.0
         case .fade:
@@ -1237,6 +1398,9 @@ public struct DarkroomGradingDeckView: View {
         switch activeChannel {
         case .temperature:
             draftGrade.tempDeltaK = clamped * 50
+        case .exposure:
+            let ev = GradingEngine.roundTo(Double(clamped) * 0.05, decimals: 2)
+            draftGrade.exposureEv = abs(ev) < 0.005 ? nil : ev
         case .contrast:
             draftGrade.contrast = GradingEngine.roundTo(Double(clamped) / 100.0, decimals: 2)
         case .fade:
@@ -1262,6 +1426,7 @@ public struct DarkroomGradingDeckView: View {
         justSyncedCount = nil
         switch activeChannel {
         case .temperature: draftGrade.tempDeltaK = 0
+        case .exposure: draftGrade.exposureEv = nil
         case .contrast: draftGrade.contrast = 0
         case .fade: draftGrade.fade = 0
         case .grain: draftGrade.grain = 0
@@ -1396,71 +1561,34 @@ public struct DarkroomGradingDeckView: View {
     private func isChannelNonNeutral(_ ch: DialChannel) -> Bool {
         switch ch {
         case .temperature: return draftGrade.tempDeltaK != 0
+        case .exposure: return abs(draftGrade.exposureEv ?? 0) > 0.005
         case .contrast: return abs(draftGrade.contrast) > 0.001
         case .fade: return draftGrade.fade > 0.001
         case .grain: return draftGrade.grain > 0.001
         }
     }
 
-    private var channelSignPrefix: String {
-        switch activeChannel {
-        case .temperature:
-            if draftGrade.tempDeltaK > 0 { return "+" }
-            if draftGrade.tempDeltaK < 0 { return "−" }
-            return ""
-        case .contrast:
-            if draftGrade.contrast > 0.001 { return "+" }
-            if draftGrade.contrast < -0.001 { return "−" }
-            return ""
-        case .fade, .grain:
-            return ""
-        }
-    }
-
-    private var channelUnsignedNumber: String {
-        switch activeChannel {
-        case .temperature:
-            return "\(abs(draftGrade.tempDeltaK))"
-        case .contrast:
-            return String(format: "%.2f", abs(draftGrade.contrast))
-        case .fade:
-            return String(format: "%.0f", draftGrade.fade * 100)
-        case .grain:
-            return String(format: "%.0f", draftGrade.grain * 100)
-        }
-    }
-
-    private var channelUnitSuffix: String {
-        switch activeChannel {
-        case .temperature: return "K"
-        case .contrast: return ""
-        case .fade, .grain: return "%"
-        }
-    }
-
-    private var currentNumericValueForTransition: Double {
-        switch activeChannel {
-        case .temperature: return Double(abs(draftGrade.tempDeltaK))
-        case .contrast: return abs(draftGrade.contrast)
-        case .fade: return draftGrade.fade * 100.0
-        case .grain: return draftGrade.grain * 100.0
-        }
-    }
-
     private var voiceOverReadout: String {
         switch activeChannel {
         case .temperature:
-            if draftGrade.tempDeltaK < 0 { return "比原图冷 \(abs(draftGrade.tempDeltaK)) 开尔文" }
-            if draftGrade.tempDeltaK > 0 { return "比原图暖 \(draftGrade.tempDeltaK) 开尔文" }
-            return "色温中性 0 开尔文"
+            let steps = Int((Double(draftGrade.tempDeltaK) / 50.0).rounded())
+            if steps < 0 { return "冷暖，偏冷 \(abs(steps)) 档" }
+            if steps > 0 { return "冷暖，偏暖 \(steps) 档" }
+            return "冷暖，原色中性"
+        case .exposure:
+            let ev = draftGrade.exposureEv ?? 0
+            if ev > 0.005 { return String(format: "明暗，提亮 %.2f", ev) }
+            if ev < -0.005 { return String(format: "明暗，压暗 %.2f", abs(ev)) }
+            return "明暗，原图"
         case .contrast:
-            if draftGrade.contrast > 0.001 { return String(format: "对比度加 %.2f", draftGrade.contrast) }
-            if draftGrade.contrast < -0.001 { return String(format: "对比度减 %.2f", abs(draftGrade.contrast)) }
-            return "对比度中性 0"
+            let pct = Int((draftGrade.contrast * 100).rounded())
+            if pct > 0 { return "对比，加 \(pct)" }
+            if pct < 0 { return "对比，减 \(abs(pct))" }
+            return "对比，原图"
         case .fade:
-            return String(format: "褪色 %.0f%%", draftGrade.fade * 100)
+            return String(format: "柔和，%.0f%%", draftGrade.fade * 100)
         case .grain:
-            return String(format: "颗粒 %.0f%%", draftGrade.grain * 100)
+            return String(format: "颗粒感，%.0f%%", draftGrade.grain * 100)
         }
     }
 }
