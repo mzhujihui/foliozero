@@ -237,6 +237,31 @@ function main() {
     failures.push("Core schema invariants missing");
   }
 
+  // 6. Cross-layer registry diff check: apps/server/src/catalog.ts vs spec/a2ui-catalog.v1.json
+  const serverCatalogPath = path.join(ROOT, "apps/server/src/catalog.ts");
+  if (fs.existsSync(serverCatalogPath)) {
+    const src = fs.readFileSync(serverCatalogPath, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+    const extractArray = (constName) => {
+      const m = src.match(new RegExp(`export const ${constName}\\s*=\\s*\\[([\\s\\S]*?)\\]`));
+      if (!m) return null;
+      return [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
+    };
+    const checkSetDiff = (label, specNames, codeNames) => {
+      if (!codeNames) {
+        failures.push(`Server catalog missing constant: ${label}`);
+        return;
+      }
+      const specSet = new Set(specNames);
+      const codeSet = new Set(codeNames);
+      for (const s of specSet) if (!codeSet.has(s)) failures.push(`Server ${label} missing spec item: ${s}`);
+      for (const c of codeSet) if (!specSet.has(c)) failures.push(`Server ${label} has undeclared extra item: ${c}`);
+    };
+    checkSetDiff("A2UI_PRIMITIVES", Object.keys(a2uiCatalog.primitives), extractArray("A2UI_PRIMITIVES"));
+    checkSetDiff("A2UI_DOMAIN_COMPONENTS", Object.keys(a2uiCatalog.domainComponents), extractArray("A2UI_DOMAIN_COMPONENTS"));
+    checkSetDiff("HOST_CHROME_EXCLUDED", Array.from(HOST_CHROME_SET), extractArray("HOST_CHROME_EXCLUDED"));
+    console.log("[OK] Cross-layer registry diff clean: spec/a2ui-catalog.v1.json <-> apps/server/src/catalog.ts");
+  }
+
   if (failures.length > 0) {
     console.error("\n[FAILED] Spec validation errors:");
     for (const f of failures) console.error(" -", f);
