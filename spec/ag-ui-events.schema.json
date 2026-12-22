@@ -1,10 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://rollmorph.dev/spec/ag-ui-events.schema.json",
-  "title": "RollMorph AG-UI Transport & A2UI 1.0 Envelope Contract",
-  "description": "Downstream SSE follows official AG-UI event names; A2UI 1.0 surface payloads travel inside AG-UI CUSTOM events under namespace 'rollmorph.a2ui.v1'. Upstream actions travel via HTTP POST.",
+  "$id": "https://foliozero.dev/spec/ag-ui-events.schema.json",
+  "title": "FolioZero AG-UI 1.0 Transport & A2UI v1.0 Envelope Contract",
+  "description": "Downstream SSE follows official AG-UI 1.0 event names with optional integer epoch-ms timestamps and RFC 6902 STATE_DELTA delta arrays. A2UI v1.0 surface envelopes travel inside AG-UI CUSTOM events under namespace 'foliozero.a2ui.v1'. Upstream actions travel via HTTP POST.",
   "type": "object",
-  "required": ["type", "seq", "timestamp"],
+  "required": ["type", "seq"],
   "properties": {
     "type": {
       "type": "string",
@@ -23,48 +23,153 @@
     "seq": {
       "type": "integer",
       "minimum": 1,
-      "description": "Strictly monotonic per-run event sequence for gap detection and replay."
+      "description": "Strictly contiguous 1-based per-run event sequence (1, 2, 3, ...) for gap detection and deterministic replay."
     },
     "timestamp": {
-      "type": "string",
-      "format": "date-time"
+      "type": "integer",
+      "minimum": 0,
+      "description": "Optional epoch timestamp in integer milliseconds (AG-UI 1.0)."
     },
-    "threadId": { "type": "string", "minLength": 1 },
-    "runId": { "type": "string", "minLength": 1 },
-    "messageId": { "type": "string" },
-    "role": { "type": "string", "enum": ["assistant", "system"] },
-    "delta": { "type": "string" },
-    "snapshot": { "type": "object" },
-    "patches": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": ["op", "path"],
-        "properties": {
-          "op": { "type": "string", "enum": ["add", "replace", "remove"] },
-          "path": { "type": "string", "pattern": "^/" },
-          "value": {}
+    "threadId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "runId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "messageId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "role": {
+      "type": "string",
+      "enum": ["assistant", "system"]
+    },
+    "delta": {
+      "oneOf": [
+        {
+          "type": "string",
+          "description": "Incremental text chunk for TEXT_MESSAGE_CONTENT."
         },
-        "additionalProperties": false
-      }
+        {
+          "type": "array",
+          "minItems": 1,
+          "description": "Standard RFC 6902 JSON Patch operations for STATE_DELTA.",
+          "items": {
+            "$ref": "#/$defs/jsonPatchOperation"
+          }
+        }
+      ]
+    },
+    "snapshot": {
+      "type": "object",
+      "description": "Full state snapshot object for STATE_SNAPSHOT."
     },
     "name": {
       "type": "string",
-      "enum": ["rollmorph.a2ui.v1", "rollmorph.reasoning.v1"]
+      "enum": ["foliozero.a2ui.v1", "foliozero.reasoning.v1"]
     },
     "value": {
       "type": "object",
-      "description": "Payload for CUSTOM events. For 'rollmorph.a2ui.v1', carries exactly one A2UI 1.0 message key."
+      "description": "Payload for CUSTOM events. For 'foliozero.a2ui.v1', carries exactly one A2UI v1.0 message key."
     },
-    "code": { "type": "string" },
-    "message": { "type": "string" }
+    "code": {
+      "type": "string",
+      "minLength": 1
+    },
+    "message": {
+      "type": "string"
+    }
   },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "type": { "const": "TEXT_MESSAGE_CONTENT" } }
+      },
+      "then": {
+        "required": ["messageId", "delta"],
+        "properties": {
+          "delta": { "type": "string" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "STATE_SNAPSHOT" } }
+      },
+      "then": {
+        "required": ["snapshot"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "STATE_DELTA" } }
+      },
+      "then": {
+        "required": ["delta"],
+        "properties": {
+          "delta": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "#/$defs/jsonPatchOperation" }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "CUSTOM" } }
+      },
+      "then": {
+        "required": ["name", "value"]
+      }
+    }
+  ],
   "additionalProperties": false,
   "$defs": {
+    "jsonPatchOperation": {
+      "type": "object",
+      "required": ["op", "path"],
+      "properties": {
+        "op": {
+          "type": "string",
+          "enum": ["add", "replace", "remove", "move", "copy", "test"]
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/"
+        },
+        "from": {
+          "type": "string",
+          "pattern": "^/"
+        },
+        "value": {}
+      },
+      "additionalProperties": false
+    },
     "a2uiMessage": {
       "type": "object",
+      "description": "Official A2UI v1.0 message envelope carrying exactly one top-level command.",
       "properties": {
-        "surfaceUpdate": {
+        "createSurface": {
+          "type": "object",
+          "required": ["surfaceId", "catalogId", "rootComponentId"],
+          "properties": {
+            "surfaceId": { "type": "string", "minLength": 1 },
+            "catalogId": { "type": "string", "const": "foliozero.editorial.v1" },
+            "rootComponentId": { "type": "string", "minLength": 1 },
+            "theme": { "type": "string", "minLength": 1 },
+            "title": { "type": "string", "maxLength": 80 },
+            "sendDataModel": {
+              "type": "boolean",
+              "const": false,
+              "description": "FolioZero forbids full sendDataModel round-trips; must be omitted or false."
+            }
+          },
+          "additionalProperties": false
+        },
+        "updateComponents": {
           "type": "object",
           "required": ["surfaceId", "components"],
           "properties": {
@@ -89,23 +194,14 @@
           },
           "additionalProperties": false
         },
-        "dataModelUpdate": {
+        "updateDataModel": {
           "type": "object",
-          "required": ["surfaceId", "path", "value"],
+          "required": ["surfaceId", "path"],
           "properties": {
             "surfaceId": { "type": "string", "minLength": 1 },
             "path": { "type": "string", "pattern": "^/" },
+            "op": { "type": "string", "enum": ["add", "replace", "remove"] },
             "value": {}
-          },
-          "additionalProperties": false
-        },
-        "beginRendering": {
-          "type": "object",
-          "required": ["surfaceId", "root", "catalogId"],
-          "properties": {
-            "surfaceId": { "type": "string", "minLength": 1 },
-            "root": { "type": "string", "minLength": 1 },
-            "catalogId": { "type": "string", "const": "rollmorph.catalog.v1" }
           },
           "additionalProperties": false
         },
@@ -124,19 +220,32 @@
     },
     "upstreamUserAction": {
       "type": "object",
-      "required": ["threadId", "surfaceId", "actionId", "timestamp"],
+      "required": ["threadId", "surfaceId", "actionId"],
       "properties": {
         "threadId": { "type": "string", "minLength": 1 },
         "surfaceId": { "type": "string", "minLength": 1 },
         "actionId": {
           "type": "string",
-          "enum": ["eliminate_item", "restore_item", "refine_prompt", "stop_run", "confirm_action"]
+          "enum": [
+            "lock_cover",
+            "unlock_cover",
+            "apply_manual_grade",
+            "relayout_narrative",
+            "grade_strategy",
+            "cull_frame",
+            "restore_frame",
+            "stop_run",
+            "undo_grade"
+          ]
         },
         "payload": {
           "type": "object",
           "additionalProperties": true
         },
-        "timestamp": { "type": "string", "format": "date-time" }
+        "timestamp": {
+          "type": "integer",
+          "minimum": 0
+        }
       },
       "additionalProperties": false
     }

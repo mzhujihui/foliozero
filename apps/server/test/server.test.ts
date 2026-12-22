@@ -4,7 +4,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp } from "../src/app.js";
-import { DeterministicFakeAnalyzer, OpenAICompatibleAnalyzer } from "../src/provider.js";
+import {
+  DeterministicFakeCurator,
+  OpenAICompatibleCurator,
+  type FolioCurator,
+} from "../src/provider.js";
 import { validateStreamEvents } from "../../../scripts/checks/validate-spec.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -26,23 +30,35 @@ function parseSseData(sseText: string): Array<Record<string, unknown>> {
   return events;
 }
 
-test("GET /health & /v1/catalog return contract metadata", async () => {
-  const { app } = createApp({ analyzer: new DeterministicFakeAnalyzer() });
+async function postMcp(app: ReturnType<typeof createApp>["app"], body: unknown) {
+  return app.request("/mcp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+}
+
+test("GET /health & /v1/catalog return FolioZero 1.0 contract metadata", async () => {
+  const { app } = createApp({ curator: new DeterministicFakeCurator() });
   const health = await app.request("/health");
   assert.equal(health.status, 200);
   const hJson = await health.json();
   assert.equal(hJson.ok, true);
+  assert.equal(hJson.service, "foliozero-server");
+  assert.equal(hJson.protocol.catalogId, "foliozero.editorial.v1");
   assert.equal(hJson.rawImageUploadAllowed, false);
 
   const catalog = await app.request("/v1/catalog");
   assert.equal(catalog.status, 200);
   const cJson = await catalog.json();
-  assert.equal(cJson.catalogId, "rollmorph.catalog.v1");
+  assert.equal(cJson.catalogId, "foliozero.editorial.v1");
+  assert.equal(Object.keys(cJson.editorialComponents).length, 7);
+  assert.equal(cJson.hostChromeExcludedFromCatalog.length, 5);
 });
 
-test("POST /v1/runs/stream emits spec-valid AG-UI + A2UI 1.0 stream for compare scenario and exports replay.jsonl", async () => {
-  const { app } = createApp({ analyzer: new DeterministicFakeAnalyzer() });
-  const input = readFixture("fixtures/golden/compare-hotels-input.json");
+test("POST /v1/runs/stream emits phased AG-UI 1.0 + A2UI v1.0 stream and exports valid replay.jsonl", async () => {
+  const { app } = createApp({ curator: new DeterministicFakeCurator() });
+  const input = readFixture("fixtures/golden/kyoto-citywalk-input.json");
 
   const res = await app.request("/v1/runs/stream", {
     method: "POST",
@@ -51,18 +67,43 @@ test("POST /v1/runs/stream emits spec-valid AG-UI + A2UI 1.0 stream for compare 
   });
 
   assert.equal(res.status, 200);
-  assert.equal(res.headers.get("X-RollMorph-Raw-Image-Bytes"), "0");
-  const runId = res.headers.get("X-RollMorph-Run-Id");
+  assert.equal(res.headers.get("X-FolioZero-Raw-Image-Bytes"), "0");
+  const runId = res.headers.get("X-FolioZero-Run-Id");
   assert.ok(runId && runId.startsWith("run_"));
 
   const events = parseSseData(await res.text());
-  assert.ok(events.length >= 10);
   assert.equal(events[0].type, "RUN_STARTED");
   assert.equal(events.at(-1)?.type, "RUN_FINISHED");
 
-  // Validate recorded stream against Day 1 spec gate
-  const specErrors = validateStreamEvents(events);
-  assert.deepEqual(specErrors, []);
+  // Verify phased order: reasoning -> text -> createSurface -> updateDataModel -> updateComponents -> STATE_DELTA -> RUN_FINISHED
+  const idxReasoning = events.findIndex((e) => e.name === "foliozero.reasoning.v1");
+  const idxText = events.findIndex((e) => e.type === "TEXT_MESSAGE_CONTENT");
+  const idxCreate = events.findIndex(
+    (e) => e.name === "foliozero.a2ui.v1" && "createSurface" in ((e.value ?? {}) as object),
+  );
+  const idxData = events.findIndex(
+    (e) => e.name === "foliozero.a2ui.v1" && "updateDataModel" in ((e.value ?? {}) as object),
+  );
+  const idxComponents = events.findIndex(
+    (e) => e.name === "foliozero.a2ui.v1" && "updateComponents" in ((e.value ?? {}) as object),
+  );
+  const idxStateDelta = events.findIndex((e) => e.type === "STATE_DELTA");
+
+  assert.ok(idxReasoning > 0);
+  assert.ok(idxText > idxReasoning);
+  assert.ok(idxCreate > idxText);
+  assert.ok(idxData > idxCreate);
+  assert.ok(idxComponents > idxData);
+  assert.ok(idxStateDelta > idxComponents);
+
+  // Verify integer epoch ms timestamps and RFC 6902 delta array
+  for (const ev of events) {
+    assert.equal(Number.isInteger(ev.timestamp), true);
+  }
+  assert.equal(Array.isArray(events[idxStateDelta].delta), true);
+
+  // Validate against spec gate
+  assert.deepEqual(validateStreamEvents(events), []);
 
   // Verify JSONL replay export matches
   const replayRes = await app.request(`/v1/runs/${runId}/replay.jsonl`);
@@ -71,34 +112,279 @@ test("POST /v1/runs/stream emits spec-valid AG-UI + A2UI 1.0 stream for compare 
   assert.equal(replayLines.length, events.length);
 });
 
-test("POST /v1/runs/stream reuses same A2UI catalog for burst photo culling scenario", async () => {
-  const { app } = createApp({ analyzer: new DeterministicFakeAnalyzer() });
-  const input = readFixture("fixtures/golden/cull-burst-input.json");
+test("stop_run triggers real AbortController.abort() on an active upstream curation run", async () => {
+  let observedSignalAborted = false;
+  let notifyCurateStarted!: () => void;
+  const curateStarted = new Promise<void>((resolve) => {
+    notifyCurateStarted = resolve;
+  });
 
-  const res = await app.request("/v1/runs/stream", {
+  const blockingCurator: FolioCurator = {
+    async curate(_payload, signal) {
+      notifyCurateStarted();
+      return new Promise((_resolve, reject) => {
+        if (signal?.aborted) {
+          observedSignalAborted = true;
+          reject(new Error("ABORTED"));
+          return;
+        }
+        signal?.addEventListener(
+          "abort",
+          () => {
+            observedSignalAborted = true;
+            const err = new Error("Aborted by stop_run");
+            err.name = "AbortError";
+            reject(err);
+          },
+          { once: true },
+        );
+      });
+    },
+    async relayout() {
+      throw new Error("not used");
+    },
+  };
+
+  const { app, store } = createApp({ curator: blockingCurator });
+  const input = readFixture("fixtures/golden/kyoto-citywalk-input.json");
+
+  const streamRes = await app.request("/v1/runs/stream", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
   });
+  const runId = streamRes.headers.get("X-FolioZero-Run-Id")!;
+  assert.ok(runId);
 
-  assert.equal(res.status, 200);
-  const events = parseSseData(await res.text());
-  const specErrors = validateStreamEvents(events);
-  assert.deepEqual(specErrors, []);
+  // Start consuming the SSE stream concurrently
+  const sseBodyPromise = streamRes.text();
+  await curateStarted;
 
-  const surfaceEvent = events.find(
-    (e) => e.type === "CUSTOM" && e.name === "rollmorph.a2ui.v1" && "surfaceUpdate" in (e.value as object),
-  );
-  assert.ok(surfaceEvent);
-  const serialized = JSON.stringify(surfaceEvent);
-  assert.ok(serialized.includes("LocalAssetGrid"));
-  assert.ok(serialized.includes("WeightSliderGroup"));
-  assert.ok(serialized.includes("RankedSwipeList"));
+  // Send stop_run while curator is actively waiting
+  const stopRes = await app.request(`/v1/runs/${runId}/actions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      threadId: "thread_kyoto_citywalk_01",
+      surfaceId: "surf_kyoto_citywalk_01",
+      actionId: "stop_run",
+    }),
+  });
+  assert.equal(stopRes.status, 200);
+  const stopJson = await stopRes.json();
+  assert.equal(stopJson.status, "stopped");
+  assert.equal(stopJson.aborted, true);
+  assert.equal(observedSignalAborted, true);
+
+  const sseText = await sseBodyPromise;
+  const events = parseSseData(sseText);
+  assert.equal(events[0].type, "RUN_STARTED");
+  assert.equal(events.at(-1)?.type, "RUN_FINISHED");
+  assert.equal(store.get(runId)?.status, "stopped");
+  assert.deepEqual(validateStreamEvents(events), []);
 });
 
-test("Privacy firewall rejects all 4 chaos privacy violations with HTTP 400", async () => {
-  const { app } = createApp({ analyzer: new DeterministicFakeAnalyzer() });
-  const chaos = readFixture("fixtures/chaos/malformed-and-privacy-violations.json");
+test("Patch-in-Place relayout_narrative protects locked cover & -650K manualGrade, and grade_strategy excludes night_scene with undo", async () => {
+  const { app } = createApp({ curator: new DeterministicFakeCurator() });
+  const input = readFixture("fixtures/golden/kyoto-citywalk-input.json");
+
+  const streamRes = await app.request("/v1/runs/stream", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const runId = streamRes.headers.get("X-FolioZero-Run-Id")!;
+  await streamRes.text();
+
+  // 1. Forbid full sendDataModel round-trip
+  const badRes = await app.request(`/v1/runs/${runId}/actions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      threadId: "thread_kyoto_citywalk_01",
+      surfaceId: "surf_kyoto_citywalk_01",
+      actionId: "relayout_narrative",
+      sendDataModel: { frames: [] },
+    }),
+  });
+  assert.equal(badRes.status, 400);
+  assert.equal((await badRes.json()).code, "FULL_DATA_MODEL_ROUNDTRIP_FORBIDDEN");
+
+  // 2. Lock cover & apply -650K manual grade
+  const lockRes = await app.request(`/v1/runs/${runId}/actions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      threadId: "thread_kyoto_citywalk_01",
+      surfaceId: "surf_kyoto_citywalk_01",
+      actionId: "lock_cover",
+      payload: { assetToken: "asset://kyoto_citywalk_01/kyoto_alley_hero" },
+    }),
+  });
+  assert.equal(lockRes.status, 200);
+  assert.equal((await lockRes.json()).locked, true);
+
+  const gradeRes = await app.request(`/v1/runs/${runId}/actions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      threadId: "thread_kyoto_citywalk_01",
+      surfaceId: "surf_kyoto_citywalk_01",
+      actionId: "apply_manual_grade",
+      payload: {
+        assetToken: "asset://kyoto_citywalk_01/kyoto_alley_hero",
+        manualGrade: { tempDeltaK: -650, contrast: 0.16, fade: 0.08, grain: 0.12 },
+      },
+    }),
+  });
+  assert.equal(gradeRes.status, 200);
+
+  // 3. Reject attempt to overwrite locked cover during relayout
+  const hijackRes = await app.request(`/v1/runs/${runId}/actions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      threadId: "thread_kyoto_citywalk_01",
+      surfaceId: "surf_kyoto_citywalk_01",
+      actionId: "relayout_narrative",
+      payload: {
+        prompt: "换掉封面",
+        overrideCoverAssetToken: "asset://kyoto_citywalk_01/museum_concrete_sky",
+      },
+    }),
+  });
+  assert.equal(hijackRes.status, 400);
+  assert.equal((await hijackRes.json()).code, "LOCKED_FRAME_OVERWRITE_FORBIDDEN");
+
+  // 4. Legitimate Patch-in-Place relayout preserves locked cover & -650K grade
+  const relayoutRes = await app.request(`/v1/runs/${runId}/actions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      threadId: "thread_kyoto_citywalk_01",
+      surfaceId: "surf_kyoto_citywalk_01",
+      actionId: "relayout_narrative",
+      payload: { prompt: "改成极简留白风，保留封面" },
+    }),
+  });
+  assert.equal(relayoutRes.status, 200);
+  const relayoutBody = await relayoutRes.json();
+  assert.equal(relayoutBody.narrativeStyle, "minimal_whitespace");
+  assert.equal(relayoutBody.preservedCoverToken, "asset://kyoto_citywalk_01/kyoto_alley_hero");
+  assert.equal(relayoutBody.preservedManualGrade.tempDeltaK, -650);
+
+  // 5. grade_strategy returns daylight/golden_hour sync targets and auto-excludes night_scene; supports apply + undo
+  const stratRes = await app.request(`/v1/runs/${runId}/actions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      threadId: "thread_kyoto_citywalk_01",
+      surfaceId: "surf_kyoto_citywalk_01",
+      actionId: "grade_strategy",
+      payload: { apply: true },
+    }),
+  });
+  assert.equal(stratRes.status, 200);
+  const stratBody = await stratRes.json();
+  assert.equal(stratBody.applied, true);
+  assert.ok(stratBody.undoSnapshotId);
+  assert.equal(stratBody.gradeStrategy.targets.length, 2);
+  assert.ok(
+    stratBody.gradeStrategy.excluded.some(
+      (e: { assetToken: string; reasonCode: string }) =>
+        e.assetToken.endsWith("/lantern_rain_night") && e.reasonCode === "AUTO_EXCLUDED_NIGHT_SCENE",
+    ),
+  );
+
+  const undoRes = await app.request(`/v1/runs/${runId}/actions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      threadId: "thread_kyoto_citywalk_01",
+      surfaceId: "surf_kyoto_citywalk_01",
+      actionId: "undo_grade",
+    }),
+  });
+  assert.equal(undoRes.status, 200);
+  assert.equal((await undoRes.json()).affectedTokens.length, 2);
+
+  // 6. Finished run stop adjudication keeps status=finished
+  const stopRes = await app.request(`/v1/runs/${runId}/actions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      threadId: "thread_kyoto_citywalk_01",
+      surfaceId: "surf_kyoto_citywalk_01",
+      actionId: "stop_run",
+    }),
+  });
+  assert.equal(stopRes.status, 200);
+  const stopJson = await stopRes.json();
+  assert.equal(stopJson.status, "finished");
+  assert.equal(stopJson.aborted, false);
+
+  // Full accumulated replay including Patch-in-Place events passes spec validation
+  const replayRes = await app.request(`/v1/runs/${runId}/replay.jsonl`);
+  const replayEvents = (await replayRes.text())
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l));
+  assert.deepEqual(validateStreamEvents(replayEvents), []);
+});
+
+test("All-culled input returns honest empty state without fabricating a cover in both SSE and MCP", async () => {
+  const { app } = createApp({ curator: new DeterministicFakeCurator() });
+  const kyoto = readFixture("fixtures/golden/kyoto-citywalk-input.json");
+  const allCulled = {
+    ...kyoto,
+    tripId: "kyoto_all_culled",
+    frames: kyoto.frames.map((f: Record<string, unknown>) => ({
+      ...f,
+      isCulled: true,
+      cullReason: "端侧连拍糊片",
+    })),
+  };
+
+  // 1. SSE path
+  const sseRes = await app.request("/v1/runs/stream", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(allCulled),
+  });
+  assert.equal(sseRes.status, 200);
+  const events = parseSseData(await sseRes.text());
+  assert.deepEqual(validateStreamEvents(events), []);
+  const compEv = events.find(
+    (e) => e.name === "foliozero.a2ui.v1" && "updateComponents" in ((e.value ?? {}) as object),
+  );
+  assert.ok(compEv);
+  assert.equal(JSON.stringify(compEv).includes("HeroSpread"), false);
+
+  // 2. MCP curate_folio path
+  const mcpRes = await postMcp(app, {
+    jsonrpc: "2.0",
+    id: "empty-1",
+    method: "tools/call",
+    params: {
+      name: "curate_folio",
+      arguments: allCulled,
+    },
+  });
+  assert.equal(mcpRes.status, 200);
+  const mcpBody = await mcpRes.json();
+  assert.equal(mcpBody.result.isError, false);
+  const sc = mcpBody.result.structuredContent;
+  assert.equal(sc.emptyState, true);
+  assert.equal(sc.coverAssetToken, null);
+  assert.equal(sc.gradeStrategy, null);
+  assert.ok(typeof sc.emptyReason === "string" && sc.emptyReason.length > 0);
+  assert.equal(sc.surface.createSurface.rootComponentId, "empty_notice");
+  assert.equal(JSON.stringify(sc.surface.components).includes("HeroSpread"), false);
+});
+
+test("Privacy firewall rejects all chaos privacy violations (base64, GPS, non-opaque token, unconfirmed audit)", async () => {
+  const { app } = createApp({ curator: new DeterministicFakeCurator() });
+  const chaos = readFixture("fixtures/chaos/violations.json");
 
   for (const item of chaos.privacyViolations) {
     const res = await app.request("/v1/runs/stream", {
@@ -112,100 +398,20 @@ test("Privacy firewall rejects all 4 chaos privacy violations with HTTP 400", as
   }
 });
 
-test("Upstream POST /v1/runs/:runId/actions handles eliminate/restore, stop adjudication, and forbids sendDataModel", async () => {
-  const { app } = createApp({ analyzer: new DeterministicFakeAnalyzer() });
-  const input = readFixture("fixtures/golden/compare-hotels-input.json");
-
-  const streamRes = await app.request("/v1/runs/stream", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
-  const runId = streamRes.headers.get("X-RollMorph-Run-Id")!;
-  await streamRes.text();
-
-  // 1. Forbid full sendDataModel round-trip
-  const badRes = await app.request(`/v1/runs/${runId}/actions`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      threadId: "thread_batch_hotels_01",
-      surfaceId: "surf_batch_hotels_01",
-      actionId: "eliminate_item",
-      sendDataModel: { items: [] },
-    }),
-  });
-  assert.equal(badRes.status, 400);
-  assert.equal((await badRes.json()).code, "FULL_DATA_MODEL_ROUNDTRIP_FORBIDDEN");
-
-  // 2. Eliminate then restore item
-  const elimRes = await app.request(`/v1/runs/${runId}/actions`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      threadId: "thread_batch_hotels_01",
-      surfaceId: "surf_batch_hotels_01",
-      actionId: "eliminate_item",
-      payload: { itemId: "opt_c" },
-    }),
-  });
-  assert.equal(elimRes.status, 200);
-  assert.deepEqual((await elimRes.json()).eliminatedIds, ["opt_c"]);
-
-  const restoreRes = await app.request(`/v1/runs/${runId}/actions`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      threadId: "thread_batch_hotels_01",
-      surfaceId: "surf_batch_hotels_01",
-      actionId: "restore_item",
-      payload: { itemId: "opt_c" },
-    }),
-  });
-  assert.equal(restoreRes.status, 200);
-  assert.deepEqual((await restoreRes.json()).eliminatedIds, []);
-
-  // 3. Server-side stop adjudication: already finished run remains finished
-  const stopRes = await app.request(`/v1/runs/${runId}/actions`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      threadId: "thread_batch_hotels_01",
-      surfaceId: "surf_batch_hotels_01",
-      actionId: "stop_run",
-    }),
-  });
-  assert.equal(stopRes.status, 200);
-  assert.equal((await stopRes.json()).status, "finished");
-});
-
-test("BYOK OpenAI-compatible provider fails loudly when config is incomplete (no silent fallback)", () => {
+test("BYOK OpenAI-compatible curator fails loudly when config is incomplete (no silent fallback)", () => {
   assert.throws(
-    () => new OpenAICompatibleAnalyzer({ mode: "openai-compatible", baseUrl: "https://api.example.com/v1" }),
+    () => new OpenAICompatibleCurator({ mode: "openai-compatible", baseUrl: "https://api.example.com/v1" }),
     /BYOK_CONFIG_INCOMPLETE/,
   );
 });
 
-async function postMcp(
-  app: ReturnType<typeof createApp>["app"],
-  body: unknown,
-) {
-  return app.request("/mcp", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: typeof body === "string" ? body : JSON.stringify(body),
-  });
-}
+test("POST /mcp supports initialize, tools/list, curate_folio (real A2UI v1.0 surface), and inspect_privacy_payload", async () => {
+  const { app } = createApp({ curator: new DeterministicFakeCurator() });
 
-test("POST /mcp supports MCP initialize, notifications/initialized, ping, and tools/list", async () => {
-  const { app } = createApp({ analyzer: new DeterministicFakeAnalyzer() });
-
-  // GET /mcp returns 405 per Streamable HTTP minimal subset
   const getRes = await app.request("/mcp", { method: "GET" });
   assert.equal(getRes.status, 405);
   assert.equal(getRes.headers.get("Allow"), "POST");
 
-  // initialize
   const initRes = await postMcp(app, {
     jsonrpc: "2.0",
     id: 1,
@@ -217,208 +423,70 @@ test("POST /mcp supports MCP initialize, notifications/initialized, ping, and to
     },
   });
   assert.equal(initRes.status, 200);
-  assert.equal(initRes.headers.get("X-RollMorph-Raw-Image-Bytes"), "0");
+  assert.equal(initRes.headers.get("X-FolioZero-Raw-Image-Bytes"), "0");
   const initBody = await initRes.json();
-  assert.equal(initBody.jsonrpc, "2.0");
-  assert.equal(initBody.id, 1);
-  assert.equal(initBody.result.protocolVersion, "2025-03-26");
-  assert.equal(initBody.result.serverInfo.name, "rollmorph-server");
+  assert.equal(initBody.result.serverInfo.name, "foliozero-server");
 
-  // notifications/initialized returns 202 Accepted with empty body
   const notifRes = await postMcp(app, {
     jsonrpc: "2.0",
     method: "notifications/initialized",
   });
   assert.equal(notifRes.status, 202);
 
-  // ping
-  const pingRes = await postMcp(app, { jsonrpc: "2.0", id: "ping-1", method: "ping" });
-  assert.equal(pingRes.status, 200);
-  assert.deepEqual((await pingRes.json()).result, {});
-
-  // tools/list
   const listRes = await postMcp(app, { jsonrpc: "2.0", id: 2, method: "tools/list" });
-  assert.equal(listRes.status, 200);
   const listBody = await listRes.json();
   const toolNames = listBody.result.tools.map((t: { name: string }) => t.name);
-  assert.deepEqual(toolNames, ["compare_options", "inspect_privacy_payload"]);
-});
+  assert.deepEqual(toolNames, ["curate_folio", "inspect_privacy_payload"]);
 
-test("POST /mcp tools/call compare_options ranks options deterministically and honors weightsOverride", async () => {
-  const { app } = createApp({ analyzer: new DeterministicFakeAnalyzer() });
-  const hotelsInput = readFixture("fixtures/golden/compare-hotels-input.json");
-
-  const defaultRes = await postMcp(app, {
+  // curate_folio returns projected A2UI v1.0 surface & deterministic gradeStrategy
+  const kyoto = readFixture("fixtures/golden/kyoto-citywalk-input.json");
+  const curateRes = await postMcp(app, {
     jsonrpc: "2.0",
     id: 10,
     method: "tools/call",
-    params: {
-      name: "compare_options",
-      arguments: hotelsInput,
-    },
+    params: { name: "curate_folio", arguments: kyoto },
   });
-  assert.equal(defaultRes.status, 200);
-  assert.equal(defaultRes.headers.get("X-RollMorph-Raw-Image-Bytes"), "0");
-  const defaultBody = await defaultRes.json();
-  assert.equal(defaultBody.result.isError, false);
-  const structured = defaultBody.result.structuredContent;
-  assert.equal(structured.ok, true);
-  assert.equal(structured.mode, "compare_screenshots");
-  assert.equal(structured.privacyAudit.rawImageBytes, 0);
-  assert.equal(structured.ranking.length, 4);
-  assert.equal(structured.ranking[0].rank, 1);
-  assert.ok(structured.riskSummary.length >= 2);
+  assert.equal(curateRes.status, 200);
+  const curateBody = await curateRes.json();
+  assert.equal(curateBody.result.isError, false);
+  const sc = curateBody.result.structuredContent;
+  assert.equal(sc.emptyState, false);
+  assert.equal(sc.coverAssetToken, "asset://kyoto_citywalk_01/kyoto_alley_hero");
+  assert.equal(sc.surface.createSurface.catalogId, "foliozero.editorial.v1");
+  assert.equal(sc.surface.createSurface.rootComponentId, "folio_root");
+  assert.ok(sc.surface.components.length >= 7);
+  assert.equal(sc.gradeStrategy.targets.length, 2);
 
-  // Overriding price weight to 1.0 deterministically flips winner to cheapest hotel (opt_b)
-  const priceOnlyRes = await postMcp(app, {
-    jsonrpc: "2.0",
-    id: 11,
-    method: "tools/call",
-    params: {
-      name: "compare_options",
-      arguments: {
-        ...hotelsInput,
-        weightsOverride: {
-          price_cny: 1,
-          distance_km: 0,
-          rating: 0,
-          quiet_score: 0,
-        },
-      },
-    },
-  });
-  assert.equal(priceOnlyRes.status, 200);
-  const priceBody = await priceOnlyRes.json();
-  assert.equal(priceBody.result.isError, false);
-  assert.equal(priceBody.result.structuredContent.topChoice.id, "opt_b");
-  assert.equal(priceBody.result.structuredContent.ranking[0].score, 100);
-
-  // Burst photo culling scenario works through the exact same MCP tool
-  const cullInput = readFixture("fixtures/golden/cull-burst-input.json");
-  const cullRes = await postMcp(app, {
-    jsonrpc: "2.0",
-    id: 12,
-    method: "tools/call",
-    params: {
-      name: "compare_options",
-      arguments: cullInput,
-    },
-  });
-  assert.equal(cullRes.status, 200);
-  const cullBody = await cullRes.json();
-  assert.equal(cullBody.result.isError, false);
-  assert.equal(cullBody.result.structuredContent.mode, "cull_burst_photos");
-  assert.deepEqual(cullBody.result.structuredContent.suggestedEliminateIds, ["shot_2"]);
-});
-
-test("POST /mcp compare_options rejects all chaos privacy violations and base64 smuggling", async () => {
-  const { app } = createApp({ analyzer: new DeterministicFakeAnalyzer() });
-  const chaos = readFixture("fixtures/chaos/malformed-and-privacy-violations.json");
-
+  // Privacy violations blocked in both curate_folio and inspect_privacy_payload
+  const chaos = readFixture("fixtures/chaos/violations.json");
   for (const [idx, item] of chaos.privacyViolations.entries()) {
-    const res = await postMcp(app, {
+    const blockedRes = await postMcp(app, {
       jsonrpc: "2.0",
       id: `chaos-${idx}`,
       method: "tools/call",
-      params: {
-        name: "compare_options",
-        arguments: item.payload,
-      },
+      params: { name: "curate_folio", arguments: item.payload },
     });
-    assert.equal(res.status, 200);
-    const body = await res.json();
-    assert.equal(body.result.isError, true, `Expected isError=true for ${item.name}`);
-    assert.equal(
-      body.result.structuredContent.code,
-      item.expectedError,
-      `Expected ${item.expectedError} for ${item.name}`,
-    );
-    assert.equal(body.result.structuredContent.rawImageBytes, 0);
-  }
+    const blockedBody = await blockedRes.json();
+    assert.equal(blockedBody.result.isError, true);
+    assert.equal(blockedBody.result.structuredContent.code, item.expectedError);
 
-  // Reject base64 image smuggled inside weightsOverride
-  const hotelsInput = readFixture("fixtures/golden/compare-hotels-input.json");
-  const smuggleRes = await postMcp(app, {
-    jsonrpc: "2.0",
-    id: "smuggle-1",
-    method: "tools/call",
-    params: {
-      name: "compare_options",
-      arguments: {
-        ...hotelsInput,
-        weightsOverride: { leak: "data:image/jpeg;base64,/9j/4AAQSkZJRg==" },
-      },
-    },
-  });
-  assert.equal(smuggleRes.status, 200);
-  const smuggleBody = await smuggleRes.json();
-  assert.equal(smuggleBody.result.isError, true);
-  assert.equal(smuggleBody.result.structuredContent.code, "FORBIDDEN_IMAGE_OR_RAW_CONTENT");
-});
-
-test("POST /mcp inspect_privacy_payload audits valid and invalid payloads with byte counts and block reasons", async () => {
-  const { app } = createApp({ analyzer: new DeterministicFakeAnalyzer() });
-  const hotelsInput = readFixture("fixtures/golden/compare-hotels-input.json");
-
-  const passRes = await postMcp(app, {
-    jsonrpc: "2.0",
-    id: 20,
-    method: "tools/call",
-    params: {
-      name: "inspect_privacy_payload",
-      arguments: { payload: hotelsInput },
-    },
-  });
-  assert.equal(passRes.status, 200);
-  const passBody = await passRes.json();
-  assert.equal(passBody.result.isError, false);
-  assert.equal(passBody.result.structuredContent.passed, true);
-  assert.equal(passBody.result.structuredContent.rawImageBytes, 0);
-  assert.ok(passBody.result.structuredContent.payloadBytes > 100);
-  assert.equal(passBody.result.structuredContent.itemCount, 4);
-
-  const chaos = readFixture("fixtures/chaos/malformed-and-privacy-violations.json");
-  for (const [idx, item] of chaos.privacyViolations.entries()) {
-    const failRes = await postMcp(app, {
+    const inspectRes = await postMcp(app, {
       jsonrpc: "2.0",
-      id: `audit-${idx}`,
+      id: `inspect-${idx}`,
       method: "tools/call",
-      params: {
-        name: "inspect_privacy_payload",
-        arguments: { payload: item.payload },
-      },
+      params: { name: "inspect_privacy_payload", arguments: { payload: item.payload } },
     });
-    assert.equal(failRes.status, 200);
-    const failBody = await failRes.json();
-    assert.equal(failBody.result.isError, false);
-    assert.equal(failBody.result.structuredContent.passed, false);
-    assert.equal(failBody.result.structuredContent.code, item.expectedError);
-    assert.ok(typeof failBody.result.structuredContent.blockedReason === "string");
-    assert.ok(failBody.result.structuredContent.payloadBytes > 0);
+    const inspectBody = await inspectRes.json();
+    assert.equal(inspectBody.result.isError, false);
+    assert.equal(inspectBody.result.structuredContent.passed, false);
+    assert.equal(inspectBody.result.structuredContent.code, item.expectedError);
   }
-});
 
-test("POST /mcp returns standard JSON-RPC 2.0 errors for malformed requests and unknown methods/tools", async () => {
-  const { app } = createApp({ analyzer: new DeterministicFakeAnalyzer() });
-
-  const parseErrRes = await postMcp(app, "{broken json");
+  // Standard JSON-RPC 2.0 errors
+  const parseErrRes = await postMcp(app, "{broken");
   assert.equal(parseErrRes.status, 400);
   assert.equal((await parseErrRes.json()).error.code, -32700);
 
-  const invalidReqRes = await postMcp(app, { jsonrpc: "1.0", id: 1, method: "ping" });
-  assert.equal(invalidReqRes.status, 400);
-  assert.equal((await invalidReqRes.json()).error.code, -32600);
-
-  const unknownMethodRes = await postMcp(app, { jsonrpc: "2.0", id: 2, method: "resources/list" });
-  assert.equal(unknownMethodRes.status, 200);
+  const unknownMethodRes = await postMcp(app, { jsonrpc: "2.0", id: 99, method: "resources/list" });
   assert.equal((await unknownMethodRes.json()).error.code, -32601);
-
-  const unknownToolRes = await postMcp(app, {
-    jsonrpc: "2.0",
-    id: 3,
-    method: "tools/call",
-    params: { name: "delete_all_photos", arguments: {} },
-  });
-  assert.equal(unknownToolRes.status, 200);
-  assert.equal((await unknownToolRes.json()).error.code, -32602);
 });

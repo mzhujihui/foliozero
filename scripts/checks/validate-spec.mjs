@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
- * RollMorph Zero-Dependency Spec, Privacy Firewall & Cross-Platform Registry Gate
+ * FolioZero Zero-Dependency Spec, Privacy Firewall, Patch-in-Place & Cross-Platform Registry Gate
  */
 
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { rankItems } from "./scoring-engine.mjs";
+import { computeGroupGradePlan } from "./grading-engine.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "../..");
@@ -21,74 +21,330 @@ function readJson(relPath) {
 
 const agUiSchema = readJson("spec/ag-ui-events.schema.json");
 const a2uiCatalog = readJson("spec/a2ui-catalog.v1.json");
-const scoringSchema = readJson("spec/scoring-expression.schema.json");
 const privacySchema = readJson("spec/privacy-payload.schema.json");
+const gradingSchema = readJson("spec/grading-math.schema.json");
 
 const ALLOWED_AG_UI_TYPES = new Set(agUiSchema.properties.type.enum);
 const ALLOWED_CUSTOM_NAMES = new Set(agUiSchema.properties.name.enum);
+const ALLOWED_A2UI_ENVELOPES = new Set(a2uiCatalog.envelopeMessages);
+const LEGACY_A2UI_ENVELOPES = new Set(["beginRendering", "surfaceUpdate", "dataModelUpdate"]);
+const ALLOWED_JSON_PATCH_OPS = new Set(["add", "replace", "remove", "move", "copy", "test"]);
 const HOST_CHROME_SET = new Set(a2uiCatalog.hostChromeExcludedFromCatalog.map((x) => x.name));
-const CATALOG_COMPONENTS = {
-  ...a2uiCatalog.primitives,
-  ...a2uiCatalog.domainComponents,
-};
+const CATALOG_COMPONENTS = { ...a2uiCatalog.editorialComponents };
+
 const ALLOWED_ASSET_TOKEN = /^asset:\/\/[a-z0-9_-]+\/[a-z0-9_-]+$/;
-const FORBIDDEN_VALUE_PATTERNS = [/data:image\//i, /;base64,/i, /^\/9j\//, /^iVBORw0KGgo/];
-const ALLOWED_ITEM_KEYS = new Set(["assetToken", "label", "attributes", "riskNotes"]);
-const ALLOWED_PAYLOAD_KEYS = new Set(["batchId", "modeHint", "userConfirmedRedaction", "userGoal", "items"]);
+const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
+const ALLOWED_ORIENTATIONS = new Set(["portrait", "landscape", "square"]);
+const ALLOWED_SCENE_CATEGORIES = new Set(["daylight", "golden_hour", "night_scene", "indoor", "portrait"]);
+const ALLOWED_NARRATIVE_STYLES = new Set([
+  "editorial_classic",
+  "minimal_whitespace",
+  "cinematic_contact",
+  "architectural_zine",
+]);
+
+const FORBIDDEN_BINARY_PATTERNS = [/data:image\//i, /;base64,/i, /^\/9j\//, /^iVBORw0KGgo/];
+const FORBIDDEN_GPS_KEYS = new Set([
+  "lat",
+  "lng",
+  "latitude",
+  "longitude",
+  "gps",
+  "coordinates",
+  "exactLocation",
+]);
+const FORBIDDEN_PII_KEYS = new Set(["phone", "email", "idNumber", "rawOcrText"]);
+const FORBIDDEN_IMAGE_KEYS = new Set(["rawImage", "imageBytes", "imageBase64", "base64", "pixelBuffer"]);
+
+const ALLOWED_PAYLOAD_KEYS = new Set([
+  "tripId",
+  "userConfirmedAudit",
+  "editorialGoal",
+  "narrativeStyle",
+  "frames",
+]);
+const ALLOWED_FRAME_KEYS = new Set([
+  "assetToken",
+  "aspectRatio",
+  "orientation",
+  "aestheticsScore",
+  "sharpnessScore",
+  "sceneCategory",
+  "semanticTags",
+  "dominantPalette",
+  "saliencyBox",
+  "clusterId",
+  "isCulled",
+  "cullReason",
+  "relativeStopLabel",
+  "capturedTimeBucket",
+  "locked",
+  "manualGrade",
+]);
+const ALLOWED_SALIENCY_KEYS = new Set(["x", "y", "width", "height"]);
+const ALLOWED_GRADE_KEYS = new Set(["tempDeltaK", "contrast", "fade", "grain", "exposureEv"]);
+
+function scanForbiddenRecursive(value, errors) {
+  if (typeof value === "string") {
+    for (const re of FORBIDDEN_BINARY_PATTERNS) {
+      if (re.test(value)) {
+        errors.push("FORBIDDEN_IMAGE_OR_RAW_CONTENT");
+        return;
+      }
+    }
+    return;
+  }
+  if (!value || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    for (const item of value) scanForbiddenRecursive(item, errors);
+    return;
+  }
+  for (const [key, val] of Object.entries(value)) {
+    if (FORBIDDEN_IMAGE_KEYS.has(key)) {
+      errors.push(`FORBIDDEN_IMAGE_OR_RAW_CONTENT:${key}`);
+    } else if (FORBIDDEN_GPS_KEYS.has(key)) {
+      errors.push(`FORBIDDEN_GPS_COORDINATES:${key}`);
+    } else if (FORBIDDEN_PII_KEYS.has(key)) {
+      errors.push(`FORBIDDEN_PII_OR_RAW_OCR:${key}`);
+    }
+    scanForbiddenRecursive(val, errors);
+  }
+}
 
 export function validatePrivacyPayload(payload) {
   const errors = [];
-  if (!payload || typeof payload !== "object") {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return ["INVALID_PAYLOAD_OBJECT"];
   }
+
+  scanForbiddenRecursive(payload, errors);
+
   for (const key of Object.keys(payload)) {
-    if (!ALLOWED_PAYLOAD_KEYS.has(key)) errors.push(`UNKNOWN_OR_FORBIDDEN_KEY:${key}`);
-  }
-  if (payload.userConfirmedRedaction !== true) {
-    errors.push("REDACTION_NOT_CONFIRMED");
-  }
-  if (!Array.isArray(payload.items) || payload.items.length < 2 || payload.items.length > 40) {
-    errors.push("INVALID_ITEMS_COUNT");
-    return errors;
-  }
-  for (const item of payload.items) {
-    for (const k of Object.keys(item)) {
-      if (!ALLOWED_ITEM_KEYS.has(k)) errors.push(`UNKNOWN_OR_FORBIDDEN_KEY:${k}`);
+    if (!ALLOWED_PAYLOAD_KEYS.has(key)) {
+      errors.push(`UNKNOWN_OR_FORBIDDEN_KEY:${key}`);
     }
-    if (typeof item.assetToken !== "string" || !ALLOWED_ASSET_TOKEN.test(item.assetToken)) {
-      errors.push(`INVALID_ASSET_TOKEN:${item.assetToken}`);
+  }
+
+  if (typeof payload.tripId !== "string" || !/^[a-z0-9_-]{3,40}$/.test(payload.tripId)) {
+    errors.push(`INVALID_TRIP_ID:${payload.tripId}`);
+  }
+
+  if (payload.userConfirmedAudit !== true) {
+    errors.push("AUDIT_NOT_CONFIRMED");
+  }
+
+  if (payload.narrativeStyle !== undefined && !ALLOWED_NARRATIVE_STYLES.has(payload.narrativeStyle)) {
+    errors.push(`INVALID_NARRATIVE_STYLE:${payload.narrativeStyle}`);
+  }
+
+  if (!Array.isArray(payload.frames) || payload.frames.length < 1 || payload.frames.length > 60) {
+    errors.push("INVALID_FRAMES_COUNT");
+    return Array.from(new Set(errors));
+  }
+
+  for (const frame of payload.frames) {
+    if (!frame || typeof frame !== "object" || Array.isArray(frame)) {
+      errors.push("INVALID_FRAME_OBJECT");
+      continue;
     }
-    const serialized = JSON.stringify(item);
-    for (const re of FORBIDDEN_VALUE_PATTERNS) {
-      if (re.test(serialized)) {
-        errors.push("FORBIDDEN_IMAGE_OR_RAW_CONTENT");
-        break;
+    for (const key of Object.keys(frame)) {
+      if (!ALLOWED_FRAME_KEYS.has(key)) {
+        errors.push(`UNKNOWN_OR_FORBIDDEN_KEY:${key}`);
       }
     }
+    if (typeof frame.assetToken !== "string" || !ALLOWED_ASSET_TOKEN.test(frame.assetToken)) {
+      errors.push(`INVALID_ASSET_TOKEN:${frame.assetToken}`);
+    }
+    if (typeof frame.aspectRatio !== "number" || !Number.isFinite(frame.aspectRatio) || frame.aspectRatio <= 0 || frame.aspectRatio > 10) {
+      errors.push(`INVALID_ASPECT_RATIO:${frame.aspectRatio}`);
+    }
+    if (!ALLOWED_ORIENTATIONS.has(frame.orientation)) {
+      errors.push(`INVALID_ORIENTATION:${frame.orientation}`);
+    }
+    if (typeof frame.aestheticsScore !== "number" || frame.aestheticsScore < 0 || frame.aestheticsScore > 1) {
+      errors.push(`INVALID_AESTHETICS_SCORE:${frame.aestheticsScore}`);
+    }
+    if (typeof frame.sharpnessScore !== "number" || frame.sharpnessScore < 0 || frame.sharpnessScore > 1) {
+      errors.push(`INVALID_SHARPNESS_SCORE:${frame.sharpnessScore}`);
+    }
+    if (!ALLOWED_SCENE_CATEGORIES.has(frame.sceneCategory)) {
+      errors.push(`INVALID_SCENE_CATEGORY:${frame.sceneCategory}`);
+    }
+    if (!Array.isArray(frame.semanticTags) || frame.semanticTags.length < 1 || frame.semanticTags.length > 12) {
+      errors.push("INVALID_SEMANTIC_TAGS");
+    }
+    if (
+      !Array.isArray(frame.dominantPalette) ||
+      frame.dominantPalette.length < 1 ||
+      frame.dominantPalette.length > 6 ||
+      !frame.dominantPalette.every((hex) => typeof hex === "string" && HEX_COLOR_RE.test(hex))
+    ) {
+      errors.push("INVALID_DOMINANT_PALETTE");
+    }
+    if (!frame.saliencyBox || typeof frame.saliencyBox !== "object") {
+      errors.push("INVALID_SALIENCY_BOX");
+    } else {
+      for (const sk of Object.keys(frame.saliencyBox)) {
+        if (!ALLOWED_SALIENCY_KEYS.has(sk)) errors.push(`UNKNOWN_OR_FORBIDDEN_KEY:saliencyBox.${sk}`);
+      }
+      const { x, y, width, height } = frame.saliencyBox;
+      if (
+        typeof x !== "number" || x < 0 || x > 1 ||
+        typeof y !== "number" || y < 0 || y > 1 ||
+        typeof width !== "number" || width <= 0 || width > 1 ||
+        typeof height !== "number" || height <= 0 || height > 1
+      ) {
+        errors.push("INVALID_SALIENCY_BOX_BOUNDS");
+      }
+    }
+    if (typeof frame.clusterId !== "string" || !/^[a-z0-9_-]{1,32}$/.test(frame.clusterId)) {
+      errors.push(`INVALID_CLUSTER_ID:${frame.clusterId}`);
+    }
+    if (typeof frame.isCulled !== "boolean") {
+      errors.push("INVALID_IS_CULLED");
+    }
+    if (typeof frame.relativeStopLabel !== "string" || frame.relativeStopLabel.length === 0 || frame.relativeStopLabel.length > 48) {
+      errors.push("INVALID_RELATIVE_STOP_LABEL");
+    }
+    if (typeof frame.capturedTimeBucket !== "string" || frame.capturedTimeBucket.length === 0 || frame.capturedTimeBucket.length > 32) {
+      errors.push("INVALID_CAPTURED_TIME_BUCKET");
+    }
+    if (typeof frame.locked !== "boolean") {
+      errors.push("INVALID_LOCKED_FLAG");
+    }
+    if (frame.manualGrade !== undefined) {
+      const mg = frame.manualGrade;
+      if (!mg || typeof mg !== "object" || Array.isArray(mg)) {
+        errors.push("INVALID_MANUAL_GRADE");
+      } else {
+        for (const gk of Object.keys(mg)) {
+          if (!ALLOWED_GRADE_KEYS.has(gk)) errors.push(`UNKNOWN_OR_FORBIDDEN_KEY:manualGrade.${gk}`);
+        }
+        if (!Number.isInteger(mg.tempDeltaK) || mg.tempDeltaK < -2000 || mg.tempDeltaK > 2000) {
+          errors.push("INVALID_MANUAL_GRADE_TEMP");
+        }
+      }
+    }
+  }
+
+  return Array.from(new Set(errors));
+}
+
+export function validateUpstreamAction(action) {
+  const errors = [];
+  if (!action || typeof action !== "object" || Array.isArray(action)) {
+    return ["INVALID_ACTION_OBJECT"];
+  }
+  if ("sendDataModel" in action || "dataModel" in action) {
+    errors.push("FULL_DATA_MODEL_ROUNDTRIP_FORBIDDEN");
+  }
+  if (typeof action.threadId !== "string" || !action.threadId) errors.push("MISSING_THREAD_ID");
+  if (typeof action.surfaceId !== "string" || !action.surfaceId) errors.push("MISSING_SURFACE_ID");
+  const allowedActions = new Set(agUiSchema.$defs.upstreamUserAction.properties.actionId.enum);
+  if (!allowedActions.has(action.actionId)) {
+    errors.push(`UNKNOWN_ACTION_ID:${action.actionId}`);
+  }
+  if (action.timestamp !== undefined && (!Number.isInteger(action.timestamp) || action.timestamp < 0)) {
+    errors.push("INVALID_TIMESTAMP_FORMAT");
   }
   return errors;
 }
 
+function gradesEqual(a, b) {
+  if (!a || !b) return false;
+  return (
+    a.tempDeltaK === b.tempDeltaK &&
+    a.contrast === b.contrast &&
+    a.fade === b.fade &&
+    a.grain === b.grain &&
+    (a.exposureEv ?? null) === (b.exposureEv ?? null)
+  );
+}
+
 export function validateStreamEvents(events) {
   const errors = [];
-  let prevSeq = 0;
-  const surfaces = new Map();
+  if (!Array.isArray(events) || events.length === 0) {
+    return ["EMPTY_EVENT_STREAM"];
+  }
+
+  let expectedSeq = 1;
+  const createdSurfaces = new Map(); // surfaceId -> { rootComponentId, deleted }
+  const surfaceComponents = new Map(); // surfaceId -> Map<id, { compName, props }>
+  const lockedCovers = new Map(); // surfaceId | "*" -> { assetToken, manualGrade? }
+  const lockedAssets = new Map(); // assetToken -> { role?, manualGrade? }
 
   for (const ev of events) {
+    if (!ev || typeof ev !== "object") {
+      errors.push("INVALID_EVENT_OBJECT");
+      continue;
+    }
+
     if (!ALLOWED_AG_UI_TYPES.has(ev.type)) {
       errors.push(`UNKNOWN_AG_UI_EVENT:${ev.type}`);
     }
-    if (!Number.isInteger(ev.seq) || ev.seq <= prevSeq) {
-      errors.push(`NON_MONOTONIC_SEQ:${ev.seq}<=${prevSeq}`);
+
+    // Strict contiguous 1-based seq (1, 2, 3, ...): catches both gaps (deleting frame 2) and non-monotonic seq
+    if (!Number.isInteger(ev.seq)) {
+      errors.push(`INVALID_SEQ:${ev.seq}`);
+    } else if (ev.seq > expectedSeq) {
+      errors.push(`SEQ_GAP_DETECTED:expected_${expectedSeq}_got_${ev.seq}`);
+    } else if (ev.seq < expectedSeq) {
+      errors.push(`NON_MONOTONIC_SEQ:expected_${expectedSeq}_got_${ev.seq}`);
     }
-    prevSeq = ev.seq;
+    expectedSeq = Number.isInteger(ev.seq) ? ev.seq + 1 : expectedSeq + 1;
+
+    // Optional integer epoch-ms timestamp (reject ISO date strings)
+    if (ev.timestamp !== undefined) {
+      if (!Number.isInteger(ev.timestamp) || ev.timestamp < 0) {
+        errors.push(`INVALID_TIMESTAMP_FORMAT:${typeof ev.timestamp}`);
+      }
+    }
+
+    // Legacy STATE_DELTA.patches forbidden
+    if ("patches" in ev) {
+      errors.push("LEGACY_STATE_DELTA_PATCHES_FORBIDDEN");
+    }
+
+    if (ev.type === "STATE_DELTA") {
+      if (!Array.isArray(ev.delta) || ev.delta.length === 0) {
+        errors.push("INVALID_STATE_DELTA_ARRAY");
+      } else {
+        for (const op of ev.delta) {
+          if (!op || typeof op !== "object" || !ALLOWED_JSON_PATCH_OPS.has(op.op) || typeof op.path !== "string" || !op.path.startsWith("/")) {
+            errors.push("INVALID_RFC6902_PATCH_OP");
+          }
+        }
+      }
+    }
+
+    if (ev.type === "TEXT_MESSAGE_CONTENT") {
+      if (typeof ev.delta !== "string") {
+        errors.push("INVALID_TEXT_MESSAGE_DELTA");
+      }
+    }
+
+    if (ev.type === "STATE_SNAPSHOT" && ev.snapshot && typeof ev.snapshot === "object") {
+      const snap = ev.snapshot;
+      const snapSurfaceId = typeof snap.surfaceId === "string" ? snap.surfaceId : "*";
+      if (snap.lockedAssets && typeof snap.lockedAssets === "object") {
+        for (const [token, info] of Object.entries(snap.lockedAssets)) {
+          if (info && typeof info === "object" && info.locked === true) {
+            lockedAssets.set(token, info);
+            if (info.role === "cover") {
+              lockedCovers.set(snapSurfaceId, { assetToken: token, manualGrade: info.manualGrade });
+            }
+          }
+        }
+      }
+    }
 
     if (ev.type === "CUSTOM") {
       if (!ALLOWED_CUSTOM_NAMES.has(ev.name)) {
         errors.push(`UNKNOWN_CUSTOM_NAMESPACE:${ev.name}`);
         continue;
       }
-      if (ev.name === "rollmorph.a2ui.v1") {
+
+      if (ev.name === "foliozero.a2ui.v1") {
         const msg = ev.value || {};
         const keys = Object.keys(msg);
         if (keys.length !== 1) {
@@ -96,9 +352,43 @@ export function validateStreamEvents(events) {
           continue;
         }
         const kind = keys[0];
-        if (kind === "surfaceUpdate") {
-          const { surfaceId, components } = msg.surfaceUpdate;
-          const map = surfaces.get(surfaceId) ?? new Map();
+        if (LEGACY_A2UI_ENVELOPES.has(kind)) {
+          errors.push(`LEGACY_A2UI_ENVELOPE_FORBIDDEN:${kind}`);
+          continue;
+        }
+        if (!ALLOWED_A2UI_ENVELOPES.has(kind)) {
+          errors.push(`UNKNOWN_A2UI_ENVELOPE:${kind}`);
+          continue;
+        }
+
+        if (kind === "createSurface") {
+          const cs = msg.createSurface || {};
+          if (!cs.surfaceId || typeof cs.surfaceId !== "string") {
+            errors.push("MISSING_SURFACE_ID");
+          }
+          if (cs.catalogId !== a2uiCatalog.catalogId) {
+            errors.push(`CATALOG_ID_MISMATCH:${cs.catalogId}`);
+          }
+          if (cs.sendDataModel === true) {
+            errors.push("FULL_DATA_MODEL_ROUNDTRIP_FORBIDDEN");
+          }
+          if (!cs.rootComponentId || typeof cs.rootComponentId !== "string") {
+            errors.push(`MISSING_ROOT_COMPONENT:${cs.surfaceId ?? "unknown"}`);
+          } else if (cs.surfaceId) {
+            createdSurfaces.set(cs.surfaceId, {
+              rootComponentId: cs.rootComponentId,
+              deleted: false,
+            });
+          }
+        } else if (kind === "updateComponents") {
+          const { surfaceId, components } = msg.updateComponents || {};
+          if (!surfaceId || !Array.isArray(components) || components.length === 0) {
+            errors.push("INVALID_UPDATE_COMPONENTS");
+            continue;
+          }
+          const map = surfaceComponents.get(surfaceId) ?? new Map();
+          const lockedCover = lockedCovers.get(surfaceId) ?? lockedCovers.get("*");
+
           for (const node of components) {
             const compNames = Object.keys(node.component || {});
             if (compNames.length !== 1) {
@@ -121,47 +411,93 @@ export function validateStreamEvents(events) {
                 errors.push(`MISSING_REQUIRED_PROP:${compName}.${reqProp}`);
               }
             }
+            if (typeof props.assetToken === "string" && !ALLOWED_ASSET_TOKEN.test(props.assetToken)) {
+              errors.push(`INVALID_ASSET_TOKEN:${props.assetToken}`);
+            }
+
+            // Guard against overwriting a locked HeroSpread cover
+            if (compName === "HeroSpread") {
+              if (lockedCover) {
+                if (props.assetToken !== lockedCover.assetToken || props.locked === false) {
+                  errors.push(`LOCKED_FRAME_OVERWRITE_FORBIDDEN:${lockedCover.assetToken}`);
+                }
+              } else if (props.locked === true && typeof props.assetToken === "string") {
+                lockedCovers.set(surfaceId, { assetToken: props.assetToken });
+              }
+            }
+
             map.set(node.id, { compName, props });
           }
-          surfaces.set(surfaceId, map);
-        } else if (kind === "beginRendering") {
-          const { surfaceId, root, catalogId } = msg.beginRendering;
-          if (catalogId !== a2uiCatalog.catalogId) {
-            errors.push(`CATALOG_ID_MISMATCH:${catalogId}`);
+          surfaceComponents.set(surfaceId, map);
+        } else if (kind === "updateDataModel") {
+          const { surfaceId, path: ptr, value } = msg.updateDataModel || {};
+          if (!surfaceId || typeof ptr !== "string" || !ptr.startsWith("/")) {
+            errors.push(`INVALID_JSON_POINTER:${ptr}`);
+            continue;
           }
-          const map = surfaces.get(surfaceId);
-          if (!map || !map.has(root)) {
-            errors.push(`MISSING_ROOT_COMPONENT:${surfaceId}.${root}`);
-          } else {
-            // Check no dangling child references in Stack nodes
-            for (const [id, entry] of map.entries()) {
-              if (entry.compName === "Stack") {
-                for (const cid of entry.props.children || []) {
-                  if (!map.has(cid)) {
-                    errors.push(`DANGLING_CHILD_REF:${id}->${cid}`);
-                  }
+          if (ptr === "/frames" && Array.isArray(value)) {
+            for (const frame of value) {
+              if (!ALLOWED_ASSET_TOKEN.test(frame?.assetToken || "")) {
+                errors.push(`INVALID_ASSET_TOKEN:${frame?.assetToken}`);
+              }
+              const lockInfo = lockedAssets.get(frame?.assetToken);
+              if (lockInfo) {
+                if (frame.locked === false) {
+                  errors.push(`LOCKED_FRAME_OVERWRITE_FORBIDDEN:${frame.assetToken}`);
+                }
+                if (lockInfo.manualGrade && !gradesEqual(lockInfo.manualGrade, frame.manualGrade)) {
+                  errors.push(`LOCKED_FRAME_OVERWRITE_FORBIDDEN:${frame.assetToken}.manualGrade`);
                 }
               }
             }
           }
-        } else if (kind === "dataModelUpdate") {
-          const { path: ptr, value } = msg.dataModelUpdate;
-          if (typeof ptr !== "string" || !ptr.startsWith("/")) {
-            errors.push(`INVALID_JSON_POINTER:${ptr}`);
-          }
-          if (ptr === "/items" && Array.isArray(value)) {
-            for (const it of value) {
-              if (!ALLOWED_ASSET_TOKEN.test(it.assetToken || "")) {
-                errors.push(`INVALID_ASSET_TOKEN:${it.assetToken}`);
+          if (ptr === "/layoutMeta" && value && typeof value === "object") {
+            const lockedCover = lockedCovers.get(surfaceId) ?? lockedCovers.get("*");
+            if (lockedCover) {
+              if (value.preservedCoverToken && value.preservedCoverToken !== lockedCover.assetToken) {
+                errors.push(`LOCKED_FRAME_OVERWRITE_FORBIDDEN:${lockedCover.assetToken}`);
+              }
+              if (
+                lockedCover.manualGrade &&
+                value.preservedManualGrade &&
+                !gradesEqual(lockedCover.manualGrade, value.preservedManualGrade)
+              ) {
+                errors.push(`LOCKED_FRAME_OVERWRITE_FORBIDDEN:${lockedCover.assetToken}.manualGrade`);
               }
             }
+          }
+        } else if (kind === "deleteSurface") {
+          const { surfaceId } = msg.deleteSurface || {};
+          if (!surfaceId) {
+            errors.push("MISSING_SURFACE_ID");
+          } else if (createdSurfaces.has(surfaceId)) {
+            createdSurfaces.get(surfaceId).deleted = true;
           }
         }
       }
     }
   }
 
-  return errors;
+  // Post-stream surface integrity checks: explicit root existence & no dangling children refs
+  for (const [surfaceId, meta] of createdSurfaces.entries()) {
+    if (meta.deleted) continue;
+    const map = surfaceComponents.get(surfaceId);
+    if (!map || !map.has(meta.rootComponentId)) {
+      errors.push(`MISSING_ROOT_COMPONENT:${surfaceId}.${meta.rootComponentId}`);
+      continue;
+    }
+    for (const [id, entry] of map.entries()) {
+      if (Array.isArray(entry.props?.children)) {
+        for (const cid of entry.props.children) {
+          if (!map.has(cid)) {
+            errors.push(`DANGLING_CHILD_REF:${id}->${cid}`);
+          }
+        }
+      }
+    }
+  }
+
+  return Array.from(new Set(errors));
 }
 
 export function stripCodeComments(source) {
@@ -208,15 +544,9 @@ export function validateSwiftCatalogRegistry(swiftSource, catalog = a2uiCatalog)
   return [
     ...diffRegistrySets(
       "iOS CatalogRegistry",
-      "a2uiPrimitives",
-      Object.keys(catalog.primitives),
-      extractSwiftStringCollection(swiftSource, "a2uiPrimitives"),
-    ),
-    ...diffRegistrySets(
-      "iOS CatalogRegistry",
-      "a2uiDomainComponents",
-      Object.keys(catalog.domainComponents),
-      extractSwiftStringCollection(swiftSource, "a2uiDomainComponents"),
+      "a2uiEditorialComponents",
+      Object.keys(catalog.editorialComponents),
+      extractSwiftStringCollection(swiftSource, "a2uiEditorialComponents"),
     ),
     ...diffRegistrySets(
       "iOS CatalogRegistry",
@@ -230,77 +560,110 @@ export function validateSwiftCatalogRegistry(swiftSource, catalog = a2uiCatalog)
 function main() {
   const failures = [];
 
-  // 1. Verify catalog disjointness between Host Chrome and Model Catalog
+  // 1. Verify all 4 schemas & Host Chrome / Editorial Catalog disjointness
   for (const hc of HOST_CHROME_SET) {
     if (CATALOG_COMPONENTS[hc]) {
       failures.push(`Host chrome component leaked into model catalog: ${hc}`);
     }
   }
-  console.log(`[OK] Spec loaded: ${Object.keys(a2uiCatalog.primitives).length} primitives + ${Object.keys(a2uiCatalog.domainComponents).length} domain components, ${HOST_CHROME_SET.size} host-chrome excluded.`);
+  if (a2uiCatalog.catalogId !== "foliozero.editorial.v1") {
+    failures.push(`Unexpected catalogId: ${a2uiCatalog.catalogId}`);
+  }
+  if (Object.keys(CATALOG_COMPONENTS).length !== 7 || HOST_CHROME_SET.size !== 5) {
+    failures.push("Expected 7 editorial components and 5 excluded host chrome components");
+  }
+  if (agUiSchema.properties.timestamp?.type !== "integer" || agUiSchema.required.includes("timestamp")) {
+    failures.push("ag-ui-events.schema.json timestamp must be optional integer epoch ms");
+  }
+  if ("patches" in agUiSchema.properties) {
+    failures.push("ag-ui-events.schema.json must use RFC 6902 delta instead of patches");
+  }
+  if (privacySchema.additionalProperties !== false || !privacySchema.required.includes("userConfirmedAudit")) {
+    failures.push("privacy-payload.schema.json core invariants missing");
+  }
+  if (gradingSchema.properties.algorithm?.const !== "deterministic_group_grade_sync") {
+    failures.push("grading-math.schema.json core invariants missing");
+  }
+  console.log(
+    `[OK] 4 Schemas verified: ${Object.keys(CATALOG_COMPONENTS).length} editorial components, ${HOST_CHROME_SET.size} host-chrome excluded (${a2uiCatalog.catalogId}).`,
+  );
 
-  // 2. Validate golden outbound privacy payloads
-  for (const file of [
-    "fixtures/golden/compare-hotels-input.json",
-    "fixtures/golden/cull-burst-input.json",
-  ]) {
-    const payload = readJson(file);
-    const errs = validatePrivacyPayload(payload);
-    if (errs.length) failures.push(`${file}: ${errs.join(", ")}`);
-    else console.log(`[OK] Privacy payload verified (0 raw bytes): ${file}`);
+  // 2. Validate Kyoto golden outbound privacy payload & grading math consistency
+  const kyotoInput = readJson("fixtures/golden/kyoto-citywalk-input.json");
+  const privacyErrs = validatePrivacyPayload(kyotoInput);
+  if (privacyErrs.length) {
+    failures.push(`fixtures/golden/kyoto-citywalk-input.json: ${privacyErrs.join(", ")}`);
+  } else {
+    const gradePlan = computeGroupGradePlan(
+      kyotoInput.frames,
+      "asset://kyoto_citywalk_01/kyoto_alley_hero",
+    );
+    const hasNightExcluded = gradePlan.excluded.some(
+      (e) => e.assetToken.endsWith("/lantern_rain_night") && e.reasonCode === "AUTO_EXCLUDED_NIGHT_SCENE",
+    );
+    if (!hasNightExcluded || gradePlan.targets.length !== 2) {
+      failures.push("Kyoto grading math check failed: expected 2 daylight/golden_hour targets and night_scene auto-excluded");
+    } else {
+      console.log(
+        `[OK] Privacy payload & grading engine verified (0 raw bytes, ${kyotoInput.frames.length} frames, ${gradePlan.targets.length} sync targets, night_scene auto-excluded).`,
+      );
+    }
   }
 
-  // 3. Validate golden AG-UI + A2UI JSONL sessions & verify scoring consistency
+  // 3. Validate golden AG-UI 1.0 + A2UI v1.0 sessions (initial curation + Patch-in-Place relayout)
   for (const file of [
-    "fixtures/golden/compare-hotels-session.jsonl",
-    "fixtures/golden/cull-burst-photos-session.jsonl",
+    "fixtures/golden/kyoto-citywalk-session.jsonl",
+    "fixtures/golden/kyoto-relayout-patch.jsonl",
   ]) {
     const lines = fs.readFileSync(path.join(ROOT, file), "utf8").trim().split("\n");
     const events = lines.map((l) => JSON.parse(l));
     const errs = validateStreamEvents(events);
     if (errs.length) {
       failures.push(`${file}: ${errs.join(", ")}`);
-      continue;
+    } else {
+      console.log(`[OK] Golden session verified: ${file} (${events.length} contiguous events)`);
     }
-    // Extract /scoring, /weights, /items to verify on-device ranker runs cleanly
-    let scoring = null;
-    let weights = null;
-    let items = null;
-    for (const ev of events) {
-      const dm = ev?.value?.dataModelUpdate;
-      if (!dm) continue;
-      if (dm.path === "/scoring") scoring = dm.value;
-      if (dm.path === "/weights") weights = dm.value;
-      if (dm.path === "/items") items = dm.value;
-    }
-    const ranked = rankItems(items, scoring, weights);
-    console.log(`[OK] Golden session verified: ${file} (${events.length} events, top1=${ranked[0].label} @ ${ranked[0].score})`);
   }
 
-  // 4. Verify every chaos / security violation is caught deterministically
-  const chaos = readJson("fixtures/chaos/malformed-and-privacy-violations.json");
-  for (const c of chaos.privacyViolations) {
+  // 4. Verify all 10+ chaos / security violations are deterministically blocked
+  const chaos = readJson("fixtures/chaos/violations.json");
+  let totalChaosCases = 0;
+
+  for (const c of chaos.privacyViolations ?? []) {
+    totalChaosCases += 1;
     const errs = validatePrivacyPayload(c.payload);
     if (!errs.some((e) => e.startsWith(c.expectedError))) {
-      failures.push(`Chaos privacy case '${c.name}' missed expected '${c.expectedError}', got: ${errs.join(", ")}`);
+      failures.push(`Chaos privacy case '${c.name}' missed '${c.expectedError}', got: ${errs.join(", ")}`);
     } else {
       console.log(`[OK] Chaos blocked: ${c.name} -> ${c.expectedError}`);
     }
   }
-  for (const c of chaos.streamViolations) {
+
+  for (const c of chaos.streamViolations ?? []) {
+    totalChaosCases += 1;
     const errs = validateStreamEvents(c.events);
     if (!errs.some((e) => e.startsWith(c.expectedError))) {
-      failures.push(`Chaos stream case '${c.name}' missed expected '${c.expectedError}', got: ${errs.join(", ")}`);
+      failures.push(`Chaos stream case '${c.name}' missed '${c.expectedError}', got: ${errs.join(", ")}`);
     } else {
       console.log(`[OK] Chaos blocked: ${c.name} -> ${c.expectedError}`);
     }
   }
 
-  // 5. Ensure scoring & privacy schemas are syntactically valid JSON Schema drafts
-  if (!scoringSchema.required.includes("formula") || !privacySchema.required.includes("userConfirmedRedaction")) {
-    failures.push("Core schema invariants missing");
+  for (const c of chaos.actionViolations ?? []) {
+    totalChaosCases += 1;
+    const errs = validateUpstreamAction(c.action);
+    if (!errs.some((e) => e.startsWith(c.expectedError))) {
+      failures.push(`Chaos action case '${c.name}' missed '${c.expectedError}', got: ${errs.join(", ")}`);
+    } else {
+      console.log(`[OK] Chaos blocked: ${c.name} -> ${c.expectedError}`);
+    }
   }
 
-  // 6. Cross-layer registry diff check: apps/server/src/catalog.ts vs spec/a2ui-catalog.v1.json
+  if (totalChaosCases < 10) {
+    failures.push(`Expected at least 10 chaos violation cases, found ${totalChaosCases}`);
+  }
+
+  // 5. Cross-layer registry diff check: spec/a2ui-catalog.v1.json <-> apps/server/src/catalog.ts
   const serverCatalogPath = path.join(ROOT, "apps/server/src/catalog.ts");
   if (fs.existsSync(serverCatalogPath)) {
     const src = stripCodeComments(fs.readFileSync(serverCatalogPath, "utf8"));
@@ -310,19 +673,30 @@ function main() {
       return [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
     };
     const serverDiffs = [
-      ...diffRegistrySets("Server", "A2UI_PRIMITIVES", Object.keys(a2uiCatalog.primitives), extractArray("A2UI_PRIMITIVES")),
-      ...diffRegistrySets("Server", "A2UI_DOMAIN_COMPONENTS", Object.keys(a2uiCatalog.domainComponents), extractArray("A2UI_DOMAIN_COMPONENTS")),
-      ...diffRegistrySets("Server", "HOST_CHROME_EXCLUDED", Array.from(HOST_CHROME_SET), extractArray("HOST_CHROME_EXCLUDED")),
+      ...diffRegistrySets(
+        "Server",
+        "A2UI_EDITORIAL_COMPONENTS",
+        Object.keys(a2uiCatalog.editorialComponents),
+        extractArray("A2UI_EDITORIAL_COMPONENTS"),
+      ),
+      ...diffRegistrySets(
+        "Server",
+        "HOST_CHROME_EXCLUDED",
+        Array.from(HOST_CHROME_SET),
+        extractArray("HOST_CHROME_EXCLUDED"),
+      ),
     ];
     if (serverDiffs.length > 0) {
       failures.push(...serverDiffs);
     } else {
       console.log("[OK] Cross-layer registry diff clean: spec/a2ui-catalog.v1.json <-> apps/server/src/catalog.ts");
     }
+  } else {
+    failures.push("Missing apps/server/src/catalog.ts");
   }
 
-  // 7. Cross-layer registry diff check: apps/ios/RollMorphKit/Sources/RollMorphKit/CatalogRegistry.swift vs spec/a2ui-catalog.v1.json
-  const iosCatalogRelPath = "apps/ios/RollMorphKit/Sources/RollMorphKit/CatalogRegistry.swift";
+  // 6. Cross-layer registry diff check: spec/a2ui-catalog.v1.json <-> apps/ios/FolioZeroKit/Sources/FolioZeroKit/CatalogRegistry.swift
+  const iosCatalogRelPath = "apps/ios/FolioZeroKit/Sources/FolioZeroKit/CatalogRegistry.swift";
   const iosCatalogPath = path.join(ROOT, iosCatalogRelPath);
   if (fs.existsSync(iosCatalogPath)) {
     const swiftSource = fs.readFileSync(iosCatalogPath, "utf8");
@@ -333,7 +707,9 @@ function main() {
       console.log(`[OK] Cross-layer registry diff clean: spec/a2ui-catalog.v1.json <-> ${iosCatalogRelPath}`);
     }
   } else {
-    console.log(`[INFO] iOS registry pending integration (${iosCatalogRelPath} not found yet; auto-enforcement enabled once present).`);
+    console.log(
+      `[INFO] iOS registry pending integration (${iosCatalogRelPath} not found yet; auto-enforcement enabled once present).`,
+    );
   }
 
   if (failures.length > 0) {
@@ -341,7 +717,7 @@ function main() {
     for (const f of failures) console.error(" -", f);
     process.exit(1);
   }
-  console.log("\nALL_SPEC_AND_CHAOS_CHECKS_PASSED");
+  console.log(`\nALL_FOLIOZERO_SPEC_AND_CHAOS_CHECKS_PASSED (${totalChaosCases} chaos cases blocked)`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

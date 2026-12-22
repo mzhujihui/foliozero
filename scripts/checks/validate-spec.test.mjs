@@ -1,49 +1,102 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { validateSwiftCatalogRegistry } from "./validate-spec.mjs";
+import {
+  validatePrivacyPayload,
+  validateStreamEvents,
+  validateSwiftCatalogRegistry,
+  validateUpstreamAction,
+} from "./validate-spec.mjs";
 
 const VALID_SWIFT_REGISTRY = `
 public enum CatalogRegistry {
-  // Primitives synchronized with spec/a2ui-catalog.v1.json
-  public static let a2uiPrimitives: Set<String> = [
-    "Stack", "Text", "Metric", "Badge", "ButtonBar", "Chart"
-  ]
-
-  /* Domain components */
-  public static let a2uiDomainComponents: [String] = [
-    "WeightSliderGroup",
-    "RankedSwipeList",
-    "LocalAssetGrid"
+  // Editorial components synchronized with spec/a2ui-catalog.v1.json
+  public static let a2uiEditorialComponents: Set<String> = [
+    "HeroSpread",
+    "SplitSpread",
+    "FilmStrip",
+    "PaletteStrip",
+    "EditorialNote",
+    "GradeStrategyCard",
+    "SectionDivider"
   ]
 
   public static let hostChromeExcluded: Set<String> = Set([
-    "PrivacyShieldHUD",
-    "ReasoningDrawer",
-    "SpeechSummaryBar",
-    "DestructiveConfirmSheet",
+    "PrivacyAuditSheet",
+    "DarkroomGradingDeck",
+    "StrategySuggestionBar",
+    "LocalCullBasket",
     "FallbackErrorCard"
   ])
 }
 `;
 
-test("Swift CatalogRegistry matching spec produces zero diff errors", () => {
+test("Swift CatalogRegistry matching FolioZero spec produces zero diff errors", () => {
   const errors = validateSwiftCatalogRegistry(VALID_SWIFT_REGISTRY);
   assert.deepEqual(errors, []);
 });
 
 test("Swift CatalogRegistry flags missing and extra components symmetrically", () => {
   const drifted = VALID_SWIFT_REGISTRY
-    .replace('"Chart"', '"LegacyCard"')
+    .replace('"SectionDivider"', '"LegacyCard"')
     .replace('"FallbackErrorCard"', "");
   const errors = validateSwiftCatalogRegistry(drifted);
-  assert.ok(errors.some((e) => e.includes("a2uiPrimitives missing spec item: Chart")));
-  assert.ok(errors.some((e) => e.includes("a2uiPrimitives has undeclared extra item: LegacyCard")));
+  assert.ok(errors.some((e) => e.includes("a2uiEditorialComponents missing spec item: SectionDivider")));
+  assert.ok(errors.some((e) => e.includes("a2uiEditorialComponents has undeclared extra item: LegacyCard")));
   assert.ok(errors.some((e) => e.includes("hostChromeExcluded missing spec item: FallbackErrorCard")));
 });
 
-test("Swift CatalogRegistry flags missing constant declarations", () => {
-  const incomplete = `public enum CatalogRegistry { public static let a2uiPrimitives = ["Stack"] }`;
-  const errors = validateSwiftCatalogRegistry(incomplete);
-  assert.ok(errors.some((e) => e.includes("missing constant: a2uiDomainComponents")));
-  assert.ok(errors.some((e) => e.includes("missing constant: hostChromeExcluded")));
+test("validateStreamEvents catches seq gap when frame 2 is removed, ISO timestamp, and legacy patches", () => {
+  const gapErrors = validateStreamEvents([
+    { type: "RUN_STARTED", seq: 1, timestamp: 1766390400000 },
+    { type: "RUN_FINISHED", seq: 3, timestamp: 1766390400100 },
+  ]);
+  assert.ok(gapErrors.some((e) => e.startsWith("SEQ_GAP_DETECTED")));
+
+  const isoErrors = validateStreamEvents([
+    { type: "RUN_STARTED", seq: 1, timestamp: "2026-12-22T08:00:00.000Z" },
+  ]);
+  assert.ok(isoErrors.some((e) => e.startsWith("INVALID_TIMESTAMP_FORMAT")));
+
+  const legacyPatchErrors = validateStreamEvents([
+    { type: "RUN_STARTED", seq: 1 },
+    { type: "STATE_DELTA", seq: 2, patches: [{ op: "replace", path: "/status", value: "ready" }] },
+  ]);
+  assert.ok(legacyPatchErrors.includes("LEGACY_STATE_DELTA_PATCHES_FORBIDDEN"));
+});
+
+test("validatePrivacyPayload rejects PII fields and raw GPS coordinates", () => {
+  const errs = validatePrivacyPayload({
+    tripId: "trip_pii",
+    userConfirmedAudit: true,
+    frames: [
+      {
+        assetToken: "asset://trip_pii/f1",
+        aspectRatio: 1.5,
+        orientation: "landscape",
+        aestheticsScore: 0.9,
+        sharpnessScore: 0.9,
+        sceneCategory: "daylight",
+        semanticTags: ["street"],
+        dominantPalette: ["#112233"],
+        saliencyBox: { x: 0.1, y: 0.1, width: 0.5, height: 0.5 },
+        clusterId: "c1",
+        isCulled: false,
+        relativeStopLabel: "Stop 01",
+        capturedTimeBucket: "09:00-09:30",
+        locked: false,
+        rawOcrText: "Phone: 13800138000",
+      },
+    ],
+  });
+  assert.ok(errs.some((e) => e.startsWith("FORBIDDEN_PII_OR_RAW_OCR")));
+});
+
+test("validateUpstreamAction blocks full sendDataModel round-trip", () => {
+  const errs = validateUpstreamAction({
+    threadId: "t1",
+    surfaceId: "s1",
+    actionId: "relayout_narrative",
+    sendDataModel: { frames: [] },
+  });
+  assert.ok(errs.includes("FULL_DATA_MODEL_ROUNDTRIP_FORBIDDEN"));
 });

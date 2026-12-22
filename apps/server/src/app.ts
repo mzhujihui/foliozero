@@ -4,30 +4,54 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
+import {
+  applyGradePlanWithUndo,
+  clampGrade,
+  computeGroupGradePlan,
+  undoGradePlan,
+} from "../../../scripts/checks/grading-engine.mjs";
+import { A2UI_NAMESPACE, CATALOG_ID, REASONING_NAMESPACE } from "./catalog.js";
 import { registerMcpRoutes } from "./mcp.js";
-import { inspectPrivacyPayload } from "./privacy-firewall.js";
-import { projectSurface } from "./projector.js";
-import { RunStore, UserActionRequestSchema } from "./protocol.js";
-import { createAnalyzerFromEnv, type PlanAnalyzer } from "./provider.js";
+import { inspectPrivacyPayload, ManualGradeSchema } from "./privacy-firewall.js";
+import { projectEditorialSurface, projectRelayoutPatch } from "./projector.js";
+import { RunStore, UserActionRequestSchema, type AgUiEvent } from "./protocol.js";
+import { createCuratorFromEnv, type FolioCurator } from "./provider.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../../..");
 
 export interface ServerDeps {
-  analyzer?: PlanAnalyzer;
+  curator?: FolioCurator;
   store?: RunStore;
+}
+
+function serializeLockedAssets(rec: ReturnType<RunStore["create"]>) {
+  const lockedObj: Record<string, unknown> = {};
+  for (const [token, info] of rec.lockedAssets.entries()) {
+    lockedObj[token] = info;
+  }
+  return lockedObj;
 }
 
 export function createApp(deps: ServerDeps = {}) {
   const app = new Hono();
   const store = deps.store ?? new RunStore();
-  const analyzer = deps.analyzer ?? createAnalyzerFromEnv();
+  const curator = deps.curator ?? createCuratorFromEnv();
   const catalogSpec = JSON.parse(
     fs.readFileSync(path.join(REPO_ROOT, "spec/a2ui-catalog.v1.json"), "utf8"),
   );
 
   app.get("/health", (c) => {
-    return c.json({ ok: true, service: "rollmorph-server", rawImageUploadAllowed: false });
+    return c.json({
+      ok: true,
+      service: "foliozero-server",
+      protocol: {
+        agUi: "1.0",
+        a2ui: "1.0",
+        catalogId: CATALOG_ID,
+      },
+      rawImageUploadAllowed: false,
+    });
   });
 
   app.get("/v1/catalog", (c) => {
@@ -35,8 +59,9 @@ export function createApp(deps: ServerDeps = {}) {
   });
 
   /**
-   * Downstream SSE endpoint carrying official AG-UI events + A2UI 1.0 CUSTOM envelopes.
-   * Upstream interactions go exclusively via POST /v1/runs/:runId/actions.
+   * Downstream SSE endpoint carrying official AG-UI 1.0 events + A2UI v1.0 CUSTOM envelopes.
+   * Phased streaming: reasoning deltas -> text deltas -> STATE_SNAPSHOT -> createSurface ->
+   * updateDataModel -> updateComponents -> STATE_DELTA -> RUN_FINISHED.
    */
   app.post("/v1/runs/stream", async (c) => {
     const rawText = await c.req.text();
@@ -53,18 +78,16 @@ export function createApp(deps: ServerDeps = {}) {
     }
 
     const runId = `run_${crypto.randomBytes(6).toString("hex")}`;
-    const threadId = `thread_${fw.payload.batchId}`;
-    const surfaceId = `surf_${fw.payload.batchId}`;
-    const rec = store.create(runId, threadId, surfaceId, fw.audit);
+    const threadId = `thread_${fw.payload.tripId}`;
+    const surfaceId = `surf_${fw.payload.tripId}`;
+    const rec = store.create(runId, threadId, surfaceId, fw.audit, fw.payload);
 
-    c.header("X-RollMorph-Run-Id", runId);
-    c.header("X-RollMorph-Raw-Image-Bytes", "0");
-    c.header("X-RollMorph-Payload-Bytes", String(fw.audit.structuredPayloadBytes));
+    c.header("X-FolioZero-Run-Id", runId);
+    c.header("X-FolioZero-Raw-Image-Bytes", "0");
+    c.header("X-FolioZero-Payload-Bytes", String(fw.audit.structuredPayloadBytes));
 
     return streamSSE(c, async (stream) => {
-      const emit = async (
-        partial: Parameters<RunStore["appendEvent"]>[1],
-      ) => {
+      const emit = async (partial: Parameters<RunStore["appendEvent"]>[1]) => {
         const ev = store.appendEvent(rec, partial);
         await stream.writeSSE({
           id: String(ev.seq),
@@ -73,47 +96,89 @@ export function createApp(deps: ServerDeps = {}) {
         });
       };
 
-      const abortController = new AbortController();
-      c.req.raw.signal.addEventListener("abort", () => {
-        abortController.abort();
-      });
+      const onClientAbort = () => {
+        if (!rec.abortController.signal.aborted) {
+          rec.abortController.abort(new Error("CLIENT_DISCONNECTED"));
+        }
+      };
+      c.req.raw.signal.addEventListener("abort", onClientAbort, { once: true });
+
+      const finishIfStopped = async (): Promise<boolean> => {
+        if (!rec.stopRequested && !rec.abortController.signal.aborted) {
+          return false;
+        }
+        rec.status = "stopped";
+        await emit({ type: "RUN_FINISHED" });
+        return true;
+      };
 
       try {
         await emit({ type: "RUN_STARTED" });
 
-        const plan = await analyzer.analyze(fw.payload, abortController.signal);
-        if (rec.stopRequested) {
-          rec.status = "stopped";
-          await emit({ type: "RUN_FINISHED" });
-          return;
+        // Phase 1: Invoke upstream curator with real per-run AbortSignal
+        const plan = await curator.curate(fw.payload, rec.abortController.signal);
+        if (await finishIfStopped()) return;
+
+        // Phase 2: Stream reasoning deltas
+        for (const chunk of plan.reasoningChunks) {
+          if (await finishIfStopped()) return;
+          await emit({
+            type: "CUSTOM",
+            name: REASONING_NAMESPACE,
+            value: { delta: chunk },
+          });
         }
+
+        // Phase 3: Stream assistant text deltas
+        const messageId = `msg_${runId}`;
+        await emit({ type: "TEXT_MESSAGE_START", messageId, role: "assistant" });
+        for (const chunk of plan.assistantChunks) {
+          if (await finishIfStopped()) return;
+          await emit({
+            type: "TEXT_MESSAGE_CONTENT",
+            messageId,
+            delta: chunk,
+          });
+        }
+        await emit({ type: "TEXT_MESSAGE_END", messageId });
+        if (await finishIfStopped()) return;
+
+        // Phase 4: Deterministic A2UI v1.0 projection
+        const projected = projectEditorialSurface(surfaceId, rec.payload, plan);
+        rec.coverAssetToken = projected.coverAssetToken;
+        rec.narrativeStyle = plan.narrativeStyle;
+
+        await emit({
+          type: "STATE_SNAPSHOT",
+          snapshot: {
+            tripId: rec.payload.tripId,
+            surfaceId,
+            status: "projecting",
+            narrativeStyle: rec.narrativeStyle,
+            emptyState: projected.emptyState,
+            eligibleCount: fw.audit.eligibleFrameCount,
+            culledCount: fw.audit.culledFrameCount,
+            coverAssetToken: projected.coverAssetToken,
+            lockedAssets: serializeLockedAssets(rec),
+          },
+        });
 
         await emit({
           type: "CUSTOM",
-          name: "rollmorph.reasoning.v1",
-          value: { delta: plan.reasoningSummary },
+          name: A2UI_NAMESPACE,
+          value: { createSurface: projected.createSurface },
         });
 
-        const messageId = `msg_${runId}`;
-        await emit({ type: "TEXT_MESSAGE_START", messageId, role: "assistant" });
-        await emit({ type: "TEXT_MESSAGE_CONTENT", messageId, delta: plan.assistantSummary });
-        await emit({ type: "TEXT_MESSAGE_END", messageId });
-
-        if (rec.stopRequested) {
-          rec.status = "stopped";
-          await emit({ type: "RUN_FINISHED" });
-          return;
-        }
-
-        const projected = projectSurface(surfaceId, fw.payload, plan);
         for (const dm of projected.dataUpdates) {
+          if (await finishIfStopped()) return;
           await emit({
             type: "CUSTOM",
-            name: "rollmorph.a2ui.v1",
+            name: A2UI_NAMESPACE,
             value: {
-              dataModelUpdate: {
+              updateDataModel: {
                 surfaceId: projected.surfaceId,
                 path: dm.path,
+                op: dm.op,
                 value: dm.value,
               },
             },
@@ -122,9 +187,9 @@ export function createApp(deps: ServerDeps = {}) {
 
         await emit({
           type: "CUSTOM",
-          name: "rollmorph.a2ui.v1",
+          name: A2UI_NAMESPACE,
           value: {
-            surfaceUpdate: {
+            updateComponents: {
               surfaceId: projected.surfaceId,
               components: projected.components,
             },
@@ -132,19 +197,23 @@ export function createApp(deps: ServerDeps = {}) {
         });
 
         await emit({
-          type: "CUSTOM",
-          name: "rollmorph.a2ui.v1",
-          value: {
-            beginRendering: projected.beginRendering,
-          },
+          type: "STATE_DELTA",
+          delta: [{ op: "replace", path: "/status", value: projected.emptyState ? "empty" : "ready" }],
         });
 
         rec.status = "finished";
         await emit({ type: "RUN_FINISHED" });
       } catch (err) {
+        if (rec.stopRequested || rec.abortController.signal.aborted) {
+          rec.status = "stopped";
+          await emit({ type: "RUN_FINISHED" });
+          return;
+        }
         rec.status = "error";
         const msg = err instanceof Error ? err.message : "UNKNOWN_SERVER_ERROR";
         await emit({ type: "RUN_ERROR", code: "RUN_EXECUTION_FAILED", message: msg });
+      } finally {
+        c.req.raw.signal.removeEventListener("abort", onClientAbort);
       }
     });
   });
@@ -166,7 +235,6 @@ export function createApp(deps: ServerDeps = {}) {
       return c.json({ ok: false, code: "INVALID_JSON_BODY" }, 400);
     }
 
-    // Explicitly forbid full sendDataModel round-trips
     if (
       rawBody &&
       typeof rawBody === "object" &&
@@ -188,38 +256,343 @@ export function createApp(deps: ServerDeps = {}) {
     }
 
     const action = parsed.data;
+
+    // 1. Real stop_run interruption via bound AbortController
     if (action.actionId === "stop_run") {
-      // Server-side stop adjudication: finished runs stay finished; running runs become stopped.
+      let aborted = false;
       if (rec.status === "running") {
         rec.stopRequested = true;
         rec.status = "stopped";
+        if (!rec.abortController.signal.aborted) {
+          rec.abortController.abort(new Error("RUN_STOPPED_BY_USER"));
+          aborted = true;
+        }
       }
-      return c.json({ ok: true, runId, status: rec.status });
+      return c.json({ ok: true, runId, status: rec.status, aborted });
     }
 
-    if (action.actionId === "eliminate_item" || action.actionId === "restore_item") {
-      const itemId = typeof action.payload.itemId === "string" ? action.payload.itemId : "";
-      if (!itemId) {
-        return c.json({ ok: false, code: "MISSING_ITEM_ID" }, 400);
+    // 2. Lock / Unlock cover frame
+    if (action.actionId === "lock_cover" || action.actionId === "unlock_cover") {
+      const token =
+        typeof action.payload.assetToken === "string"
+          ? action.payload.assetToken
+          : rec.coverAssetToken;
+      if (!token) {
+        return c.json({ ok: false, code: "MISSING_ASSET_TOKEN" }, 400);
       }
-      if (action.actionId === "eliminate_item") rec.eliminatedIds.add(itemId);
-      else rec.eliminatedIds.delete(itemId);
+      const frame = rec.payload.frames.find((f) => f.assetToken === token);
+      if (!frame) {
+        return c.json({ ok: false, code: "FRAME_NOT_FOUND" }, 404);
+      }
+
+      if (action.actionId === "lock_cover") {
+        frame.locked = true;
+        rec.coverAssetToken = token;
+        rec.lockedAssets.set(token, {
+          locked: true,
+          role: "cover",
+          ...(frame.manualGrade ? { manualGrade: { ...frame.manualGrade } } : {}),
+        });
+      } else {
+        frame.locked = false;
+        rec.lockedAssets.delete(token);
+      }
+
+      const ev = store.appendEvent(rec, {
+        type: "STATE_DELTA",
+        delta: [{ op: "replace", path: "/lockedAssets", value: serializeLockedAssets(rec) }],
+      });
+      return c.json({
+        ok: true,
+        runId,
+        assetToken: token,
+        locked: frame.locked,
+        lockedAssets: serializeLockedAssets(rec),
+        event: ev,
+      });
+    }
+
+    // 3. Apply manual darkroom grade to a frame (bounds enforced deterministically)
+    if (action.actionId === "apply_manual_grade") {
+      const token =
+        typeof action.payload.assetToken === "string"
+          ? action.payload.assetToken
+          : rec.coverAssetToken;
+      if (!token) {
+        return c.json({ ok: false, code: "MISSING_ASSET_TOKEN" }, 400);
+      }
+      const frame = rec.payload.frames.find((f) => f.assetToken === token);
+      if (!frame) {
+        return c.json({ ok: false, code: "FRAME_NOT_FOUND" }, 404);
+      }
+      const gradeParse = ManualGradeSchema.safeParse(action.payload.manualGrade);
+      if (!gradeParse.success) {
+        return c.json(
+          {
+            ok: false,
+            code: "INVALID_MANUAL_GRADE",
+            details: gradeParse.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`),
+          },
+          400,
+        );
+      }
+      const clamped = clampGrade(gradeParse.data);
+      frame.manualGrade = clamped;
+      if (rec.lockedAssets.has(token)) {
+        rec.lockedAssets.set(token, {
+          ...rec.lockedAssets.get(token)!,
+          manualGrade: { ...clamped },
+        });
+      }
 
       const ev = store.appendEvent(rec, {
         type: "CUSTOM",
-        name: "rollmorph.a2ui.v1",
+        name: A2UI_NAMESPACE,
         value: {
-          dataModelUpdate: {
+          updateDataModel: {
             surfaceId: rec.surfaceId,
-            path: "/selection",
-            value: { eliminatedIds: Array.from(rec.eliminatedIds) },
+            path: "/frames",
+            op: "replace",
+            value: rec.payload.frames.filter((f) => !f.isCulled),
+          },
+        },
+      });
+      return c.json({ ok: true, runId, assetToken: token, manualGrade: clamped, event: ev });
+    }
+
+    // 4. Patch-in-Place narrative relayout with 100% locked cover & manualGrade protection
+    if (action.actionId === "relayout_narrative") {
+      const prompt = typeof action.payload.prompt === "string" ? action.payload.prompt.trim() : "";
+      if (!prompt) {
+        return c.json({ ok: false, code: "MISSING_RELAYOUT_PROMPT" }, 400);
+      }
+
+      const eligible = rec.payload.frames.filter((f) => !f.isCulled);
+      if (eligible.length === 0 || !rec.coverAssetToken) {
+        return c.json({ ok: false, code: "NO_ELIGIBLE_FRAMES" }, 409);
+      }
+
+      const lockedCover = rec.lockedAssets.get(rec.coverAssetToken);
+      const requestedOverrideCover =
+        typeof action.payload.overrideCoverAssetToken === "string"
+          ? action.payload.overrideCoverAssetToken
+          : null;
+      const requestedResetGrade = action.payload.resetManualGrade === true;
+
+      if (
+        lockedCover &&
+        ((requestedOverrideCover && requestedOverrideCover !== rec.coverAssetToken) ||
+          requestedResetGrade)
+      ) {
+        return c.json(
+          {
+            ok: false,
+            code: "LOCKED_FRAME_OVERWRITE_FORBIDDEN",
+            details: [
+              `Locked cover ${rec.coverAssetToken} and its manualGrade cannot be overwritten during relayout.`,
+            ],
+          },
+          400,
+        );
+      }
+
+      const relayoutPlan = await curator.relayout({
+        tripId: rec.payload.tripId,
+        prompt,
+        currentStyle: rec.narrativeStyle,
+        lockedCoverToken: lockedCover ? rec.coverAssetToken : null,
+        lockedManualGrade: lockedCover?.manualGrade,
+        eligibleFrames: eligible,
+      });
+
+      const patch = projectRelayoutPatch(
+        rec.surfaceId,
+        rec.payload,
+        rec.coverAssetToken,
+        lockedCover,
+        relayoutPlan,
+      );
+      rec.narrativeStyle = relayoutPlan.narrativeStyle;
+
+      const emitted: AgUiEvent[] = [];
+      emitted.push(
+        store.appendEvent(rec, {
+          type: "CUSTOM",
+          name: REASONING_NAMESPACE,
+          value: { delta: relayoutPlan.reasoningSummary },
+        }),
+      );
+      emitted.push(
+        store.appendEvent(rec, {
+          type: "STATE_DELTA",
+          delta: [
+            { op: "replace", path: "/narrativeStyle", value: relayoutPlan.narrativeStyle },
+            { op: "add", path: "/whitespaceScale", value: relayoutPlan.whitespaceScale },
+          ],
+        }),
+      );
+      for (const dm of patch.dataUpdates) {
+        emitted.push(
+          store.appendEvent(rec, {
+            type: "CUSTOM",
+            name: A2UI_NAMESPACE,
+            value: {
+              updateDataModel: {
+                surfaceId: patch.surfaceId,
+                path: dm.path,
+                op: dm.op,
+                value: dm.value,
+              },
+            },
+          }),
+        );
+      }
+      emitted.push(
+        store.appendEvent(rec, {
+          type: "CUSTOM",
+          name: A2UI_NAMESPACE,
+          value: {
+            updateComponents: {
+              surfaceId: patch.surfaceId,
+              components: patch.components,
+            },
+          },
+        }),
+      );
+
+      return c.json({
+        ok: true,
+        runId,
+        surfaceId: patch.surfaceId,
+        narrativeStyle: relayoutPlan.narrativeStyle,
+        whitespaceScale: relayoutPlan.whitespaceScale,
+        preservedCoverToken: patch.preservedCoverToken,
+        preservedManualGrade: patch.preservedManualGrade,
+        assistantSummary: relayoutPlan.assistantSummary,
+        events: emitted,
+      });
+    }
+
+    // 5. Deterministic group grading strategy (auto-excludes night_scene & portrait)
+    if (action.actionId === "grade_strategy") {
+      const refToken =
+        typeof action.payload.referenceAssetToken === "string"
+          ? action.payload.referenceAssetToken
+          : rec.coverAssetToken;
+      if (!refToken) {
+        return c.json({ ok: false, code: "MISSING_REFERENCE_FRAME" }, 400);
+      }
+      const refFrame = rec.payload.frames.find((f) => f.assetToken === refToken);
+      if (!refFrame) {
+        return c.json({ ok: false, code: "FRAME_NOT_FOUND" }, 404);
+      }
+
+      const referenceGrade =
+        action.payload.referenceGrade !== undefined
+          ? clampGrade(action.payload.referenceGrade as Record<string, number>)
+          : refFrame.manualGrade ?? { tempDeltaK: 0, contrast: 0, fade: 0, grain: 0 };
+
+      const userExcludedAssetTokens = Array.isArray(action.payload.userExcludedAssetTokens)
+        ? action.payload.userExcludedAssetTokens.filter((t): t is string => typeof t === "string")
+        : [];
+
+      const plan = computeGroupGradePlan(rec.payload.frames, refToken, {
+        referenceGrade,
+        includeIndoor: action.payload.includeIndoor === true,
+        userExcludedAssetTokens,
+      });
+
+      let undoSnapshotId: string | null = null;
+      if (action.payload.apply === true) {
+        const applied = applyGradePlanWithUndo(rec.payload.frames, plan);
+        rec.payload.frames = applied.nextFrames;
+        rec.undoSnapshots.push(applied.undoSnapshot);
+        undoSnapshotId = applied.undoSnapshot.snapshotId;
+      }
+
+      const ev = store.appendEvent(rec, {
+        type: "CUSTOM",
+        name: A2UI_NAMESPACE,
+        value: {
+          updateDataModel: {
+            surfaceId: rec.surfaceId,
+            path: "/gradeStrategy",
+            op: "replace",
+            value: plan,
+          },
+        },
+      });
+
+      return c.json({
+        ok: true,
+        runId,
+        applied: action.payload.apply === true,
+        undoSnapshotId,
+        gradeStrategy: plan,
+        event: ev,
+      });
+    }
+
+    // 6. Undo last applied group grade snapshot
+    if (action.actionId === "undo_grade") {
+      const snapshot = rec.undoSnapshots.pop();
+      if (!snapshot) {
+        return c.json({ ok: false, code: "NO_UNDO_SNAPSHOT_AVAILABLE" }, 409);
+      }
+      rec.payload.frames = undoGradePlan(rec.payload.frames, snapshot);
+      const ev = store.appendEvent(rec, {
+        type: "CUSTOM",
+        name: A2UI_NAMESPACE,
+        value: {
+          updateDataModel: {
+            surfaceId: rec.surfaceId,
+            path: "/frames",
+            op: "replace",
+            value: rec.payload.frames.filter((f) => !f.isCulled),
           },
         },
       });
       return c.json({
         ok: true,
         runId,
-        eliminatedIds: Array.from(rec.eliminatedIds),
+        restoredSnapshotId: snapshot.snapshotId,
+        affectedTokens: snapshot.affectedTokens,
+        event: ev,
+      });
+    }
+
+    // 7. Cull / restore frame
+    if (action.actionId === "cull_frame" || action.actionId === "restore_frame") {
+      const token = typeof action.payload.assetToken === "string" ? action.payload.assetToken : "";
+      if (!token) {
+        return c.json({ ok: false, code: "MISSING_ASSET_TOKEN" }, 400);
+      }
+      const frame = rec.payload.frames.find((f) => f.assetToken === token);
+      if (!frame) {
+        return c.json({ ok: false, code: "FRAME_NOT_FOUND" }, 404);
+      }
+      if (action.actionId === "cull_frame" && rec.lockedAssets.has(token)) {
+        return c.json({ ok: false, code: "LOCKED_FRAME_OVERWRITE_FORBIDDEN" }, 400);
+      }
+      frame.isCulled = action.actionId === "cull_frame";
+
+      const ev = store.appendEvent(rec, {
+        type: "CUSTOM",
+        name: A2UI_NAMESPACE,
+        value: {
+          updateDataModel: {
+            surfaceId: rec.surfaceId,
+            path: "/frames",
+            op: "replace",
+            value: rec.payload.frames.filter((f) => !f.isCulled),
+          },
+        },
+      });
+      return c.json({
+        ok: true,
+        runId,
+        assetToken: token,
+        isCulled: frame.isCulled,
         event: ev,
       });
     }
@@ -228,7 +601,7 @@ export function createApp(deps: ServerDeps = {}) {
   });
 
   /**
-   * Export recorded AG-UI / A2UI JSONL replay for offline demos & Inspector timeline.
+   * Export recorded AG-UI 1.0 / A2UI v1.0 JSONL replay for offline demos & Inspector timeline.
    */
   app.get("/v1/runs/:runId/replay.jsonl", (c) => {
     const runId = c.req.param("runId");
@@ -242,7 +615,7 @@ export function createApp(deps: ServerDeps = {}) {
   /**
    * Standard MCP Streamable HTTP JSON-RPC 2.0 endpoint (/mcp).
    */
-  registerMcpRoutes(app, { analyzer });
+  registerMcpRoutes(app, { curator });
 
   return { app, store };
 }

@@ -1,81 +1,85 @@
 {
-  "catalogId": "rollmorph.catalog.v1",
+  "catalogId": "foliozero.editorial.v1",
   "a2uiVersion": "1.0",
+  "envelopeMessages": [
+    "createSurface",
+    "updateComponents",
+    "updateDataModel",
+    "deleteSurface"
+  ],
   "rules": {
     "flatComponentTable": true,
     "requireExplicitRoot": true,
     "forbidFullSendDataModel": true,
+    "preserveLockedFramesOnRelayout": true,
     "fallbackOnUnknownComponent": "FallbackErrorCard"
   },
   "hostChromeExcludedFromCatalog": [
     {
-      "name": "PrivacyShieldHUD",
-      "reason": "Controlled solely by host networking firewall to report verified 0-byte raw image transmission."
+      "name": "PrivacyAuditSheet",
+      "reason": "Controlled solely by host networking firewall to prove 0-byte raw image transmission and capture explicit user audit consent."
     },
     {
-      "name": "ReasoningDrawer",
-      "reason": "Rendered natively by host from optional reasoning stream."
+      "name": "DarkroomGradingDeck",
+      "reason": "Native CoreImage/Metal real-time darkroom sliders owned by host; model never runs interactive pixel math or fabricates grading controls."
     },
     {
-      "name": "SpeechSummaryBar",
-      "reason": "Opt-in manual speech control owned by host audio session."
+      "name": "StrategySuggestionBar",
+      "reason": "Host-level quick-action bar gating explicit user approval for batch grading sync or narrative relayout."
     },
     {
-      "name": "DestructiveConfirmSheet",
-      "reason": "Security boundary: AI models must never fabricate or bypass destructive confirmation UI (e.g. photo deletion)."
+      "name": "LocalCullBasket",
+      "reason": "Security boundary: AI models must never fabricate or bypass destructive local photo culling confirmation UI."
     },
     {
       "name": "FallbackErrorCard",
-      "reason": "Deterministic safety net whenever an unknown or malformed A2UI node arrives."
+      "reason": "Deterministic safety net rendered natively whenever an unknown or malformed A2UI node arrives."
     }
   ],
-  "primitives": {
-    "Stack": {
-      "description": "Vertical or horizontal layout container referencing child component IDs.",
-      "requiredProps": ["axis", "children"],
-      "optionalProps": ["spacing", "title"]
+  "editorialComponents": {
+    "HeroSpread": {
+      "description": "Full-bleed magazine cover or opening spread bound to an opaque asset:// frame; may also act as the root editorial spread referencing ordered child section IDs.",
+      "requiredProps": ["title", "assetToken"],
+      "optionalProps": [
+        "subtitle",
+        "issueLabel",
+        "caption",
+        "aspectRatio",
+        "locked",
+        "gradeBindingPath",
+        "layoutDensity",
+        "children"
+      ]
     },
-    "Text": {
-      "description": "Styled text block supporting static text or JSON Pointer binding.",
-      "requiredProps": ["text"],
-      "optionalProps": ["tone", "weight"]
+    "SplitSpread": {
+      "description": "Two-column or asymmetric editorial spread pairing opaque asset:// frames with architectural whitespace and captions.",
+      "requiredProps": ["layout", "items"],
+      "optionalProps": ["title", "caption", "ratio", "spacing", "whitespaceScale", "children"]
     },
-    "Metric": {
-      "description": "Compact KPI readout (e.g. winner name, saved count, estimated cost).",
-      "requiredProps": ["label", "value"],
-      "optionalProps": ["delta", "tone"]
+    "FilmStrip": {
+      "description": "Horizontal contact-sheet strip bound via JSON Pointer to frame metadata for sequence continuity and lock indicators.",
+      "requiredProps": ["itemsPath"],
+      "optionalProps": ["title", "caption", "showExposureBadges", "highlightLocked", "maxVisible", "emptyHint"]
     },
-    "Badge": {
-      "description": "Compact status or risk callout pill.",
+    "PaletteStrip": {
+      "description": "Color-swatch band displaying on-device extracted dominant hex palettes across the curated sequence.",
+      "requiredProps": ["palettePath"],
+      "optionalProps": ["title", "caption", "showHexLabels"]
+    },
+    "EditorialNote": {
+      "description": "Typographic editorial commentary, pull quote, or honest empty-state narrative note.",
+      "requiredProps": ["body"],
+      "optionalProps": ["kicker", "headline", "tone", "align", "pullQuote", "children"]
+    },
+    "GradeStrategyCard": {
+      "description": "Deterministic group-grading alignment card displaying on-device computed sync targets and auto-excluded scenes (night/portrait protection).",
+      "requiredProps": ["strategyPath"],
+      "optionalProps": ["title", "actionId", "showExcludedReasons"]
+    },
+    "SectionDivider": {
+      "description": "Minimalist chapter divider marking time-of-day shifts, whitespace breaks, or stop transitions.",
       "requiredProps": ["label"],
-      "optionalProps": ["severity"]
-    },
-    "ButtonBar": {
-      "description": "Row of non-destructive action triggers mapped to explicit userAction IDs.",
-      "requiredProps": ["actions"],
-      "optionalProps": ["alignment"]
-    },
-    "Chart": {
-      "description": "Native Swift Charts bar or comparison visualization bound to dataModel paths.",
-      "requiredProps": ["chartType", "itemsPath", "scorePath"],
-      "optionalProps": ["title", "maxItems"]
-    }
-  },
-  "domainComponents": {
-    "WeightSliderGroup": {
-      "description": "Interactive weight sliders bound via JSON Pointer to /weights. Mutates local state and triggers 60fps on-device rescoring without network round-trips.",
-      "requiredProps": ["weightsPath", "dimensionsPath", "scoringPath"],
-      "optionalProps": ["title", "hapticDetents"]
-    },
-    "RankedSwipeList": {
-      "description": "Live-sorted candidate cards with swipe-to-eliminate and opaque asset:// thumbnail rendering.",
-      "requiredProps": ["itemsPath", "scoringPath", "weightsPath"],
-      "optionalProps": ["allowSwipeEliminate", "riskFlagsField", "emptyHint"]
-    },
-    "LocalAssetGrid": {
-      "description": "Native photo grid rendering opaque asset:// tokens directly from host local asset map (0 bytes uploaded).",
-      "requiredProps": ["itemsPath", "selectionPath"],
-      "optionalProps": ["columns", "showQualityBadge"]
+      "optionalProps": ["chapterIndex", "timeBucket", "style", "whitespaceScale", "children"]
     }
   }
 }

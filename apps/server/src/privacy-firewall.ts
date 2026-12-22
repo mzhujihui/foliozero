@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 const OPAQUE_ASSET_TOKEN_RE = /^asset:\/\/[a-z0-9_-]+\/[a-z0-9_-]+$/;
+const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
+
 const FORBIDDEN_BINARY_PATTERNS = [
   /data:image\//i,
   /;base64,/i,
@@ -8,54 +10,169 @@ const FORBIDDEN_BINARY_PATTERNS = [
   /^iVBORw0KGgo/,
 ];
 
-const AttributeValueSchema = z.union([
-  z.number().finite(),
-  z.boolean(),
-  z.string().max(80),
+const FORBIDDEN_GPS_KEYS = new Set([
+  "lat",
+  "lng",
+  "latitude",
+  "longitude",
+  "gps",
+  "coordinates",
+  "exactLocation",
 ]);
 
-export const PrivacyItemSchema = z
+const FORBIDDEN_PII_KEYS = new Set([
+  "phone",
+  "email",
+  "idNumber",
+  "rawOcrText",
+]);
+
+const FORBIDDEN_IMAGE_KEYS = new Set([
+  "rawImage",
+  "imageBytes",
+  "imageBase64",
+  "base64",
+  "pixelBuffer",
+]);
+
+export const SaliencyBoxSchema = z
+  .object({
+    x: z.number().min(0).max(1),
+    y: z.number().min(0).max(1),
+    width: z.number().gt(0).max(1),
+    height: z.number().gt(0).max(1),
+  })
+  .strict();
+
+export const ManualGradeSchema = z
+  .object({
+    tempDeltaK: z.number().int().min(-2000).max(2000),
+    contrast: z.number().min(-1).max(1),
+    fade: z.number().min(0).max(1),
+    grain: z.number().min(0).max(1),
+    exposureEv: z.number().min(-3).max(3).optional(),
+  })
+  .strict();
+
+export const SemanticFrameSchema = z
   .object({
     assetToken: z
       .string()
-      .regex(OPAQUE_ASSET_TOKEN_RE, "INVALID_ASSET_TOKEN: must match asset://<batch>/<item>"),
-    label: z.string().min(1).max(64),
-    attributes: z
-      .record(z.string().min(1).max(40), AttributeValueSchema)
-      .refine((obj) => Object.keys(obj).length >= 1 && Object.keys(obj).length <= 16, {
-        message: "INVALID_ATTRIBUTES_COUNT",
-      }),
-    riskNotes: z.array(z.string().max(64)).max(5).optional().default([]),
+      .regex(OPAQUE_ASSET_TOKEN_RE, "INVALID_ASSET_TOKEN: must match asset://<tripId>/<frameId>"),
+    aspectRatio: z.number().gt(0).max(10),
+    orientation: z.enum(["portrait", "landscape", "square"]),
+    aestheticsScore: z.number().min(0).max(1),
+    sharpnessScore: z.number().min(0).max(1),
+    sceneCategory: z.enum(["daylight", "golden_hour", "night_scene", "indoor", "portrait"]),
+    semanticTags: z.array(z.string().min(1).max(32)).min(1).max(12),
+    dominantPalette: z.array(z.string().regex(HEX_COLOR_RE)).min(1).max(6),
+    saliencyBox: SaliencyBoxSchema,
+    clusterId: z.string().regex(/^[a-z0-9_-]{1,32}$/),
+    isCulled: z.boolean(),
+    cullReason: z.string().max(64).optional(),
+    relativeStopLabel: z.string().min(1).max(48),
+    capturedTimeBucket: z.string().min(1).max(32),
+    locked: z.boolean(),
+    manualGrade: ManualGradeSchema.optional(),
   })
   .strict();
+
+export const NarrativeStyleSchema = z.enum([
+  "editorial_classic",
+  "minimal_whitespace",
+  "cinematic_contact",
+  "architectural_zine",
+]);
 
 export const PrivacyPayloadSchema = z
   .object({
-    batchId: z.string().regex(/^[a-z0-9_-]{3,40}$/),
-    modeHint: z.enum(["auto", "compare_screenshots", "cull_burst_photos"]),
-    userConfirmedRedaction: z.literal(true, {
-      errorMap: () => ({ message: "REDACTION_NOT_CONFIRMED" }),
+    tripId: z.string().regex(/^[a-z0-9_-]{3,40}$/),
+    userConfirmedAudit: z.literal(true, {
+      errorMap: () => ({ message: "AUDIT_NOT_CONFIRMED" }),
     }),
-    userGoal: z.string().max(160).optional(),
-    items: z.array(PrivacyItemSchema).min(2).max(40),
+    editorialGoal: z.string().max(200).optional(),
+    narrativeStyle: NarrativeStyleSchema.optional(),
+    frames: z.array(SemanticFrameSchema).min(1).max(60),
   })
   .strict();
 
-export type PrivacyItem = z.infer<typeof PrivacyItemSchema>;
+export type ManualGrade = z.infer<typeof ManualGradeSchema>;
+export type SemanticFrame = z.infer<typeof SemanticFrameSchema>;
+export type NarrativeStyle = z.infer<typeof NarrativeStyleSchema>;
 export type PrivacyPayload = z.infer<typeof PrivacyPayloadSchema>;
 
 export interface PrivacyAudit {
   rawImageBytes: 0;
   structuredPayloadBytes: number;
-  itemCount: number;
+  frameCount: number;
+  eligibleFrameCount: number;
+  culledFrameCount: number;
 }
 
 export type FirewallResult =
   | { ok: true; payload: PrivacyPayload; audit: PrivacyAudit }
   | { ok: false; code: string; details: string[] };
 
+interface RecursiveScanHit {
+  code: string;
+  detail: string;
+}
+
+function scanForbidden(value: unknown, pathLabel = "root"): RecursiveScanHit | null {
+  if (typeof value === "string") {
+    for (const re of FORBIDDEN_BINARY_PATTERNS) {
+      if (re.test(value)) {
+        return {
+          code: "FORBIDDEN_IMAGE_OR_RAW_CONTENT",
+          detail: `${pathLabel}: detected forbidden image/base64 data URI.`,
+        };
+      }
+    }
+    return null;
+  }
+
+  if (!value || typeof value !== "object") return null;
+
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      const hit = scanForbidden(value[i], `${pathLabel}[${i}]`);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+    const childPath = `${pathLabel}.${key}`;
+    if (FORBIDDEN_IMAGE_KEYS.has(key)) {
+      return {
+        code: "FORBIDDEN_IMAGE_OR_RAW_CONTENT",
+        detail: `${childPath}: forbidden raw image key '${key}'.`,
+      };
+    }
+    if (FORBIDDEN_GPS_KEYS.has(key)) {
+      return {
+        code: "FORBIDDEN_GPS_COORDINATES",
+        detail: `${childPath}: forbidden raw GPS coordinate key '${key}'.`,
+      };
+    }
+    if (FORBIDDEN_PII_KEYS.has(key)) {
+      return {
+        code: "FORBIDDEN_PII_OR_RAW_OCR",
+        detail: `${childPath}: forbidden raw PII/OCR key '${key}'.`,
+      };
+    }
+    const nested = scanForbidden(val, childPath);
+    if (nested) return nested;
+  }
+
+  return null;
+}
+
+export function containsForbiddenBinaryOrGps(value: unknown): RecursiveScanHit | null {
+  return scanForbidden(value, "root");
+}
+
 export function inspectPrivacyPayload(rawBody: unknown, rawByteLength?: number): FirewallResult {
-  // 1. Hard scan for forbidden binary/base64 smuggling before full schema parsing
   let serialized = "";
   try {
     serialized = JSON.stringify(rawBody ?? {});
@@ -63,29 +180,34 @@ export function inspectPrivacyPayload(rawBody: unknown, rawByteLength?: number):
     return { ok: false, code: "INVALID_JSON_BODY", details: ["Unable to serialize payload"] };
   }
 
-  for (const re of FORBIDDEN_BINARY_PATTERNS) {
-    if (re.test(serialized)) {
-      return {
-        ok: false,
-        code: "FORBIDDEN_IMAGE_OR_RAW_CONTENT",
-        details: ["Detected forbidden image/base64 data URI in outbound payload."],
-      };
-    }
+  const forbiddenHit = scanForbidden(rawBody);
+  if (forbiddenHit) {
+    return {
+      ok: false,
+      code: forbiddenHit.code,
+      details: [forbiddenHit.detail],
+    };
   }
 
-  // 2. Strict schema check (rejects unknown fields like rawOcrText, unredactedText, rawImage)
   const parsed = PrivacyPayloadSchema.safeParse(rawBody);
   if (!parsed.success) {
     const details = parsed.error.issues.map((i) => `${i.path.join(".") || "root"}: ${i.message}`);
     const firstMsg = parsed.error.issues[0]?.message ?? "";
     let code = "PRIVACY_SCHEMA_VIOLATION";
-    if (firstMsg.includes("REDACTION_NOT_CONFIRMED")) code = "REDACTION_NOT_CONFIRMED";
-    else if (firstMsg.includes("INVALID_ASSET_TOKEN")) code = "INVALID_ASSET_TOKEN";
-    else if (parsed.error.issues.some((i) => i.code === "unrecognized_keys")) {
+    if (parsed.error.issues.some((i) => i.message.includes("AUDIT_NOT_CONFIRMED"))) {
+      code = "AUDIT_NOT_CONFIRMED";
+    } else if (parsed.error.issues.some((i) => i.message.includes("INVALID_ASSET_TOKEN"))) {
+      code = "INVALID_ASSET_TOKEN";
+    } else if (parsed.error.issues.some((i) => i.code === "unrecognized_keys")) {
       code = "UNKNOWN_OR_FORBIDDEN_KEY";
+    } else if (firstMsg.includes("INVALID_ASSET_TOKEN")) {
+      code = "INVALID_ASSET_TOKEN";
     }
     return { ok: false, code, details };
   }
+
+  const eligibleFrameCount = parsed.data.frames.filter((f) => !f.isCulled).length;
+  const culledFrameCount = parsed.data.frames.length - eligibleFrameCount;
 
   return {
     ok: true,
@@ -93,7 +215,9 @@ export function inspectPrivacyPayload(rawBody: unknown, rawByteLength?: number):
     audit: {
       rawImageBytes: 0,
       structuredPayloadBytes: rawByteLength ?? Buffer.byteLength(serialized, "utf8"),
-      itemCount: parsed.data.items.length,
+      frameCount: parsed.data.frames.length,
+      eligibleFrameCount,
+      culledFrameCount,
     },
   };
 }
