@@ -29,6 +29,7 @@ public struct PrivacyAuditSheetView: View {
     @State private var showCulledDescriptions: Bool = false
     @State private var showAllSerializedFields: Bool = false
     @State private var showEligibleCullManager: Bool = false
+    @State private var showDeveloperOptions: Bool = false
     @State private var expandedTagFrames: Set<String> = []
     @State private var serverDraftURL: String = ""
     @State private var serverProbeMessage: String?
@@ -83,12 +84,11 @@ public struct PrivacyAuditSheetView: View {
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 20) {
-                        segmentedBar
-
-                        if activeTab == .summary {
-                            summaryContent
-                        } else {
+                        if activeTab == .cullBasket {
+                            segmentedBar
                             cullBasketContent
+                        } else {
+                            summaryContent
                         }
                     }
                     .padding(.horizontal, 20)
@@ -168,11 +168,24 @@ public struct PrivacyAuditSheetView: View {
 
             Rectangle().fill(palette.border).frame(height: hairline)
 
-            isolatedChaosSelfTestSection
-
-            Rectangle().fill(palette.border).frame(height: hairline)
-
-            advancedServerConnectionSection
+            DisclosureGroup(isExpanded: $showDeveloperOptions) {
+                VStack(alignment: .leading, spacing: 20) {
+                    isolatedChaosSelfTestSection
+                    Rectangle().fill(palette.border).frame(height: hairline)
+                    advancedServerConnectionSection
+                }
+                .padding(.top, 14)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("高级与开发者选项")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(palette.secondaryText)
+                    Text("仅用于本机安全自测或连接自建排版服务，普通使用无需开启")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.secondaryText.opacity(0.85))
+                }
+            }
+            .tint(palette.secondaryText)
         }
     }
 
@@ -335,7 +348,7 @@ public struct PrivacyAuditSheetView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: - Pending Remote Send Approval Card
+    // MARK: - Pending Remote Send Approval Card (Single-Use SHA-256 Byte-Bound ConsentGrant)
 
     private func pendingRemoteApprovalCard(prompt: String, report: PrivacyAuditReport) -> some View {
         let isRelayoutAction = store.hasActiveVerifiedRemoteSessionForCurrentHost
@@ -345,9 +358,24 @@ public struct PrivacyAuditSheetView: View {
             prompt: prompt,
             userConfirmed: true
         )
+        let inspection = preflightInspection
         let actualBytes = isRelayoutAction ? (actionValidation.data?.count ?? 0) : report.structuredPayloadBytes
         let byteDesc = actualBytes < 1024 ? "\(actualBytes) 字节" : String(format: "%.2f KB", Double(actualBytes) / 1024.0)
-        let blocked = isRelayoutAction ? !actionValidation.violations.isEmpty : (report.hasPrivacyViolation || store.snapshot.frames.count > 60)
+        let eligibleCount = store.snapshot.eligibleFrames.count
+        let blocked = isRelayoutAction
+            ? !actionValidation.violations.isEmpty
+            : (report.hasPrivacyViolation || eligibleCount == 0 || eligibleCount > 60)
+
+        let digestPreview: String? = {
+            let wireData = isRelayoutAction ? actionValidation.data : inspection.data
+            guard let wireData else { return nil }
+            let actionId = isRelayoutAction ? "relayout_narrative" : "curate_stream"
+            return String(PrivacyFirewall.computeConsentDigest(
+                host: store.normalizedServerHost,
+                actionId: actionId,
+                wireData: wireData
+            ).prefix(12))
+        }()
 
         return VStack(alignment: .leading, spacing: 12) {
             Text(isRelayoutAction ? "即将发送本次排版指令" : "即将向远端排版服务发送文字描述")
@@ -357,7 +385,19 @@ public struct PrivacyAuditSheetView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("目标地址：\(store.normalizedServerHost)")
                 Text("你的要求：「\(prompt)」")
-                Text(isRelayoutAction ? "本次仅发文字指令（约 \(byteDesc)），不含原图" : "本次仅发 \(report.totalFrameCount) 条文字描述（约 \(byteDesc)），不含原图")
+                Text(
+                    isRelayoutAction
+                        ? "本次仅发文字指令（约 \(byteDesc)），不含原图"
+                        : "本次仅发 \(eligibleCount) 张有效照片的文字描述（约 \(byteDesc)），默认不含图片内文字识别词，不含原图"
+                )
+                if let digestPreview {
+                    Text("单次内容校验码：\(digestPreview)…（任何本地修改将自动作废）")
+                        .font(.system(size: 11.5, design: .monospaced))
+                }
+                if eligibleCount > 60 {
+                    Text("当前有效照片超过 60 张远端上限，已自动走本机离线排版。")
+                        .foregroundStyle(palette.copperAccent)
+                }
             }
             .font(FolioFonts.secondary())
             .foregroundStyle(palette.secondaryText)
@@ -378,7 +418,8 @@ public struct PrivacyAuditSheetView: View {
 
                 Button {
                     FolioHaptics.lightImpact()
-                    store.grantSessionConsent(editorialGoal: prompt)
+                    let actionId = isRelayoutAction ? "relayout_narrative" : "curate_stream"
+                    _ = store.grantSessionConsent(editorialGoal: prompt, actionId: actionId)
                     dismiss()
                     onApproveRemoteSend?(prompt)
                 } label: {

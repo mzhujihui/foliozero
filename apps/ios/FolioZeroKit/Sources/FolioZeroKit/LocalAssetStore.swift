@@ -1,6 +1,8 @@
 import CoreGraphics
+import CryptoKit
 import Foundation
 import ImageIO
+import UniformTypeIdentifiers
 
 #if canImport(UIKit)
 import UIKit
@@ -11,6 +13,37 @@ public enum AssetRenderTier: Int, Sendable {
     case analysis = 512
     case display = 1024
     case export = 2048
+}
+
+/// Errors thrown by LocalAssetStore when image decoding, working-copy writing, or atomic registry persistence fails.
+public enum AssetStoreError: Error, LocalizedError, Equatable {
+    case decodeFailed
+    case workingCopyEncodingFailed
+    case registryPersistenceFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .decodeFailed:
+            return "无法解码这张照片"
+        case .workingCopyEncodingFailed:
+            return "生成本机工作副本失败"
+        case .registryPersistenceFailed(let detail):
+            return "保存本机照片索引失败：\(detail)"
+        }
+    }
+}
+
+/// Result of registering a single photo in streaming mode.
+public struct StreamingRegistrationResult: Sendable, Equatable {
+    public let token: String
+    public let deduplicated: Bool
+    public let contentHash: String
+
+    public init(token: String, deduplicated: Bool, contentHash: String) {
+        self.token = token
+        self.deduplicated = deduplicated
+        self.contentHash = contentHash
+    }
 }
 
 /// Manages local-only photo assets, stable opaque asset:// tokens, and memory-safe ImageIO downsampling.
@@ -42,12 +75,23 @@ public final class LocalAssetStore: @unchecked Sendable {
     private let counterFileURL: URL
     private var nextSequenceNumber: Int = 1
     private var tokenToFileURL: [String: URL] = [:]
+    private var sha256ToToken: [String: String] = [:]
+    private var captureTimestamps: [String: TimeInterval] = [:]
+    private var registryDirty: Bool = false
+    private var _registryWriteCount: Int = 0
     private let cgCache: NSCache<NSString, CGImage> = {
         let cache = NSCache<NSString, CGImage>()
         cache.countLimit = 64
-        cache.totalCostLimit = 96 * 1024 * 1024 // 96 MB ceiling
+        cache.totalCostLimit = 64 * 1024 * 1024 // 64 MB ceiling
         return cache
     }()
+
+    /// Exposed for automated regression tests verifying O(1) batch atomic registry writes instead of O(n^2).
+    public var registryWriteCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _registryWriteCount
+    }
 
     public init(baseDirectory: URL? = nil) {
         if let dir = baseDirectory {
@@ -95,34 +139,114 @@ public final class LocalAssetStore: @unchecked Sendable {
         builtInCuratedSampleTokens() + builtInCulledSampleTokens()
     }
 
-    // MARK: - Stable Asset Registration (Appending never resets or reuses old IDs)
+    // MARK: - Stable Streaming Asset Registration (SHA-256 Dedup + 2048px Display P3 Working Copy + Atomic Batch Registry)
 
-    public func registerImportedImageData(
+    public static func sha256Hex(of data: Data) -> String {
+        let digest = SHA256.hash(data: data)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Streams a single imported photo to disk as a <=2048px Display P3 JPEG working copy,
+    /// deduplicating by SHA-256 content hash within the target project scope.
+    /// Set `commitRegistryImmediately = false` during batch imports and call `commitRegistry()` once at the end.
+    public func registerStreamingImageData(
         _ data: Data,
         tripId: String = "local_roll_01",
-        fileExtension: String = "jpg"
-    ) throws -> String {
+        deduplicateByContentHash: Bool = true,
+        commitRegistryImmediately: Bool = false,
+        maxWorkingPixelSize: Int = AssetRenderTier.export.rawValue
+    ) throws -> StreamingRegistrationResult {
+        guard !data.isEmpty else {
+            throw AssetStoreError.decodeFailed
+        }
         let safeTrip = sanitizeIdentifier(tripId, fallback: "local_roll_01")
-        let safeExt = fileExtension.lowercased().filter { $0.isLetter || $0.isNumber }
-        let ext = safeExt.isEmpty ? "jpg" : safeExt
+        let contentHash = Self.sha256Hex(of: data)
+        let dedupKey = "\(safeTrip)|\(contentHash)"
+
+        if deduplicateByContentHash {
+            lock.lock()
+            if let existingToken = sha256ToToken[dedupKey],
+               let existingURL = tokenToFileURL[existingToken],
+               FileManager.default.fileExists(atPath: existingURL.path)
+            {
+                lock.unlock()
+                return StreamingRegistrationResult(
+                    token: existingToken,
+                    deduplicated: true,
+                    contentHash: contentHash
+                )
+            }
+            lock.unlock()
+        }
+
+        // Extract authentic EXIF capture date before transcoding working copy
+        let exifDate = Self.extractCaptureDate(from: data)
+
+        // Downsample and re-encode inside an autoreleasepool into a Display P3 2048px working copy
+        let workingBytes: Data = try autoreleasepool {
+            guard let workingCG = Self.downsampleImage(data: data, maxPixelSize: maxWorkingPixelSize) else {
+                throw AssetStoreError.decodeFailed
+            }
+            return try Self.encodeDisplayP3WorkingJPEG(from: workingCG, captureDate: exifDate)
+        }
 
         lock.lock()
         let seq = nextSequenceNumber
         nextSequenceNumber += 1
         let frameId = String(format: "frame_%04d", seq)
         let token = "asset://\(safeTrip)/\(frameId)"
-        let fileURL = baseDirectory.appendingPathComponent("\(safeTrip)_\(frameId).\(ext)")
+        let fileURL = baseDirectory.appendingPathComponent("\(safeTrip)_\(frameId).jpg")
         lock.unlock()
 
         try FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
-        try data.write(to: fileURL, options: [.atomic])
+        try workingBytes.write(to: fileURL, options: [.atomic])
 
         lock.lock()
         tokenToFileURL[token] = fileURL
-        saveRegistryToDiskLocked()
-        lock.unlock()
+        sha256ToToken[dedupKey] = token
+        if let exifDate {
+            captureTimestamps[token] = exifDate.timeIntervalSince1970
+        }
+        registryDirty = true
+        do {
+            if commitRegistryImmediately {
+                try saveRegistryToDiskLocked()
+            }
+            lock.unlock()
+        } catch {
+            lock.unlock()
+            throw error
+        }
 
-        return token
+        return StreamingRegistrationResult(
+            token: token,
+            deduplicated: false,
+            contentHash: contentHash
+        )
+    }
+
+    /// Atomically commits pending registry changes once for an entire batch (tmp file -> atomic replace).
+    /// Throws on disk failure instead of swallowing errors.
+    public func commitRegistry() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard registryDirty else { return }
+        try saveRegistryToDiskLocked()
+    }
+
+    public func registerImportedImageData(
+        _ data: Data,
+        tripId: String = "local_roll_01",
+        fileExtension: String = "jpg"
+    ) throws -> String {
+        _ = fileExtension
+        let result = try registerStreamingImageData(
+            data,
+            tripId: tripId,
+            deduplicateByContentHash: false,
+            commitRegistryImmediately: true
+        )
+        return result.token
     }
 
     public func fileURL(for assetToken: String) -> URL? {
@@ -144,13 +268,68 @@ public final class LocalAssetStore: @unchecked Sendable {
     public func removeRegisteredAsset(for assetToken: String) {
         lock.lock()
         let url = tokenToFileURL.removeValue(forKey: assetToken)
+        captureTimestamps.removeValue(forKey: assetToken)
+        sha256ToToken = sha256ToToken.filter { $0.value != assetToken }
         if url != nil {
-            saveRegistryToDiskLocked()
+            registryDirty = true
+            try? saveRegistryToDiskLocked()
         }
         lock.unlock()
         if let url {
             try? FileManager.default.removeItem(at: url)
         }
+    }
+
+    /// Encodes a downsampled CGImage into a high-quality Display P3 JPEG working copy, preserving EXIF DateTimeOriginal.
+    private static func encodeDisplayP3WorkingJPEG(from image: CGImage, captureDate: Date?) throws -> Data {
+        let p3ColorSpace = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+        let outputImage: CGImage
+        if image.colorSpace?.name == CGColorSpace.displayP3 {
+            outputImage = image
+        } else if let ctx = CGContext(
+            data: nil,
+            width: image.width,
+            height: image.height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: p3ColorSpace,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) {
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            outputImage = ctx.makeImage() ?? image
+        } else {
+            outputImage = image
+        }
+
+        let mutableData = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            mutableData,
+            UTType.jpeg.identifier as CFString,
+            1,
+            nil
+        ) else {
+            throw AssetStoreError.workingCopyEncodingFailed
+        }
+
+        var props: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: 0.88,
+        ]
+        if let captureDate {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone.current
+            formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
+            let exifStr = formatter.string(from: captureDate)
+            props[kCGImagePropertyExifDictionary] = [
+                kCGImagePropertyExifDateTimeOriginal: exifStr,
+            ]
+        }
+
+        CGImageDestinationAddImage(dest, outputImage, props as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else {
+            throw AssetStoreError.workingCopyEncodingFailed
+        }
+        return mutableData as Data
     }
 
     /// Validates that raw image bytes can genuinely be decoded by ImageIO before committing registration.
@@ -162,6 +341,12 @@ public final class LocalAssetStore: @unchecked Sendable {
     /// Extracts true capture date from ImageIO EXIF (DateTimeOriginal / DateTimeDigitized / TIFF DateTime).
     /// Returns nil when EXIF date metadata is absent or malformed (never fabricates a date).
     public func captureDate(for assetToken: String) -> Date? {
+        lock.lock()
+        if let cached = captureTimestamps[assetToken] {
+            lock.unlock()
+            return Date(timeIntervalSince1970: cached)
+        }
+        lock.unlock()
         guard let url = fileURL(for: assetToken) else { return nil }
         return Self.extractCaptureDate(from: url)
     }
@@ -283,10 +468,11 @@ public final class LocalAssetStore: @unchecked Sendable {
 
     public func loadDownsampledCGImage(
         for assetToken: String,
-        tier: AssetRenderTier
+        tier: AssetRenderTier,
+        cacheResult: Bool = true
     ) -> CGImage? {
         let cacheKey = "\(assetToken)#\(tier.rawValue)" as NSString
-        if let cached = cgCache.object(forKey: cacheKey) {
+        if cacheResult, let cached = cgCache.object(forKey: cacheKey) {
             return cached
         }
         guard let url = fileURL(for: assetToken) else {
@@ -295,8 +481,10 @@ public final class LocalAssetStore: @unchecked Sendable {
         guard let image = Self.downsampleImage(at: url, maxPixelSize: tier.rawValue) else {
             return nil
         }
-        let estimatedCost = image.bytesPerRow * image.height
-        cgCache.setObject(image, forKey: cacheKey, cost: estimatedCost)
+        if cacheResult {
+            let estimatedCost = image.bytesPerRow * image.height
+            cgCache.setObject(image, forKey: cacheKey, cost: estimatedCost)
+        }
         return image
     }
 
@@ -343,11 +531,13 @@ public final class LocalAssetStore: @unchecked Sendable {
         cgCache.removeAllObjects()
     }
 
-    // MARK: - Persistence of Stable Token Registry
+    // MARK: - Persistence of Stable Token Registry (Atomic Tmp-Then-Replace, Throws on Failure)
 
     private struct RegistryFile: Codable {
         var nextSequenceNumber: Int
         var entries: [String: String] // token -> filename
+        var sha256Entries: [String: String]? // "tripId|sha256" -> token
+        var captureTimestamps: [String: TimeInterval]? // token -> unix timestamp
     }
 
     private func loadRegistryFromDisk() {
@@ -365,13 +555,40 @@ public final class LocalAssetStore: @unchecked Sendable {
                 tokenToFileURL[token] = url
             }
         }
+        if let hashes = decoded.sha256Entries {
+            for (dedupKey, token) in hashes where tokenToFileURL[token] != nil {
+                sha256ToToken[dedupKey] = token
+            }
+        }
+        if let timestamps = decoded.captureTimestamps {
+            for (token, ts) in timestamps where tokenToFileURL[token] != nil {
+                captureTimestamps[token] = ts
+            }
+        }
     }
 
-    private func saveRegistryToDiskLocked() {
+    private func saveRegistryToDiskLocked() throws {
         let entries = tokenToFileURL.mapValues { $0.lastPathComponent }
-        let file = RegistryFile(nextSequenceNumber: nextSequenceNumber, entries: entries)
-        if let data = try? JSONEncoder().encode(file) {
-            try? data.write(to: counterFileURL, options: [.atomic])
+        let file = RegistryFile(
+            nextSequenceNumber: nextSequenceNumber,
+            entries: entries,
+            sha256Entries: sha256ToToken,
+            captureTimestamps: captureTimestamps
+        )
+        do {
+            try FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(file)
+            let tmpURL = baseDirectory.appendingPathComponent("asset-registry.\(UUID().uuidString).tmp")
+            try data.write(to: tmpURL, options: [.atomic])
+            if FileManager.default.fileExists(atPath: counterFileURL.path) {
+                _ = try FileManager.default.replaceItemAt(counterFileURL, withItemAt: tmpURL)
+            } else {
+                try FileManager.default.moveItem(at: tmpURL, to: counterFileURL)
+            }
+            registryDirty = false
+            _registryWriteCount += 1
+        } catch {
+            throw AssetStoreError.registryPersistenceFailed(error.localizedDescription)
         }
     }
 

@@ -1,37 +1,41 @@
 import SwiftUI
 
 #if canImport(UIKit)
-import CoreHaptics
 import UIKit
 
-/// Format ②: Xiaohongshu 3:4 Editorial Carousel Studio ("小红书 · 3:4 轮播").
-/// Smooth horizontal paging 3:4 magazine cards (serif cover + framed single plates + diptychs +
-/// 5-color palette corner mark + page indicator) paired with restrained copy-to-clipboard strip.
+/// Format ②: Clean 3:4 Editorial Carousel Studio.
+/// Shares the exact same selected member set & one-tap style strip as the Moments Grid,
+/// with smooth horizontal paging and in-place photo selection (no forced full-screen jump).
 public struct EditorialCarouselView: View {
     @ObservedObject public var store: SurfaceStore
     public let palette: DarkroomPalette
     public let metrics: FolioMetrics
-    public let onOpenDarkroom: (String) -> Void
-    public let onOpenCullBasket: () -> Void
+    @Binding public var selectedAssetToken: String?
+    public let isComparingOriginal: Bool
+    public let onOpenFineTune: (String) -> Void
+    public let onOpenUnselectedPool: () -> Void
     public let onShowToast: (String) -> Void
 
     @Environment(\.displayScale) private var displayScale
     @State private var activeSlideIndex: Int? = 0
-    @State private var copiedRecently: Bool = false
 
     public init(
         store: SurfaceStore,
         palette: DarkroomPalette,
         metrics: FolioMetrics,
-        onOpenDarkroom: @escaping (String) -> Void,
-        onOpenCullBasket: @escaping () -> Void,
+        selectedAssetToken: Binding<String?>,
+        isComparingOriginal: Bool = false,
+        onOpenFineTune: @escaping (String) -> Void,
+        onOpenUnselectedPool: @escaping () -> Void,
         onShowToast: @escaping (String) -> Void
     ) {
         self.store = store
         self.palette = palette
         self.metrics = metrics
-        self.onOpenDarkroom = onOpenDarkroom
-        self.onOpenCullBasket = onOpenCullBasket
+        _selectedAssetToken = selectedAssetToken
+        self.isComparingOriginal = isComparingOriginal
+        self.onOpenFineTune = onOpenFineTune
+        self.onOpenUnselectedPool = onOpenUnselectedPool
         self.onShowToast = onShowToast
     }
 
@@ -43,16 +47,10 @@ public struct EditorialCarouselView: View {
         store.snapshot.plannedCarouselSlides()
     }
 
-    private var postCopy: XiaohongshuPostCopy {
-        SocialCopyGenerator.xiaohongshuCopy(
-            narrativeAnchor: store.snapshot.narrativeAnchor,
-            title: store.snapshot.title,
-            frames: slides.flatMap(\.frames),
-            slideCount: max(1, slides.count),
-            totalInputCount: store.snapshot.frames.count,
-            localMetadata: store.snapshot.frameLocalMetadata,
-            isBuiltInDemo: store.snapshot.isBuiltInDemo
-        )
+    private var extraAvailableCount: Int {
+        let activeTokens = Set(slides.flatMap { $0.frames.map(\.assetToken) })
+        let overflowEligible = store.snapshot.eligibleFrames.filter { !activeTokens.contains($0.assetToken) }.count
+        return overflowEligible + store.snapshot.culledFrames.count
     }
 
     private var currentDisplayPage: Int {
@@ -61,7 +59,7 @@ public struct EditorialCarouselView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 14) {
             if let alert = store.fallbackAlert {
                 FallbackErrorCardView(alert: alert, palette: palette) {
                     store.dismissFallbackAlert()
@@ -69,53 +67,91 @@ public struct EditorialCarouselView: View {
                 .padding(.horizontal, metrics.horizontalMargin)
             }
 
-            carouselHeader
-                .padding(.horizontal, metrics.horizontalMargin)
-
             if slides.isEmpty {
                 emptyState
                     .padding(.horizontal, metrics.horizontalMargin)
             } else {
+                carouselHeader
+                    .padding(.horizontal, metrics.horizontalMargin)
+
                 carouselDeck
+
                 pageIndicatorRow
                     .padding(.horizontal, metrics.horizontalMargin)
-                xiaohongshuCopyCard
+
+                if extraAvailableCount > 0 {
+                    Button {
+                        FolioHaptics.selection()
+                        onOpenUnselectedPool()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("共 \(slides.count) 页 · 另有 \(extraAvailableCount) 张可换")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(palette.secondaryText)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(palette.secondaryText)
+                            Spacer(minLength: 0)
+                        }
+                        .frame(minHeight: 30)
+                    }
+                    .buttonStyle(.plain)
                     .padding(.horizontal, metrics.horizontalMargin)
+                }
+
+                OneTapStyleStripView(
+                    store: store,
+                    palette: palette,
+                    onOpenFineTune: {
+                        let target = selectedAssetToken
+                            ?? slides[min(max(0, activeSlideIndex ?? 0), max(0, slides.count - 1))].frames.first?.assetToken
+                            ?? store.snapshot.coverAssetToken
+                        if let target {
+                            onOpenFineTune(target)
+                        }
+                    }
+                )
+                .padding(.horizontal, metrics.horizontalMargin)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: - Header
+    // MARK: - Quiet Header
 
     private var carouselHeader: some View {
         HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("3:4 轮播 · 共 \(slides.count) 页")
-                    .font(FolioFonts.secondary())
-                    .foregroundStyle(palette.secondaryText)
-                Text("留白杂志卡片")
-                    .font(FolioFonts.chapterTitle())
-                    .foregroundStyle(palette.primaryText)
-            }
+            Text("3:4 轮播")
+                .font(FolioFonts.chapterTitle())
+                .foregroundStyle(palette.primaryText)
+
+            Text("· \(slides.count) 页")
+                .font(FolioFonts.secondary())
+                .foregroundStyle(palette.secondaryText)
 
             Spacer(minLength: 8)
 
-            Text(String(format: "%02d / %02d", currentDisplayPage, max(1, slides.count)))
-                .font(FolioFonts.indexMono())
-                .monospacedDigit()
-                .foregroundStyle(palette.copperAccent)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(palette.copperFill)
-                .clipShape(Capsule())
+            if isComparingOriginal {
+                Text("原图")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(palette.copperFill)
+                    .foregroundStyle(palette.copperAccent)
+                    .clipShape(Capsule())
+            } else {
+                Text(String(format: "%02d / %02d", currentDisplayPage, max(1, slides.count)))
+                    .font(FolioFonts.indexMono())
+                    .monospacedDigit()
+                    .foregroundStyle(palette.secondaryText)
+            }
         }
     }
 
     // MARK: - Smooth 3:4 Paging Deck
 
     private var carouselDeck: some View {
-        let cardWidth = min(metrics.contentWidth - 12, 344)
+        let cardWidth = min(metrics.contentWidth - 16, 312)
         let cardHeight = (cardWidth * (4.0 / 3.0)).rounded()
         let sidePad = max(metrics.horizontalMargin, (metrics.containerWidth - cardWidth) * 0.5)
 
@@ -135,21 +171,20 @@ public struct EditorialCarouselView: View {
     }
 
     private func slideCard(slide: EditorialCarouselSlide, width: CGFloat, height: CGFloat) -> some View {
-        let pad: CGFloat = 18
+        let pad: CGFloat = 16
         let innerW = width - pad * 2
 
         return VStack(alignment: .leading, spacing: 0) {
-            // Clean minimal card header matching zero-watermark export
             HStack {
                 Spacer()
                 Text(String(format: "%02d / %02d", slide.pageIndex, slide.totalPages))
                     .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(palette.secondaryText)
             }
-            .padding(.bottom, 8)
+            .padding(.bottom, 6)
 
             Rectangle().fill(palette.border).frame(height: hairline)
-                .padding(.bottom, 12)
+                .padding(.bottom, 10)
 
             switch slide.kind {
             case .cover:
@@ -160,18 +195,17 @@ public struct EditorialCarouselView: View {
                 diptychSlideBody(slide: slide, innerW: innerW, cardH: height)
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
 
-            // Bottom 5-color palette corner badge + clean metadata
             Rectangle().fill(palette.border).frame(height: hairline)
-                .padding(.bottom, 8)
+                .padding(.bottom, 6)
 
             HStack(spacing: 8) {
                 HStack(spacing: 2.5) {
                     ForEach(Array(slide.paletteHexes.prefix(5).enumerated()), id: \.offset) { _, hex in
                         Rectangle()
                             .fill(Color(hex: hex))
-                            .frame(width: 15, height: 6)
+                            .frame(width: 14, height: 5)
                     }
                 }
                 Spacer()
@@ -191,19 +225,19 @@ public struct EditorialCarouselView: View {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .stroke(palette.border, lineWidth: hairline)
         )
-        .shadow(color: Color.black.opacity(palette.isDark ? 0.34 : 0.08), radius: 12, y: 5)
+        .shadow(color: Color.black.opacity(palette.isDark ? 0.32 : 0.08), radius: 10, y: 4)
     }
 
     private func coverSlideBody(slide: EditorialCarouselSlide, innerW: CGFloat, cardH: CGFloat) -> some View {
-        let photoH = (cardH * 0.57).rounded()
-        return VStack(alignment: .leading, spacing: 10) {
+        let photoH = (cardH * 0.56).rounded()
+        return VStack(alignment: .leading, spacing: 8) {
             if let hero = slide.frames.first {
                 slidePhotoButton(frame: hero, width: innerW, height: photoH)
             }
 
             Text(slide.issueLabel)
                 .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                .tracking(1.3)
+                .tracking(1.1)
                 .foregroundStyle(palette.secondaryText)
                 .padding(.top, 2)
 
@@ -216,24 +250,24 @@ public struct EditorialCarouselView: View {
     }
 
     private func singlePlateBody(slide: EditorialCarouselSlide, innerW: CGFloat, cardH: CGFloat) -> some View {
-        let inset: CGFloat = 10
+        let inset: CGFloat = 8
         let plateW = innerW - inset * 2
         let photoH = (cardH * 0.56).rounded()
 
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 8) {
             if let frame = slide.frames.first {
                 slidePhotoButton(frame: frame, width: plateW, height: photoH)
                     .padding(.horizontal, inset)
             }
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(slide.title)
-                    .font(.system(size: 16, weight: .medium, design: .serif))
+                    .font(.system(size: 15, weight: .medium, design: .serif))
                     .foregroundStyle(palette.primaryText)
                 Text(slide.caption)
-                    .font(.system(size: 12))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(palette.secondaryText)
-                    .lineSpacing(3)
+                    .lineSpacing(2)
                     .lineLimit(2)
             }
             .padding(.horizontal, inset)
@@ -242,42 +276,48 @@ public struct EditorialCarouselView: View {
 
     private func diptychSlideBody(slide: EditorialCarouselSlide, innerW: CGFloat, cardH: CGFloat) -> some View {
         let photoH = (cardH * 0.29).rounded()
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 7) {
             if slide.frames.count >= 2 {
                 slidePhotoButton(frame: slide.frames[0], width: innerW, height: photoH)
                 slidePhotoButton(frame: slide.frames[1], width: innerW, height: photoH)
             }
 
             Text(slide.caption)
-                .font(.system(size: 12))
+                .font(.system(size: 11.5))
                 .foregroundStyle(palette.bodyText)
-                .lineSpacing(3)
+                .lineSpacing(2)
                 .lineLimit(2)
-                .padding(.top, 4)
+                .padding(.top, 2)
         }
     }
 
     private func slidePhotoButton(frame: SemanticFrame, width: CGFloat, height: CGFloat) -> some View {
-        Button {
+        let isSelected = (selectedAssetToken == frame.assetToken)
+        return Button {
             FolioHaptics.selection()
-            onOpenDarkroom(frame.assetToken)
+            withAnimation(.easeOut(duration: 0.2)) {
+                selectedAssetToken = isSelected ? nil : frame.assetToken
+            }
         } label: {
             GradedPhotoView(
                 assetToken: frame.assetToken,
                 grade: frame.manualGrade,
                 isMonochrome: store.isMonochrome(assetToken: frame.assetToken),
                 tier: .display,
+                bypassGrade: isComparingOriginal,
                 saliencyBox: frame.saliencyBox
             )
             .frame(width: width, height: height)
             .clipped()
             .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .stroke(isSelected ? palette.copperAccent : Color.clear, lineWidth: isSelected ? 2 : 0)
+            )
         }
         .buttonStyle(FolioPhotoPressStyle())
-        .accessibilityLabel("\(frame.sceneCategory.displayName)，点按调颜色")
+        .accessibilityLabel("\(frame.sceneCategory.displayName)，轻点可换图或调整")
     }
-
-    // MARK: - Page Indicator Dots
 
     private var pageIndicatorRow: some View {
         HStack(spacing: 6) {
@@ -293,114 +333,25 @@ public struct EditorialCarouselView: View {
         }
     }
 
-    // MARK: - Restrained Xiaohongshu Title + Body + Tags Copy Card
-
-    private var xiaohongshuCopyCard: some View {
-        let copy = postCopy
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("配套文案")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(palette.secondaryText)
-                Spacer()
-                Button {
-                    copyXiaohongshuPost(copy)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: copiedRecently ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(copiedRecently ? "已复制全文" : "一键复制")
-                            .font(.system(size: 12.5, weight: .semibold))
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 32)
-                    .background(copiedRecently ? palette.emeraldFill : palette.ghostButtonBg)
-                    .foregroundStyle(copiedRecently ? palette.emeraldText : palette.primaryText)
-                    .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("复制标题正文与标签")
-            }
-
-            Text(copy.title)
-                .font(.system(size: 14.5, weight: .semibold))
-                .foregroundStyle(palette.primaryText)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Text(copy.body)
-                .font(.system(size: 13.5))
-                .foregroundStyle(palette.bodyText)
-                .lineSpacing(4)
-                .fixedSize(horizontal: false, vertical: true)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(copy.hashtags, id: \.self) { tag in
-                        Text(tag)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(palette.ghostButtonBg)
-                            .foregroundStyle(palette.secondaryText)
-                            .clipShape(Capsule())
-                    }
-                }
-            }
-        }
-        .padding(14)
-        .background(palette.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(palette.border, lineWidth: hairline)
-        )
-    }
-
-    private func copyXiaohongshuPost(_ copy: XiaohongshuPostCopy) {
-        UIPasteboard.general.string = copy.fullCopyText
-        if CHHapticEngine.capabilitiesForHardware().supportsHaptics,
-           let engine = try? CHHapticEngine()
-        {
-            do {
-                try engine.start()
-                let ev = CHHapticEvent(
-                    eventType: .hapticTransient,
-                    parameters: [
-                        CHHapticEventParameter(parameterID: .hapticIntensity, value: 0.42),
-                        CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.72),
-                    ],
-                    relativeTime: 0
-                )
-                let pat = try CHHapticPattern(events: [ev], parameters: [])
-                let player = try engine.makePlayer(with: pat)
-                try player.start(atTime: 0)
-            } catch {
-                FolioHaptics.lightImpact()
-            }
-        } else {
-            FolioHaptics.lightImpact()
-        }
-        copiedRecently = true
-        onShowToast("已复制标题、正文与标签")
-    }
-
     private var emptyState: some View {
         VStack(spacing: 12) {
             Image(systemName: "rectangle.portrait.on.rectangle.portrait")
                 .font(.system(size: 28, weight: .light))
                 .foregroundStyle(palette.secondaryText)
-            Text("当前没有选中的照片")
+            Text("当前画布里的照片都已收起")
                 .font(FolioFonts.action())
                 .foregroundStyle(palette.primaryText)
-            Button("从暂未选中放回") {
-                onOpenCullBasket()
+            if !store.snapshot.culledFrames.isEmpty {
+                Button("找回照片（\(store.snapshot.culledFrames.count)）") {
+                    onOpenUnselectedPool()
+                }
+                .font(FolioFonts.action())
+                .padding(.horizontal, 18)
+                .frame(minHeight: 42)
+                .background(palette.ghostButtonBg)
+                .foregroundStyle(palette.primaryText)
+                .clipShape(Capsule())
             }
-            .font(FolioFonts.action())
-            .padding(.horizontal, 18)
-            .frame(minHeight: 42)
-            .background(palette.primaryButtonBg)
-            .foregroundStyle(palette.primaryButtonFg)
-            .clipShape(Capsule())
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 48)

@@ -22,19 +22,105 @@ public enum UndoActionKind: String, Sendable, Equatable {
     case cull
     case restore
     case swap
+    case reorder
+    case groupGrade
+    case singleGrade
     case importBatch
     case reset
 
     public var undoTitle: String {
         switch self {
-        case .relayout: return "撤回重排"
-        case .lock: return "撤回钉住"
-        case .cull: return "撤回移出"
-        case .restore: return "撤回放回"
-        case .swap: return "撤回换一张"
-        case .importBatch: return "撤回导入"
-        case .reset: return "撤回恢复示例"
+        case .relayout: return "撤销重排"
+        case .lock: return "撤销固定"
+        case .cull: return "撤销收起"
+        case .restore: return "撤销找回"
+        case .swap: return "撤销换图"
+        case .reorder: return "撤销换位"
+        case .groupGrade: return "撤销整组效果"
+        case .singleGrade: return "撤销调色"
+        case .importBatch: return "撤销导入"
+        case .reset: return "撤销恢复示例"
         }
+    }
+}
+
+/// Summary entry stored in `projects-index.json` for fast multi-project listing.
+public struct FolioProjectSummary: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { projectId }
+    public var projectId: String
+    public var title: String
+    public var coverAssetToken: String?
+    public var totalPhotoCount: Int
+    public var selectedPhotoCount: Int
+    public var publishMode: PublishMode
+    public var updatedAt: Date
+    public var isBuiltInDemo: Bool
+
+    public init(
+        projectId: String,
+        title: String,
+        coverAssetToken: String?,
+        totalPhotoCount: Int,
+        selectedPhotoCount: Int,
+        publishMode: PublishMode,
+        updatedAt: Date = Date(),
+        isBuiltInDemo: Bool = false
+    ) {
+        self.projectId = projectId
+        self.title = title
+        self.coverAssetToken = coverAssetToken
+        self.totalPhotoCount = totalPhotoCount
+        self.selectedPhotoCount = selectedPhotoCount
+        self.publishMode = publishMode
+        self.updatedAt = updatedAt
+        self.isBuiltInDemo = isBuiltInDemo
+    }
+}
+
+/// Persisted multi-project directory index (`projects-index.json`).
+public struct ProjectsIndex: Codable, Sendable, Equatable {
+    public var version: Int
+    public var activeProjectId: String?
+    public var projects: [FolioProjectSummary]
+
+    public init(version: Int = 1, activeProjectId: String? = nil, projects: [FolioProjectSummary] = []) {
+        self.version = version
+        self.activeProjectId = activeProjectId
+        self.projects = projects
+    }
+}
+
+/// Detailed disk load outcome distinguishing empty/missing from corrupted files (never overwrites user drafts!).
+public enum DiskLoadOutcome: Sendable, Equatable {
+    case loaded(FolioSnapshot)
+    case notFound
+    case corrupted(fileURL: URL, detail: String)
+}
+
+/// Tracks the last genuinely confirmed Photos library save keyed by `(projectId, projectRevision, publishMode)`.
+/// Prevents accidental duplicate writes when tapping a "saved" button again.
+public struct SavedExportRecord: Sendable, Equatable {
+    public let projectId: String
+    public let projectRevision: UInt64
+    public let publishMode: PublishMode
+    public let fileURLs: [URL]
+    public let savedCount: Int
+    public let savedAt: Date
+
+    public init(
+        projectId: String,
+        projectRevision: UInt64,
+        publishMode: PublishMode,
+        fileURLs: [URL],
+        savedCount: Int,
+        savedAt: Date = Date()
+    ) {
+        self.projectId = projectId
+        self.projectRevision = projectRevision
+        self.publishMode = publishMode
+        self.fileURLs = fileURLs
+        self.savedCount = savedCount
+        self.savedAt = savedAt
     }
 }
 
@@ -135,6 +221,14 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
     /// Local-only metadata (true EXIF timestamps, utility flags, face quality, plain reasons).
     /// Never serialized into OutboundPrivacyPayload.
     public var frameLocalMetadata: [String: FrameLocalMetadata]
+    /// Monotonically increasing revision guarding against stale background tasks & expired remote patches.
+    public var projectRevision: UInt64
+    /// Independently persisted Moments grid member set & slot order (up to 9 frames).
+    public var activeMomentsOrder: [String]
+    /// Independently persisted 3:4 Carousel member set & slide ordering.
+    public var activeCarouselOrder: [String]
+    /// Last user edit timestamp for multi-project sorting.
+    public var updatedAt: Date
 
     enum CodingKeys: String, CodingKey {
         case tripId, threadId, surfaceId, rootComponentId, title, narrativeAnchor, narrativeStyle, publishMode
@@ -142,6 +236,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         case lastAssistantSummary, lastReasoning, userConfirmedAudit, themePreference
         case serverBaseURL, activeRunId, monochromeAssets
         case userLockedCoverToken, frameLocalMetadata
+        case projectRevision, activeMomentsOrder, activeCarouselOrder, updatedAt
     }
 
     public init(
@@ -168,7 +263,11 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         activeRunId: String? = nil,
         monochromeAssets: Set<String> = [],
         userLockedCoverToken: String? = nil,
-        frameLocalMetadata: [String: FrameLocalMetadata] = [:]
+        frameLocalMetadata: [String: FrameLocalMetadata] = [:],
+        projectRevision: UInt64 = 1,
+        activeMomentsOrder: [String] = [],
+        activeCarouselOrder: [String] = [],
+        updatedAt: Date = Date()
     ) {
         self.tripId = tripId
         self.threadId = threadId
@@ -194,6 +293,10 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         self.monochromeAssets = monochromeAssets
         self.userLockedCoverToken = userLockedCoverToken
         self.frameLocalMetadata = frameLocalMetadata
+        self.projectRevision = projectRevision
+        self.activeMomentsOrder = activeMomentsOrder
+        self.activeCarouselOrder = activeCarouselOrder
+        self.updatedAt = updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -222,6 +325,10 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         monochromeAssets = try c.decodeIfPresent(Set<String>.self, forKey: .monochromeAssets) ?? []
         userLockedCoverToken = try c.decodeIfPresent(String.self, forKey: .userLockedCoverToken)
         frameLocalMetadata = try c.decodeIfPresent([String: FrameLocalMetadata].self, forKey: .frameLocalMetadata) ?? [:]
+        projectRevision = try c.decodeIfPresent(UInt64.self, forKey: .projectRevision) ?? 1
+        activeMomentsOrder = try c.decodeIfPresent([String].self, forKey: .activeMomentsOrder) ?? []
+        activeCarouselOrder = try c.decodeIfPresent([String].self, forKey: .activeCarouselOrder) ?? []
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
 
     public var isBuiltInDemo: Bool {
@@ -260,19 +367,27 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         return frames.first(where: { $0.assetToken == token })?.locked == true
     }
 
-    /// Single frozen Moments 9-grid selection shared identically across preview, copy generation, and export.
+    /// Single frozen Moments grid selection shared identically across preview, copy generation, and export.
     public func plannedMomentsCells() -> [MomentsGridCell] {
         MomentsGridPlanner.planGrid(
             frames: frames,
             coverAssetToken: coverAssetToken,
             userLockedCoverToken: userLockedCoverToken,
-            localMetadata: frameLocalMetadata
+            localMetadata: frameLocalMetadata,
+            pinnedOrder: activeMomentsOrder.isEmpty ? nil : activeMomentsOrder
         )
     }
 
     /// Single frozen 3:4 carousel slide sequence shared across preview, copy generation, and export.
+    /// Uses independently persisted `activeCarouselOrder` when customized, otherwise stays aligned with the
+    /// active Moments member selection so switching modes never drifts members.
     public func plannedCarouselSlides() -> [EditorialCarouselSlide] {
-        EditorialCarouselPlanner.planSlides(
+        let resolvedOrder: [String]? = {
+            if !activeCarouselOrder.isEmpty { return activeCarouselOrder }
+            if !activeMomentsOrder.isEmpty { return activeMomentsOrder }
+            return nil
+        }()
+        return EditorialCarouselPlanner.planSlides(
             frames: frames,
             coverAssetToken: coverAssetToken,
             title: title,
@@ -280,8 +395,30 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
             paletteHexes: palette,
             userLockedCoverToken: userLockedCoverToken,
             localMetadata: frameLocalMetadata,
-            isBuiltInDemo: isBuiltInDemo
+            isBuiltInDemo: isBuiltInDemo,
+            pinnedOrder: resolvedOrder
         )
+    }
+
+    /// Currently active curated preset matched across the cover / reference frame.
+    public var activeOneTapPreset: DarkroomPreset {
+        guard let ref = coverAssetToken ?? eligibleFrames.first?.assetToken,
+              let frame = frames.first(where: { $0.assetToken == ref })
+        else {
+            return .original
+        }
+        let mono = monochromeAssets.contains(ref)
+        if let matched = (frame.manualGrade ?? .neutral).matchedPreset(isMonochrome: mono) {
+            return matched
+        }
+        return mono ? .silverMono : .original
+    }
+
+    /// True if any eligible frame currently carries a non-neutral grade or monochrome look.
+    public var hasAnyActiveColorGrade: Bool {
+        eligibleFrames.contains { frame in
+            monochromeAssets.contains(frame.assetToken) || (frame.manualGrade.map { !$0.isNeutral } ?? false)
+        }
     }
 
     /// Real EXIF time chapters (>2h gap or cross-day). Empty when no reliable capture timestamps exist.
@@ -303,6 +440,8 @@ public struct BatchValidationResult: Sendable, Equatable {
 /// Locked Cover Protection, Single-Step Undo, and Disk Persistence.
 @MainActor
 public final class SurfaceStore: ObservableObject {
+    public static let maxBatchImportCount = 100
+
     @Published public private(set) var snapshot: FolioSnapshot
     @Published public private(set) var fallbackAlert: FallbackErrorAlert?
     @Published public private(set) var lastAuditReport: PrivacyAuditReport
@@ -314,6 +453,17 @@ public final class SurfaceStore: ObservableObject {
     @Published public private(set) var verifiedRemoteRunId: String?
     @Published public private(set) var verifiedRemoteHost: String?
     @Published public private(set) var mutationGeneration: Int = 0
+
+    // Wave 2: Multi-project, Safe Draft, Read-Only Demo, Style Memory, Anti-Duplicate Save
+    @Published public private(set) var projectSummaries: [FolioProjectSummary] = []
+    @Published public private(set) var isViewingEmptyLanding: Bool = false
+    @Published public private(set) var isReadOnlyDemoSession: Bool = false
+    @Published public private(set) var corruptedArchiveError: String?
+    @Published public private(set) var corruptedArchiveURL: URL?
+    @Published public private(set) var lastSavedExport: SavedExportRecord?
+    @Published public private(set) var savedSceneStylePreferences: [String: String] = [:] // SceneCategory.rawValue -> DarkroomPreset.rawValue
+    @Published public private(set) var activeConsentGrant: ConsentGrant?
+    @Published public private(set) var includeAmbientKeywordsInRemote: Bool = false
 
     private struct UndoEntry {
         let snapshot: FolioSnapshot
@@ -329,90 +479,206 @@ public final class SurfaceStore: ObservableObject {
 
     private var undoStack: [UndoEntry] = []
     private var gradeUndoStack: [GradeSyncRecord] = []
-    private var sessionConsentFingerprint: String?
+    private var importEpoch: UInt64 = 0
+    private var activeImportTask: Task<Void, Never>?
+    private let baseDirectory: URL
     private let storageURL: URL
+    private let projectsIndexURL: URL
+    private let foliosDirectoryURL: URL
+    private let stylePreferencesURL: URL
     private let assetStore: LocalAssetStore
     private let analyzer: OnDevicePhotoAnalyzer
 
-    public var canUndoLayout: Bool { !undoStack.isEmpty }
+    /// Unified single undo stack exposed to the consumer UI (replaces conflicting layout vs grade undo stacks).
+    public var canUndo: Bool { !undoStack.isEmpty }
+    public var lastUndoActionLabel: String? { undoStack.last?.label }
+
+    public var canUndoLayout: Bool {
+        guard let last = undoStack.last else { return false }
+        return last.kind != .groupGrade && last.kind != .singleGrade
+    }
     public var lastUndoKind: UndoActionKind? { undoStack.last?.kind }
     public var lastUndoLabel: String? { undoStack.last?.label }
     public var canUndoGrade: Bool {
-        guard let last = gradeUndoStack.last else { return false }
-        return last.tripId == snapshot.tripId
+        if let last = gradeUndoStack.last, last.tripId == snapshot.tripId {
+            return true
+        }
+        return undoStack.last?.kind == .groupGrade
     }
     public var lastGradeSyncTargetCount: Int {
         gradeUndoStack.last?.undoSnapshot.affectedTokens.count ?? 0
+    }
+    public var currentProjectRevision: UInt64 { snapshot.projectRevision }
+
+    /// Convenience factory for the iOS App root: opens empty landing (zero demo confusion) when no user projects exist.
+    public static func forAppLaunch(assetStore: LocalAssetStore = .shared) -> SurfaceStore {
+        SurfaceStore(
+            storageURL: nil,
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false,
+            startWithEmptyLandingWhenNoUserProject: true
+        )
     }
 
     public init(
         storageURL: URL? = nil,
         assetStore: LocalAssetStore = .shared,
-        autoLoadBuiltInIfEmpty: Bool = true
+        autoLoadBuiltInIfEmpty: Bool = true,
+        startWithEmptyLandingWhenNoUserProject: Bool = false
     ) {
         self.assetStore = assetStore
         self.analyzer = OnDevicePhotoAnalyzer(assetStore: assetStore)
 
+        let resolvedLegacyURL: URL
         if let customURL = storageURL {
-            self.storageURL = customURL
+            resolvedLegacyURL = customURL
         } else {
             let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
                 ?? FileManager.default.temporaryDirectory
-            self.storageURL = appSupport
+            resolvedLegacyURL = appSupport
                 .appendingPathComponent("FolioZero", isDirectory: true)
                 .appendingPathComponent("folio-snapshot.json")
         }
+        self.storageURL = resolvedLegacyURL
+        self.baseDirectory = resolvedLegacyURL.deletingLastPathComponent()
+        self.projectsIndexURL = self.baseDirectory.appendingPathComponent("projects-index.json")
+        self.foliosDirectoryURL = self.baseDirectory.appendingPathComponent("Folios", isDirectory: true)
+        self.stylePreferencesURL = self.baseDirectory.appendingPathComponent("style-preferences.json")
 
-        let initialSnapshot = Self.loadFromDisk(url: self.storageURL) ?? FolioSnapshot()
-        let isOutdatedDemoSeed = initialSnapshot.isBuiltInDemo && initialSnapshot.frames.count < 12
-        let needsBuiltInSeed = (initialSnapshot.components.isEmpty || isOutdatedDemoSeed) && autoLoadBuiltInIfEmpty
-        let resolvedInitial = needsBuiltInSeed ? FolioSnapshot(
-            themePreference: initialSnapshot.themePreference,
-            serverBaseURL: initialSnapshot.serverBaseURL
-        ) : initialSnapshot
-        self.snapshot = resolvedInitial
-        self.lastAuditReport = Self.buildAuditReport(for: resolvedInitial)
+        self.snapshot = FolioSnapshot()
+        self.lastAuditReport = Self.buildAuditReport(for: FolioSnapshot())
+        self.savedSceneStylePreferences = Self.loadStylePreferences(from: self.stylePreferencesURL)
 
-        if needsBuiltInSeed {
-            let seedFrames = BuiltInFixtures.kyotoFrames()
-            self.snapshot.frames = seedFrames
-            self.snapshot.frameLocalMetadata = BuiltInFixtures.kyotoLocalMetadata()
-            self.snapshot.narrativeAnchor = "京都雨后半日建筑散步"
-            _ = applyEventBatchAtomically(BuiltInFixtures.initialKyotoEvents(), recordUndo: false, persistAfter: false)
-            self.snapshot.frames = seedFrames
-            self.snapshot.frameLocalMetadata = BuiltInFixtures.kyotoLocalMetadata()
-            self.recomputeGradeStrategy()
-            self.refreshAuditReport()
-            self.persistToDisk()
-        } else if self.snapshot.isBuiltInDemo && self.snapshot.frameLocalMetadata.isEmpty {
-            self.snapshot.frameLocalMetadata = BuiltInFixtures.kyotoLocalMetadata()
+        bootstrapFromDisk(
+            autoLoadBuiltInIfEmpty: autoLoadBuiltInIfEmpty,
+            startWithEmptyLandingWhenNoUserProject: startWithEmptyLandingWhenNoUserProject
+        )
+    }
+
+    // MARK: - Safe Disk Bootstrap & Legacy Migration (Never Overwrites Empty Draft or Corrupted File!)
+
+    private func bootstrapFromDisk(
+        autoLoadBuiltInIfEmpty: Bool,
+        startWithEmptyLandingWhenNoUserProject: Bool
+    ) {
+        let fm = FileManager.default
+
+        // 1. Check multi-project index first
+        if fm.fileExists(atPath: projectsIndexURL.path) {
+            do {
+                let indexData = try Data(contentsOf: projectsIndexURL)
+                let index = try JSONDecoder().decode(ProjectsIndex.self, from: indexData)
+                projectSummaries = index.projects.filter { !$0.isBuiltInDemo }.sorted { $0.updatedAt > $1.updatedAt }
+
+                if let activeId = index.activeProjectId,
+                   let activeSnapURL = snapshotFileURL(forProjectId: activeId),
+                   fm.fileExists(atPath: activeSnapURL.path)
+                {
+                    switch Self.loadFromDiskDetailed(url: activeSnapURL) {
+                    case .loaded(let loaded):
+                        snapshot = loaded
+                        isViewingEmptyLanding = false
+                        isReadOnlyDemoSession = loaded.isBuiltInDemo && startWithEmptyLandingWhenNoUserProject
+                        lastAuditReport = Self.buildAuditReport(for: loaded)
+                        return
+                    case .corrupted(let fileURL, let detail):
+                        // CRITICAL: Preserve corrupt file untouched on disk; never overwrite with demo!
+                        corruptedArchiveURL = fileURL
+                        corruptedArchiveError = "上次的作品存档读取失败（\(detail)），原文件已原样保留，可点重试或新建一组照片。"
+                        snapshot = FolioSnapshot(tripId: activeId, title: "未恢复的草稿")
+                        isViewingEmptyLanding = false
+                        isReadOnlyDemoSession = false
+                        lastAuditReport = Self.buildAuditReport(for: snapshot)
+                        return
+                    case .notFound:
+                        break
+                    }
+                }
+            } catch {
+                corruptedArchiveURL = projectsIndexURL
+                corruptedArchiveError = "作品列表文件暂时无法读取，原文件已保留，未覆盖任何数据。"
+                snapshot = FolioSnapshot(tripId: "corrupted_index", title: "未恢复的作品")
+                isViewingEmptyLanding = false
+                isReadOnlyDemoSession = false
+                lastAuditReport = Self.buildAuditReport(for: snapshot)
+                return
+            }
+        }
+
+        // 2. Check legacy single-file `folio-snapshot.json` (backup + safe load without overwriting empty/corrupt)
+        if fm.fileExists(atPath: storageURL.path) {
+            switch Self.loadFromDiskDetailed(url: storageURL) {
+            case .loaded(let legacy):
+                // If user emptied all frames (components.isEmpty), KEEP the user's empty draft!
+                // Only upgrade an outdated <12-frame built-in demo seed.
+                let isOutdatedDemoSeed = legacy.isBuiltInDemo && legacy.frames.count < 12 && !legacy.frames.isEmpty
+                if isOutdatedDemoSeed && autoLoadBuiltInIfEmpty {
+                    loadSeededBuiltInDemo(readOnly: startWithEmptyLandingWhenNoUserProject, persistToLegacyPath: !startWithEmptyLandingWhenNoUserProject)
+                    return
+                }
+                if legacy.isBuiltInDemo && startWithEmptyLandingWhenNoUserProject {
+                    // Clean transition for App launch: do not confuse fresh users with legacy built-in Kyoto seed
+                    isViewingEmptyLanding = true
+                    isReadOnlyDemoSession = false
+                    snapshot = FolioSnapshot(
+                        tripId: "empty_landing",
+                        title: "选照片开始",
+                        themePreference: legacy.themePreference,
+                        serverBaseURL: legacy.serverBaseURL
+                    )
+                    lastAuditReport = Self.buildAuditReport(for: snapshot)
+                    return
+                }
+                // Safe backup of legacy single file before registering in multi-project directory
+                let backupURL = baseDirectory.appendingPathComponent("folio-snapshot.backup.json")
+                if !fm.fileExists(atPath: backupURL.path) {
+                    try? fm.copyItem(at: storageURL, to: backupURL)
+                }
+                snapshot = legacy
+                if snapshot.isBuiltInDemo && snapshot.frameLocalMetadata.isEmpty {
+                    snapshot.frameLocalMetadata = BuiltInFixtures.kyotoLocalMetadata()
+                }
+                isViewingEmptyLanding = false
+                isReadOnlyDemoSession = false
+                lastAuditReport = Self.buildAuditReport(for: snapshot)
+                if !snapshot.isBuiltInDemo {
+                    syncSnapshotIntoMultiProjectIndex()
+                }
+                return
+
+            case .corrupted(let fileURL, let detail):
+                // CRITICAL: NEVER overwrite a corrupted user file or substitute Kyoto demo!
+                corruptedArchiveURL = fileURL
+                corruptedArchiveError = "作品存档已损坏（\(detail)），原文件已原样保留，未用示例覆盖。"
+                snapshot = FolioSnapshot(tripId: "corrupted_draft", title: "无法读取的作品")
+                isViewingEmptyLanding = false
+                isReadOnlyDemoSession = false
+                lastAuditReport = Self.buildAuditReport(for: snapshot)
+                return
+
+            case .notFound:
+                break
+            }
+        }
+
+        // 3. Brand new launch with no disk files at all
+        if startWithEmptyLandingWhenNoUserProject {
+            isViewingEmptyLanding = true
+            isReadOnlyDemoSession = false
+            snapshot = FolioSnapshot(tripId: "empty_landing", title: "选照片开始")
+            lastAuditReport = Self.buildAuditReport(for: snapshot)
+            return
+        }
+
+        if autoLoadBuiltInIfEmpty {
+            loadSeededBuiltInDemo(readOnly: false, persistToLegacyPath: true)
+        } else {
+            snapshot = FolioSnapshot(tripId: "empty_draft", title: "这组照片")
+            lastAuditReport = Self.buildAuditReport(for: snapshot)
         }
     }
 
-    // MARK: - Persistence (Local-First)
-
-    public func persistToDisk() {
-        let dir = storageURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? encoder.encode(snapshot) {
-            try? data.write(to: storageURL, options: [.atomic])
-        }
-    }
-
-    public static func loadFromDisk(url: URL) -> FolioSnapshot? {
-        guard let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode(FolioSnapshot.self, from: data),
-              !decoded.components.isEmpty
-        else {
-            return nil
-        }
-        return decoded
-    }
-
-    public func resetToBuiltInDemo() {
-        pushUndoSnapshot(kind: .reset, label: "撤回恢复示例")
+    private func loadSeededBuiltInDemo(readOnly: Bool, persistToLegacyPath: Bool) {
         let seedFrames = BuiltInFixtures.kyotoFrames()
         var fresh = FolioSnapshot(
             narrativeAnchor: "京都雨后半日建筑散步",
@@ -423,16 +689,325 @@ public final class SurfaceStore: ObservableObject {
         )
         fresh.frames = seedFrames
         snapshot = fresh
-        gradeUndoStack.removeAll()
-        invalidateRemoteSession()
+        isViewingEmptyLanding = false
+        isReadOnlyDemoSession = readOnly
         _ = applyEventBatchAtomically(BuiltInFixtures.initialKyotoEvents(), recordUndo: false, persistAfter: false)
         snapshot.frames = seedFrames
         snapshot.frameLocalMetadata = BuiltInFixtures.kyotoLocalMetadata()
         recomputeGradeStrategy()
-        fallbackAlert = nil
         refreshAuditReport()
-        persistToDisk()
-        statusBanner = "已恢复 12 张示例照片"
+        if persistToLegacyPath && !readOnly {
+            persistToDisk()
+        }
+    }
+
+    /// Retries loading a corrupted archive from disk without mutating it.
+    @discardableResult
+    public func retryLoadCorruptedArchive() -> Bool {
+        guard let url = corruptedArchiveURL else { return false }
+        switch Self.loadFromDiskDetailed(url: url) {
+        case .loaded(let loaded):
+            corruptedArchiveError = nil
+            corruptedArchiveURL = nil
+            snapshot = loaded
+            isViewingEmptyLanding = false
+            isReadOnlyDemoSession = false
+            refreshAuditReport()
+            statusBanner = "已恢复作品草稿"
+            return true
+        case .corrupted(_, let detail):
+            corruptedArchiveError = "重试仍无法读取（\(detail)），原文件继续保留。"
+            return false
+        case .notFound:
+            corruptedArchiveError = "原存档文件已不存在"
+            return false
+        }
+    }
+
+    // MARK: - Persistence (Atomic Tmp-Then-Replace, Multi-Project Folios/<projectId>/snapshot.json)
+
+    public func snapshotFileURL(forProjectId projectId: String) -> URL? {
+        let safe = projectId.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
+        guard !safe.isEmpty else { return nil }
+        return foliosDirectoryURL
+            .appendingPathComponent(safe, isDirectory: true)
+            .appendingPathComponent("snapshot.json")
+    }
+
+    private static func writeAtomically(_ data: Data, to destination: URL) throws {
+        let dir = destination.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tmp = dir.appendingPathComponent("\(destination.lastPathComponent).\(UUID().uuidString).tmp")
+        try data.write(to: tmp, options: [.atomic])
+        if FileManager.default.fileExists(atPath: destination.path) {
+            _ = try FileManager.default.replaceItemAt(destination, withItemAt: tmp)
+        } else {
+            try FileManager.default.moveItem(at: tmp, to: destination)
+        }
+    }
+
+    public func persistToDisk() {
+        // Read-only demo session, empty landing, or corrupted recovery state MUST NEVER overwrite user data on disk!
+        guard !isReadOnlyDemoSession, !isViewingEmptyLanding, corruptedArchiveError == nil else {
+            return
+        }
+        snapshot.updatedAt = Date()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(snapshot) else { return }
+
+        if snapshot.isBuiltInDemo {
+            // Test compatibility path when SurfaceStore(storageURL:) runs built-in demo in non-readonly mode
+            try? Self.writeAtomically(data, to: storageURL)
+            return
+        }
+
+        // Persist into isolated project directory Folios/<projectId>/snapshot.json + atomic projects-index.json
+        if let projectURL = snapshotFileURL(forProjectId: snapshot.tripId) {
+            try? Self.writeAtomically(data, to: projectURL)
+        }
+        // Keep legacy storageURL updated for backward compatibility with direct file-based tests
+        try? Self.writeAtomically(data, to: storageURL)
+        syncSnapshotIntoMultiProjectIndex()
+    }
+
+    private func syncSnapshotIntoMultiProjectIndex() {
+        guard !snapshot.isBuiltInDemo else { return }
+        let summary = FolioProjectSummary(
+            projectId: snapshot.tripId,
+            title: displayTitleForProjectSummary(snapshot),
+            coverAssetToken: snapshot.coverAssetToken ?? snapshot.frames.first?.assetToken,
+            totalPhotoCount: snapshot.frames.count,
+            selectedPhotoCount: snapshot.eligibleFrames.count,
+            publishMode: snapshot.publishMode,
+            updatedAt: snapshot.updatedAt,
+            isBuiltInDemo: false
+        )
+        var updatedList = projectSummaries.filter { $0.projectId != snapshot.tripId }
+        updatedList.insert(summary, at: 0)
+        updatedList.sort { $0.updatedAt > $1.updatedAt }
+        projectSummaries = updatedList
+
+        let index = ProjectsIndex(
+            version: 1,
+            activeProjectId: snapshot.tripId,
+            projects: updatedList
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(index) {
+            try? Self.writeAtomically(data, to: projectsIndexURL)
+        }
+    }
+
+    private func displayTitleForProjectSummary(_ snap: FolioSnapshot) -> String {
+        if let anchor = snap.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty {
+            return anchor
+        }
+        if let firstDate = snap.frames.compactMap({ snap.frameLocalMetadata[$0.assetToken]?.capturedDate }).min() {
+            let cal = Calendar.current
+            let m = cal.component(.month, from: firstDate)
+            let d = cal.component(.day, from: firstDate)
+            return "\(m)月\(d)日 · \(snap.eligibleFrames.count) 张"
+        }
+        let trimmed = snap.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && trimmed != "午后杉木与斜阳" {
+            return trimmed
+        }
+        return "这组照片 · \(snap.eligibleFrames.count) 张"
+    }
+
+    /// Detailed disk loader that NEVER treats an empty-components user draft as missing/corrupted.
+    public static func loadFromDiskDetailed(url: URL) -> DiskLoadOutcome {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return .notFound
+        }
+        do {
+            let data = try Data(contentsOf: url)
+            let decoded = try JSONDecoder().decode(FolioSnapshot.self, from: data)
+            return .loaded(decoded)
+        } catch {
+            return .corrupted(fileURL: url, detail: error.localizedDescription)
+        }
+    }
+
+    public static func loadFromDisk(url: URL) -> FolioSnapshot? {
+        if case .loaded(let snap) = loadFromDiskDetailed(url: url) {
+            return snap
+        }
+        return nil
+    }
+
+    // MARK: - Multi-Project Switching & Read-Only Demo Showcase
+
+    /// Opens the built-in Kyoto sample as an isolated READ-ONLY showcase (never overwrites user projects).
+    public func openReadOnlyDemoShowcase() {
+        importEpoch &+= 1
+        activeImportTask?.cancel()
+        undoStack.removeAll()
+        gradeUndoStack.removeAll()
+        invalidateRemoteSession()
+        corruptedArchiveError = nil
+        corruptedArchiveURL = nil
+        loadSeededBuiltInDemo(readOnly: true, persistToLegacyPath: false)
+        statusBanner = nil
+    }
+
+    /// Switches to a persisted user project by ID, incrementing projectRevision to invalidate stale tasks.
+    @discardableResult
+    public func switchToProject(projectId: String) -> Bool {
+        if projectId == BuiltInFixtures.tripId {
+            openReadOnlyDemoShowcase()
+            return true
+        }
+        guard let url = snapshotFileURL(forProjectId: projectId) else { return false }
+        switch Self.loadFromDiskDetailed(url: url) {
+        case .loaded(var loaded):
+            importEpoch &+= 1
+            activeImportTask?.cancel()
+            undoStack.removeAll()
+            gradeUndoStack.removeAll()
+            invalidateRemoteSession()
+            corruptedArchiveError = nil
+            corruptedArchiveURL = nil
+            loaded.projectRevision = max(1, loaded.projectRevision)
+            snapshot = loaded
+            isViewingEmptyLanding = false
+            isReadOnlyDemoSession = false
+            mutationGeneration += 1
+            refreshAuditReport()
+            // Update activeProjectId in index
+            let index = ProjectsIndex(version: 1, activeProjectId: loaded.tripId, projects: projectSummaries)
+            if let data = try? JSONEncoder().encode(index) {
+                try? Self.writeAtomically(data, to: projectsIndexURL)
+            }
+            statusBanner = nil
+            return true
+        case .corrupted(let fileURL, let detail):
+            corruptedArchiveURL = fileURL
+            corruptedArchiveError = "该作品存档无法读取（\(detail)），原文件已保留。"
+            return false
+        case .notFound:
+            return false
+        }
+    }
+
+    /// Deletes a user project directory and updates the index (read-only demo cannot be deleted).
+    @discardableResult
+    public func deleteProject(projectId: String) -> Bool {
+        guard projectId != BuiltInFixtures.tripId else { return false }
+        projectSummaries.removeAll { $0.projectId == projectId }
+        if let dir = snapshotFileURL(forProjectId: projectId)?.deletingLastPathComponent() {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let nextActiveId: String? = (snapshot.tripId == projectId) ? projectSummaries.first?.projectId : (isViewingEmptyLanding || isReadOnlyDemoSession ? projectSummaries.first?.projectId : snapshot.tripId)
+        let index = ProjectsIndex(version: 1, activeProjectId: nextActiveId, projects: projectSummaries)
+        if let data = try? JSONEncoder().encode(index) {
+            try? Self.writeAtomically(data, to: projectsIndexURL)
+        }
+        if snapshot.tripId == projectId {
+            if let nextId = nextActiveId {
+                _ = switchToProject(projectId: nextId)
+            } else {
+                isViewingEmptyLanding = true
+                isReadOnlyDemoSession = false
+                snapshot = FolioSnapshot(tripId: "empty_landing", title: "选照片开始", themePreference: snapshot.themePreference)
+                refreshAuditReport()
+            }
+        }
+        return true
+    }
+
+    /// Leaves the read-only demo showcase back to the user's most recent project or clean empty landing.
+    public func exitReadOnlyDemo() {
+        guard isReadOnlyDemoSession else { return }
+        if let latest = projectSummaries.first {
+            _ = switchToProject(projectId: latest.projectId)
+        } else {
+            isViewingEmptyLanding = true
+            isReadOnlyDemoSession = false
+            snapshot = FolioSnapshot(tripId: "empty_landing", title: "选照片开始", themePreference: snapshot.themePreference)
+            refreshAuditReport()
+        }
+    }
+
+    public func resetToBuiltInDemo() {
+        openReadOnlyDemoShowcase()
+    }
+
+    // MARK: - Scene Style Memory (Local Only + One-Tap Clear)
+
+    public func recordPreferredStyle(_ preset: DarkroomPreset, for frames: [SemanticFrame]) {
+        guard !isReadOnlyDemoSession else { return }
+        guard let dominantScene = Self.dominantSceneCategory(in: frames) else { return }
+        savedSceneStylePreferences[dominantScene.rawValue] = preset.rawValue
+        persistStylePreferences()
+    }
+
+    public func recommendedPresetForCurrentRoll() -> DarkroomPreset? {
+        guard !isReadOnlyDemoSession else { return nil }
+        guard let dominantScene = Self.dominantSceneCategory(in: snapshot.eligibleFrames),
+              let raw = savedSceneStylePreferences[dominantScene.rawValue],
+              let preset = DarkroomPreset(rawValue: raw),
+              preset != .original
+        else {
+            return nil
+        }
+        return preset
+    }
+
+    public func clearSavedStylePreferences() {
+        savedSceneStylePreferences.removeAll()
+        try? FileManager.default.removeItem(at: stylePreferencesURL)
+        statusBanner = "已清空常用风格记忆"
+    }
+
+    private static func dominantSceneCategory(in frames: [SemanticFrame]) -> SceneCategory? {
+        guard !frames.isEmpty else { return nil }
+        var counts: [SceneCategory: Int] = [:]
+        for frame in frames {
+            counts[frame.sceneCategory, default: 0] += 1
+        }
+        return counts.max(by: { $0.value < $1.value })?.key
+    }
+
+    private func persistStylePreferences() {
+        if let data = try? JSONEncoder().encode(savedSceneStylePreferences) {
+            try? Self.writeAtomically(data, to: stylePreferencesURL)
+        }
+    }
+
+    private static func loadStylePreferences(from url: URL) -> [String: String] {
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data)
+        else {
+            return [:]
+        }
+        return decoded
+    }
+
+    // MARK: - Anti-Duplicate Save State Tracking
+
+    public func hasAlreadySavedCurrentExport(for mode: PublishMode? = nil) -> Bool {
+        let targetMode = mode ?? snapshot.publishMode
+        guard let record = lastSavedExport else { return false }
+        return record.projectId == snapshot.tripId
+            && record.projectRevision == snapshot.projectRevision
+            && record.publishMode == targetMode
+    }
+
+    public func markExportSavedToPhotos(mode: PublishMode, fileURLs: [URL], count: Int) {
+        lastSavedExport = SavedExportRecord(
+            projectId: snapshot.tripId,
+            projectRevision: snapshot.projectRevision,
+            publishMode: mode,
+            fileURLs: fileURLs,
+            savedCount: count
+        )
+    }
+
+    public func clearSavedExportRecord() {
+        lastSavedExport = nil
     }
 
     // MARK: - Atomic Transactional Event Validation & Commit
@@ -441,8 +1016,12 @@ public final class SurfaceStore: ObservableObject {
     public func applyEventBatchAtomically(
         _ events: [AgUiEvent],
         recordUndo: Bool = true,
-        persistAfter: Bool = true
+        persistAfter: Bool = true,
+        expectedRevision: UInt64? = nil
     ) -> BatchValidationResult {
+        if let expectedRevision, expectedRevision != snapshot.projectRevision {
+            return BatchValidationResult(committed: false, errors: ["STALE_PROJECT_REVISION"], appliedEventCount: 0)
+        }
         guard !events.isEmpty else {
             return triggerRollback(errors: ["EMPTY_EVENT_STREAM"], title: "空事件流被拦截")
         }
@@ -751,10 +1330,12 @@ public final class SurfaceStore: ObservableObject {
         }
 
         if recordUndo {
-            pushUndoSnapshot(kind: .relayout, label: "撤回重排")
+            pushUndoSnapshot(kind: .relayout, label: "撤销重排")
         }
+        working.projectRevision = snapshot.projectRevision &+ 1
         snapshot = working
         mutationGeneration += 1
+        invalidateSessionConsent()
         fallbackAlert = nil
         refreshAuditReport()
         if persistAfter {
@@ -789,7 +1370,7 @@ public final class SurfaceStore: ObservableObject {
     }
 
     public func setFrameLocked(assetToken: String, locked: Bool, isCover: Bool = false) {
-        pushUndoSnapshot(kind: .lock, label: locked ? "撤回钉住" : "撤回取消钉住")
+        pushUndoSnapshot(kind: .lock, label: locked ? "撤销固定" : "撤销取消固定")
         var updated = snapshot
         guard let idx = updated.frames.firstIndex(where: { $0.assetToken == assetToken }) else { return }
         updated.frames[idx].locked = locked
@@ -823,6 +1404,7 @@ public final class SurfaceStore: ObservableObject {
         }
 
         invalidateGradeUndoIfTargetMutated(assetToken)
+        updated.projectRevision &+= 1
         snapshot = updated
         mutationGeneration += 1
         invalidateSessionConsent()
@@ -843,8 +1425,12 @@ public final class SurfaceStore: ObservableObject {
     public func commitDarkroomGrade(
         for assetToken: String,
         grade: ManualGrade?,
-        isMonochrome: Bool
+        isMonochrome: Bool,
+        recordUndo: Bool = true
     ) {
+        if recordUndo {
+            pushUndoSnapshot(kind: .singleGrade, label: "撤销调色")
+        }
         var updated = snapshot
         guard let idx = updated.frames.firstIndex(where: { $0.assetToken == assetToken }) else { return }
         let normalizedGrade: ManualGrade? = grade.map { GradingEngine.clampGrade($0) }
@@ -859,12 +1445,140 @@ public final class SurfaceStore: ObservableObject {
             updated.lockedAssets[assetToken] = lockRec
         }
         invalidateGradeUndoIfTargetMutated(assetToken)
+        updated.projectRevision &+= 1
         snapshot = updated
         mutationGeneration += 1
         invalidateSessionConsent()
         recomputeGradeStrategy(referenceToken: assetToken)
         refreshAuditReport()
         persistToDisk()
+    }
+
+    /// One-tap whole-group style capsule from the main canvas (`原图 / 清透 / 暖阳 / 柔雾 / 黑白`).
+    /// Applies cleanly to the current active selection with automatic portrait/night protection,
+    /// pushes ONE unified undo entry (reverting reference + all targets + monochrome state together),
+    /// and remembers the preferred style locally by dominant scene category.
+    @discardableResult
+    public func applyOneTapStylePreset(_ preset: DarkroomPreset) -> Int {
+        let activeCells = snapshot.plannedMomentsCells()
+        guard !activeCells.isEmpty else { return 0 }
+        let activeTokens = Set(activeCells.map(\.frame.assetToken))
+        let refToken = snapshot.coverAssetToken ?? activeCells.first!.frame.assetToken
+
+        pushUndoSnapshot(kind: .groupGrade, label: "撤销整组效果")
+        gradeUndoStack.removeAll()
+
+        var working = snapshot
+
+        if preset == .original {
+            var clearedCount = 0
+            for idx in working.frames.indices where activeTokens.contains(working.frames[idx].assetToken) {
+                let token = working.frames[idx].assetToken
+                let hadGrade = working.frames[idx].manualGrade != nil || working.monochromeAssets.contains(token)
+                working.frames[idx].manualGrade = nil
+                working.monochromeAssets.remove(token)
+                if var lockRec = working.lockedAssets[token] {
+                    lockRec.manualGrade = nil
+                    working.lockedAssets[token] = lockRec
+                }
+                if hadGrade { clearedCount += 1 }
+            }
+            working.gradeStrategy = nil
+            working.dataModel = working.dataModel.setting(value: nil, atPointer: "/gradeStrategy")
+            working.projectRevision &+= 1
+            snapshot = working
+            mutationGeneration += 1
+            invalidateSessionConsent()
+            refreshAuditReport()
+            persistToDisk()
+            statusBanner = "已还原为原图"
+            return clearedCount
+        }
+
+        let targetGrade = preset.baseGrade
+        let isMono = preset.isMonochrome
+        var appliedCount = 0
+        var protectedPortraitCount = 0
+        var protectedNightCount = 0
+
+        for idx in working.frames.indices where activeTokens.contains(working.frames[idx].assetToken) {
+            let frame = working.frames[idx]
+            let token = frame.assetToken
+            let isRef = (token == refToken)
+
+            // Automatically protect portrait skin tones & night warm glow (unless user selected monochrome or it's the reference itself)
+            let isPortrait = frame.sceneCategory == .portrait || frame.containsPortrait == true
+            let isNight = frame.sceneCategory == .nightScene
+
+            if !isRef && !isMono {
+                if isPortrait {
+                    protectedPortraitCount += 1
+                    continue
+                }
+                if isNight {
+                    protectedNightCount += 1
+                    continue
+                }
+            }
+
+            // Cross-lighting gentle damping (0.85x) for golden hour/indoor vs reference
+            let refScene = working.frames.first(where: { $0.assetToken == refToken })?.sceneCategory
+            let damping: Double = (isRef || frame.sceneCategory == refScene) ? 1.0 : 0.85
+            let adjusted = GradingEngine.clampGrade(ManualGrade(
+                tempDeltaK: Int((Double(targetGrade.tempDeltaK) * damping).rounded()),
+                contrast: GradingEngine.roundTo(targetGrade.contrast * damping, decimals: 2),
+                fade: GradingEngine.roundTo(targetGrade.fade * damping, decimals: 2),
+                grain: targetGrade.grain,
+                exposureEv: frame.manualGrade?.exposureEv
+            ))
+
+            working.frames[idx].manualGrade = adjusted
+            if isMono {
+                working.monochromeAssets.insert(token)
+            } else {
+                working.monochromeAssets.remove(token)
+            }
+            if var lockRec = working.lockedAssets[token] {
+                lockRec.manualGrade = adjusted
+                working.lockedAssets[token] = lockRec
+            }
+            appliedCount += 1
+        }
+
+        working.projectRevision &+= 1
+        snapshot = working
+        mutationGeneration += 1
+        invalidateSessionConsent()
+        recomputeGradeStrategy(referenceToken: refToken, overrideGrade: targetGrade)
+        recordPreferredStyle(preset, for: activeCells.map(\.frame))
+        refreshAuditReport()
+        persistToDisk()
+
+        var protectedNotes: [String] = []
+        if protectedPortraitCount > 0 { protectedNotes.append("人像保持自然肤色") }
+        if protectedNightCount > 0 { protectedNotes.append("夜景保留原本暖光") }
+        if protectedNotes.isEmpty {
+            statusBanner = "已换成「\(preset.displayName)」"
+        } else {
+            statusBanner = "已换成「\(preset.displayName)」· \(protectedNotes.joined(separator: "、"))"
+        }
+        return appliedCount
+    }
+
+    /// Unified single undo action reverting the most recent user mutation (swap, one-tap style, single grade, cull, reorder, relayout).
+    @discardableResult
+    public func undoLastAction() -> Bool {
+        guard let entry = undoStack.popLast() else { return false }
+        var restored = entry.snapshot
+        restored.projectRevision = snapshot.projectRevision &+ 1
+        snapshot = restored
+        mutationGeneration += 1
+        gradeUndoStack.removeAll()
+        invalidateSessionConsent()
+        refreshAuditReport()
+        persistToDisk()
+        statusBanner = "已\(entry.label)"
+        return true
     }
 
     /// Computes a deterministic local group grade plan without silently injecting a default filter when ungraded.
@@ -959,6 +1673,7 @@ public final class SurfaceStore: ObservableObject {
             working.dataModel = working.dataModel.setting(value: encoded, atPointer: "/gradeStrategy")
         }
 
+        working.projectRevision &+= 1
         snapshot = working
         mutationGeneration += 1
         gradeUndoStack.append(GradeSyncRecord(
@@ -989,6 +1704,7 @@ public final class SurfaceStore: ObservableObject {
         }
         let result = GradingEngine.applyGradePlanWithUndo(frames: working.frames, plan: plan)
         working.frames = result.nextFrames
+        working.projectRevision &+= 1
         snapshot = working
         mutationGeneration += 1
         gradeUndoStack.append(GradeSyncRecord(
@@ -1034,42 +1750,35 @@ public final class SurfaceStore: ObservableObject {
                 working.monochromeAssets.remove(token)
             }
         }
+        working.projectRevision &+= 1
         snapshot = working
         mutationGeneration += 1
         recomputeGradeStrategy(referenceToken: keepingReferenceToken ?? record.undoSnapshot.referenceAssetToken)
         invalidateSessionConsent()
         refreshAuditReport()
         persistToDisk()
-        statusBanner = "已撤回 \(record.undoSnapshot.affectedTokens.count) 张照片的批量调色，当前这张保留"
+        statusBanner = "已撤销 \(record.undoSnapshot.affectedTokens.count) 张照片的批量调色，当前这张保留"
         return true
     }
 
     @discardableResult
     public func undoLastLayout() -> Bool {
-        guard let entry = undoStack.popLast() else { return false }
-        snapshot = entry.snapshot
-        mutationGeneration += 1
-        gradeUndoStack.removeAll()
-        invalidateSessionConsent()
-        refreshAuditReport()
-        persistToDisk()
-        statusBanner = "已\(entry.label)"
-        return true
+        undoLastAction()
     }
 
-    // MARK: - Unselected Pool ("暂未选中") & One-Tap Swap
+    // MARK: - Unselected Pool ("备选照片"), In-Place Swap & Dual-Format Ordering
 
-    public func cullFrame(assetToken: String, reason: String = "手动移至暂未选中") {
+    public func cullFrame(assetToken: String, reason: String = "先收起") {
         guard snapshot.lockedAssets[assetToken]?.locked != true,
               snapshot.frames.first(where: { $0.assetToken == assetToken })?.locked != true
         else {
             _ = triggerRollback(
                 errors: ["LOCKED_FRAME_OVERWRITE_FORBIDDEN:\(assetToken)"],
-                title: "已钉住的照片受保护"
+                title: "这张已固定，先取消固定才可收起"
             )
             return
         }
-        pushUndoSnapshot(kind: .cull, label: "撤回移出")
+        pushUndoSnapshot(kind: .cull, label: "撤销收起")
         guard let idx = snapshot.frames.firstIndex(where: { $0.assetToken == assetToken }) else { return }
         snapshot.frames[idx].isCulled = true
         snapshot.frames[idx].cullReason = reason
@@ -1079,36 +1788,52 @@ public final class SurfaceStore: ObservableObject {
         if snapshot.userLockedCoverToken == assetToken {
             snapshot.userLockedCoverToken = nil
         }
+        snapshot.activeMomentsOrder.removeAll { $0 == assetToken }
+        snapshot.activeCarouselOrder.removeAll { $0 == assetToken }
+        snapshot.projectRevision &+= 1
         gradeUndoStack.removeAll()
         invalidateSessionConsent()
         rebuildEditorialSurfaceFromFrames(narrativeStyle: snapshot.narrativeStyle)
         persistToDisk()
-        statusBanner = "已放进暂未选中，原图仍在你的相册里"
+        statusBanner = "已先收起，原图还在你的相册里"
     }
 
     @discardableResult
     public func restoreCulledFrame(assetToken: String) -> Bool {
         guard let idx = snapshot.frames.firstIndex(where: { $0.assetToken == assetToken }) else { return false }
         guard assetStore.hasAsset(for: assetToken) else {
-            statusBanner = "这张照片缺少本机文件，暂时无法放回"
+            statusBanner = "这张照片缺少本机文件，请重新选择原片"
             return false
         }
-        pushUndoSnapshot(kind: .restore, label: "撤回放回")
+        pushUndoSnapshot(kind: .restore, label: "撤销找回")
         snapshot.frames[idx].isCulled = false
         snapshot.frames[idx].cullReason = nil
         if var meta = snapshot.frameLocalMetadata[assetToken] {
             meta.cullReasonTag = nil
             snapshot.frameLocalMetadata[assetToken] = meta
         }
+        // If user has an explicit Moments order with <9 slots, append cleanly so restored frame appears immediately
+        if !snapshot.activeMomentsOrder.isEmpty,
+           snapshot.activeMomentsOrder.count < 9,
+           !snapshot.activeMomentsOrder.contains(assetToken)
+        {
+            snapshot.activeMomentsOrder.append(assetToken)
+        }
+        if !snapshot.activeCarouselOrder.isEmpty,
+           !snapshot.activeCarouselOrder.contains(assetToken)
+        {
+            snapshot.activeCarouselOrder.append(assetToken)
+        }
+        snapshot.projectRevision &+= 1
         gradeUndoStack.removeAll()
         invalidateSessionConsent()
         rebuildEditorialSurfaceFromFrames(narrativeStyle: snapshot.narrativeStyle)
         persistToDisk()
-        statusBanner = "已放回这组照片"
+        statusBanner = "已找回这张照片"
         return true
     }
 
-    /// Replaces one frame in the active selection with another candidate (from unselected pool or overflow eligible).
+    /// Replaces one frame in-place at its exact slot in both Moments Grid and Carousel so switching modes never drifts members.
     @discardableResult
     public func swapFrameInGrid(replacing oldToken: String, with newToken: String) -> Bool {
         guard oldToken != newToken,
@@ -1118,20 +1843,43 @@ public final class SurfaceStore: ObservableObject {
         else {
             return false
         }
-        pushUndoSnapshot(kind: .swap, label: "撤回换一张")
+        pushUndoSnapshot(kind: .swap, label: "撤销换图")
         var working = snapshot
         let wasCover = (working.coverAssetToken == oldToken) || (working.userLockedCoverToken == oldToken)
 
-        // Ensure incoming candidate is active and explicitly retained
+        // Freeze current visual grid & carousel orders before modifying members so slot index stays rock-solid
+        var momentsOrder = working.activeMomentsOrder.isEmpty
+            ? working.plannedMomentsCells().map(\.frame.assetToken)
+            : working.activeMomentsOrder
+        var carouselOrder = working.activeCarouselOrder.isEmpty
+            ? momentsOrder
+            : working.activeCarouselOrder
+
+        if let slotPos = momentsOrder.firstIndex(of: oldToken) {
+            // If incoming token was somehow elsewhere in the list, swap cleanly; otherwise replace in-place
+            if let existingNewPos = momentsOrder.firstIndex(of: newToken) {
+                momentsOrder.swapAt(slotPos, existingNewPos)
+            } else {
+                momentsOrder[slotPos] = newToken
+            }
+        }
+        if let cPos = carouselOrder.firstIndex(of: oldToken) {
+            if let existingNewPos = carouselOrder.firstIndex(of: newToken) {
+                carouselOrder.swapAt(cPos, existingNewPos)
+            } else {
+                carouselOrder[cPos] = newToken
+            }
+        }
+
+        // Ensure incoming candidate is active and retained
         working.frames[newIdx].isCulled = false
         working.frames[newIdx].cullReason = nil
-        working.frames[newIdx].locked = true
         if var newMeta = working.frameLocalMetadata[newToken] {
             newMeta.cullReasonTag = nil
             working.frameLocalMetadata[newToken] = newMeta
         }
 
-        // Move replaced frame to unselected pool so it leaves the 9-grid cleanly (reversible via Undo or 暂未选中)
+        // Move replaced frame cleanly into unselected pool (reversible via Undo or 备选照片)
         working.frames[oldIdx].locked = false
         working.lockedAssets.removeValue(forKey: oldToken)
         working.frames[oldIdx].isCulled = true
@@ -1141,19 +1889,18 @@ public final class SurfaceStore: ObservableObject {
         working.frameLocalMetadata[oldToken] = oldMeta
 
         if wasCover {
+            working.frames[newIdx].locked = true
             working.userLockedCoverToken = newToken
             working.lockedAssets[newToken] = LockedAssetRecord(
                 locked: true,
                 role: "cover",
                 manualGrade: working.frames[newIdx].manualGrade
             )
-        } else {
-            working.lockedAssets[newToken] = LockedAssetRecord(
-                locked: true,
-                role: "frame",
-                manualGrade: working.frames[newIdx].manualGrade
-            )
         }
+
+        working.activeMomentsOrder = momentsOrder
+        working.activeCarouselOrder = carouselOrder
+        working.projectRevision &+= 1
 
         snapshot = working
         mutationGeneration += 1
@@ -1161,60 +1908,199 @@ public final class SurfaceStore: ObservableObject {
         invalidateSessionConsent()
         rebuildEditorialSurfaceFromFrames(narrativeStyle: snapshot.narrativeStyle)
         persistToDisk()
-        statusBanner = wasCover ? "已更换封面照片" : "已换成所选照片"
+        statusBanner = wasCover ? "已更换主图" : "已原地换好这张"
         return true
     }
 
-    // MARK: - Real Imported Photos Pipeline (Accurate Decode Count, Safe on Total Failure)
+    /// Swaps two tile positions inside the Moments grid and persists `activeMomentsOrder` independently from Carousel.
+    @discardableResult
+    public func swapMomentsGridSlots(fromIndex: Int, toIndex: Int) -> Bool {
+        let currentCells = snapshot.plannedMomentsCells()
+        guard fromIndex != toIndex,
+              fromIndex >= 0, fromIndex < currentCells.count,
+              toIndex >= 0, toIndex < currentCells.count
+        else {
+            return false
+        }
+        pushUndoSnapshot(kind: .reorder, label: "撤销换位")
+        var working = snapshot
+        var order = currentCells.map(\.frame.assetToken)
+        order.swapAt(fromIndex, toIndex)
+        working.activeMomentsOrder = order
+
+        // If dragged into the center slot of a full 9-grid (index 4), promote to cover automatically
+        if order.count == 9 && (toIndex == 4 || fromIndex == 4) {
+            let centerToken = order[4]
+            working.userLockedCoverToken = centerToken
+            if let idx = working.frames.firstIndex(where: { $0.assetToken == centerToken }) {
+                working.frames[idx].locked = true
+                working.lockedAssets[centerToken] = LockedAssetRecord(
+                    locked: true,
+                    role: "cover",
+                    manualGrade: working.frames[idx].manualGrade
+                )
+            }
+        }
+
+        working.projectRevision &+= 1
+        snapshot = working
+        mutationGeneration += 1
+        invalidateSessionConsent()
+        refreshAuditReport()
+        persistToDisk()
+        statusBanner = "已互换位置"
+        return true
+    }
+
+    /// Updates 3:4 Carousel frame order independently without disturbing the user's Moments grid layout.
+    public func reorderCarouselFrames(_ newOrder: [String]) {
+        let eligibleSet = Set(snapshot.eligibleFrames.map(\.assetToken))
+        let filtered = newOrder.filter { eligibleSet.contains($0) }
+        guard !filtered.isEmpty else { return }
+        pushUndoSnapshot(kind: .reorder, label: "撤销调整页序")
+        var working = snapshot
+        // Freeze Moments order first if not yet explicit so Moments stays completely independent
+        if working.activeMomentsOrder.isEmpty {
+            working.activeMomentsOrder = working.plannedMomentsCells().map(\.frame.assetToken)
+        }
+        working.activeCarouselOrder = filtered
+        working.projectRevision &+= 1
+        snapshot = working
+        mutationGeneration += 1
+        invalidateSessionConsent()
+        refreshAuditReport()
+        persistToDisk()
+        statusBanner = "已调整轮播页序"
+    }
+
+    // MARK: - Streaming Photo Import Pipeline (Up to 100 Photos, SHA-256 Dedup, Atomic Batch Registry, Cancellable)
 
     public func setBusyState(_ busy: Bool, message: String? = nil) {
         isBusy = busy
         busyMessage = busy ? message : nil
     }
 
-    public func importPhotoDataBatch(_ items: [(data: Data, fileExtension: String)]) async {
+    /// Cancels any ongoing photo import; late results from previous epochs are silently discarded.
+    public func cancelOngoingImport() {
+        importEpoch &+= 1
+        activeImportTask?.cancel()
+        activeImportTask = nil
+        isBusy = false
+        busyMessage = nil
+        statusBanner = "已取消导入，当前作品未改动"
+    }
+
+    public func importPhotoDataBatch(
+        _ items: [(data: Data, fileExtension: String)],
+        createNewProject: Bool = false,
+        externalFailedCount: Int = 0
+    ) async {
+        await importStreamingPhotoBatch(
+            items: items,
+            createNewProject: createNewProject,
+            externalFailedCount: externalFailedCount
+        )
+    }
+
+    /// Streams up to 100 photos one-by-one into Display P3 2048px working copies with SHA-256 deduplication,
+    /// committing the asset registry in a single atomic write at the end of the batch.
+    public func importStreamingPhotoBatch(
+        items: [(data: Data, fileExtension: String)],
+        createNewProject: Bool = false,
+        externalFailedCount: Int = 0
+    ) async {
         guard !items.isEmpty else { return }
-        let cappedItems = Array(items.prefix(24))
+        let cappedItems = Array(items.prefix(Self.maxBatchImportCount))
+        importEpoch &+= 1
+        let myEpoch = importEpoch
+
         isBusy = true
-        busyMessage = "正在查看选中的 \(cappedItems.count) 张照片…"
+        busyMessage = "正在整理选中的 \(cappedItems.count) 张照片…"
         defer {
-            isBusy = false
-            busyMessage = nil
+            if myEpoch == importEpoch {
+                isBusy = false
+                busyMessage = nil
+            }
         }
 
-        let targetTripId = "local_roll_01"
-        var newTokens: [String] = []
-        var failedCount = 0
+        let shouldStartFreshProject = createNewProject
+            || isViewingEmptyLanding
+            || isReadOnlyDemoSession
+            || snapshot.isBuiltInDemo
+            || corruptedArchiveError != nil
+            || snapshot.frames.isEmpty
 
-        for item in cappedItems {
-            // Verify real decodability before registering so success count == genuine decoded count
-            guard LocalAssetStore.canDecodeImageData(item.data) else {
-                failedCount += 1
-                continue
-            }
-            if let token = try? assetStore.registerImportedImageData(
-                item.data,
-                tripId: targetTripId,
-                fileExtension: item.fileExtension
-            ) {
-                newTokens.append(token)
+        let targetTripId: String
+        if shouldStartFreshProject {
+            if projectSummaries.isEmpty && !createNewProject {
+                targetTripId = "local_roll_01"
             } else {
+                let ts = Int(Date().timeIntervalSince1970)
+                let suffix = String(UUID().uuidString.prefix(4)).lowercased()
+                targetTripId = "roll_\(ts)_\(suffix)"
+            }
+        } else {
+            targetTripId = snapshot.tripId
+        }
+
+        let existingTokenSet = shouldStartFreshProject ? Set<String>() : Set(snapshot.frames.map(\.assetToken))
+        var newTokens: [String] = []
+        var deduplicatedCount = 0
+        var failedCount = externalFailedCount
+
+        for (index, item) in cappedItems.enumerated() {
+            if Task.isCancelled || myEpoch != importEpoch {
+                return
+            }
+            busyMessage = "正在读取 \(index + 1)/\(cappedItems.count)…"
+            do {
+                let reg = try assetStore.registerStreamingImageData(
+                    item.data,
+                    tripId: targetTripId,
+                    commitRegistryImmediately: false
+                )
+                if reg.deduplicated && (existingTokenSet.contains(reg.token) || newTokens.contains(reg.token)) {
+                    deduplicatedCount += 1
+                } else if !newTokens.contains(reg.token) && !existingTokenSet.contains(reg.token) {
+                    newTokens.append(reg.token)
+                } else {
+                    deduplicatedCount += 1
+                }
+            } catch {
                 failedCount += 1
+            }
+        }
+
+        guard !Task.isCancelled, myEpoch == importEpoch else { return }
+
+        if !newTokens.isEmpty {
+            do {
+                try assetStore.commitRegistry()
+            } catch {
+                statusBanner = "保存本机照片索引失败，当前作品保持不变"
+                return
             }
         }
 
         guard !newTokens.isEmpty else {
-            statusBanner = "所选的 \(cappedItems.count) 张照片都无法读取，原作品保持不变"
+            if deduplicatedCount > 0 && failedCount == 0 {
+                statusBanner = "这 \(deduplicatedCount) 张照片已经在这组里了"
+            } else {
+                statusBanner = "所选的 \(cappedItems.count + externalFailedCount) 张照片都无法读取，原作品保持不变"
+            }
             return
         }
 
-        let startingStop = snapshot.frames.count + 1
-        let existingNonBuiltIn = snapshot.tripId == BuiltInFixtures.tripId ? [] : snapshot.frames
+        busyMessage = "正在挑出最清楚的几张…"
+        let existingNonBuiltIn = shouldStartFreshProject ? [] : snapshot.frames
+        let startingStop = existingNonBuiltIn.count + 1
         let analysis = await analyzer.analyzeBatch(
             assetTokens: newTokens,
             startingStopIndex: existingNonBuiltIn.isEmpty ? 1 : startingStop,
             existingFrames: existingNonBuiltIn
         )
+
+        guard !Task.isCancelled, myEpoch == importEpoch else { return }
 
         // Remove any registered files that unexpectedly failed downstream decoding
         let decodedTokens = Set(analysis.frames.map(\.assetToken))
@@ -1225,32 +2111,56 @@ public final class SurfaceStore: ObservableObject {
 
         // Critical invariant: if ALL imports fail to decode, keep the original work 100% intact
         guard !analysis.frames.isEmpty else {
-            statusBanner = "所选的 \(cappedItems.count) 张照片都无法读取，原作品保持不变"
+            statusBanner = "所选的 \(cappedItems.count + externalFailedCount) 张照片都无法读取，原作品保持不变"
             return
         }
 
-        pushUndoSnapshot(kind: .importBatch, label: "撤回导入")
+        if !shouldStartFreshProject {
+            pushUndoSnapshot(kind: .importBatch, label: "撤销加照片")
+        } else {
+            undoStack.removeAll()
+        }
         gradeUndoStack.removeAll()
         invalidateRemoteSession()
+        corruptedArchiveError = nil
+        corruptedArchiveURL = nil
 
-        if existingNonBuiltIn.isEmpty {
-            // Transition cleanly from built-in showcase to user's own photos
-            snapshot.tripId = targetTripId
-            snapshot.threadId = "thread_\(targetTripId)"
-            snapshot.surfaceId = "surf_\(targetTripId)"
-            snapshot.narrativeAnchor = nil
-            snapshot.userLockedCoverToken = nil
-            snapshot.lockedAssets = [:]
-            snapshot.monochromeAssets = []
-            snapshot.gradeStrategy = nil
-            snapshot.frames = analysis.frames
-            snapshot.frameLocalMetadata = analysis.localMetadataByToken
+        if shouldStartFreshProject {
+            let newSnap = FolioSnapshot(
+                tripId: targetTripId,
+                threadId: "thread_\(targetTripId)",
+                surfaceId: "surf_\(targetTripId)",
+                title: "这组照片",
+                narrativeAnchor: nil,
+                narrativeStyle: .editorialClassic,
+                publishMode: .momentsGrid,
+                frames: analysis.frames,
+                palette: OnDevicePhotoAnalyzer.aggregateDominantPalette(from: analysis.frames.filter { !$0.isCulled }),
+                themePreference: snapshot.themePreference,
+                serverBaseURL: snapshot.serverBaseURL,
+                userLockedCoverToken: nil,
+                frameLocalMetadata: analysis.localMetadataByToken,
+                projectRevision: 1
+            )
+            snapshot = newSnap
+            isViewingEmptyLanding = false
+            isReadOnlyDemoSession = false
         } else {
-            // Append stably without clearing or reusing old IDs
+            // Preserve all existing user decisions: locked cover, manual grades, culled frames, Moments & Carousel orders
+            let priorMomentsOrder = snapshot.activeMomentsOrder.isEmpty
+                ? snapshot.plannedMomentsCells().map(\.frame.assetToken)
+                : snapshot.activeMomentsOrder
+            let priorCarouselOrder = snapshot.activeCarouselOrder.isEmpty
+                ? priorMomentsOrder
+                : snapshot.activeCarouselOrder
+
             snapshot.frames.append(contentsOf: analysis.frames)
             for (token, meta) in analysis.localMetadataByToken {
                 snapshot.frameLocalMetadata[token] = meta
             }
+            snapshot.activeMomentsOrder = priorMomentsOrder
+            snapshot.activeCarouselOrder = priorCarouselOrder
+            snapshot.projectRevision &+= 1
         }
 
         snapshot.palette = OnDevicePhotoAnalyzer.aggregateDominantPalette(from: snapshot.eligibleFrames)
@@ -1259,14 +2169,11 @@ public final class SurfaceStore: ObservableObject {
 
         let decodedCount = analysis.frames.count
         let folded = analysis.duplicateCount + analysis.blurryCount + analysis.utilityCount
-        var summary = "已读好 \(decodedCount) 张照片"
-        if folded > 0 {
-            summary += " · \(folded) 张放入暂未选中"
-        }
-        if failedCount > 0 {
-            summary += " · \(failedCount) 张无法读取"
-        }
-        statusBanner = summary
+        var parts: [String] = ["已读好 \(decodedCount) 张"]
+        if folded > 0 { parts.append("\(folded) 张放入备选") }
+        if deduplicatedCount > 0 { parts.append("\(deduplicatedCount) 张重复已跳过") }
+        if failedCount > 0 { parts.append("\(failedCount) 张无法读取") }
+        statusBanner = parts.joined(separator: " · ")
     }
 
     // MARK: - Offline Patch-in-Place Relayout (Strict Protocol Transaction)
@@ -1738,12 +2645,23 @@ public final class SurfaceStore: ObservableObject {
                 component: ["HeroSpread": .object(props)]
             )
         }
+        // Keep persisted Moments & Carousel orders synchronized with newly pinned cover
+        if !updated.activeMomentsOrder.isEmpty {
+            if let existingPos = updated.activeMomentsOrder.firstIndex(of: assetToken) {
+                let targetIdx = MomentsGridLayoutSpec.heroSlotIndex(for: updated.activeMomentsOrder.count)
+                if existingPos != targetIdx && targetIdx < updated.activeMomentsOrder.count {
+                    updated.activeMomentsOrder.swapAt(existingPos, targetIdx)
+                }
+            }
+        }
+        updated.projectRevision &+= 1
         snapshot = updated
         mutationGeneration += 1
+        invalidateSessionConsent()
         recomputeGradeStrategy(referenceToken: assetToken)
         refreshAuditReport()
         persistToDisk()
-        statusBanner = "已钉住为封面，九宫格居中显示"
+        statusBanner = updated.plannedMomentsCells().count >= 9 ? "已设为主图，九宫格居中显示" : "已设为主图"
     }
 
     /// Sets or clears the optional 3-second thematic anchor (≤ 64 chars) after PrivacyFirewall PII/GPS/Base64 auditing.
@@ -1752,6 +2670,7 @@ public final class SurfaceStore: ObservableObject {
         let trimmed = rawAnchor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if trimmed.isEmpty {
             snapshot.narrativeAnchor = nil
+            snapshot.projectRevision &+= 1
             invalidateSessionConsent()
             refreshAuditReport()
             persistToDisk()
@@ -1780,6 +2699,7 @@ public final class SurfaceStore: ObservableObject {
             )
             snapshot.title = trimmed
         }
+        snapshot.projectRevision &+= 1
         invalidateSessionConsent()
         refreshAuditReport()
         persistToDisk()
@@ -1790,10 +2710,17 @@ public final class SurfaceStore: ObservableObject {
     public func setUserConfirmedAudit(_ confirmed: Bool) {
         snapshot.userConfirmedAudit = confirmed
         if !confirmed {
-            sessionConsentFingerprint = nil
+            activeConsentGrant = nil
         }
         refreshAuditReport()
         persistToDisk()
+    }
+
+    public func setIncludeAmbientKeywordsInRemote(_ enabled: Bool) {
+        guard includeAmbientKeywordsInRemote != enabled else { return }
+        includeAmbientKeywordsInRemote = enabled
+        invalidateSessionConsent()
+        refreshAuditReport()
     }
 
     public func setServerBaseURL(_ url: String) {
@@ -1825,29 +2752,48 @@ public final class SurfaceStore: ObservableObject {
         serverConnected = false
         verifiedRemoteRunId = nil
         verifiedRemoteHost = nil
-        sessionConsentFingerprint = nil
+        activeConsentGrant = nil
         outboundState = .localPreflight
     }
 
-    public func computeOutboundFingerprint(editorialGoal: String?) -> String {
-        let frameSig = snapshot.frames.map { "\($0.assetToken):\($0.isCulled):\($0.locked):\($0.manualGrade?.tempDeltaK ?? 0)" }.joined(separator: "|")
-        return "\(snapshot.tripId)|\(snapshot.serverBaseURL)|\(snapshot.narrativeAnchor ?? "")|\(editorialGoal ?? "")|\(verifiedRemoteRunId ?? "")|\(frameSig)"
-    }
-
-    public func grantSessionConsent(editorialGoal: String?) {
+    /// Issues a single-use cryptographic ConsentGrant bound to the exact JSON bytes of the current outbound payload.
+    @discardableResult
+    public func grantSessionConsent(editorialGoal: String?, actionId: String = "curate_stream") -> ConsentGrant? {
         snapshot.userConfirmedAudit = true
-        sessionConsentFingerprint = computeOutboundFingerprint(editorialGoal: editorialGoal)
+        let payload = buildOutboundPrivacyPayload(editorialGoal: editorialGoal, confirmedOverride: true)
+        let (wireData, report) = PrivacyFirewall.encodeAndInspectOutboundPayload(payload)
+        guard report.isAllowed, let wireData else {
+            activeConsentGrant = nil
+            refreshAuditReport()
+            return nil
+        }
+        let grant = PrivacyFirewall.issueConsentGrant(
+            host: normalizedServerHost,
+            actionId: actionId,
+            wireData: wireData,
+            frameCount: payload.frames.count
+        )
+        activeConsentGrant = grant
         refreshAuditReport()
+        return grant
     }
 
     public func revokeSessionConsent() {
-        sessionConsentFingerprint = nil
+        activeConsentGrant = nil
         outboundState = .localPreflight
     }
 
-    public func hasValidSessionConsent(editorialGoal: String?) -> Bool {
-        guard let granted = sessionConsentFingerprint else { return false }
-        return granted == computeOutboundFingerprint(editorialGoal: editorialGoal)
+    public func hasValidSessionConsent(editorialGoal: String?, actionId: String = "curate_stream") -> Bool {
+        guard let grant = activeConsentGrant else { return false }
+        let payload = buildOutboundPrivacyPayload(editorialGoal: editorialGoal, confirmedOverride: true)
+        let (wireData, report) = PrivacyFirewall.encodeAndInspectOutboundPayload(payload)
+        guard report.isAllowed, let wireData else { return false }
+        return PrivacyFirewall.verifyConsentGrant(
+            grant,
+            host: normalizedServerHost,
+            actionId: actionId,
+            wireData: wireData
+        ).isEmpty
     }
 
     public var hasActiveVerifiedRemoteSessionForCurrentHost: Bool {
@@ -1859,38 +2805,44 @@ public final class SurfaceStore: ObservableObject {
     }
 
     public var normalizedServerHost: String {
-        let raw = snapshot.serverBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let url = URL(string: raw), let host = url.host {
-            if let port = url.port {
-                return "\(host):\(port)"
-            }
-            return host
-        }
-        return raw
+        AgUiClient.normalizedHost(from: snapshot.serverBaseURL)
     }
 
     public func setStatusBanner(_ text: String?) {
         statusBanner = text
     }
 
+    /// Builds the outbound zero-raw-image payload.
+    /// Defaults: ONLY active non-culled frames (never exceeding 60 via auto-splitting) and NO OCR ambientKeywords unless explicitly opted in.
     public func buildOutboundPrivacyPayload(
         editorialGoal: String? = nil,
-        confirmedOverride: Bool? = nil
+        confirmedOverride: Bool? = nil,
+        eligibleOnly: Bool = true,
+        includeAmbientKeywords: Bool? = nil
     ) -> OutboundPrivacyPayload {
-        OutboundPrivacyPayload(
+        let includeOCR = includeAmbientKeywords ?? includeAmbientKeywordsInRemote
+        let baseFrames = eligibleOnly ? snapshot.eligibleFrames : snapshot.frames
+        let sanitizedFrames: [SemanticFrame] = baseFrames.map { frame in
+            var copy = frame
+            if !includeOCR {
+                copy.ambientKeywords = nil
+            }
+            return copy
+        }
+        return OutboundPrivacyPayload(
             tripId: snapshot.tripId,
             userConfirmedAudit: confirmedOverride ?? snapshot.userConfirmedAudit,
             editorialGoal: editorialGoal ?? "以克制留白杂志感编排这组照片，并保留已钉住的封面与手动调色",
             narrativeAnchor: snapshot.narrativeAnchor,
             narrativeStyle: snapshot.narrativeStyle,
-            frames: snapshot.frames
+            frames: sanitizedFrames
         )
     }
 
     // MARK: - Helpers
 
     private func invalidateSessionConsent() {
-        sessionConsentFingerprint = nil
+        activeConsentGrant = nil
         if case .serverConfirmed = outboundState {
             outboundState = .localPreflight
         }
@@ -2111,13 +3063,18 @@ public final class SurfaceStore: ObservableObject {
     }
 
     private static func buildAuditReport(for snap: FolioSnapshot) -> PrivacyAuditReport {
+        let eligible = snap.eligibleFrames
         let payload = OutboundPrivacyPayload(
             tripId: snap.tripId,
             userConfirmedAudit: snap.userConfirmedAudit,
             editorialGoal: "以克制留白杂志感编排这组照片，并保留已钉住的封面与手动调色",
             narrativeAnchor: snap.narrativeAnchor,
             narrativeStyle: snap.narrativeStyle,
-            frames: snap.frames
+            frames: eligible.map { frame in
+                var copy = frame
+                copy.ambientKeywords = nil
+                return copy
+            }
         )
         return PrivacyFirewall.inspectOutboundPayload(payload)
     }

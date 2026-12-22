@@ -1,4 +1,32 @@
+import CryptoKit
 import Foundation
+
+/// Single-use cryptographic consent bound to exact wire JSON bytes, target host, and actionId.
+/// Any local edit (adding photos, changing cover, adjusting color) changes the wire bytes and invalidates old grants.
+public struct ConsentGrant: Codable, Sendable, Equatable {
+    public let host: String
+    public let actionId: String
+    public let wireDigest: String
+    public let payloadBytes: Int
+    public let frameCount: Int
+    public let grantedAt: Date
+
+    public init(
+        host: String,
+        actionId: String,
+        wireDigest: String,
+        payloadBytes: Int,
+        frameCount: Int,
+        grantedAt: Date = Date()
+    ) {
+        self.host = host
+        self.actionId = actionId
+        self.wireDigest = wireDigest
+        self.payloadBytes = payloadBytes
+        self.frameCount = frameCount
+        self.grantedAt = grantedAt
+    }
+}
 
 /// Outbound privacy audit summary proving 0-byte raw image transmission.
 public struct PrivacyAuditReport: Sendable, Equatable {
@@ -207,6 +235,50 @@ public enum PrivacyFirewall {
 
     public static func inspectOutboundPayload(_ payload: OutboundPrivacyPayload) -> PrivacyAuditReport {
         encodeAndInspectOutboundPayload(payload).report
+    }
+
+    // MARK: - Single-Use Byte-Bound ConsentGrant (SHA-256)
+
+    /// Computes SHA256(host || "|" || actionId || "|" || exactWireJSONBytes) as lowercase hex.
+    public static func computeConsentDigest(host: String, actionId: String, wireData: Data) -> String {
+        var hasher = SHA256()
+        hasher.update(data: Data("\(host)|\(actionId)|".utf8))
+        hasher.update(data: wireData)
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Issues a single-use cryptographic ConsentGrant bound to the exact serialized wire bytes.
+    public static func issueConsentGrant(
+        host: String,
+        actionId: String,
+        wireData: Data,
+        frameCount: Int
+    ) -> ConsentGrant {
+        ConsentGrant(
+            host: host,
+            actionId: actionId,
+            wireDigest: computeConsentDigest(host: host, actionId: actionId, wireData: wireData),
+            payloadBytes: wireData.count,
+            frameCount: frameCount
+        )
+    }
+
+    /// Verifies that an outbound request holds a matching byte-bound ConsentGrant.
+    /// Any local edit changes `wireData` and triggers `CONSENT_DIGEST_MISMATCH`.
+    public static func verifyConsentGrant(
+        _ grant: ConsentGrant?,
+        host: String,
+        actionId: String,
+        wireData: Data
+    ) -> [String] {
+        guard let grant else {
+            return ["AUDIT_NOT_CONFIRMED"]
+        }
+        let expected = computeConsentDigest(host: host, actionId: actionId, wireData: wireData)
+        if grant.host != host || grant.actionId != actionId || grant.wireDigest != expected {
+            return ["CONSENT_DIGEST_MISMATCH"]
+        }
+        return []
     }
 
     /// Encodes the payload once and inspects the exact serialized bytes that will be transmitted.

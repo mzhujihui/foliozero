@@ -1071,39 +1071,27 @@ public struct EditorialCanvasView: View {
         )
     }
 
-    // MARK: - Empty State
+    // MARK: - Empty State (Safe Draft — Never Resets to Built-In Demo)
 
     private var emptyFolioPlaceholder: some View {
         VStack(spacing: 14) {
             Image(systemName: "photo.stack")
                 .font(.system(size: 30, weight: .light))
                 .foregroundStyle(palette.secondaryText)
-            Text("当前没有选中的照片")
+            Text("当前画布里的照片都已收起")
                 .font(FolioFonts.action())
                 .foregroundStyle(palette.primaryText)
-            Text("可以从暂未选中里放回，或点右上角重新选照片。")
+            Text("你的草稿已安全保留，可从备选照片里随时找回，原图都在系统相册里。")
                 .font(FolioFonts.secondary())
                 .foregroundStyle(palette.secondaryText)
                 .multilineTextAlignment(.center)
 
-            HStack(spacing: 12) {
-                if !store.snapshot.culledFrames.isEmpty {
-                    Button("从暂未选中放回") {
-                        onOpenCullBasket()
-                    }
-                    .font(FolioFonts.action())
-                    .padding(.horizontal, 18)
-                    .frame(minHeight: 44)
-                    .background(palette.primaryButtonBg)
-                    .foregroundStyle(palette.primaryButtonFg)
-                    .clipShape(Capsule())
-                }
-
-                Button("看看示例") {
-                    store.resetToBuiltInDemo()
+            if !store.snapshot.culledFrames.isEmpty {
+                Button("找回照片（\(store.snapshot.culledFrames.count)）") {
+                    onOpenCullBasket()
                 }
                 .font(FolioFonts.action())
-                .padding(.horizontal, 18)
+                .padding(.horizontal, 20)
                 .frame(minHeight: 44)
                 .background(palette.ghostButtonBg)
                 .foregroundStyle(palette.primaryText)

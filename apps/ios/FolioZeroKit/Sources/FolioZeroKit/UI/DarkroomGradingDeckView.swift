@@ -246,6 +246,8 @@ public struct DarkroomGradingDeckView: View {
     @State private var draftGrade: ManualGrade
     @State private var draftMonochrome: Bool
     @State private var hasModifiedDraft: Bool = false
+    @State private var applyToWholeGroup: Bool
+    @State private var didCommitAnyChange: Bool = false
 
     // Viewport & comparison state
     @State private var originalImage: UIImage?
@@ -282,6 +284,7 @@ public struct DarkroomGradingDeckView: View {
         store: SurfaceStore,
         assetToken: String,
         palette: DarkroomPalette,
+        defaultApplyToGroup: Bool = false,
         onSwitchToFrame: ((String) -> Void)? = nil
     ) {
         self.store = store
@@ -294,6 +297,7 @@ public struct DarkroomGradingDeckView: View {
         _baselineMonochrome = State(initialValue: existingMono)
         _draftGrade = State(initialValue: existing ?? .neutral)
         _draftMonochrome = State(initialValue: existingMono)
+        _applyToWholeGroup = State(initialValue: defaultApplyToGroup)
     }
 
     private var stageBg: Color { Color(hex: "#0A0A0B") }
@@ -333,19 +337,11 @@ public struct DarkroomGradingDeckView: View {
                         .padding(.horizontal, 16)
 
                     // Full-bleed edge-to-edge photo comparison viewport (zero corner radius, zero vignette)
-                    ZStack(alignment: .bottom) {
-                        comparisonViewport
-                            .frame(maxWidth: .infinity)
-                            .frame(height: photoHeight)
+                    comparisonViewport
+                        .frame(maxWidth: .infinity)
+                        .frame(height: photoHeight)
 
-                        if isStrategyExpanded {
-                            strategyExpandedOverlay
-                                .transition(.move(edge: .bottom).combined(with: .opacity))
-                        }
-                    }
-                    .frame(height: photoHeight)
-
-                    // Fixed bottom control deck
+                    // Fixed bottom control deck (streamlined Layer 2 Fine-Tune)
                     VStack(spacing: 0) {
                         viewportToolbar(compact: isCompactHeight)
                             .frame(height: 44)
@@ -353,21 +349,21 @@ public struct DarkroomGradingDeckView: View {
 
                         Rectangle().fill(deckHairline).frame(height: 0.5)
 
-                        strategyCollapsedRow
-                            .frame(height: isCompactHeight ? 44 : 52)
+                        groupApplyToggleRow
+                            .frame(height: isCompactHeight ? 42 : 46)
                             .padding(.horizontal, 16)
 
                         Rectangle().fill(deckHairline).frame(height: 0.5)
 
                         presetStrip
-                            .frame(height: isCompactHeight ? 46 : 52)
+                            .frame(height: isCompactHeight ? 44 : 48)
 
                         vernierReadoutRow
-                            .frame(height: 44)
+                            .frame(height: 42)
                             .padding(.horizontal, 16)
 
                         vernierRulerView
-                            .frame(height: 60)
+                            .frame(height: 58)
 
                         channelTabBar
                             .frame(height: 48)
@@ -397,11 +393,11 @@ public struct DarkroomGradingDeckView: View {
         }
     }
 
-    // MARK: - Top Bar (Cancel | 01 / 04 | Done)
+    // MARK: - Top Bar (Cancel/Close | 01 / 04 | Done)
 
     private var darkroomTopBar: some View {
         HStack {
-            Button("取消") {
+            Button(didCommitAnyChange ? "关闭" : "取消") {
                 FolioHaptics.selection()
                 dismiss()
             }
@@ -426,8 +422,8 @@ public struct DarkroomGradingDeckView: View {
 
             Spacer()
 
-            Button("完成") {
-                commitSingleAndDismiss()
+            Button("好了") {
+                commitAndDismiss()
             }
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(copperInk)
@@ -695,221 +691,17 @@ public struct DarkroomGradingDeckView: View {
         }
     }
 
-    // MARK: - Strategy Suggestion Bar (Collapsed Row & Upward Expanded Drawer)
+    // MARK: - Streamlined Whole-Group Toggle (Replaces Complex Upward Sync Drawer)
 
-    private var strategyCollapsedRow: some View {
-        let activeTargets = (cachedPlan?.targets ?? []).filter { !disabledSyncTargets.contains($0.assetToken) }
-        let portraitCount = (cachedPlan?.excluded ?? []).filter { ex in
-            ex.reasonCode == .autoExcludedPortrait
-                && !(store.snapshot.frames.first(where: { f in f.assetToken == ex.assetToken })?.isCulled ?? true)
-        }.count
-        let nightCount = (cachedPlan?.excluded ?? []).filter { ex in
-            ex.reasonCode == .autoExcludedNightScene
-                && !(store.snapshot.frames.first(where: { f in f.assetToken == ex.assetToken })?.isCulled ?? true)
-        }.count
-        let slots = currentStrategySlots
-
-        let protectionSummary: String = {
-            if portraitCount > 0 && nightCount > 0 { return " · 人像/夜景原样" }
-            if portraitCount > 0 { return " · 人像原样" }
-            if nightCount > 0 { return " · 夜景原样" }
-            return ""
-        }()
-
-        return Button {
-            FolioHaptics.selection()
-            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.30, dampingFraction: 0.86)) {
-                isStrategyExpanded.toggle()
-            }
-        } label: {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    if isEffectivelyUngraded && baselineGrade == nil {
-                        Text("调好这张后，可以一键统一整组颜色")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(deckSecondary)
-                            .lineLimit(1)
-                    } else if activeTargets.isEmpty {
-                        Text(protectionSummary.isEmpty ? "没有其他可统一的照片" : "其余照片保持原样\(protectionSummary)")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(deckSecondary)
-                            .lineLimit(1)
-                    } else {
-                        Text("统一 \(activeTargets.count) 张\(protectionSummary)")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(deckInk)
-                            .lineLimit(1)
-                    }
-                }
-
-                Spacer(minLength: 4)
-
-                // Up to 4 mini 24x30 preview thumbnails
-                if !slots.isEmpty && !(isEffectivelyUngraded && baselineGrade == nil) {
-                    HStack(spacing: 4) {
-                        ForEach(slots.prefix(4)) { slot in
-                            let isProtected = slot.isNightProtected || slot.isPortraitProtected
-                            GradedPhotoView(
-                                assetToken: slot.frame.assetToken,
-                                grade: slot.previewGrade,
-                                isMonochrome: slot.previewMonochrome,
-                                tier: .analysis,
-                                saliencyBox: slot.frame.saliencyBox
-                            )
-                            .frame(width: 24, height: 30)
-                            .clipped()
-                            .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                                    .stroke(isProtected ? copperInk : deckHairline, lineWidth: isProtected ? 1.2 : 0.5)
-                            )
-                        }
-                    }
-                }
-
-                Image(systemName: isStrategyExpanded ? "chevron.down" : "chevron.up")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(deckSecondary)
-            }
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .contentShape(Rectangle())
+    private var groupApplyToggleRow: some View {
+        Toggle(isOn: $applyToWholeGroup) {
+            Text("同时应用到整组（自动护人像和夜景）")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(deckInk)
+                .lineLimit(1)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("展开或收起统一颜色预览")
-    }
-
-    private var strategyExpandedOverlay: some View {
-        let activeTargets = (cachedPlan?.targets ?? []).filter { !disabledSyncTargets.contains($0.assetToken) }
-        let portraitCount = (cachedPlan?.excluded ?? []).filter { ex in
-            ex.reasonCode == .autoExcludedPortrait
-                && !(store.snapshot.frames.first(where: { f in f.assetToken == ex.assetToken })?.isCulled ?? true)
-        }.count
-        let nightCount = (cachedPlan?.excluded ?? []).filter { ex in
-            ex.reasonCode == .autoExcludedNightScene
-                && !(store.snapshot.frames.first(where: { f in f.assetToken == ex.assetToken })?.isCulled ?? true)
-        }.count
-        let slots = currentStrategySlots
-
-        let detailLine: String = {
-            if isEffectivelyUngraded && baselineGrade == nil {
-                return "先调好当前这张，再一键统一整组颜色"
-            }
-            var lines: [String] = []
-            if portraitCount > 0 {
-                lines.append("有人像的照片先保持原样，避免肤色变奇怪")
-            }
-            if nightCount > 0 {
-                lines.append("夜景照片先保持原样，保留原本暖光")
-            }
-            if lines.isEmpty {
-                return "可将 \(activeTargets.count) 张光线接近的照片统一成这个风格"
-            }
-            return lines.joined(separator: "；") + "（点缩略图可单独微调）"
-        }()
-
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("统一颜色")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(deckInk)
-                    Text(detailLine)
-                        .font(.system(size: 12))
-                        .foregroundStyle(deckSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer()
-                Button {
-                    withAnimation(.easeOut(duration: 0.16)) { isStrategyExpanded = false }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(deckSecondary)
-                        .frame(width: 32, height: 32)
-                }
-            }
-
-            if !slots.isEmpty {
-                StrategyPreviewRow(slots: slots, palette: DarkroomPalette(isDark: true)) { slot in
-                    if slot.isTarget {
-                        FolioHaptics.selection()
-                        if disabledSyncTargets.contains(slot.frame.assetToken) {
-                            disabledSyncTargets.remove(slot.frame.assetToken)
-                        } else {
-                            disabledSyncTargets.insert(slot.frame.assetToken)
-                        }
-                    } else if (slot.isPortraitProtected || slot.isNightProtected),
-                              let onSwitchToFrame
-                    {
-                        FolioHaptics.selection()
-                        if hasModifiedDraft {
-                            let finalGrade: ManualGrade? = isEffectivelyUngraded ? nil : draftGrade
-                            store.commitDarkroomGrade(
-                                for: assetToken,
-                                grade: finalGrade,
-                                isMonochrome: draftMonochrome
-                            )
-                        }
-                        onSwitchToFrame(slot.frame.assetToken)
-                    }
-                }
-            }
-
-            HStack(spacing: 10) {
-                if let syncedCount = justSyncedCount, store.canUndoGrade {
-                    HStack {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(Color(hex: "#6EE7B7"))
-                        Text("已统一 \(syncedCount) 张")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(deckInk)
-                        Spacer()
-                        Button("撤回") {
-                            FolioHaptics.selection()
-                            if store.undoLastGradeSync(keepingReferenceToken: assetToken) {
-                                justSyncedCount = nil
-                                recomputeDebouncedPlan(immediate: true)
-                            }
-                        }
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(copperInk)
-                    }
-                    .padding(.horizontal, 14)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(Color.white.opacity(0.08))
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                } else {
-                    Button {
-                        performCommitAndSync()
-                    } label: {
-                        Text(activeTargets.isEmpty ? "当前没有可统一的照片" : "保存并统一颜色（\(activeTargets.count) 张）")
-                            .font(.system(size: 14, weight: .semibold))
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(activeTargets.isEmpty || isDraggingDial ? Color.white.opacity(0.10) : deckInk)
-                            .foregroundStyle(activeTargets.isEmpty || isDraggingDial ? deckSecondary : stageBg)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .disabled(activeTargets.isEmpty || isDraggingDial || (isEffectivelyUngraded && baselineGrade == nil))
-                }
-            }
-        }
-        .padding(14)
-        .background(Color(hex: "#18181C").opacity(0.96))
-        .overlay(alignment: .top) {
-            Rectangle().fill(deckHairline).frame(height: 0.75)
-        }
-    }
-
-    private var currentStrategySlots: [StrategyPreviewRow.Slot] {
-        StrategyPreviewRow.buildSlots(
-            frames: store.snapshot.frames,
-            plan: cachedPlan,
-            referenceToken: assetToken,
-            referenceGrade: draftGrade,
-            referenceMonochrome: draftMonochrome,
-            monochromeAssets: store.snapshot.monochromeAssets,
-            disabledTargetTokens: disabledSyncTargets
-        )
+        .tint(copperInk)
+        .accessibilityLabel("同时应用到整组，自动护住人像肤色和夜景暖光")
     }
 
     // MARK: - Film Preset Strip (5 Curated Presets with Live Same-Photo Thumbs)
@@ -1436,34 +1228,31 @@ public struct DarkroomGradingDeckView: View {
         recomputeDebouncedPlan(immediate: true)
     }
 
-    private func commitSingleAndDismiss() {
+    private func commitAndDismiss() {
         FolioHaptics.selection()
         if hasModifiedDraft {
-            let finalGrade: ManualGrade? = isEffectivelyUngraded ? nil : draftGrade
-            store.commitDarkroomGrade(
-                for: assetToken,
-                grade: finalGrade,
-                isMonochrome: draftMonochrome
-            )
+            if applyToWholeGroup {
+                if let matchedPreset = draftGrade.matchedPreset(isMonochrome: draftMonochrome) {
+                    _ = store.applyOneTapStylePreset(matchedPreset)
+                } else {
+                    _ = store.commitDarkroomGradeAndSync(
+                        referenceToken: assetToken,
+                        grade: draftGrade,
+                        isMonochrome: draftMonochrome,
+                        excludedTargetTokens: disabledSyncTargets
+                    )
+                }
+            } else {
+                let finalGrade: ManualGrade? = isEffectivelyUngraded ? nil : draftGrade
+                store.commitDarkroomGrade(
+                    for: assetToken,
+                    grade: finalGrade,
+                    isMonochrome: draftMonochrome
+                )
+            }
+            didCommitAnyChange = true
         }
         dismiss()
-    }
-
-    private func performCommitAndSync() {
-        let count = store.commitDarkroomGradeAndSync(
-            referenceToken: assetToken,
-            grade: draftGrade,
-            isMonochrome: draftMonochrome,
-            excludedTargetTokens: disabledSyncTargets
-        )
-        if count > 0 {
-            FolioHaptics.notifySuccess()
-            baselineGrade = draftGrade
-            baselineMonochrome = draftMonochrome
-            hasModifiedDraft = false
-            justSyncedCount = count
-            recomputeDebouncedPlan(immediate: true)
-        }
     }
 
     // MARK: - Preview & Thumbnail Loading

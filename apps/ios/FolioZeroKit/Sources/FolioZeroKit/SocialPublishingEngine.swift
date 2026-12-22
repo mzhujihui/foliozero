@@ -28,6 +28,37 @@ public struct MomentsGridCell: Sendable, Equatable, Identifiable {
     }
 }
 
+/// Natural adaptive row layout for 1–9 curated photos (no empty boxes, no fake "centered cover" on <9 photos).
+public enum MomentsGridLayoutSpec {
+    /// Returns row-by-row slot indices for 1–9 photos:
+    /// 1: [0] | 2: [0,1] | 3: [0,1,2] | 4: 2x2 | 5: 3+2 | 6: 3+3 | 7: 3+3+1 | 8: 3+3+2 | 9: 3x3.
+    public static func rowDistribution(for count: Int) -> [[Int]] {
+        let clamped = max(0, min(9, count))
+        switch clamped {
+        case 0: return []
+        case 1: return [[0]]
+        case 2: return [[0, 1]]
+        case 3: return [[0, 1, 2]]
+        case 4: return [[0, 1], [2, 3]]
+        case 5: return [[0, 1, 2], [3, 4]]
+        case 6: return [[0, 1, 2], [3, 4, 5]]
+        case 7: return [[0, 1, 2], [3, 4, 5], [6]]
+        case 8: return [[0, 1, 2], [3, 4, 5], [6, 7]]
+        default: return [[0, 1, 2], [3, 4, 5], [6, 7, 8]]
+        }
+    }
+
+    /// Only 9 photos form a true 3×3 Moments grid with center slot index 4.
+    /// For 1–8 photos, the primary photo sits naturally at index 0 (never pushed into an awkward tail corner).
+    public static func heroSlotIndex(for count: Int) -> Int {
+        count >= 9 ? 4 : 0
+    }
+
+    public static func displayFormatName(for count: Int) -> String {
+        count >= 9 ? "九宫格" : "\(max(1, count)) 张单图"
+    }
+}
+
 public enum MomentsGridPlanner {
     /// Selects the best automatic cover across the entire eligible set (highest combined aesthetics,
     /// sharpness, and balanced subject coverage) instead of blindly taking the first frame.
@@ -59,28 +90,32 @@ public enum MomentsGridPlanner {
     }
 
     /// Plans up to 9 curated frames across the ENTIRE eligible set (never truncating with `prefix(9)`):
-    /// 1. Always includes the user-locked cover (even if at index 10 or 24) and all explicitly locked frames.
-    /// 2. Fills remaining slots by greedy quality × diversity (penalizing duplicate clusters, repeated scenes,
+    /// 1. When `pinnedOrder` is supplied (user-edited slots/swaps), strictly preserves member identity & positions.
+    /// 2. Always includes the user-locked cover (even if at index 10 or 24) and all explicitly locked frames.
+    /// 3. Fills remaining slots by greedy quality × diversity (penalizing duplicate clusters, repeated scenes,
     ///    and clashing dominant colors while rewarding uncovered time buckets).
-    /// 3. Anchors the hero cover at center slot (index 4 when >= 5 frames) and balances outer 8 slots diagonally.
+    /// 4. Anchors the hero cover at center slot (index 4) ONLY for a full 9-photo grid; for 1–8 photos,
+    ///    keeps natural reading order with the hero first so 3/5/7-photo layouts never misalign.
     public static func planGrid(
         frames: [SemanticFrame],
         coverAssetToken: String?,
         userLockedCoverToken: String? = nil,
-        localMetadata: [String: FrameLocalMetadata] = [:]
+        localMetadata: [String: FrameLocalMetadata] = [:],
+        pinnedOrder: [String]? = nil
     ) -> [MomentsGridCell] {
         let eligible = frames.filter { !$0.isCulled }
         guard !eligible.isEmpty else { return [] }
+        let eligibleByToken = Dictionary(uniqueKeysWithValues: eligible.map { ($0.assetToken, $0) })
 
         // 1. Resolve hero across the ENTIRE eligible set
         let heroFrame: SemanticFrame = {
             if let pinned = userLockedCoverToken,
-               let matched = eligible.first(where: { $0.assetToken == pinned })
+               let matched = eligibleByToken[pinned]
             {
                 return matched
             }
             if let cover = coverAssetToken,
-               let matched = eligible.first(where: { $0.assetToken == cover })
+               let matched = eligibleByToken[cover]
             {
                 return matched
             }
@@ -92,6 +127,43 @@ public enum MomentsGridPlanner {
         }()
 
         let targetCount = min(9, eligible.count)
+
+        // 1.5 If user has an explicit persisted Moments order, preserve members and slot positions verbatim.
+        if let pinnedOrder, !pinnedOrder.isEmpty {
+            var orderedFrames: [SemanticFrame] = []
+            var seen = Set<String>()
+            for token in pinnedOrder where orderedFrames.count < targetCount {
+                if let frame = eligibleByToken[token], seen.insert(token).inserted {
+                    orderedFrames.append(frame)
+                }
+            }
+            // Ensure explicitly user-locked cover is always present in the grid
+            if let lockedCover = userLockedCoverToken,
+               let coverFrame = eligibleByToken[lockedCover],
+               !seen.contains(lockedCover)
+            {
+                let preferredIdx = min(MomentsGridLayoutSpec.heroSlotIndex(for: max(orderedFrames.count, 1)), max(0, orderedFrames.count - 1))
+                if orderedFrames.count < targetCount {
+                    orderedFrames.insert(coverFrame, at: preferredIdx)
+                } else if !orderedFrames.isEmpty {
+                    orderedFrames[preferredIdx] = coverFrame
+                }
+                seen.insert(lockedCover)
+            }
+            if !orderedFrames.isEmpty {
+                let effectiveHeroToken = userLockedCoverToken ?? coverAssetToken ?? orderedFrames.first?.assetToken
+                return orderedFrames.enumerated().map { idx, f in
+                    MomentsGridCell(
+                        slotIndex: idx,
+                        frame: f,
+                        isCenterHero: f.assetToken == effectiveHeroToken,
+                        isPortraitProtected: f.sceneCategory == .portrait || f.containsPortrait == true,
+                        isNightProtected: f.sceneCategory == .nightScene,
+                        selectionReason: localMetadata[f.assetToken]?.selectionReason
+                    )
+                }
+            }
+        }
 
         // 2. Always include hero + every explicitly locked frame across the full eligible set
         var selected: [SemanticFrame] = [heroFrame]
@@ -133,8 +205,8 @@ public enum MomentsGridPlanner {
 
         let others = selected.filter { $0.assetToken != heroFrame.assetToken }
 
-        // If fewer than 5 frames, keep hero first without forcing an empty center
-        if selected.count < 5 {
+        // For 1–8 frames, keep natural reading order with hero first (no forced center slot 4 in 5/7-photo grids)
+        if selected.count < 9 {
             let ordered = [heroFrame] + others
             return ordered.enumerated().map { idx, f in
                 MomentsGridCell(
@@ -329,6 +401,7 @@ public struct EditorialCarouselSlide: Sendable, Equatable, Identifiable {
 
 public enum EditorialCarouselPlanner {
     /// Plans a restrained, zero-jargon sequence of 3:4 magazine cards covering curated frames.
+    /// When `pinnedOrder` is supplied, preserves exact member set and page ordering without drifting across mode switches.
     /// Demo-specific titles & scene copy NEVER leak to user-imported photo sets.
     public static func planSlides(
         frames: [SemanticFrame],
@@ -338,10 +411,22 @@ public enum EditorialCarouselPlanner {
         paletteHexes: [String],
         userLockedCoverToken: String? = nil,
         localMetadata: [String: FrameLocalMetadata] = [:],
-        isBuiltInDemo: Bool? = nil
+        isBuiltInDemo: Bool? = nil,
+        pinnedOrder: [String]? = nil
     ) -> [EditorialCarouselSlide] {
-        let eligible = frames.filter { !$0.isCulled }
-        guard !eligible.isEmpty else { return [] }
+        let allEligible = frames.filter { !$0.isCulled }
+        guard !allEligible.isEmpty else { return [] }
+        let eligibleByToken = Dictionary(uniqueKeysWithValues: allEligible.map { ($0.assetToken, $0) })
+
+        let eligible: [SemanticFrame] = {
+            guard let pinnedOrder, !pinnedOrder.isEmpty else { return allEligible }
+            var seen = Set<String>()
+            let resolved = pinnedOrder.compactMap { token -> SemanticFrame? in
+                guard seen.insert(token).inserted else { return nil }
+                return eligibleByToken[token]
+            }
+            return resolved.isEmpty ? allEligible : resolved
+        }()
 
         let isDemo = isBuiltInDemo ?? eligible.allSatisfy { $0.assetToken.hasPrefix("asset://\(BuiltInFixtures.tripId)/") }
 
@@ -354,6 +439,12 @@ public enum EditorialCarouselPlanner {
                let matched = eligible.first(where: { $0.assetToken == pinned })
             {
                 return matched
+            }
+            if let pinnedOrder, !pinnedOrder.isEmpty, let firstPinned = eligible.first {
+                if let cover = coverAssetToken, let matched = eligible.first(where: { $0.assetToken == cover }) {
+                    return matched
+                }
+                return firstPinned
             }
             if let cover = coverAssetToken,
                let matched = eligible.first(where: { $0.assetToken == cover })

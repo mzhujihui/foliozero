@@ -101,12 +101,17 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         var failedDecodeCount = 0
 
         for (offset, token) in assetTokens.enumerated() {
-            guard let cgImage = assetStore.loadDownsampledCGImage(for: token, tier: .analysis) else {
+            if Task.isCancelled { break }
+            let stopNumber = startingStopIndex + offset
+            let captureDate = assetStore.captureDate(for: token)
+            // Release each 512px CGImage immediately after analysis (bypass permanent display cache for batch scans)
+            let cgImage: CGImage? = autoreleasepool {
+                assetStore.loadDownsampledCGImage(for: token, tier: .analysis, cacheResult: false)
+            }
+            guard let cgImage else {
                 failedDecodeCount += 1
                 continue
             }
-            let stopNumber = startingStopIndex + offset
-            let captureDate = assetStore.captureDate(for: token)
             let analyzed = await analyzeSingleDetailed(
                 assetToken: token,
                 cgImage: cgImage,

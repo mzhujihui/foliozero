@@ -44,13 +44,30 @@ public final class AgUiClient: Sendable {
     }
 
     /// Streams AG-UI 1.0 SSE events from POST /v1/runs/stream after encoding and auditing the exact wire Data.
+    /// When `requireConsentGrant` is true (or `consentGrant` is provided), verifies SHA-256 byte-bound ConsentGrant
+    /// before any byte leaves the device.
     public func streamCurateRun(
         baseURLString: String,
-        payload: OutboundPrivacyPayload
+        payload: OutboundPrivacyPayload,
+        consentGrant: ConsentGrant? = nil,
+        requireConsentGrant: Bool = false
     ) async throws -> (runId: String?, events: [AgUiEvent], audit: PrivacyAuditReport) {
         let (encodedData, audit) = PrivacyFirewall.encodeAndInspectOutboundPayload(payload)
         guard audit.isAllowed, let bodyData = encodedData else {
             throw ClientError.privacyFirewallBlocked(audit.violations)
+        }
+
+        let host = Self.normalizedHost(from: baseURLString)
+        if requireConsentGrant || consentGrant != nil {
+            let consentErrors = PrivacyFirewall.verifyConsentGrant(
+                consentGrant,
+                host: host,
+                actionId: "curate_stream",
+                wireData: bodyData
+            )
+            if !consentErrors.isEmpty {
+                throw ClientError.privacyFirewallBlocked(consentErrors)
+            }
         }
 
         guard let url = URL(string: "\(normalizedBase(baseURLString))/v1/runs/stream") else {
@@ -90,7 +107,9 @@ public final class AgUiClient: Sendable {
         threadId: String,
         surfaceId: String,
         prompt: String,
-        userConfirmed: Bool = true
+        userConfirmed: Bool = true,
+        consentGrant: ConsentGrant? = nil,
+        requireConsentGrant: Bool = false
     ) async throws -> [AgUiEvent] {
         try await sendRelayoutActionWithMetrics(
             baseURLString: baseURLString,
@@ -98,7 +117,9 @@ public final class AgUiClient: Sendable {
             threadId: threadId,
             surfaceId: surfaceId,
             prompt: prompt,
-            userConfirmed: userConfirmed
+            userConfirmed: userConfirmed,
+            consentGrant: consentGrant,
+            requireConsentGrant: requireConsentGrant
         ).events
     }
 
@@ -109,7 +130,9 @@ public final class AgUiClient: Sendable {
         threadId: String,
         surfaceId: String,
         prompt: String,
-        userConfirmed: Bool = true
+        userConfirmed: Bool = true,
+        consentGrant: ConsentGrant? = nil,
+        requireConsentGrant: Bool = false
     ) async throws -> (events: [AgUiEvent], sentBytes: Int) {
         let (encodedData, validationErrors) = PrivacyFirewall.encodeAndValidateRelayoutAction(
             threadId: threadId,
@@ -119,6 +142,19 @@ public final class AgUiClient: Sendable {
         )
         guard validationErrors.isEmpty, let bodyData = encodedData else {
             throw ClientError.privacyFirewallBlocked(validationErrors)
+        }
+
+        let host = Self.normalizedHost(from: baseURLString)
+        if requireConsentGrant || consentGrant != nil {
+            let consentErrors = PrivacyFirewall.verifyConsentGrant(
+                consentGrant,
+                host: host,
+                actionId: "relayout_narrative",
+                wireData: bodyData
+            )
+            if !consentErrors.isEmpty {
+                throw ClientError.privacyFirewallBlocked(consentErrors)
+            }
         }
 
         guard let url = URL(string: "\(normalizedBase(baseURLString))/v1/runs/\(runId)/actions") else {
@@ -181,5 +217,16 @@ public final class AgUiClient: Sendable {
 
     private func normalizedBase(_ raw: String) -> String {
         raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    public static func normalizedHost(from raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let url = URL(string: trimmed), let host = url.host {
+            if let port = url.port {
+                return "\(host):\(port)"
+            }
+            return host
+        }
+        return trimmed
     }
 }
