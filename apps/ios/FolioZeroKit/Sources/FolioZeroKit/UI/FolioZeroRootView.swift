@@ -66,13 +66,27 @@ public struct FolioZeroRootView: View {
                     )
                     .padding(.horizontal, 16)
                     .padding(.top, 4)
-                    .padding(.bottom, 104)
+                    .padding(.bottom, 20)
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    bottomFloatingNarrativeDock
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
+                        .padding(.bottom, 10)
+                        .background(
+                            LinearGradient(
+                                colors: [
+                                    palette.canvas.opacity(0),
+                                    palette.canvas.opacity(0.94),
+                                    palette.canvas,
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .ignoresSafeArea(edges: .bottom)
+                        )
                 }
             }
-
-            bottomFloatingNarrativeDock
-                .padding(.horizontal, 16)
-                .padding(.bottom, 10)
 
             if store.isBusy || isExporting {
                 busyOverlay

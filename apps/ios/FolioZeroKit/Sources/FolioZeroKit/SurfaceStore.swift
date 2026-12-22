@@ -81,7 +81,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         lastAssistantSummary: String = "",
         lastReasoning: String = "",
         userConfirmedAudit: Bool = true,
-        themePreference: FolioThemePreference = .dark,
+        themePreference: FolioThemePreference = .system,
         serverBaseURL: String = "http://127.0.0.1:8787",
         activeRunId: String? = nil
     ) {
