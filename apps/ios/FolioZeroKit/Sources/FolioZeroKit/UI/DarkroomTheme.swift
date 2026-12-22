@@ -358,7 +358,7 @@ public struct GradedPhotoView: View {
     }
 }
 
-/// Shared 4-slot strategy thumbnail row reused by both Editorial GradeStrategyCard and Darkroom StrategySuggestionBar.
+/// Shared 4-slot strategy thumbnail row reused by Editorial GradeStrategyCard, Moments Grid, and Darkroom StrategySuggestionBar.
 public struct StrategyPreviewRow: View {
     public struct Slot: Identifiable {
         public var id: String { frame.assetToken }
@@ -366,6 +366,7 @@ public struct StrategyPreviewRow: View {
         public let roleLabel: String
         public let isExcluded: Bool
         public let isNightProtected: Bool
+        public let isPortraitProtected: Bool
         public let isReference: Bool
         public let isTarget: Bool
         public let isTargetEnabled: Bool
@@ -390,6 +391,7 @@ public struct StrategyPreviewRow: View {
     public var body: some View {
         HStack(spacing: 6) {
             ForEach(slots) { slot in
+                let isProtected = slot.isNightProtected || slot.isPortraitProtected
                 Button {
                     onTapSlot(slot)
                 } label: {
@@ -409,21 +411,34 @@ public struct StrategyPreviewRow: View {
                             .overlay(
                                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                                     .stroke(
-                                        slot.isNightProtected
+                                        isProtected
                                             ? palette.copperAccent
                                             : (slot.isTarget && slot.isTargetEnabled
                                                 ? palette.emeraldText.opacity(0.65)
                                                 : palette.border),
-                                        lineWidth: slot.isNightProtected ? 1.5 : 0.75
+                                        lineWidth: isProtected ? 1.5 : 0.75
                                     )
                             )
                             .opacity(slot.isTarget && !slot.isTargetEnabled ? 0.55 : 1.0)
 
-                            if slot.isNightProtected {
+                            if slot.isPortraitProtected {
+                                HStack(spacing: 2) {
+                                    Image(systemName: "person.fill")
+                                        .font(.system(size: 8, weight: .semibold))
+                                    Text("护肤色")
+                                        .font(.system(size: 9, weight: .semibold))
+                                }
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(Color.black.opacity(0.72))
+                                .foregroundStyle(Color(hex: "#F6C383"))
+                                .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                                .padding(3)
+                            } else if slot.isNightProtected {
                                 HStack(spacing: 2) {
                                     Image(systemName: "moon.fill")
                                         .font(.system(size: 8, weight: .semibold))
-                                    Text("夜景保留")
+                                    Text("护暖光")
                                         .font(.system(size: 9, weight: .semibold))
                                 }
                                 .padding(.horizontal, 5)
@@ -438,7 +453,7 @@ public struct StrategyPreviewRow: View {
                         Text(slot.roleLabel)
                             .font(.system(size: 10.5, weight: slot.isReference ? .semibold : .medium))
                             .foregroundStyle(
-                                slot.isNightProtected
+                                isProtected
                                     ? palette.copperAccent
                                     : (slot.isExcluded ? palette.secondaryText : palette.primaryText)
                             )
@@ -453,8 +468,8 @@ public struct StrategyPreviewRow: View {
         }
     }
 
-    /// Builds up to 4 deduplicated slots in priority order: reference, same-lighting target, cross-lighting target,
-    /// night-protected (or other excluded), then fills remaining slots without ever duplicating a frame.
+    /// Builds up to 4 deduplicated slots in priority order: reference, primary sync target,
+    /// portrait skin-tone protected frame, night warm-glow protected frame, then fills remaining slots.
     public static func buildSlots(
         frames: [SemanticFrame],
         plan: GroupGradePlan?,
@@ -478,9 +493,10 @@ public struct StrategyPreviewRow: View {
         if let ref = frameByToken[referenceToken] {
             appendUnique(Slot(
                 frame: ref,
-                roleLabel: "参考",
+                roleLabel: "参考主图",
                 isExcluded: false,
                 isNightProtected: false,
+                isPortraitProtected: false,
                 isReference: true,
                 isTarget: false,
                 isTargetEnabled: false,
@@ -491,10 +507,19 @@ public struct StrategyPreviewRow: View {
 
         guard let plan else { return ordered }
 
-        // 2. Same-lighting target first, then cross-lighting target
+        let portraitExcluded = plan.excluded.first(where: { ex in
+            ex.reasonCode == .autoExcludedPortrait && !(frameByToken[ex.assetToken]?.isCulled ?? true)
+        })
+        let nightExcluded = plan.excluded.first(where: { ex in
+            ex.reasonCode == .autoExcludedNightScene && !(frameByToken[ex.assetToken]?.isCulled ?? true)
+        })
+        let hasBothProtected = portraitExcluded != nil && nightExcluded != nil
+
+        // 2. Same-lighting target first; add cross-lighting target if room allows alongside protected samples
         let sameLight = plan.targets.filter { abs($0.dampingFactor - 1.0) < 0.01 }
         let crossLight = plan.targets.filter { abs($0.dampingFactor - 1.0) >= 0.01 }
-        let preferredTargets = Array(sameLight.prefix(1)) + Array(crossLight.prefix(1))
+        let targetSlotsToReserve = hasBothProtected ? 1 : 2
+        let preferredTargets = Array((Array(sameLight.prefix(1)) + Array(crossLight.prefix(1))).prefix(targetSlotsToReserve))
 
         for target in preferredTargets {
             guard let f = frameByToken[target.assetToken] else { continue }
@@ -503,7 +528,7 @@ public struct StrategyPreviewRow: View {
             if !enabled {
                 label = "保持原样"
             } else if abs(target.dampingFactor - 1.0) < 0.01 {
-                label = "同光同步"
+                label = "日景同步"
             } else {
                 label = "跨光 \(target.appliedGrade.formattedTemp)"
             }
@@ -512,6 +537,7 @@ public struct StrategyPreviewRow: View {
                 roleLabel: label,
                 isExcluded: false,
                 isNightProtected: false,
+                isPortraitProtected: false,
                 isReference: false,
                 isTarget: true,
                 isTargetEnabled: enabled,
@@ -520,15 +546,14 @@ public struct StrategyPreviewRow: View {
             ))
         }
 
-        // 3. Prioritize a non-culled night-excluded frame
-        if let night = plan.excluded.first(where: { $0.reasonCode == .autoExcludedNightScene }),
-           let f = frameByToken[night.assetToken], !f.isCulled
-        {
+        // 3. Prioritize portrait skin-tone protected frame
+        if let portrait = portraitExcluded, let f = frameByToken[portrait.assetToken] {
             appendUnique(Slot(
                 frame: f,
-                roleLabel: "夜景保留",
+                roleLabel: "人像护肤色",
                 isExcluded: true,
-                isNightProtected: true,
+                isNightProtected: false,
+                isPortraitProtected: true,
                 isReference: false,
                 isTarget: false,
                 isTargetEnabled: false,
@@ -537,7 +562,23 @@ public struct StrategyPreviewRow: View {
             ))
         }
 
-        // 4. Fill remaining slots with additional targets or non-culled excluded frames (never duplicates)
+        // 4. Prioritize night warm-glow protected frame
+        if let night = nightExcluded, let f = frameByToken[night.assetToken] {
+            appendUnique(Slot(
+                frame: f,
+                roleLabel: "夜景护暖光",
+                isExcluded: true,
+                isNightProtected: true,
+                isPortraitProtected: false,
+                isReference: false,
+                isTarget: false,
+                isTargetEnabled: false,
+                previewGrade: f.manualGrade,
+                previewMonochrome: monochromeAssets.contains(f.assetToken)
+            ))
+        }
+
+        // 5. Fill remaining slots with additional targets or non-culled excluded frames (never duplicates)
         for target in plan.targets where ordered.count < 4 {
             guard let f = frameByToken[target.assetToken] else { continue }
             let enabled = !disabledTargetTokens.contains(target.assetToken)
@@ -546,6 +587,7 @@ public struct StrategyPreviewRow: View {
                 roleLabel: enabled ? "同步" : "保持原样",
                 isExcluded: false,
                 isNightProtected: false,
+                isPortraitProtected: false,
                 isReference: false,
                 isTarget: true,
                 isTargetEnabled: enabled,
@@ -560,6 +602,7 @@ public struct StrategyPreviewRow: View {
                 roleLabel: ex.reasonCode.shortBadge,
                 isExcluded: true,
                 isNightProtected: ex.reasonCode == .autoExcludedNightScene,
+                isPortraitProtected: ex.reasonCode == .autoExcludedPortrait,
                 isReference: false,
                 isTarget: false,
                 isTargetEnabled: false,

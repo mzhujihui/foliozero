@@ -92,6 +92,25 @@ public final class AgUiClient: Sendable {
         prompt: String,
         userConfirmed: Bool = true
     ) async throws -> [AgUiEvent] {
+        try await sendRelayoutActionWithMetrics(
+            baseURLString: baseURLString,
+            runId: runId,
+            threadId: threadId,
+            surfaceId: surfaceId,
+            prompt: prompt,
+            userConfirmed: userConfirmed
+        ).events
+    }
+
+    /// Sends discrete upstream relayout action and returns both normalized events and exact encoded JSON wire byte length.
+    public func sendRelayoutActionWithMetrics(
+        baseURLString: String,
+        runId: String,
+        threadId: String,
+        surfaceId: String,
+        prompt: String,
+        userConfirmed: Bool = true
+    ) async throws -> (events: [AgUiEvent], sentBytes: Int) {
         let (encodedData, validationErrors) = PrivacyFirewall.encodeAndValidateRelayoutAction(
             threadId: threadId,
             surfaceId: surfaceId,
@@ -141,7 +160,7 @@ public final class AgUiClient: Sendable {
             batch.append(ev)
         }
         batch.append(AgUiEvent(type: "RUN_FINISHED", seq: nextSeq, timestamp: nowMs + 50, threadId: threadId, runId: runId))
-        return batch
+        return (batch, bodyData.count)
     }
 
     /// Parses SSE `data: {...}` lines into strongly typed AgUiEvent items.

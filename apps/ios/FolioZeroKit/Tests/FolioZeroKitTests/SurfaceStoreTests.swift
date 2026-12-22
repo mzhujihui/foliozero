@@ -13,8 +13,8 @@ final class SurfaceStoreTests: XCTestCase {
         let storageURL = makeTempStorageURL()
         let store = SurfaceStore(storageURL: storageURL)
 
-        XCTAssertEqual(store.snapshot.eligibleFrames.count, 4)
-        XCTAssertEqual(store.snapshot.culledFrames.count, 2)
+        XCTAssertEqual(store.snapshot.eligibleFrames.count, 9)
+        XCTAssertEqual(store.snapshot.culledFrames.count, 3)
         XCTAssertTrue(store.snapshot.isCoverLocked)
 
         // Mutate grade + relayout to minimal whitespace
@@ -133,13 +133,15 @@ final class SurfaceStoreTests: XCTestCase {
             grade: ManualGrade.kyotoGold,
             isMonochrome: false
         )
-        XCTAssertEqual(synced, 2)
+        XCTAssertEqual(synced, 5)
         XCTAssertEqual(store.canUndoLayout, undoCountBefore, "Group grade sync should not double-push onto layout undo stack")
         XCTAssertTrue(store.canUndoGrade)
         XCTAssertEqual(store.snapshot.frames.first(where: { $0.assetToken == BuiltInFixtures.heroToken })?.manualGrade?.tempDeltaK, 450)
         XCTAssertEqual(store.snapshot.frames.first(where: { $0.assetToken == BuiltInFixtures.archToken })?.manualGrade?.tempDeltaK, 450)
         XCTAssertEqual(store.snapshot.frames.first(where: { $0.assetToken == BuiltInFixtures.coffeeToken })?.manualGrade?.tempDeltaK, 383)
+        XCTAssertNil(store.snapshot.frames.first(where: { $0.assetToken == BuiltInFixtures.portraitToken })?.manualGrade)
         XCTAssertNil(store.snapshot.frames.first(where: { $0.assetToken == BuiltInFixtures.nightToken })?.manualGrade)
+        XCTAssertNil(store.snapshot.frames.first(where: { $0.assetToken == BuiltInFixtures.rainWindowToken })?.manualGrade)
 
         XCTAssertTrue(store.undoLastGradeSync(keepingReferenceToken: BuiltInFixtures.heroToken))
         XCTAssertEqual(store.snapshot.frames.first(where: { $0.assetToken == BuiltInFixtures.heroToken })?.manualGrade?.tempDeltaK, 450)
@@ -183,8 +185,8 @@ final class SurfaceStoreTests: XCTestCase {
     func testPrintPlanUsesActualHeroSpreadAndGrain1PercentTakesEffect() throws {
         let store = SurfaceStore(storageURL: makeTempStorageURL())
         let plan = DarkroomRenderer.PrintPlan.build(from: store.snapshot, isDarkTheme: false)
-        XCTAssertEqual(plan.includedFrameCount, 4)
-        XCTAssertEqual(plan.totalEligibleCount, 4)
+        XCTAssertEqual(plan.includedFrameCount, 9)
+        XCTAssertEqual(plan.totalEligibleCount, 9)
 
         let config = DarkroomRenderer.ExportConfiguration(
             title: store.snapshot.title,
@@ -199,7 +201,7 @@ final class SurfaceStoreTests: XCTestCase {
         let export = try DarkroomRenderer.shared.exportEditorialPoster2048(config: config)
         XCTAssertEqual(export.pixelWidth, 2048)
         XCTAssertGreaterThan(export.pixelHeight, 4400)
-        XCTAssertEqual(export.includedFrameCount, 4)
+        XCTAssertEqual(export.includedFrameCount, 9)
 
         // Verify 1% grain (0.01) actually modifies output rather than being dropped by >0.01 threshold
         let source = try XCTUnwrap(LocalAssetStore.shared.loadDownsampledCGImage(for: BuiltInFixtures.heroToken, tier: .analysis))
@@ -213,5 +215,124 @@ final class SurfaceStoreTests: XCTestCase {
             source.dataProvider?.data as Data?,
             "1% grain step must visibly take effect"
         )
+    }
+
+    func testMomentsGridCenterAnchorAndBatch9TileExport() throws {
+        let store = SurfaceStore(storageURL: makeTempStorageURL())
+        let cells = MomentsGridPlanner.planGrid(
+            frames: store.snapshot.frames,
+            coverAssetToken: store.snapshot.coverAssetToken
+        )
+
+        XCTAssertEqual(cells.count, 9)
+        // Locked cover must occupy C-slot (index 4)
+        XCTAssertEqual(cells[4].frame.assetToken, BuiltInFixtures.heroToken)
+        XCTAssertTrue(cells[4].isCenterHero)
+
+        // Portrait & both night frames present with protection markers; night scenes stay on opposite corners (not adjacent)
+        XCTAssertTrue(cells.contains(where: { $0.frame.assetToken == BuiltInFixtures.portraitToken && $0.isPortraitProtected }))
+        let nightSlots = cells.filter(\.isNightProtected).map(\.slotIndex)
+        XCTAssertEqual(nightSlots.count, 2)
+        XCTAssertNotEqual(abs(nightSlots[0] - nightSlots[1]), 1, "Two night scenes should balance diagonally instead of clumping side-by-side")
+
+        // Verify 3 restrained Moments copy styles generate non-empty distinct strings
+        let copies = MomentsCopyStyle.allCases.map {
+            SocialCopyGenerator.momentsCaption(
+                style: $0,
+                narrativeAnchor: store.snapshot.narrativeAnchor,
+                title: store.snapshot.title,
+                frames: store.snapshot.frames
+            )
+        }
+        XCTAssertEqual(Set(copies).count, 3)
+
+        // Render all 9 saliency-cropped 1:1 tiles + 3x3 composite board
+        let export = try DarkroomRenderer.shared.exportMomentsGridBatch(
+            cells: cells,
+            monochromeAssets: store.snapshot.monochromeAssets,
+            isDarkTheme: true,
+            tilePixelSize: 540
+        )
+        XCTAssertEqual(export.tiles.count, 9)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: export.compositeFileURL.path))
+        XCTAssertGreaterThan(export.compositePngData.count, 30_000)
+        for tile in export.tiles {
+            XCTAssertEqual(tile.pixelWidth, 540)
+            XCTAssertEqual(tile.pixelHeight, 540)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: tile.fileURL.path))
+        }
+    }
+
+    func testEditorialCarousel3x4PlanningAndBatchExport() throws {
+        let store = SurfaceStore(storageURL: makeTempStorageURL())
+        let slides = EditorialCarouselPlanner.planSlides(
+            frames: store.snapshot.frames,
+            coverAssetToken: store.snapshot.coverAssetToken,
+            title: store.snapshot.title,
+            narrativeAnchor: store.snapshot.narrativeAnchor,
+            paletteHexes: store.snapshot.palette
+        )
+
+        XCTAssertGreaterThanOrEqual(slides.count, 5)
+        XCTAssertEqual(slides.first?.kind, .cover)
+        XCTAssertEqual(slides.first?.frames.first?.assetToken, BuiltInFixtures.heroToken)
+        // All 9 curated frames must be covered across the carousel deck
+        let coveredTokens = Set(slides.flatMap { $0.frames.map(\.assetToken) })
+        XCTAssertEqual(coveredTokens.count, 9)
+
+        let postCopy = SocialCopyGenerator.xiaohongshuCopy(
+            narrativeAnchor: store.snapshot.narrativeAnchor,
+            title: store.snapshot.title,
+            frames: store.snapshot.frames,
+            slideCount: slides.count
+        )
+        XCTAssertFalse(postCopy.title.isEmpty)
+        XCTAssertFalse(postCopy.body.isEmpty)
+        XCTAssertGreaterThanOrEqual(postCopy.hashtags.count, 3)
+
+        let export = try DarkroomRenderer.shared.exportEditorialCarouselBatch(
+            slides: slides,
+            monochromeAssets: store.snapshot.monochromeAssets,
+            isDarkTheme: false
+        )
+        XCTAssertEqual(export.slides.count, slides.count)
+        XCTAssertEqual(export.pixelWidth, 1200)
+        XCTAssertEqual(export.pixelHeight, 1600)
+        for item in export.slides {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: item.fileURL.path))
+            XCTAssertGreaterThan(item.pngData.count, 20_000)
+        }
+    }
+
+    func testCulledFrameRestoreAndReCullRoundTrip() {
+        let store = SurfaceStore(storageURL: makeTempStorageURL())
+        XCTAssertEqual(store.snapshot.eligibleFrames.count, 9)
+        XCTAssertEqual(store.snapshot.culledFrames.count, 3)
+
+        // Restore motion blur frame (has genuine bundled JPG asset) into curated set
+        XCTAssertTrue(store.restoreCulledFrame(assetToken: BuiltInFixtures.cullMotionBlurToken))
+        XCTAssertEqual(store.snapshot.eligibleFrames.count, 10)
+        XCTAssertEqual(store.snapshot.culledFrames.count, 2)
+        XCTAssertFalse(store.snapshot.frames.first(where: { $0.assetToken == BuiltInFixtures.cullMotionBlurToken })?.isCulled ?? true)
+
+        // Move it back into cull basket
+        store.cullFrame(assetToken: BuiltInFixtures.cullMotionBlurToken, reason: "手动移回废片篮")
+        XCTAssertEqual(store.snapshot.eligibleFrames.count, 9)
+        XCTAssertEqual(store.snapshot.culledFrames.count, 3)
+        XCTAssertTrue(store.snapshot.frames.first(where: { $0.assetToken == BuiltInFixtures.cullMotionBlurToken })?.isCulled ?? false)
+    }
+
+    func testHeroHeightFactorMatchesAcrossBannerAndContactLayouts() {
+        // Landscape banner (4:3, 3:2, 16:9) & cinematicContact must share exact height-to-width ratio
+        let contactPortrait = SaliencyCropGeometry.heroAspectHeightFactor(naturalRatio: 0.75, style: .cinematicContact)
+        let contactLandscape = SaliencyCropGeometry.heroAspectHeightFactor(naturalRatio: 1.5, style: .cinematicContact)
+        XCTAssertEqual(contactPortrait, 0.6875, accuracy: 0.0001)
+        XCTAssertEqual(contactLandscape, 0.6875, accuracy: 0.0001)
+
+        let banner4x3 = SaliencyCropGeometry.heroAspectHeightFactor(naturalRatio: 4.0 / 3.0, style: .editorialClassic)
+        XCTAssertEqual(banner4x3, 0.75, accuracy: 0.0001)
+
+        let banner3x2 = SaliencyCropGeometry.heroAspectHeightFactor(naturalRatio: 1.5, style: .editorialClassic)
+        XCTAssertEqual(banner3x2, 1.0 / 1.5, accuracy: 0.0001)
     }
 }

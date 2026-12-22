@@ -2,10 +2,12 @@ import XCTest
 @testable import FolioZeroKit
 
 final class OnDevicePhotoAnalyzerTests: XCTestCase {
-    func testRealOnDeviceAnalysisOnFourBundled35mmSamples() async throws {
+    func testRealOnDeviceAnalysisOnTwelveBundled35mmSamples() async throws {
         let store = LocalAssetStore.shared
         let tokens = store.allBuiltInSampleTokens()
-        XCTAssertEqual(tokens.count, 4)
+        XCTAssertEqual(tokens.count, 12)
+        XCTAssertEqual(store.builtInCuratedSampleTokens().count, 9)
+        XCTAssertEqual(store.builtInCulledSampleTokens().count, 3)
 
         for token in tokens {
             let url = try XCTUnwrap(store.builtInSampleURL(for: token), "Missing bundled JPG for \(token)")
@@ -22,7 +24,7 @@ final class OnDevicePhotoAnalyzerTests: XCTestCase {
         let analyzer = OnDevicePhotoAnalyzer(assetStore: store)
         let batch = await analyzer.analyzeBatch(assetTokens: tokens)
 
-        XCTAssertEqual(batch.frames.count, 4)
+        XCTAssertEqual(batch.frames.count, 12)
         XCTAssertEqual(batch.aggregatedPalette.count, 5)
 
         for frame in batch.frames {
@@ -55,12 +57,27 @@ final class OnDevicePhotoAnalyzerTests: XCTestCase {
             XCTAssertNil(frame.localCaption, "Default NoOpVisionCaptionProvider should emit nil localCaption")
         }
 
-        // Verify night lantern sample is recognized as night_scene with heavy shadow presence
-        let nightFrame = try XCTUnwrap(batch.frames.first(where: { $0.assetToken == BuiltInFixtures.nightToken }))
-        XCTAssertEqual(nightFrame.sceneCategory, .nightScene)
-        XCTAssertGreaterThan(try XCTUnwrap(nightFrame.toneProfile?.shadowRatio), 0.35)
+        // Verify portrait sample is genuinely recognized with face presence -> .portrait
+        let portraitFrame = try XCTUnwrap(batch.frames.first(where: { $0.assetToken == BuiltInFixtures.portraitToken }))
+        XCTAssertEqual(portraitFrame.containsPortrait, true)
+        XCTAssertEqual(portraitFrame.sceneCategory, .portrait)
 
-        // Verify full analyzed batch passes PrivacyFirewall with 0 raw bytes
+        // Verify BOTH night samples are genuinely recognized as .nightScene
+        let nightFrame1 = try XCTUnwrap(batch.frames.first(where: { $0.assetToken == BuiltInFixtures.nightToken }))
+        XCTAssertEqual(nightFrame1.sceneCategory, .nightScene)
+        XCTAssertGreaterThan(try XCTUnwrap(nightFrame1.toneProfile?.shadowRatio), 0.35)
+
+        let nightFrame2 = try XCTUnwrap(batch.frames.first(where: { $0.assetToken == BuiltInFixtures.rainWindowToken }))
+        XCTAssertEqual(nightFrame2.sceneCategory, .nightScene)
+        XCTAssertGreaterThan(try XCTUnwrap(nightFrame2.toneProfile?.shadowRatio), 0.35)
+
+        // Verify motion blur sample has clearly degraded Laplacian sharpness vs sharp hero and is flagged culled
+        let blurFrame = try XCTUnwrap(batch.frames.first(where: { $0.assetToken == BuiltInFixtures.cullMotionBlurToken }))
+        let heroFrame = try XCTUnwrap(batch.frames.first(where: { $0.assetToken == BuiltInFixtures.heroToken }))
+        XCTAssertLessThan(blurFrame.sharpnessScore, heroFrame.sharpnessScore)
+        XCTAssertTrue(blurFrame.isCulled, "Motion blur sample must be culled by on-device sharpness gate (sharpness=\(blurFrame.sharpnessScore))")
+
+        // Verify full analyzed 12-frame batch passes PrivacyFirewall with 0 raw bytes
         let outbound = OutboundPrivacyPayload(
             tripId: BuiltInFixtures.tripId,
             userConfirmedAudit: true,

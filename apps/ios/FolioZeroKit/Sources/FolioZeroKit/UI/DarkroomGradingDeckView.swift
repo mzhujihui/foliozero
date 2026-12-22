@@ -269,7 +269,7 @@ public struct DarkroomGradingDeckView: View {
     @State private var planDebounceTask: Task<Void, Never>?
     @State private var justSyncedCount: Int?
 
-    private let renderCoordinator = DarkroomRenderCoordinator()
+    @State private var renderCoordinator = DarkroomRenderCoordinator()
 
     public init(store: SurfaceStore, assetToken: String, palette: DarkroomPalette) {
         self.store = store
@@ -686,11 +686,22 @@ public struct DarkroomGradingDeckView: View {
 
     private var strategyCollapsedRow: some View {
         let activeTargets = (cachedPlan?.targets ?? []).filter { !disabledSyncTargets.contains($0.assetToken) }
+        let portraitCount = (cachedPlan?.excluded ?? []).filter { ex in
+            ex.reasonCode == .autoExcludedPortrait
+                && !(store.snapshot.frames.first(where: { f in f.assetToken == ex.assetToken })?.isCulled ?? true)
+        }.count
         let nightCount = (cachedPlan?.excluded ?? []).filter { ex in
             ex.reasonCode == .autoExcludedNightScene
                 && !(store.snapshot.frames.first(where: { f in f.assetToken == ex.assetToken })?.isCulled ?? true)
         }.count
         let slots = currentStrategySlots
+
+        let protectionSummary: String = {
+            var parts: [String] = []
+            if portraitCount > 0 { parts.append("\(portraitCount) 人像") }
+            if nightCount > 0 { parts.append("\(nightCount) 夜景") }
+            return parts.isEmpty ? "" : " · 护 " + parts.joined(separator: " + ")
+        }()
 
         return Button {
             FolioHaptics.selection()
@@ -706,12 +717,12 @@ public struct DarkroomGradingDeckView: View {
                             .foregroundStyle(deckSecondary)
                             .lineLimit(1)
                     } else if activeTargets.isEmpty {
-                        Text(nightCount > 0 ? "无同光目标 · 已保护 \(nightCount) 张夜景" : "当前无其他可同步照片")
+                        Text(protectionSummary.isEmpty ? "当前无其他可同步照片" : "无同光目标\(protectionSummary)")
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(deckSecondary)
                             .lineLimit(1)
                     } else {
-                        Text("同步到 \(activeTargets.count) 张" + (nightCount > 0 ? " · 保护 \(nightCount) 张夜景" : ""))
+                        Text("同步到 \(activeTargets.count) 张\(protectionSummary)")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(deckInk)
                             .lineLimit(1)
@@ -724,6 +735,7 @@ public struct DarkroomGradingDeckView: View {
                 if !slots.isEmpty && !(isEffectivelyUngraded && baselineGrade == nil) {
                     HStack(spacing: 4) {
                         ForEach(slots.prefix(4)) { slot in
+                            let isProtected = slot.isNightProtected || slot.isPortraitProtected
                             GradedPhotoView(
                                 assetToken: slot.frame.assetToken,
                                 grade: slot.previewGrade,
@@ -736,7 +748,7 @@ public struct DarkroomGradingDeckView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 2, style: .continuous)
-                                    .stroke(slot.isNightProtected ? copperInk : deckHairline, lineWidth: slot.isNightProtected ? 1.2 : 0.5)
+                                    .stroke(isProtected ? copperInk : deckHairline, lineWidth: isProtected ? 1.2 : 0.5)
                             )
                         }
                     }
@@ -755,11 +767,26 @@ public struct DarkroomGradingDeckView: View {
 
     private var strategyExpandedOverlay: some View {
         let activeTargets = (cachedPlan?.targets ?? []).filter { !disabledSyncTargets.contains($0.assetToken) }
+        let portraitCount = (cachedPlan?.excluded ?? []).filter { ex in
+            ex.reasonCode == .autoExcludedPortrait
+                && !(store.snapshot.frames.first(where: { f in f.assetToken == ex.assetToken })?.isCulled ?? true)
+        }.count
         let nightCount = (cachedPlan?.excluded ?? []).filter { ex in
             ex.reasonCode == .autoExcludedNightScene
                 && !(store.snapshot.frames.first(where: { f in f.assetToken == ex.assetToken })?.isCulled ?? true)
         }.count
         let slots = currentStrategySlots
+
+        let detailLine: String = {
+            if isEffectivelyUngraded && baselineGrade == nil {
+                return "先调整一张照片，再决定是否同步给同组照片"
+            }
+            var protected: [String] = []
+            if portraitCount > 0 { protected.append("\(portraitCount) 张人像护肤色") }
+            if nightCount > 0 { protected.append("\(nightCount) 张夜景护暖光") }
+            let suffix = protected.isEmpty ? "" : " · " + protected.joined(separator: "、")
+            return "\(activeTargets.count) 张可同步\(suffix)"
+        }()
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -767,14 +794,10 @@ public struct DarkroomGradingDeckView: View {
                     Text("跟随这张的色调")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(deckInk)
-                    Text(
-                        isEffectivelyUngraded && baselineGrade == nil
-                            ? "先调整一张照片，再决定是否同步给同组照片"
-                            : "\(activeTargets.count) 张可同步" + (nightCount > 0 ? " · \(nightCount) 张夜景保持原样" : "") + "（点目标小图可单独开关）"
-                    )
-                    .font(.system(size: 12))
-                    .foregroundStyle(deckSecondary)
-                    .lineLimit(1)
+                    Text(detailLine)
+                        .font(.system(size: 12))
+                        .foregroundStyle(deckSecondary)
+                        .lineLimit(2)
                 }
                 Spacer()
                 Button {

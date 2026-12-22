@@ -14,8 +14,8 @@ final class PrivacyFirewallTests: XCTestCase {
         XCTAssertTrue(report.isAllowed, "Expected valid payload, got violations: \(report.violations)")
         XCTAssertEqual(report.rawImageBytes, 0)
         XCTAssertGreaterThan(report.structuredPayloadBytes, 200)
-        XCTAssertEqual(report.eligibleFrameCount, 4)
-        XCTAssertEqual(report.culledFrameCount, 2)
+        XCTAssertEqual(report.eligibleFrameCount, 9)
+        XCTAssertEqual(report.culledFrameCount, 3)
     }
 
     func testBlocksBase64ImageSmugglingAndRawGPS() {

@@ -11,9 +11,24 @@ private struct DarkroomTargetItem: Identifiable, Equatable {
     var token: String { id }
 }
 
+/// Unified export sheet payload across all three publishing formats.
+private enum ActiveExportResult: Identifiable {
+    case poster(DarkroomRenderer.ExportResult)
+    case moments(DarkroomRenderer.MomentsGridExportResult)
+    case carousel(DarkroomRenderer.CarouselExportResult)
+
+    var id: String {
+        switch self {
+        case .poster(let r): return "poster_\(r.fileURL.lastPathComponent)"
+        case .moments(let r): return "moments_\(r.compositeFileURL.lastPathComponent)"
+        case .carousel(let r): return "carousel_\(r.slides.first?.id ?? "empty")"
+        }
+    }
+}
+
 /// FolioZero Editorial Darkroom Root View.
-/// Distilled into 3 cohesive surfaces:
-/// 1) Editorial Canvas  2) Full-Screen Darkroom Studio  3) Privacy Booth & Cull Basket.
+/// Unifies three high-frequency publishing formats (Moments 9-Grid, Xiaohongshu 3:4 Carousel, Long-Form Zine)
+/// alongside the Full-Screen Darkroom Studio and Privacy Booth / Cull Basket.
 public struct FolioZeroRootView: View {
     @StateObject private var store: SurfaceStore
     @Environment(\.colorScheme) private var systemColorScheme
@@ -21,6 +36,7 @@ public struct FolioZeroRootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var displayScale
     @Namespace private var dockNamespace
+    @Namespace private var modePillNamespace
 
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var darkroomTarget: DarkroomTargetItem?
@@ -39,11 +55,14 @@ public struct FolioZeroRootView: View {
     @State private var draftError: String?
     @State private var isRelayoutRunning: Bool = false
 
-    // Reset confirmation & Export state
+    // Reset confirmation, toast & export state
     @State private var showResetDemoConfirm: Bool = false
     @State private var isExporting: Bool = false
-    @State private var exportedResult: DarkroomRenderer.ExportResult?
+    @State private var exportProgressMessage: String = "正在生成成品…"
+    @State private var activeExportResult: ActiveExportResult?
     @State private var exportErrorText: String?
+    @State private var toastMessage: String?
+    @State private var toastDismissTask: Task<Void, Never>?
 
     private let agUiClient = AgUiClient()
 
@@ -89,33 +108,72 @@ public struct FolioZeroRootView: View {
 
                     ScrollViewReader { scrollProxy in
                         ScrollView(showsIndicators: false) {
-                            EditorialCanvasView(
-                                store: store,
-                                palette: palette,
-                                metrics: metrics,
-                                viewportHeight: rootGeo.size.height,
-                                onOpenDarkroom: { token in
-                                    darkroomTarget = DarkroomTargetItem(id: token)
-                                },
-                                onOpenCullBasket: {
-                                    privacyInitialTab = .cullBasket
-                                    pendingRemotePromptForAudit = nil
-                                    showPrivacyAuditSheet = true
-                                },
-                                onScrollToToken: { token in
-                                    withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.36, dampingFraction: 0.88)) {
-                                        scrollProxy.scrollTo(token, anchor: .center)
-                                    }
+                            Group {
+                                switch store.snapshot.publishMode {
+                                case .momentsGrid:
+                                    MomentsGridView(
+                                        store: store,
+                                        palette: palette,
+                                        metrics: metrics,
+                                        onOpenDarkroom: { token in
+                                            darkroomTarget = DarkroomTargetItem(id: token)
+                                        },
+                                        onOpenCullBasket: {
+                                            privacyInitialTab = .cullBasket
+                                            pendingRemotePromptForAudit = nil
+                                            showPrivacyAuditSheet = true
+                                        },
+                                        onShowToast: { msg in
+                                            presentToast(msg)
+                                        }
+                                    )
+                                case .xiaohongshuCarousel:
+                                    EditorialCarouselView(
+                                        store: store,
+                                        palette: palette,
+                                        metrics: metrics,
+                                        onOpenDarkroom: { token in
+                                            darkroomTarget = DarkroomTargetItem(id: token)
+                                        },
+                                        onOpenCullBasket: {
+                                            privacyInitialTab = .cullBasket
+                                            pendingRemotePromptForAudit = nil
+                                            showPrivacyAuditSheet = true
+                                        },
+                                        onShowToast: { msg in
+                                            presentToast(msg)
+                                        }
+                                    )
+                                case .longFormZine:
+                                    EditorialCanvasView(
+                                        store: store,
+                                        palette: palette,
+                                        metrics: metrics,
+                                        viewportHeight: rootGeo.size.height,
+                                        onOpenDarkroom: { token in
+                                            darkroomTarget = DarkroomTargetItem(id: token)
+                                        },
+                                        onOpenCullBasket: {
+                                            privacyInitialTab = .cullBasket
+                                            pendingRemotePromptForAudit = nil
+                                            showPrivacyAuditSheet = true
+                                        },
+                                        onScrollToToken: { token in
+                                            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.36, dampingFraction: 0.88)) {
+                                                scrollProxy.scrollTo(token, anchor: .center)
+                                            }
+                                        }
+                                    )
                                 }
-                            )
+                            }
                             .padding(.top, 8)
-                            .padding(.bottom, 24)
+                            .padding(.bottom, 28)
                         }
                         .coordinateSpace(name: "folio_scroll")
                         .safeAreaInset(edge: .bottom, spacing: 0) {
                             bottomFloatingDock(metrics: metrics)
                                 .padding(.horizontal, metrics.horizontalMargin)
-                                .padding(.top, 12)
+                                .padding(.top, 10)
                                 .padding(.bottom, 8)
                                 .background(
                                     VStack(spacing: 0) {
@@ -139,6 +197,9 @@ public struct FolioZeroRootView: View {
             }
         }
         .preferredColorScheme(preferredScheme)
+        .onAppear {
+            applyLaunchOverridesIfPresent()
+        }
         .task {
             let healthy = await agUiClient.checkHealth(baseURLString: store.snapshot.serverBaseURL)
             store.setServerConnected(healthy)
@@ -157,7 +218,7 @@ public struct FolioZeroRootView: View {
             pendingRemotePromptForAudit = nil
             if pendingExportAfterAuditDismiss {
                 pendingExportAfterAuditDismiss = false
-                triggerPosterExport()
+                triggerCurrentModeExport()
             }
         }) {
             PrivacyAuditSheetView(
@@ -182,16 +243,18 @@ public struct FolioZeroRootView: View {
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
         }
-        .sheet(
-            isPresented: Binding(
-                get: { exportedResult != nil },
-                set: { if !$0 { exportedResult = nil } }
-            )
-        ) {
-            if let result = exportedResult {
-                ExportPosterPreviewSheet(result: result, palette: palette)
-                    .preferredColorScheme(preferredScheme)
+        .sheet(item: $activeExportResult) { item in
+            Group {
+                switch item {
+                case .poster(let result):
+                    ExportPosterPreviewSheet(result: result, palette: palette)
+                case .moments(let result):
+                    MomentsExportPreviewSheet(result: result, palette: palette)
+                case .carousel(let result):
+                    CarouselExportPreviewSheet(result: result, palette: palette)
+                }
             }
+            .preferredColorScheme(preferredScheme)
         }
         .alert("导出失败", isPresented: Binding(
             get: { exportErrorText != nil },
@@ -325,7 +388,7 @@ public struct FolioZeroRootView: View {
 
                 Button {
                     FolioHaptics.selection()
-                    triggerPosterExport()
+                    triggerCurrentModeExport()
                 } label: {
                     Text("导出")
                         .font(.system(size: 14, weight: .semibold))
@@ -341,15 +404,31 @@ public struct FolioZeroRootView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!canExport)
-                .accessibilityLabel("导出 2048 像素宽长图")
+                .accessibilityLabel("导出当前\(store.snapshot.publishMode.fullTitle)成品")
             }
         }
     }
 
-    // MARK: - Bottom Floating Dock (Collapsed Pill & In-Place Expanded Layout Composer)
+    // MARK: - Bottom Floating Dock (3-Format Capsule Switcher + Optional Relayout Composer)
 
     private func bottomFloatingDock(metrics: FolioMetrics) -> some View {
         VStack(spacing: 8) {
+            if let toastMessage {
+                HStack(spacing: 7) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.emeraldText)
+                    Text(toastMessage)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(palette.primaryText)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(dockMaterialBackground(cornerRadius: 16))
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
             if let banner = store.statusBanner {
                 HStack(spacing: 8) {
                     Text(banner)
@@ -385,43 +464,77 @@ public struct FolioZeroRootView: View {
                 relayoutComposerPanel
                     .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .bottom)))
             } else {
-                collapsedDockBar
+                collapsedModeCapsuleBar
             }
         }
         .frame(maxWidth: metrics.contentWidth)
     }
 
-    private var collapsedDockBar: some View {
-        HStack(spacing: 10) {
-            Button {
-                FolioHaptics.selection()
-                openRelayoutComposer()
-            } label: {
-                HStack(spacing: 12) {
-                    HStack(spacing: 5) {
-                        Text("版式 · \(store.snapshot.narrativeStyle.shortName)")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(palette.primaryText)
-                        Image(systemName: "chevron.up")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(palette.secondaryText)
+    private var collapsedModeCapsuleBar: some View {
+        HStack(spacing: 8) {
+            // Minimalist 3-format floating capsule
+            HStack(spacing: 2) {
+                ForEach(PublishMode.allCases) { mode in
+                    let isSelected = store.snapshot.publishMode == mode
+                    Button {
+                        guard store.snapshot.publishMode != mode else { return }
+                        FolioHaptics.selection()
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.30, dampingFraction: 0.84)) {
+                            store.setPublishMode(mode)
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: mode.systemIcon)
+                                .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
+                            Text(mode.shortTitle)
+                                .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .padding(.horizontal, 11)
+                        .frame(height: 40)
+                        .foregroundStyle(isSelected ? palette.primaryButtonFg : palette.secondaryText)
+                        .background {
+                            if isSelected {
+                                Capsule()
+                                    .fill(palette.primaryButtonBg)
+                                    .matchedGeometryEffect(id: "active_mode_pill", in: modePillNamespace)
+                            }
+                        }
+                        .contentShape(Capsule())
                     }
-
-                    Rectangle()
-                        .fill(palette.border)
-                        .frame(width: hairline, height: 18)
-
-                    Text("重排画册")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(palette.copperAccent)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("publish_mode_\(mode.rawValue)")
+                    .accessibilityLabel("切换至\(mode.fullTitle)")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
-                .padding(.horizontal, 20)
-                .frame(height: 52)
-                .background(dockMaterialBackground(cornerRadius: 22))
-                .matchedGeometryEffect(id: "dock_plate", in: dockNamespace)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("打开重排画册编辑器，当前版式\(store.snapshot.narrativeStyle.shortName)")
+            .padding(4)
+            .background(dockMaterialBackground(cornerRadius: 24))
+            .matchedGeometryEffect(id: "dock_plate", in: dockNamespace)
+
+            // Editorial Zine relayout trigger (visible in Long-Form Zine mode)
+            if store.snapshot.publishMode == .longFormZine {
+                Button {
+                    FolioHaptics.selection()
+                    openRelayoutComposer()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text("重排")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .foregroundStyle(palette.copperAccent)
+                    .padding(.horizontal, 12)
+                    .frame(height: 48)
+                    .background(dockMaterialBackground(cornerRadius: 24))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("打开画册版式重排编辑器")
+            }
 
             if store.canUndoLayout {
                 let undoTitle = store.lastUndoLabel ?? "撤销上一步"
@@ -432,8 +545,8 @@ public struct FolioZeroRootView: View {
                     Image(systemName: "arrow.uturn.backward")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(palette.primaryText)
-                        .frame(width: 44, height: 44)
-                        .background(dockMaterialBackground(cornerRadius: 22))
+                        .frame(width: 44, height: 48)
+                        .background(dockMaterialBackground(cornerRadius: 24))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(undoTitle)
@@ -608,7 +721,7 @@ public struct FolioZeroRootView: View {
                     .tint(Color(hex: "#F4F2ED"))
                 Text(
                     isExporting
-                        ? "正在合成 2048 像素宽成品长图…"
+                        ? exportProgressMessage
                         : (store.busyMessage ?? "正在本机分析照片光影与构图…")
                 )
                 .font(.system(size: 13, weight: .medium))
@@ -625,7 +738,38 @@ public struct FolioZeroRootView: View {
         }
     }
 
-    // MARK: - Actions
+    // MARK: - Actions & Launch Overrides
+
+    private func applyLaunchOverridesIfPresent() {
+        let args = ProcessInfo.processInfo.arguments
+        for arg in args {
+            if arg == "--folio-mode=moments" {
+                store.setPublishMode(.momentsGrid)
+            } else if arg == "--folio-mode=carousel" {
+                store.setPublishMode(.xiaohongshuCarousel)
+            } else if arg == "--folio-mode=zine" {
+                store.setPublishMode(.longFormZine)
+            } else if arg == "--folio-theme=dark" {
+                store.setThemePreference(.dark)
+            } else if arg == "--folio-theme=light" {
+                store.setThemePreference(.light)
+            }
+        }
+    }
+
+    private func presentToast(_ message: String) {
+        toastDismissTask?.cancel()
+        withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.28, dampingFraction: 0.85)) {
+            toastMessage = message
+        }
+        toastDismissTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_200_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.22)) {
+                toastMessage = nil
+            }
+        }
+    }
 
     private func openRelayoutComposer() {
         draftStyle = store.snapshot.narrativeStyle
@@ -719,13 +863,13 @@ public struct FolioZeroRootView: View {
             defer { isRelayoutRunning = false }
             do {
                 var runId = store.hasActiveVerifiedRemoteSessionForCurrentHost ? store.verifiedRemoteRunId : nil
-                var sentBytes = 0
+                var totalSentBytes = 0
                 let totalFrames = store.snapshot.frames.count
 
                 if runId == nil {
                     let payload = store.buildOutboundPrivacyPayload(editorialGoal: prompt, confirmedOverride: true)
                     let streamRes = try await agUiClient.streamCurateRun(baseURLString: baseURL, payload: payload)
-                    sentBytes = streamRes.audit.structuredPayloadBytes
+                    totalSentBytes += streamRes.audit.structuredPayloadBytes
                     let applied = store.applyEventBatchAtomically(streamRes.events, recordUndo: true, persistAfter: true)
                     guard applied.committed else {
                         store.setOutboundState(.blocked(reasons: applied.errors))
@@ -734,11 +878,11 @@ public struct FolioZeroRootView: View {
                     }
                     runId = streamRes.runId ?? store.snapshot.activeRunId
                     store.markVerifiedRemoteSession(runId: runId, host: host)
-                    store.setOutboundState(.serverConfirmed(host: host, sentBytes: sentBytes, frameCount: totalFrames, at: Date()))
+                    store.setOutboundState(.serverConfirmed(host: host, sentBytes: totalSentBytes, frameCount: totalFrames, at: Date()))
                 }
 
                 if let runId {
-                    let events = try await agUiClient.sendRelayoutAction(
+                    let actionResult = try await agUiClient.sendRelayoutActionWithMetrics(
                         baseURLString: baseURL,
                         runId: runId,
                         threadId: store.snapshot.threadId,
@@ -746,9 +890,15 @@ public struct FolioZeroRootView: View {
                         prompt: prompt,
                         userConfirmed: true
                     )
-                    let res = store.applyEventBatchAtomically(events, recordUndo: true, persistAfter: true)
+                    totalSentBytes += actionResult.sentBytes
+                    let res = store.applyEventBatchAtomically(actionResult.events, recordUndo: true, persistAfter: true)
                     if res.committed {
-                        store.setOutboundState(.serverConfirmed(host: host, sentBytes: max(sentBytes, prompt.utf8.count), frameCount: totalFrames, at: Date()))
+                        store.setOutboundState(.serverConfirmed(
+                            host: host,
+                            sentBytes: totalSentBytes,
+                            frameCount: totalFrames,
+                            at: Date()
+                        ))
                         store.setStatusBanner("已通过 \(host) 完成重排 · 锁图已保护")
                         FolioHaptics.notifySuccess()
                         return
@@ -804,9 +954,91 @@ public struct FolioZeroRootView: View {
         }
     }
 
+    // MARK: - Mode-Aware Export Routing
+
+    private func triggerCurrentModeExport() {
+        switch store.snapshot.publishMode {
+        case .momentsGrid:
+            triggerMomentsExport()
+        case .xiaohongshuCarousel:
+            triggerCarouselExport()
+        case .longFormZine:
+            triggerPosterExport()
+        }
+    }
+
+    private func triggerMomentsExport() {
+        guard !isExporting, !store.snapshot.eligibleFrames.isEmpty else { return }
+        isExporting = true
+        exportProgressMessage = "正在批量渲染九宫格高清成品…"
+        let snap = store.snapshot
+        let isDark = resolvedIsDark
+        let cells = MomentsGridPlanner.planGrid(frames: snap.frames, coverAssetToken: snap.coverAssetToken)
+        let mono = snap.monochromeAssets
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                let result = try DarkroomRenderer.shared.exportMomentsGridBatch(
+                    cells: cells,
+                    monochromeAssets: mono,
+                    isDarkTheme: isDark
+                )
+                await MainActor.run {
+                    isExporting = false
+                    activeExportResult = .moments(result)
+                    FolioHaptics.notifySuccess()
+                }
+            } catch {
+                await MainActor.run {
+                    isExporting = false
+                    exportErrorText = error.localizedDescription
+                    FolioHaptics.notifyError()
+                }
+            }
+        }
+    }
+
+    private func triggerCarouselExport() {
+        guard !isExporting, !store.snapshot.eligibleFrames.isEmpty else { return }
+        isExporting = true
+        exportProgressMessage = "正在渲染 3:4 杂志轮播卡片组…"
+        let snap = store.snapshot
+        let isDark = resolvedIsDark
+        let slides = EditorialCarouselPlanner.planSlides(
+            frames: snap.frames,
+            coverAssetToken: snap.coverAssetToken,
+            title: snap.title,
+            narrativeAnchor: snap.narrativeAnchor,
+            paletteHexes: snap.palette
+        )
+        let mono = snap.monochromeAssets
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                let result = try DarkroomRenderer.shared.exportEditorialCarouselBatch(
+                    slides: slides,
+                    monochromeAssets: mono,
+                    isDarkTheme: isDark
+                )
+                await MainActor.run {
+                    isExporting = false
+                    activeExportResult = .carousel(result)
+                    FolioHaptics.notifySuccess()
+                }
+            } catch {
+                await MainActor.run {
+                    isExporting = false
+                    exportErrorText = error.localizedDescription
+                    FolioHaptics.notifyError()
+                }
+            }
+        }
+    }
+
     private func triggerPosterExport() {
         guard !isExporting, !store.snapshot.eligibleFrames.isEmpty else { return }
         isExporting = true
+        exportProgressMessage = "正在合成 2048 像素宽成品长图…"
         let snap = store.snapshot
         let isDark = resolvedIsDark
         let plan = DarkroomRenderer.PrintPlan.build(from: snap, isDarkTheme: isDark)
@@ -827,7 +1059,7 @@ public struct FolioZeroRootView: View {
                 let result = try DarkroomRenderer.shared.exportEditorialPoster2048(config: config)
                 await MainActor.run {
                     isExporting = false
-                    exportedResult = result
+                    activeExportResult = .poster(result)
                     FolioHaptics.notifySuccess()
                 }
             } catch {
@@ -887,7 +1119,389 @@ private struct StyleWireframePreview: View {
     }
 }
 
-// MARK: - Museum-Grade Export Preview with Zoom, On-Demand Add-Only PhotoKit Save & ShareLink
+// MARK: - Shared PhotoKit Add-Only Batch Save Helper
+
+@MainActor
+private enum BatchPhotoKitSaver {
+    static func save(
+        fileURLs: [URL],
+        onDenied: @escaping () -> Void,
+        onComplete: @escaping (Result<Int, Error>) -> Void
+    ) {
+        let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        switch status {
+        case .authorized, .limited:
+            writeBatch(fileURLs: fileURLs, onComplete: onComplete)
+        case .notDetermined:
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { next in
+                Task { @MainActor in
+                    if next == .authorized || next == .limited {
+                        writeBatch(fileURLs: fileURLs, onComplete: onComplete)
+                    } else {
+                        onDenied()
+                    }
+                }
+            }
+        case .denied:
+            onDenied()
+        case .restricted:
+            onComplete(.failure(NSError(domain: "FolioZero", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "系统限制写入相册，请改用右侧「分享」按钮。",
+            ])))
+        @unknown default:
+            onComplete(.failure(NSError(domain: "FolioZero", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "当前无法写入相册，请改用右侧「分享」按钮。",
+            ])))
+        }
+    }
+
+    private static func writeBatch(fileURLs: [URL], onComplete: @escaping (Result<Int, Error>) -> Void) {
+        PHPhotoLibrary.shared().performChanges({
+            for url in fileURLs {
+                let req = PHAssetCreationRequest.forAsset()
+                req.addResource(with: .photo, fileURL: url, options: nil)
+            }
+        }) { success, error in
+            Task { @MainActor in
+                if success {
+                    onComplete(.success(fileURLs.count))
+                } else {
+                    onComplete(.failure(error ?? NSError(domain: "FolioZero", code: 3, userInfo: [
+                        NSLocalizedDescriptionKey: "保存失败，请重试或改用分享。",
+                    ])))
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Export Preview ①: Moments 9-Grid Batch Preview (Board Overview & Single-Tile Swipe)
+
+private struct MomentsExportPreviewSheet: View {
+    enum PreviewTab: String, CaseIterable, Identifiable {
+        case board = "9 图拼盘"
+        case individual = "逐张翻看"
+        var id: String { rawValue }
+    }
+
+    let result: DarkroomRenderer.MomentsGridExportResult
+    let palette: DarkroomPalette
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+
+    @State private var previewTab: PreviewTab = .board
+    @State private var activeIndex: Int = 0
+    @State private var isSaving: Bool = false
+    @State private var savedCount: Int?
+    @State private var saveErrorMessage: String?
+    @State private var showPermissionDeniedAlert: Bool = false
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                palette.canvas.ignoresSafeArea()
+
+                VStack(spacing: 14) {
+                    // Segment switcher
+                    HStack(spacing: 6) {
+                        ForEach(PreviewTab.allCases) { tab in
+                            let selected = previewTab == tab
+                            Button {
+                                FolioHaptics.selection()
+                                previewTab = tab
+                            } label: {
+                                Text(tab.rawValue)
+                                    .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
+                                    .foregroundStyle(selected ? palette.primaryText : palette.secondaryText)
+                                    .frame(maxWidth: .infinity, minHeight: 36)
+                                    .background(selected ? palette.surface : Color.clear)
+                                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(4)
+                    .background(palette.ghostButtonBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+
+                    Text("\(result.tiles.count) 张已调色成品 · 每张 \(result.tilePixelSize) × \(result.tilePixelSize) px · 显著性居中裁切")
+                        .font(FolioFonts.indexMono())
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+
+                    if previewTab == .board {
+                        if let img = UIImage(data: result.compositePngData) {
+                            Image(uiImage: img)
+                                .resizable()
+                                .scaledToFit()
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .shadow(color: Color.black.opacity(palette.isDark ? 0.35 : 0.12), radius: 14, y: 6)
+                                .padding(.horizontal, 16)
+                        }
+                        Spacer(minLength: 8)
+                    } else {
+                        TabView(selection: $activeIndex) {
+                            ForEach(Array(result.tiles.enumerated()), id: \.element.id) { idx, tile in
+                                VStack(spacing: 10) {
+                                    if let img = UIImage(data: tile.pngData) {
+                                        Image(uiImage: img)
+                                            .resizable()
+                                            .scaledToFit()
+                                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                            .shadow(color: Color.black.opacity(palette.isDark ? 0.35 : 0.12), radius: 12, y: 5)
+                                    }
+                                    Text(tile.title)
+                                        .font(FolioFonts.indexMono())
+                                        .foregroundStyle(palette.secondaryText)
+                                }
+                                .padding(.horizontal, 20)
+                                .tag(idx)
+                            }
+                        }
+                        .tabViewStyle(.page(indexDisplayMode: .automatic))
+                    }
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    VStack(spacing: 8) {
+                        if let saveErrorMessage {
+                            Text(saveErrorMessage)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(palette.dangerText)
+                        }
+
+                        HStack(spacing: 10) {
+                            Button {
+                                saveAllTiles()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if isSaving {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                            .tint(palette.primaryButtonFg)
+                                    } else {
+                                        Image(systemName: savedCount != nil ? "checkmark" : "square.and.arrow.down.on.square")
+                                    }
+                                    Text(savedCount.map { "已保存全部 \($0) 张" } ?? "批量保存 \(result.tiles.count) 张到相册")
+                                        .font(FolioFonts.action())
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 50)
+                                .background(savedCount != nil ? palette.emeraldText : palette.primaryButtonBg)
+                                .foregroundStyle(savedCount != nil ? Color.black : palette.primaryButtonFg)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .disabled(isSaving)
+
+                            ShareLink(items: result.allFileURLs) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "square.and.arrow.up")
+                                    Text("分享")
+                                        .font(FolioFonts.action())
+                                }
+                                .padding(.horizontal, 18)
+                                .frame(minHeight: 50)
+                                .background(palette.ghostButtonBg)
+                                .foregroundStyle(palette.primaryText)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 12)
+                    .background(palette.canvas.opacity(0.96).ignoresSafeArea(edges: .bottom))
+                }
+            }
+            .navigationTitle("九宫格成品导出")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                        .font(FolioFonts.action())
+                        .foregroundStyle(palette.primaryText)
+                }
+            }
+        }
+        .alert("未获相册添加权限", isPresented: $showPermissionDeniedAlert) {
+            Button("前往设置") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+            }
+            Button("继续使用分享", role: .cancel) {}
+        } message: {
+            Text("FolioZero 仅申请「仅添加照片」权限以批量写入 9 张成品，不会读取你的系统相册。")
+        }
+    }
+
+    private func saveAllTiles() {
+        guard !isSaving else { return }
+        isSaving = true
+        saveErrorMessage = nil
+        BatchPhotoKitSaver.save(
+            fileURLs: result.allFileURLs,
+            onDenied: {
+                isSaving = false
+                showPermissionDeniedAlert = true
+            },
+            onComplete: { res in
+                isSaving = false
+                switch res {
+                case .success(let count):
+                    savedCount = count
+                    FolioHaptics.notifySuccess()
+                case .failure(let err):
+                    saveErrorMessage = err.localizedDescription
+                    FolioHaptics.notifyError()
+                }
+            }
+        )
+    }
+}
+
+// MARK: - Export Preview ②: Xiaohongshu 3:4 Carousel Batch Preview
+
+private struct CarouselExportPreviewSheet: View {
+    let result: DarkroomRenderer.CarouselExportResult
+    let palette: DarkroomPalette
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+
+    @State private var activeIndex: Int = 0
+    @State private var isSaving: Bool = false
+    @State private var savedCount: Int?
+    @State private var saveErrorMessage: String?
+    @State private var showPermissionDeniedAlert: Bool = false
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                palette.canvas.ignoresSafeArea()
+
+                VStack(spacing: 12) {
+                    Text("\(result.slides.count) 页 3:4 杂志卡片 · 每页 \(result.pixelWidth) × \(result.pixelHeight) px")
+                        .font(FolioFonts.indexMono())
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+
+                    TabView(selection: $activeIndex) {
+                        ForEach(Array(result.slides.enumerated()), id: \.element.id) { idx, slide in
+                            VStack(spacing: 10) {
+                                if let img = UIImage(data: slide.pngData) {
+                                    Image(uiImage: img)
+                                        .resizable()
+                                        .scaledToFit()
+                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                        .shadow(color: Color.black.opacity(palette.isDark ? 0.35 : 0.12), radius: 14, y: 6)
+                                }
+                                Text(slide.title)
+                                    .font(FolioFonts.indexMono())
+                                    .foregroundStyle(palette.secondaryText)
+                            }
+                            .padding(.horizontal, 22)
+                            .tag(idx)
+                        }
+                    }
+                    .tabViewStyle(.page(indexDisplayMode: .automatic))
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    VStack(spacing: 8) {
+                        if let saveErrorMessage {
+                            Text(saveErrorMessage)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(palette.dangerText)
+                        }
+
+                        HStack(spacing: 10) {
+                            Button {
+                                saveAllSlides()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if isSaving {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                            .tint(palette.primaryButtonFg)
+                                    } else {
+                                        Image(systemName: savedCount != nil ? "checkmark" : "square.and.arrow.down.on.square")
+                                    }
+                                    Text(savedCount.map { "已保存全部 \($0) 页" } ?? "批量保存 \(result.slides.count) 页到相册")
+                                        .font(FolioFonts.action())
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 50)
+                                .background(savedCount != nil ? palette.emeraldText : palette.primaryButtonBg)
+                                .foregroundStyle(savedCount != nil ? Color.black : palette.primaryButtonFg)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .disabled(isSaving)
+
+                            ShareLink(items: result.allFileURLs) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "square.and.arrow.up")
+                                    Text("分享")
+                                        .font(FolioFonts.action())
+                                }
+                                .padding(.horizontal, 18)
+                                .frame(minHeight: 50)
+                                .background(palette.ghostButtonBg)
+                                .foregroundStyle(palette.primaryText)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 12)
+                    .background(palette.canvas.opacity(0.96).ignoresSafeArea(edges: .bottom))
+                }
+            }
+            .navigationTitle("3:4 轮播成品导出")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                        .font(FolioFonts.action())
+                        .foregroundStyle(palette.primaryText)
+                }
+            }
+        }
+        .alert("未获相册添加权限", isPresented: $showPermissionDeniedAlert) {
+            Button("前往设置") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+            }
+            Button("继续使用分享", role: .cancel) {}
+        } message: {
+            Text("FolioZero 仅申请「仅添加照片」权限以批量写入 3:4 轮播成品，不会读取你的系统相册。")
+        }
+    }
+
+    private func saveAllSlides() {
+        guard !isSaving else { return }
+        isSaving = true
+        saveErrorMessage = nil
+        BatchPhotoKitSaver.save(
+            fileURLs: result.allFileURLs,
+            onDenied: {
+                isSaving = false
+                showPermissionDeniedAlert = true
+            },
+            onComplete: { res in
+                isSaving = false
+                switch res {
+                case .success(let count):
+                    savedCount = count
+                    FolioHaptics.notifySuccess()
+                case .failure(let err):
+                    saveErrorMessage = err.localizedDescription
+                    FolioHaptics.notifyError()
+                }
+            }
+        )
+    }
+}
+
+// MARK: - Export Preview ③: Museum-Grade 2048px Poster Preview
 
 private struct ExportPosterPreviewSheet: View {
     let result: DarkroomRenderer.ExportResult
@@ -1043,51 +1657,24 @@ private struct ExportPosterPreviewSheet: View {
         guard !isSaving else { return }
         isSaving = true
         saveErrorMessage = nil
-
-        let currentStatus = PHPhotoLibrary.authorizationStatus(for: .addOnly)
-        switch currentStatus {
-        case .authorized, .limited:
-            performPhotoLibraryWrite()
-        case .notDetermined:
-            PHPhotoLibrary.requestAuthorization(for: .addOnly) { newStatus in
-                Task { @MainActor in
-                    if newStatus == .authorized || newStatus == .limited {
-                        performPhotoLibraryWrite()
-                    } else {
-                        isSaving = false
-                        showPermissionDeniedAlert = true
-                    }
-                }
-            }
-        case .denied:
-            isSaving = false
-            showPermissionDeniedAlert = true
-        case .restricted:
-            isSaving = false
-            saveErrorMessage = "系统限制写入相册，请改用右侧「分享」按钮。"
-        @unknown default:
-            isSaving = false
-            saveErrorMessage = "当前无法写入相册，请改用右侧「分享」按钮。"
-        }
-    }
-
-    private func performPhotoLibraryWrite() {
-        let fileURL = result.fileURL
-        PHPhotoLibrary.shared().performChanges({
-            let request = PHAssetCreationRequest.forAsset()
-            request.addResource(with: .photo, fileURL: fileURL, options: nil)
-        }) { success, error in
-            Task { @MainActor in
+        BatchPhotoKitSaver.save(
+            fileURLs: [result.fileURL],
+            onDenied: {
                 isSaving = false
-                if success {
+                showPermissionDeniedAlert = true
+            },
+            onComplete: { res in
+                isSaving = false
+                switch res {
+                case .success:
                     didSaveToPhotos = true
                     FolioHaptics.notifySuccess()
-                } else {
-                    saveErrorMessage = error?.localizedDescription ?? "保存失败，请重试或改用分享。"
+                case .failure(let err):
+                    saveErrorMessage = err.localizedDescription
                     FolioHaptics.notifyError()
                 }
             }
-        }
+        )
     }
 }
 #endif

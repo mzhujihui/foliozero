@@ -353,20 +353,18 @@ public struct EditorialCanvasView: View {
     private func computeHeroHeight(token: String, plateWidth: CGFloat, style: NarrativeStyle) -> CGFloat {
         let natural = LocalAssetStore.shared.pixelDimensions(for: token)
         let ratio = natural.map { $0.width / max(1, $0.height) } ?? 0.75
-        let maxHalfScreen = max(320, viewportHeight * 0.50)
-
-        let rawHeight: CGFloat
-        if style == .cinematicContact {
-            rawHeight = min(plateWidth * 0.72, maxHalfScreen * 0.78)
-        } else if ratio < 0.95 {
-            // Portrait: min(1.105 * C, 0.50 * screenHeight), snapped to 4pt grid
-            rawHeight = min(plateWidth * 1.105, maxHalfScreen)
-        } else {
-            // Landscape: C / 1.45 baseline, preserving ultra-wide proportions
-            let baseline = plateWidth / 1.45
-            rawHeight = ratio > 1.7 ? plateWidth / ratio : baseline
-        }
-        return max(220, (rawHeight / 4.0).rounded() * 4.0)
+        let factor = SaliencyCropGeometry.heroAspectHeightFactor(
+            naturalRatio: ratio,
+            style: style
+        )
+        let exactHeight = plateWidth * factor
+        let maxPortraitHeight = max(320, viewportHeight * 0.54)
+        // Banner/landscape and contact styles keep exact 1:1 ratio with 2048px print export;
+        // portrait covers cap softly on very short screens while staying aligned on modern iPhones.
+        let bounded = (style == .cinematicContact || ratio >= 0.95)
+            ? exactHeight
+            : min(exactHeight, maxPortraitHeight)
+        return max(180, (bounded / 2.0).rounded() * 2.0)
     }
 
     // MARK: - 2. PaletteStrip (Full-Measure Interactive 5-Color Ink Ribbon)
@@ -978,7 +976,14 @@ public struct EditorialCanvasView: View {
             )
         }
 
+        let portraitCount = plan.excluded.filter { $0.reasonCode == .autoExcludedPortrait && !(frameForToken($0.assetToken)?.isCulled ?? true) }.count
         let nightCount = plan.excluded.filter { $0.reasonCode == .autoExcludedNightScene && !(frameForToken($0.assetToken)?.isCulled ?? true) }.count
+        let protectedDesc: String = {
+            var parts: [String] = []
+            if portraitCount > 0 { parts.append("\(portraitCount) 张人像肤色") }
+            if nightCount > 0 { parts.append("\(nightCount) 张夜景暖光") }
+            return parts.isEmpty ? "。" : "，自动保护 \(parts.joined(separator: "与 "))。"
+        }()
         let slots = StrategyPreviewRow.buildSlots(
             frames: store.snapshot.frames,
             plan: plan,
@@ -1006,9 +1011,8 @@ public struct EditorialCanvasView: View {
 
                 Text(
                     plan.targets.isEmpty
-                        ? "当前没有可同步的同组照片，夜景与锁定图均保持原样。"
-                        : "可将 \(plan.targets.count) 张照片跟随主图（\(plan.referenceGrade.formattedTemp)）色调"
-                            + (nightCount > 0 ? "，自动保护 \(nightCount) 张夜景。" : "。")
+                        ? "当前没有可同步的同组照片，人像、夜景与锁定图均保持原样。"
+                        : "可将 \(plan.targets.count) 张日景/黄昏照跟随主图（\(plan.referenceGrade.formattedTemp)）色调\(protectedDesc)"
                 )
                 .font(FolioFonts.secondary())
                 .foregroundStyle(palette.secondaryText)

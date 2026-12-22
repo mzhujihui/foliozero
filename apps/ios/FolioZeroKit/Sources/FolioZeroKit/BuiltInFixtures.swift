@@ -1,27 +1,40 @@
 import Foundation
 
-/// Built-in zero-key, zero-permission editorial demo collection backed by 4 real 35mm JPG assets.
+/// Built-in zero-key, zero-permission editorial demo collection backed by 12 real 35mm JPG assets
+/// (9 curated frames for full 3x3 Moments grid + 3 authentic culled frames in the local cull basket).
 public enum BuiltInFixtures {
     public static let tripId = "kyoto_citywalk_01"
     public static let surfaceId = "surf_kyoto_citywalk_01"
     public static let threadId = "thread_kyoto_citywalk_01"
+
+    // 9 Curated frames
     public static let heroToken = "asset://kyoto_citywalk_01/kyoto_alley_hero"
     public static let archToken = "asset://kyoto_citywalk_01/museum_concrete_sky"
     public static let coffeeToken = "asset://kyoto_citywalk_01/cafe_travertine_sun"
+    public static let portraitToken = "asset://kyoto_citywalk_01/riverside_portrait"
+    public static let matchaToken = "asset://kyoto_citywalk_01/matcha_wagashi_counter"
+    public static let bambooToken = "asset://kyoto_citywalk_01/bamboo_plaster_wall"
+    public static let tramToken = "asset://kyoto_citywalk_01/dusk_tram_bridge"
     public static let nightToken = "asset://kyoto_citywalk_01/lantern_rain_night"
+    public static let rainWindowToken = "asset://kyoto_citywalk_01/rain_window_bokeh"
+
+    // 3 Authentic culled frames (folded into LocalCullBasket with real bundled thumbnails)
+    public static let cullMotionBlurToken = "asset://kyoto_citywalk_01/cull_cafe_motion_blur"
+    public static let cullAlleyDupToken = "asset://kyoto_citywalk_01/cull_alley_burst_dup"
+    public static let cullMuseumDupToken = "asset://kyoto_citywalk_01/cull_museum_burst_dup"
 
     public static func kyotoFrames() -> [SemanticFrame] {
         [
             SemanticFrame(
                 assetToken: heroToken,
-                aspectRatio: 1.5,
-                orientation: .landscape,
+                aspectRatio: 0.75,
+                orientation: .portrait,
                 aestheticsScore: 0.94,
                 sharpnessScore: 0.92,
                 sceneCategory: .daylight,
                 semanticTags: ["stone_alley", "cedar_eaves", "sunlight", "morning_mist"],
                 dominantPalette: ["#C8A986", "#8C6A4E", "#546D82", "#2A2622", "#D8CEC0"],
-                saliencyBox: SaliencyBox(x: 0.24, y: 0.18, width: 0.52, height: 0.64),
+                saliencyBox: SaliencyBox(x: 0.24, y: 0.20, width: 0.52, height: 0.60),
                 clusterId: "cluster_alley",
                 isCulled: false,
                 relativeStopLabel: "Stop 01 · Morning Stone Alley",
@@ -29,108 +42,242 @@ public enum BuiltInFixtures {
                 locked: true,
                 manualGrade: ManualGrade.portraCool,
                 toneProfile: ToneProfile(highlightRatio: 0.24, midtoneRatio: 0.44, shadowRatio: 0.32, keyMood: .balanced),
-                subjectCoverage: 0.33,
+                subjectCoverage: 0.31,
                 containsPortrait: false,
                 ambientKeywords: ["Kyoto", "Tea"]
             ),
             SemanticFrame(
                 assetToken: archToken,
-                aspectRatio: 1.33,
-                orientation: .landscape,
+                aspectRatio: 0.75,
+                orientation: .portrait,
                 aestheticsScore: 0.89,
                 sharpnessScore: 0.95,
                 sceneCategory: .daylight,
                 semanticTags: ["concrete_architecture", "geometric_shadow", "clear_sky", "minimal"],
                 dominantPalette: ["#3F4852", "#9AA7B2", "#D9DFE4", "#5F85A6", "#2A2622"],
-                saliencyBox: SaliencyBox(x: 0.16, y: 0.12, width: 0.68, height: 0.72),
+                saliencyBox: SaliencyBox(x: 0.16, y: 0.14, width: 0.68, height: 0.70),
                 clusterId: "cluster_museum",
                 isCulled: false,
                 relativeStopLabel: "Stop 02 · Concrete Courtyard",
-                capturedTimeBucket: "11:00-11:30",
+                capturedTimeBucket: "10:30-11:00",
                 locked: false,
                 manualGrade: nil,
                 toneProfile: ToneProfile(highlightRatio: 0.54, midtoneRatio: 0.31, shadowRatio: 0.15, keyMood: .highKey),
-                subjectCoverage: 0.49,
+                subjectCoverage: 0.48,
                 containsPortrait: false,
                 ambientKeywords: ["Gallery", "Museum"]
             ),
             SemanticFrame(
                 assetToken: coffeeToken,
-                aspectRatio: 0.75,
-                orientation: .portrait,
-                aestheticsScore: 0.87,
-                sharpnessScore: 0.88,
+                aspectRatio: 1.33,
+                orientation: .landscape,
+                aestheticsScore: 0.88,
+                sharpnessScore: 0.89,
                 sceneCategory: .goldenHour,
                 semanticTags: ["travertine_table", "sunbeam", "pour_over_coffee", "warm_window"],
                 dominantPalette: ["#4A3C31", "#B59A7D", "#DECBB5", "#F3EBE0", "#8C6A4E"],
-                saliencyBox: SaliencyBox(x: 0.22, y: 0.25, width: 0.56, height: 0.55),
+                saliencyBox: SaliencyBox(x: 0.24, y: 0.22, width: 0.52, height: 0.56),
                 clusterId: "cluster_cafe",
                 isCulled: false,
-                relativeStopLabel: "Stop 03 · Afternoon Window Cafe",
-                capturedTimeBucket: "16:30-17:00",
+                relativeStopLabel: "Stop 03 · Travertine Coffee Bar",
+                capturedTimeBucket: "11:30-12:00",
                 locked: false,
                 manualGrade: nil,
                 toneProfile: ToneProfile(highlightRatio: 0.34, midtoneRatio: 0.36, shadowRatio: 0.30, keyMood: .highContrast),
-                subjectCoverage: 0.31,
+                subjectCoverage: 0.29,
                 containsPortrait: false,
                 ambientKeywords: ["Coffee", "Roastery"]
             ),
             SemanticFrame(
-                assetToken: nightToken,
+                assetToken: portraitToken,
                 aspectRatio: 0.75,
                 orientation: .portrait,
+                aestheticsScore: 0.93,
+                sharpnessScore: 0.91,
+                sceneCategory: .portrait,
+                semanticTags: ["riverside_portrait", "natural_skin", "canal_bridge", "linen_coat"],
+                dominantPalette: ["#D6C3AC", "#8F6E56", "#3E3228", "#C8B8A2", "#6A5A49"],
+                // Anchored tightly on head & shoulders so 1:1 Moments grid and 3:4 cards never clip the head.
+                saliencyBox: SaliencyBox(x: 0.30, y: 0.18, width: 0.40, height: 0.42),
+                clusterId: "cluster_river",
+                isCulled: false,
+                relativeStopLabel: "Stop 04 · Shirakawa Canal Bridge",
+                capturedTimeBucket: "13:30-14:00",
+                locked: false,
+                manualGrade: nil,
+                toneProfile: ToneProfile(highlightRatio: 0.29, midtoneRatio: 0.45, shadowRatio: 0.26, keyMood: .balanced),
+                subjectCoverage: 0.38,
+                containsPortrait: true,
+                ambientKeywords: ["Canal", "Bridge"]
+            ),
+            SemanticFrame(
+                assetToken: matchaToken,
+                aspectRatio: 1.33,
+                orientation: .landscape,
+                aestheticsScore: 0.87,
+                sharpnessScore: 0.90,
+                sceneCategory: .daylight,
+                semanticTags: ["matcha_bowl", "wagashi", "wood_counter", "sunlight_slash"],
+                dominantPalette: ["#4F3A28", "#657B44", "#D8C9B0", "#292018", "#9B8568"],
+                saliencyBox: SaliencyBox(x: 0.18, y: 0.28, width: 0.66, height: 0.48),
+                clusterId: "cluster_teahouse",
+                isCulled: false,
+                relativeStopLabel: "Stop 05 · Afternoon Matcha Counter",
+                capturedTimeBucket: "14:30-15:00",
+                locked: false,
+                manualGrade: nil,
+                toneProfile: ToneProfile(highlightRatio: 0.22, midtoneRatio: 0.42, shadowRatio: 0.36, keyMood: .balanced),
+                subjectCoverage: 0.32,
+                containsPortrait: false,
+                ambientKeywords: ["Matcha", "Wagashi"]
+            ),
+            SemanticFrame(
+                assetToken: bambooToken,
+                aspectRatio: 0.75,
+                orientation: .portrait,
+                aestheticsScore: 0.86,
+                sharpnessScore: 0.88,
+                sceneCategory: .daylight,
+                semanticTags: ["plaster_wall", "bamboo_shadow", "minimal_texture", "afternoon_sun"],
+                dominantPalette: ["#D4C5AE", "#B6A58D", "#7C745D", "#545843", "#E4DAC8"],
+                saliencyBox: SaliencyBox(x: 0.10, y: 0.34, width: 0.72, height: 0.50),
+                clusterId: "cluster_bamboo",
+                isCulled: false,
+                relativeStopLabel: "Stop 06 · Plaster Wall & Bamboo",
+                capturedTimeBucket: "15:30-16:00",
+                locked: false,
+                manualGrade: nil,
+                toneProfile: ToneProfile(highlightRatio: 0.56, midtoneRatio: 0.36, shadowRatio: 0.08, keyMood: .highKey),
+                subjectCoverage: 0.36,
+                containsPortrait: false,
+                ambientKeywords: ["Garden", "Bamboo"]
+            ),
+            SemanticFrame(
+                assetToken: tramToken,
+                aspectRatio: 1.33,
+                orientation: .landscape,
+                aestheticsScore: 0.90,
+                sharpnessScore: 0.89,
+                sceneCategory: .goldenHour,
+                semanticTags: ["vintage_tram", "river_bridge", "dusk_glow", "amber_sky"],
+                dominantPalette: ["#E2B892", "#A9896B", "#4B5644", "#5F5143", "#C7A384"],
+                saliencyBox: SaliencyBox(x: 0.32, y: 0.38, width: 0.34, height: 0.26),
+                clusterId: "cluster_tram",
+                isCulled: false,
+                relativeStopLabel: "Stop 07 · Dusk Tram Over River",
+                capturedTimeBucket: "17:15-17:45",
+                locked: false,
+                manualGrade: nil,
+                toneProfile: ToneProfile(highlightRatio: 0.38, midtoneRatio: 0.44, shadowRatio: 0.18, keyMood: .balanced),
+                subjectCoverage: 0.24,
+                containsPortrait: false,
+                ambientKeywords: ["Tram", "Bridge"]
+            ),
+            SemanticFrame(
+                assetToken: nightToken,
+                aspectRatio: 1.33,
+                orientation: .landscape,
                 aestheticsScore: 0.91,
                 sharpnessScore: 0.86,
                 sceneCategory: .nightScene,
                 semanticTags: ["paper_lantern", "rain_reflection", "night_street", "amber_glow"],
                 dominantPalette: ["#14161A", "#38241C", "#C86D2E", "#F2C478", "#2A2622"],
-                saliencyBox: SaliencyBox(x: 0.30, y: 0.15, width: 0.42, height: 0.65),
+                saliencyBox: SaliencyBox(x: 0.26, y: 0.16, width: 0.48, height: 0.64),
                 clusterId: "cluster_night",
                 isCulled: false,
-                relativeStopLabel: "Stop 04 · Rainy Lantern Lane",
-                capturedTimeBucket: "20:00-20:30",
+                relativeStopLabel: "Stop 08 · Rainy Lantern Lane",
+                capturedTimeBucket: "19:45-20:15",
                 locked: false,
                 manualGrade: nil,
                 toneProfile: ToneProfile(highlightRatio: 0.14, midtoneRatio: 0.24, shadowRatio: 0.62, keyMood: .lowKey),
-                subjectCoverage: 0.27,
+                subjectCoverage: 0.31,
                 containsPortrait: false,
                 ambientKeywords: ["Lantern", "Bistro"]
             ),
             SemanticFrame(
-                assetToken: "asset://kyoto_citywalk_01/alley_burst_dup",
-                aspectRatio: 1.5,
+                assetToken: rainWindowToken,
+                aspectRatio: 0.75,
+                orientation: .portrait,
+                aestheticsScore: 0.89,
+                sharpnessScore: 0.84,
+                sceneCategory: .nightScene,
+                semanticTags: ["rain_window", "night_bokeh", "blue_hour", "warm_lights"],
+                dominantPalette: ["#181E28", "#4A617A", "#C78B4E", "#29221E", "#E6B87A"],
+                saliencyBox: SaliencyBox(x: 0.18, y: 0.22, width: 0.64, height: 0.56),
+                clusterId: "cluster_rain_window",
+                isCulled: false,
+                relativeStopLabel: "Stop 09 · Raindrop Bokeh Window",
+                capturedTimeBucket: "20:30-21:00",
+                locked: false,
+                manualGrade: nil,
+                toneProfile: ToneProfile(highlightRatio: 0.16, midtoneRatio: 0.30, shadowRatio: 0.54, keyMood: .lowKey),
+                subjectCoverage: 0.36,
+                containsPortrait: false,
+                ambientKeywords: ["Rain", "Window"]
+            ),
+            // 3 Authentic culled frames
+            SemanticFrame(
+                assetToken: cullMotionBlurToken,
+                aspectRatio: 1.33,
                 orientation: .landscape,
-                aestheticsScore: 0.58,
-                sharpnessScore: 0.62,
+                aestheticsScore: 0.32,
+                sharpnessScore: 0.16,
+                sceneCategory: .goldenHour,
+                semanticTags: ["cafe_table", "motion_blur"],
+                dominantPalette: ["#B8A68F", "#877460", "#4A3E33", "#D8C9B5", "#65584A"],
+                saliencyBox: SaliencyBox(x: 0.20, y: 0.20, width: 0.60, height: 0.60),
+                clusterId: "cluster_cafe_blur",
+                isCulled: true,
+                cullReason: "端侧运动模糊",
+                relativeStopLabel: "Stop 03 · Travertine Coffee Bar",
+                capturedTimeBucket: "11:30-12:00",
+                locked: false,
+                manualGrade: nil,
+                toneProfile: ToneProfile(highlightRatio: 0.34, midtoneRatio: 0.44, shadowRatio: 0.22, keyMood: .balanced),
+                subjectCoverage: 0.36,
+                containsPortrait: false
+            ),
+            SemanticFrame(
+                assetToken: cullAlleyDupToken,
+                aspectRatio: 0.75,
+                orientation: .portrait,
+                aestheticsScore: 0.64,
+                sharpnessScore: 0.72,
                 sceneCategory: .daylight,
                 semanticTags: ["stone_alley", "burst_duplicate"],
-                dominantPalette: ["#31363B", "#808991", "#C6B79E"],
-                saliencyBox: SaliencyBox(x: 0.25, y: 0.20, width: 0.50, height: 0.60),
+                dominantPalette: ["#C6B296", "#8A6A4E", "#52687B", "#2B2622", "#D5C9B9"],
+                saliencyBox: SaliencyBox(x: 0.24, y: 0.20, width: 0.52, height: 0.60),
                 clusterId: "cluster_alley",
                 isCulled: true,
                 cullReason: "端侧连拍重复帧",
                 relativeStopLabel: "Stop 01 · Morning Stone Alley",
                 capturedTimeBucket: "07:30-08:00",
                 locked: false,
-                manualGrade: nil
+                manualGrade: nil,
+                toneProfile: ToneProfile(highlightRatio: 0.25, midtoneRatio: 0.43, shadowRatio: 0.32, keyMood: .balanced),
+                subjectCoverage: 0.31,
+                containsPortrait: false
             ),
             SemanticFrame(
-                assetToken: "asset://kyoto_citywalk_01/street_motion_blur",
+                assetToken: cullMuseumDupToken,
                 aspectRatio: 0.75,
                 orientation: .portrait,
-                aestheticsScore: 0.34,
-                sharpnessScore: 0.29,
-                sceneCategory: .nightScene,
-                semanticTags: ["night_street", "motion_blur"],
-                dominantPalette: ["#16181D", "#4A3122", "#B56A36"],
-                saliencyBox: SaliencyBox(x: 0.20, y: 0.20, width: 0.60, height: 0.60),
-                clusterId: "cluster_night",
+                aestheticsScore: 0.61,
+                sharpnessScore: 0.70,
+                sceneCategory: .daylight,
+                semanticTags: ["concrete_architecture", "burst_duplicate"],
+                dominantPalette: ["#414A54", "#98A4AF", "#D6DCE1", "#5D82A2", "#2C2824"],
+                saliencyBox: SaliencyBox(x: 0.16, y: 0.14, width: 0.68, height: 0.70),
+                clusterId: "cluster_museum",
                 isCulled: true,
-                cullReason: "端侧运动模糊",
-                relativeStopLabel: "Stop 04 · Rainy Lantern Lane",
-                capturedTimeBucket: "20:00-20:30",
+                cullReason: "端侧连拍重复帧",
+                relativeStopLabel: "Stop 02 · Concrete Courtyard",
+                capturedTimeBucket: "10:30-11:00",
                 locked: false,
-                manualGrade: nil
+                manualGrade: nil,
+                toneProfile: ToneProfile(highlightRatio: 0.52, midtoneRatio: 0.33, shadowRatio: 0.15, keyMood: .highKey),
+                subjectCoverage: 0.48,
+                containsPortrait: false
             ),
         ]
     }
@@ -138,7 +285,7 @@ public enum BuiltInFixtures {
     public static func initialKyotoEvents() -> [AgUiEvent] {
         let frames = kyotoFrames()
         let eligible = frames.filter { !$0.isCulled }
-        let palette = ["#C8A986", "#8C6A4E", "#546D82", "#2A2622", "#D8CEC0"]
+        let palette = ["#C8A986", "#8C6A4E", "#546D82", "#657B44", "#2A2622"]
         let gradePlan = try? GradingEngine.computeGroupGradePlan(
             frames: frames,
             referenceAssetToken: heroToken,
@@ -157,10 +304,10 @@ public enum BuiltInFixtures {
                 "component": .object([
                     "HeroSpread": .object([
                         "title": .string("午后杉木与斜阳"),
-                        "subtitle": .string("端侧已折叠 1 张连拍重复与 1 张运动模糊 · 4 张 35mm 精选"),
-                        "issueLabel": .string("ISSUE 04 · 4 FRAMES · DAYLIGHT"),
+                        "subtitle": .string(""),
+                        "issueLabel": .string("ISSUE 04 · 9 FRAMES · KYOTO WALK"),
                         "assetToken": .string(heroToken),
-                        "aspectRatio": .double(1.5),
+                        "aspectRatio": .double(0.75),
                         "locked": .bool(true),
                         "gradeBindingPath": .string("/frames/0/manualGrade"),
                         "layoutDensity": .string("editorial_classic"),
@@ -197,11 +344,27 @@ public enum BuiltInFixtures {
                         "items": .array([
                             .object([
                                 "assetToken": .string(archToken),
-                                "caption": .string("STOP 02 · 11:15 · 5200K"),
+                                "caption": .string("清水混凝土与晴空"),
                             ]),
                             .object([
                                 "assetToken": .string(coffeeToken),
-                                "caption": .string("STOP 03 · 16:42 · 4800K"),
+                                "caption": .string("斜阳落进手冲杯沿。"),
+                            ]),
+                            .object([
+                                "assetToken": .string(portraitToken),
+                                "caption": .string("白川桥畔自然光人像"),
+                            ]),
+                            .object([
+                                "assetToken": .string(matchaToken),
+                                "caption": .string("木桌上的抹茶与和菓子"),
+                            ]),
+                            .object([
+                                "assetToken": .string(bambooToken),
+                                "caption": .string("灰泥墙面与午后竹影"),
+                            ]),
+                            .object([
+                                "assetToken": .string(tramToken),
+                                "caption": .string("黄昏有轨电车驶过河桥"),
                             ]),
                         ]),
                     ]),
@@ -213,7 +376,7 @@ public enum BuiltInFixtures {
                     "SectionDivider": .object([
                         "label": .string("ACT II · RAIN & AMBER"),
                         "chapterIndex": .int(2),
-                        "timeBucket": .string("20:00-20:30"),
+                        "timeBucket": .string("19:45-21:00"),
                         "style": .string("hairline"),
                     ]),
                 ]),
@@ -223,11 +386,11 @@ public enum BuiltInFixtures {
                 "component": .object([
                     "FilmStrip": .object([
                         "title": .string("精选接触印相序列"),
-                        "caption": .string("含雨夜灯笼巷 · 点击任意帧进入 60fps 暗房调色"),
+                        "caption": .string("含白川人像与双雨夜暖光 · 点击任意帧进入 60fps 暗房调色"),
                         "itemsPath": .string("/frames"),
                         "showExposureBadges": .bool(true),
                         "highlightLocked": .bool(true),
-                        "maxVisible": .int(8),
+                        "maxVisible": .int(12),
                     ]),
                 ]),
             ]),
@@ -235,7 +398,7 @@ public enum BuiltInFixtures {
                 "id": .string("grade_strategy_card"),
                 "component": .object([
                     "GradeStrategyCard": .object([
-                        "title": .string("AG-UI 色调对齐策略"),
+                        "title": .string("色调对齐建议"),
                         "strategyPath": .string("/gradeStrategy"),
                         "actionId": .string("grade_strategy"),
                         "showExcludedReasons": .bool(true),
@@ -253,7 +416,7 @@ public enum BuiltInFixtures {
                 threadId: threadId,
                 runId: "run_kyoto_001",
                 name: CatalogRegistry.reasoningNamespace,
-                value: .object(["delta": .string("已收到 6 帧端侧语义摘要（原图 0 字节外发、0 原始 GPS）；已折叠 2 帧低质/连拍帧，保留 4 帧精选进入暗房画册。")])
+                value: .object(["delta": .string("已收到 12 帧端侧语义摘要（原图 0 字节外发、0 原始 GPS）；已折叠 2 帧连拍重复与 1 帧运动模糊，保留 9 帧精选（含 1 人像与 2 夜景）进入暗房画册。")])
             ),
             AgUiEvent(
                 type: "STATE_SNAPSHOT",

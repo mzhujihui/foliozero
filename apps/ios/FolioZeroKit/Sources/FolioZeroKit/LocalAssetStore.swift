@@ -20,12 +20,21 @@ public final class LocalAssetStore: @unchecked Sendable {
 
     public static let builtInTripId = "kyoto_citywalk_01"
 
-    /// Built-in 4 clean-room 35mm film samples bundled in FolioZeroKit's Bundle.module.
+    /// Built-in 12 clean-room 35mm film samples bundled in FolioZeroKit's Bundle.module
+    /// (9 curated frames for full 3x3 Moments grid + 3 authentic culled frames).
     public static let builtInSampleMap: [String: String] = [
         "asset://kyoto_citywalk_01/kyoto_alley_hero": "kyoto-alley-hero",
         "asset://kyoto_citywalk_01/museum_concrete_sky": "museum-concrete-sky",
         "asset://kyoto_citywalk_01/cafe_travertine_sun": "cafe-travertine-sun",
+        "asset://kyoto_citywalk_01/riverside_portrait": "riverside-portrait",
+        "asset://kyoto_citywalk_01/matcha_wagashi_counter": "matcha-wagashi-counter",
+        "asset://kyoto_citywalk_01/bamboo_plaster_wall": "bamboo-plaster-wall",
+        "asset://kyoto_citywalk_01/dusk_tram_bridge": "dusk-tram-bridge",
         "asset://kyoto_citywalk_01/lantern_rain_night": "lantern-rain-night",
+        "asset://kyoto_citywalk_01/rain_window_bokeh": "rain-window-bokeh",
+        "asset://kyoto_citywalk_01/cull_cafe_motion_blur": "cull-cafe-motion-blur",
+        "asset://kyoto_citywalk_01/cull_alley_burst_dup": "cull-alley-burst-dup",
+        "asset://kyoto_citywalk_01/cull_museum_burst_dup": "cull-museum-burst-dup",
     ]
 
     private let lock = NSLock()
@@ -35,8 +44,8 @@ public final class LocalAssetStore: @unchecked Sendable {
     private var tokenToFileURL: [String: URL] = [:]
     private let cgCache: NSCache<NSString, CGImage> = {
         let cache = NSCache<NSString, CGImage>()
-        cache.countLimit = 48
-        cache.totalCostLimit = 80 * 1024 * 1024 // 80 MB ceiling
+        cache.countLimit = 64
+        cache.totalCostLimit = 96 * 1024 * 1024 // 96 MB ceiling
         return cache
     }()
 
@@ -60,13 +69,30 @@ public final class LocalAssetStore: @unchecked Sendable {
         return Bundle.module.url(forResource: resourceName, withExtension: "jpg")
     }
 
-    public func allBuiltInSampleTokens() -> [String] {
+    public func builtInCuratedSampleTokens() -> [String] {
         [
             "asset://kyoto_citywalk_01/kyoto_alley_hero",
             "asset://kyoto_citywalk_01/museum_concrete_sky",
             "asset://kyoto_citywalk_01/cafe_travertine_sun",
+            "asset://kyoto_citywalk_01/riverside_portrait",
+            "asset://kyoto_citywalk_01/matcha_wagashi_counter",
+            "asset://kyoto_citywalk_01/bamboo_plaster_wall",
+            "asset://kyoto_citywalk_01/dusk_tram_bridge",
             "asset://kyoto_citywalk_01/lantern_rain_night",
+            "asset://kyoto_citywalk_01/rain_window_bokeh",
         ]
+    }
+
+    public func builtInCulledSampleTokens() -> [String] {
+        [
+            "asset://kyoto_citywalk_01/cull_cafe_motion_blur",
+            "asset://kyoto_citywalk_01/cull_alley_burst_dup",
+            "asset://kyoto_citywalk_01/cull_museum_burst_dup",
+        ]
+    }
+
+    public func allBuiltInSampleTokens() -> [String] {
+        builtInCuratedSampleTokens() + builtInCulledSampleTokens()
     }
 
     // MARK: - Stable Asset Registration (Appending never resets or reuses old IDs)

@@ -112,6 +112,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
     public var title: String
     public var narrativeAnchor: String?
     public var narrativeStyle: NarrativeStyle
+    public var publishMode: PublishMode
     public var whitespaceScale: Double
     public var frames: [SemanticFrame]
     public var palette: [String]
@@ -129,7 +130,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
     public var monochromeAssets: Set<String>
 
     enum CodingKeys: String, CodingKey {
-        case tripId, threadId, surfaceId, rootComponentId, title, narrativeAnchor, narrativeStyle
+        case tripId, threadId, surfaceId, rootComponentId, title, narrativeAnchor, narrativeStyle, publishMode
         case whitespaceScale, frames, palette, components, dataModel, lockedAssets, gradeStrategy
         case lastAssistantSummary, lastReasoning, userConfirmedAudit, themePreference
         case serverBaseURL, activeRunId, monochromeAssets
@@ -143,6 +144,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         title: String = "午后杉木与斜阳",
         narrativeAnchor: String? = nil,
         narrativeStyle: NarrativeStyle = .editorialClassic,
+        publishMode: PublishMode = .momentsGrid,
         whitespaceScale: Double = 1.0,
         frames: [SemanticFrame] = [],
         palette: [String] = [],
@@ -165,6 +167,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         self.title = title
         self.narrativeAnchor = narrativeAnchor
         self.narrativeStyle = narrativeStyle
+        self.publishMode = publishMode
         self.whitespaceScale = whitespaceScale
         self.frames = frames
         self.palette = palette
@@ -190,6 +193,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         title = try c.decode(String.self, forKey: .title)
         narrativeAnchor = try c.decodeIfPresent(String.self, forKey: .narrativeAnchor)
         narrativeStyle = try c.decode(NarrativeStyle.self, forKey: .narrativeStyle)
+        publishMode = try c.decodeIfPresent(PublishMode.self, forKey: .publishMode) ?? .momentsGrid
         whitespaceScale = try c.decode(Double.self, forKey: .whitespaceScale)
         frames = try c.decode([SemanticFrame].self, forKey: .frames)
         palette = try c.decode([String].self, forKey: .palette)
@@ -305,9 +309,14 @@ public final class SurfaceStore: ObservableObject {
         }
 
         let initialSnapshot = Self.loadFromDisk(url: self.storageURL) ?? FolioSnapshot()
-        let needsBuiltInSeed = initialSnapshot.components.isEmpty && autoLoadBuiltInIfEmpty
-        self.snapshot = initialSnapshot
-        self.lastAuditReport = Self.buildAuditReport(for: initialSnapshot)
+        let isOutdatedDemoSeed = initialSnapshot.isBuiltInDemo && initialSnapshot.frames.count < 12
+        let needsBuiltInSeed = (initialSnapshot.components.isEmpty || isOutdatedDemoSeed) && autoLoadBuiltInIfEmpty
+        let resolvedInitial = needsBuiltInSeed ? FolioSnapshot(
+            themePreference: initialSnapshot.themePreference,
+            serverBaseURL: initialSnapshot.serverBaseURL
+        ) : initialSnapshot
+        self.snapshot = resolvedInitial
+        self.lastAuditReport = Self.buildAuditReport(for: resolvedInitial)
 
         if needsBuiltInSeed {
             let seedFrames = BuiltInFixtures.kyotoFrames()
@@ -348,6 +357,7 @@ public final class SurfaceStore: ObservableObject {
         let seedFrames = BuiltInFixtures.kyotoFrames()
         var fresh = FolioSnapshot(
             narrativeAnchor: "京都雨后半日建筑散步",
+            publishMode: snapshot.publishMode,
             themePreference: snapshot.themePreference,
             serverBaseURL: snapshot.serverBaseURL
         )
@@ -361,7 +371,7 @@ public final class SurfaceStore: ObservableObject {
         fallbackAlert = nil
         refreshAuditReport()
         persistToDisk()
-        statusBanner = "已恢复京都 35mm 内置样片画册"
+        statusBanner = "已恢复京都 12 张 35mm 内置样片库"
     }
 
     // MARK: - Atomic Transactional Event Validation & Commit
@@ -891,7 +901,7 @@ public final class SurfaceStore: ObservableObject {
         invalidateSessionConsent()
         refreshAuditReport()
         persistToDisk()
-        statusBanner = "已同步调色至 \(plan.targets.count) 张照片，自动保护夜景与锁定图"
+        statusBanner = Self.gradeSyncBanner(plan: plan, frames: working.frames)
         return plan.targets.count
     }
 
@@ -921,8 +931,25 @@ public final class SurfaceStore: ObservableObject {
         invalidateSessionConsent()
         refreshAuditReport()
         persistToDisk()
-        statusBanner = "已同步调色至 \(plan.targets.count) 张照片，自动保护夜景"
+        statusBanner = Self.gradeSyncBanner(plan: plan, frames: working.frames)
         return plan.targets.count
+    }
+
+    public static func gradeSyncBanner(plan: GroupGradePlan, frames: [SemanticFrame]) -> String {
+        let frameMap = Dictionary(uniqueKeysWithValues: frames.map { ($0.assetToken, $0) })
+        let portraitCount = plan.excluded.filter {
+            $0.reasonCode == .autoExcludedPortrait && !(frameMap[$0.assetToken]?.isCulled ?? true)
+        }.count
+        let nightCount = plan.excluded.filter {
+            $0.reasonCode == .autoExcludedNightScene && !(frameMap[$0.assetToken]?.isCulled ?? true)
+        }.count
+        var protectedParts: [String] = []
+        if portraitCount > 0 { protectedParts.append("\(portraitCount) 张人像肤色") }
+        if nightCount > 0 { protectedParts.append("\(nightCount) 张夜景暖光") }
+        if protectedParts.isEmpty {
+            return "已同步调色至 \(plan.targets.count) 张照片"
+        }
+        return "已同步调色至 \(plan.targets.count) 张，自动保护 \(protectedParts.joined(separator: "与 "))"
     }
 
     @discardableResult
@@ -1495,6 +1522,47 @@ public final class SurfaceStore: ObservableObject {
     public func setThemePreference(_ pref: FolioThemePreference) {
         snapshot.themePreference = pref
         persistToDisk()
+    }
+
+    public func setPublishMode(_ mode: PublishMode) {
+        guard snapshot.publishMode != mode else { return }
+        snapshot.publishMode = mode
+        persistToDisk()
+    }
+
+    public func setCoverAsset(assetToken: String) {
+        guard let idx = snapshot.frames.firstIndex(where: { $0.assetToken == assetToken && !$0.isCulled }) else { return }
+        pushUndoSnapshot(kind: .relayout, label: "撤销更换封面")
+        var updated = snapshot
+        // Unlock previous cover role entry if different
+        if let prevCover = updated.coverAssetToken, prevCover != assetToken {
+            if let prevIdx = updated.frames.firstIndex(where: { $0.assetToken == prevCover }) {
+                updated.frames[prevIdx].locked = false
+            }
+            updated.lockedAssets.removeValue(forKey: prevCover)
+        }
+        updated.frames[idx].locked = true
+        updated.lockedAssets[assetToken] = LockedAssetRecord(
+            locked: true,
+            role: "cover",
+            manualGrade: updated.frames[idx].manualGrade
+        )
+        if let root = updated.components[updated.rootComponentId], root.componentName == "HeroSpread" {
+            var props = root.props
+            props["assetToken"] = .string(assetToken)
+            props["aspectRatio"] = .double(updated.frames[idx].aspectRatio)
+            props["locked"] = .bool(true)
+            updated.components[updated.rootComponentId] = A2UIComponentNode(
+                id: root.id,
+                component: ["HeroSpread": .object(props)]
+            )
+        }
+        snapshot = updated
+        mutationGeneration += 1
+        recomputeGradeStrategy(referenceToken: assetToken)
+        refreshAuditReport()
+        persistToDisk()
+        statusBanner = "已将所选照片设为 C 位锁定封面"
     }
 
     /// Sets or clears the optional 3-second thematic anchor (≤ 64 chars) after PrivacyFirewall PII/GPS/Base64 auditing.

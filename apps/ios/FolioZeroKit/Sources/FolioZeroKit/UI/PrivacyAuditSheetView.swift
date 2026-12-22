@@ -28,6 +28,7 @@ public struct PrivacyAuditSheetView: View {
     @State private var activeTab: Tab
     @State private var showCulledDescriptions: Bool = false
     @State private var showAllSerializedFields: Bool = false
+    @State private var showEligibleCullManager: Bool = false
     @State private var expandedTagFrames: Set<String> = []
     @State private var serverDraftURL: String = ""
     @State private var serverProbeMessage: String?
@@ -592,9 +593,10 @@ public struct PrivacyAuditSheetView: View {
 
     private var cullBasketContent: some View {
         let culled = store.snapshot.culledFrames
+        let eligible = store.snapshot.eligibleFrames
 
         return VStack(alignment: .leading, spacing: 16) {
-            Text("从画册移走的照片仅在此暂存，不会修改或删除系统相册中的原图。")
+            Text("端侧预筛折叠的运动模糊与连拍重复帧仅在此暂存，不会修改或删除系统相册中的原图，可随时恢复入册或再次移回废片篮。")
                 .font(FolioFonts.secondary())
                 .foregroundStyle(palette.secondaryText)
                 .lineSpacing(3)
@@ -604,27 +606,33 @@ public struct PrivacyAuditSheetView: View {
                     Image(systemName: "tray")
                         .font(.system(size: 28, weight: .light))
                         .foregroundStyle(palette.secondaryText)
-                    Text("这本画册没有筛掉照片")
+                    Text("废片篮已清空 · 全部照片均已入册")
                         .font(FolioFonts.action())
                         .foregroundStyle(palette.primaryText)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 48)
+                .padding(.vertical, 36)
             } else {
                 LazyVStack(spacing: 14) {
                     ForEach(culled) { frame in
                         let hasAsset = LocalAssetStore.shared.hasAsset(for: frame.assetToken)
+                        let badge = cullReasonBadge(frame.cullReason)
                         HStack(spacing: 14) {
                             if hasAsset {
                                 GradedPhotoView(
                                     assetToken: frame.assetToken,
                                     grade: nil,
                                     tier: .analysis,
-                                    bypassGrade: true
+                                    bypassGrade: true,
+                                    saliencyBox: frame.saliencyBox
                                 )
                                 .frame(width: 72, height: 88)
                                 .clipped()
                                 .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .stroke(palette.border, lineWidth: hairline)
+                                )
                             } else {
                                 ZStack {
                                     Rectangle().fill(palette.ghostButtonBg)
@@ -641,30 +649,43 @@ public struct PrivacyAuditSheetView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                             }
 
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(humanReadableCullReason(frame.cullReason))
-                                    .font(FolioFonts.action())
-                                    .foregroundStyle(palette.primaryText)
-                                Text(hasAsset ? "\(frame.sceneCategory.displayName) · \(frame.capturedTimeBucket)" : "示例记录 · 无本地原片文件")
-                                    .font(FolioFonts.secondary())
-                                    .foregroundStyle(palette.secondaryText)
-                                if !hasAsset && !store.snapshot.isBuiltInDemo {
-                                    Text("请重新从相册导入原片")
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(palette.copperAccent)
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 5) {
+                                    Image(systemName: badge.icon)
+                                        .font(.system(size: 10, weight: .semibold))
+                                    Text(badge.label)
+                                        .font(.system(size: 11, weight: .semibold))
                                 }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(badge.isBlur ? palette.dangerBg : palette.copperFill)
+                                .foregroundStyle(badge.isBlur ? palette.dangerText : palette.copperAccent)
+                                .clipShape(Capsule())
+
+                                Text(frame.relativeStopLabel)
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(palette.primaryText)
+                                    .lineLimit(1)
+
+                                Text(
+                                    hasAsset
+                                        ? "\(frame.sceneCategory.displayName) · 清晰度 \(Int((frame.sharpnessScore * 100).rounded()))%"
+                                        : "示例记录 · 无本地原片文件"
+                                )
+                                .font(FolioFonts.secondary())
+                                .foregroundStyle(palette.secondaryText)
                             }
 
-                            Spacer()
+                            Spacer(minLength: 4)
 
-                            Button("恢复") {
+                            Button("恢复入册") {
                                 FolioHaptics.lightImpact()
                                 withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.28)) {
                                     _ = store.restoreCulledFrame(assetToken: frame.assetToken)
                                 }
                             }
-                            .font(.system(size: 14, weight: .semibold))
-                            .padding(.horizontal, 14)
+                            .font(.system(size: 13, weight: .semibold))
+                            .padding(.horizontal, 12)
                             .frame(minWidth: 44, minHeight: 38)
                             .background(hasAsset ? palette.primaryButtonBg : palette.ghostButtonBg)
                             .foregroundStyle(hasAsset ? palette.primaryButtonFg : palette.secondaryText)
@@ -682,7 +703,92 @@ public struct PrivacyAuditSheetView: View {
                 }
             }
 
-            if !store.snapshot.eligibleFrames.isEmpty {
+            // Reversible toggle to move any unlocked curated photo back into the cull basket
+            if !eligible.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    Rectangle().fill(palette.border).frame(height: hairline)
+
+                    Button {
+                        FolioHaptics.selection()
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            showEligibleCullManager.toggle()
+                        }
+                    } label: {
+                        HStack {
+                            Text("管理已入选照片（\(eligible.count) 张 · 可移回废片篮）")
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(palette.primaryText)
+                            Spacer()
+                            Text(showEligibleCullManager ? "收起" : "展开")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(palette.copperAccent)
+                        }
+                        .frame(minHeight: 40)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if showEligibleCullManager {
+                        LazyVStack(spacing: 10) {
+                            ForEach(eligible) { frame in
+                                HStack(spacing: 12) {
+                                    GradedPhotoView(
+                                        assetToken: frame.assetToken,
+                                        grade: frame.manualGrade,
+                                        isMonochrome: store.isMonochrome(assetToken: frame.assetToken),
+                                        tier: .analysis,
+                                        saliencyBox: frame.saliencyBox
+                                    )
+                                    .frame(width: 48, height: 56)
+                                    .clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(frame.relativeStopLabel)
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundStyle(palette.primaryText)
+                                            .lineLimit(1)
+                                        Text(frame.locked ? "\(frame.sceneCategory.displayName) · 封面已锁定" : "\(frame.sceneCategory.displayName) · \(frame.capturedTimeBucket)")
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(palette.secondaryText)
+                                    }
+
+                                    Spacer()
+
+                                    if frame.locked {
+                                        Text("已锁定")
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundStyle(palette.copperAccent)
+                                            .padding(.horizontal, 10)
+                                    } else {
+                                        Button("移回废片篮") {
+                                            FolioHaptics.lightImpact()
+                                            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.24)) {
+                                                store.cullFrame(assetToken: frame.assetToken, reason: "手动移回废片篮")
+                                            }
+                                        }
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .padding(.horizontal, 12)
+                                        .frame(minHeight: 34)
+                                        .background(palette.ghostButtonBg)
+                                        .foregroundStyle(palette.primaryText)
+                                        .clipShape(Capsule())
+                                    }
+                                }
+                                .padding(10)
+                                .background(palette.surface)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .stroke(palette.border, lineWidth: hairline)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !eligible.isEmpty {
                 Button {
                     FolioHaptics.selection()
                     dismiss()
@@ -690,7 +796,7 @@ public struct PrivacyAuditSheetView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "square.and.arrow.up")
-                        Text("导出 2048 像素宽长图")
+                        Text("导出当前成品（\(store.snapshot.publishMode.shortTitle)）")
                             .font(FolioFonts.action())
                     }
                     .frame(maxWidth: .infinity, minHeight: 48)
@@ -698,9 +804,20 @@ public struct PrivacyAuditSheetView: View {
                     .foregroundStyle(palette.primaryButtonFg)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
-                .padding(.top, 8)
+                .padding(.top, 4)
             }
         }
+    }
+
+    private func cullReasonBadge(_ raw: String?) -> (label: String, icon: String, isBlur: Bool) {
+        let reason = humanReadableCullReason(raw)
+        if reason.contains("模糊") {
+            return ("运动模糊", "camera.metering.unknown", true)
+        }
+        if reason.contains("连拍") || reason.contains("重复") {
+            return ("连拍重复", "square.on.square", false)
+        }
+        return (reason, "tray.and.arrow.down", false)
     }
 
     // MARK: - Isolated 5-Case Chaos Self-Test Section
@@ -955,6 +1072,27 @@ public struct PrivacyAuditSheetView: View {
             "rain_reflection": "雨夜倒影",
             "night_street": "夜街",
             "amber_glow": "琥珀微光",
+            "riverside_portrait": "河畔人像",
+            "natural_skin": "自然肤色",
+            "canal_bridge": "白川木桥",
+            "linen_coat": "亚麻风衣",
+            "matcha_bowl": "抹茶茶碗",
+            "wagashi": "和菓子",
+            "wood_counter": "木质茶台",
+            "sunlight_slash": "斜阳切光",
+            "plaster_wall": "灰泥素墙",
+            "bamboo_shadow": "竹影",
+            "minimal_texture": "极简肌理",
+            "afternoon_sun": "午后晴光",
+            "vintage_tram": "有轨电车",
+            "river_bridge": "跨河长桥",
+            "dusk_glow": "黄昏余晖",
+            "amber_sky": "琥珀暮色",
+            "rain_window": "雨滴玻璃窗",
+            "night_bokeh": "夜景散景",
+            "blue_hour": "蓝调时刻",
+            "warm_lights": "暖光街灯",
+            "cafe_table": "咖啡桌面",
             "burst_duplicate": "连拍重复",
             "motion_blur": "运动模糊",
         ]

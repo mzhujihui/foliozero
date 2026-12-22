@@ -69,6 +69,56 @@ public enum NarrativeStyle: String, Codable, Sendable, CaseIterable {
     }
 }
 
+/// Three high-frequency social publishing formats supported by FolioZero.
+public enum PublishMode: String, Codable, Sendable, CaseIterable, Identifiable {
+    case momentsGrid = "moments_grid"
+    case xiaohongshuCarousel = "xiaohongshu_carousel"
+    case longFormZine = "long_form_zine"
+
+    public var id: String { rawValue }
+
+    public var shortTitle: String {
+        switch self {
+        case .momentsGrid: return "九宫格"
+        case .xiaohongshuCarousel: return "3:4 轮播"
+        case .longFormZine: return "长图画册"
+        }
+    }
+
+    public var fullTitle: String {
+        switch self {
+        case .momentsGrid: return "朋友圈 · 九宫格"
+        case .xiaohongshuCarousel: return "小红书 · 3:4 轮播"
+        case .longFormZine: return "画册 · 经典长图"
+        }
+    }
+
+    public var systemIcon: String {
+        switch self {
+        case .momentsGrid: return "square.grid.3x3"
+        case .xiaohongshuCarousel: return "rectangle.portrait.on.rectangle.portrait"
+        case .longFormZine: return "doc.richtext"
+        }
+    }
+}
+
+/// Three restrained caption tones for WeChat Moments 9-grid publishing.
+public enum MomentsCopyStyle: String, Codable, Sendable, CaseIterable, Identifiable {
+    case minimal = "minimal"
+    case atmosphere = "atmosphere"
+    case whitespace = "whitespace"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .minimal: return "极简短句"
+        case .atmosphere: return "光影氛围"
+        case .whitespace: return "留白一句"
+        }
+    }
+}
+
 public enum GradeExclusionReasonCode: String, Codable, Sendable {
     case autoExcludedNightScene = "AUTO_EXCLUDED_NIGHT_SCENE"
     case autoExcludedPortrait = "AUTO_EXCLUDED_PORTRAIT"

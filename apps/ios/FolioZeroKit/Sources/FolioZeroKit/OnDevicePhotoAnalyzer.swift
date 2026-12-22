@@ -175,9 +175,10 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             max(0.0, GradingEngine.roundTo(visionOutput.saliencyBox.width * visionOutput.saliencyBox.height, decimals: 2))
         )
 
-        // 4. Scene category classification (combining Vision semantic labels + luminance/warmth metrics)
+        // 4. Scene category classification (combining Vision semantic labels + face presence + luminance/warmth metrics)
         let sceneCategory = Self.inferSceneCategory(
             tags: visionOutput.tags,
+            containsPortrait: visionOutput.containsPortrait,
             averageLuminance: colorStats.averageLuminance,
             warmthRatio: colorStats.warmthRatio,
             darkPixelFraction: colorStats.darkPixelFraction
@@ -683,16 +684,17 @@ public final class OnDevicePhotoAnalyzer: Sendable {
 
     private static func inferSceneCategory(
         tags: [String],
+        containsPortrait: Bool,
         averageLuminance: Double,
         warmthRatio: Double,
         darkPixelFraction: Double
     ) -> SceneCategory {
         let joined = tags.joined(separator: " ")
 
-        if joined.contains("portrait") || joined.contains("people") || joined.contains("person") || joined.contains("face") || joined.contains("human") {
+        if containsPortrait || joined.contains("portrait") || joined.contains("people") || joined.contains("person") || joined.contains("face") || joined.contains("human") {
             return .portrait
         }
-        if averageLuminance < 0.28 || darkPixelFraction > 0.56 || joined.contains("night") || joined.contains("lantern") || joined.contains("neon") {
+        if averageLuminance < 0.34 || darkPixelFraction > 0.45 || joined.contains("night") || joined.contains("lantern") || joined.contains("neon") || joined.contains("bokeh") {
             return .nightScene
         }
         if (warmthRatio > 1.24 && averageLuminance >= 0.30 && averageLuminance <= 0.68)

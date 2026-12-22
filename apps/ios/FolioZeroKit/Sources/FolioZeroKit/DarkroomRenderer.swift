@@ -67,6 +67,26 @@ public enum SaliencyCropGeometry {
         let centerOffsetY = draw.midY - target.midY
         return CGSize(width: centerOffsetX, height: centerOffsetY)
     }
+
+    /// Unified hero cover height-to-width ratio shared 1:1 between EditorialCanvasView and
+    /// DarkroomRenderer.exportEditorialPoster2048 so landscape/banner and contact layouts match exactly.
+    public static func heroAspectHeightFactor(
+        naturalRatio: CGFloat,
+        style: NarrativeStyle
+    ) -> CGFloat {
+        let safeRatio = max(0.35, min(3.0, naturalRatio))
+        if style == .cinematicContact {
+            // Unified 16:11 cinematic contact header ratio across screen & 2048px export
+            return 0.6875
+        }
+        if safeRatio < 0.95 {
+            // Portrait hero: blueprint 1:1.105 (1800 x 1990)
+            return 1.105
+        }
+        // Landscape / banner hero: preserve natural aspect ratio clamped to [1.25, 1.85]
+        let clampedRatio = max(1.25, min(1.85, safeRatio))
+        return 1.0 / clampedRatio
+    }
 }
 
 /// Single-instance Metal-backed CoreImage Darkroom Renderer & 2048px Editorial Poster Compositor.
@@ -650,15 +670,11 @@ public final class DarkroomRenderer: @unchecked Sendable {
             case .hero(let item, let title, let subtitle, _):
                 let naturalSize = assetStore.pixelDimensions(for: item.frame.assetToken) ?? CGSize(width: 864, height: 1152)
                 let naturalRatio = naturalSize.width / max(1, naturalSize.height)
-                let heroH: CGFloat
-                if plan.narrativeStyle == .cinematicContact {
-                    heroH = evenPixel(min(1360, contentWidth / max(1.15, naturalRatio)))
-                } else if naturalRatio < 0.95 {
-                    // Portrait hero follows blueprint 1:1.105 ratio -> 1992 px for 1800 width
-                    heroH = 1992
-                } else {
-                    heroH = evenPixel(min(1440, max(960, contentWidth / max(1.25, min(1.8, naturalRatio)))))
-                }
+                let heightFactor = SaliencyCropGeometry.heroAspectHeightFactor(
+                    naturalRatio: naturalRatio,
+                    style: plan.narrativeStyle
+                )
+                let heroH: CGFloat = evenPixel(contentWidth * heightFactor)
 
                 let imageRect = CGRect(x: margin, y: cursorY, width: contentWidth, height: heroH)
                 cursorY += heroH + 72
@@ -1161,6 +1177,451 @@ public final class DarkroomRenderer: @unchecked Sendable {
             includedFrameCount: plan.includedFrameCount,
             totalEligibleCount: plan.totalEligibleCount
         )
+    }
+
+    // MARK: - Moments 9-Grid Batch Export (1080x1080 Saliency-Cropped Squares + 3x3 Composite)
+
+    public struct BatchRenderedTile: Sendable, Identifiable {
+        public let id: String
+        public let index: Int
+        public let assetToken: String
+        public let fileURL: URL
+        public let pngData: Data
+        public let pixelWidth: Int
+        public let pixelHeight: Int
+        public let title: String
+
+        public init(
+            id: String,
+            index: Int,
+            assetToken: String,
+            fileURL: URL,
+            pngData: Data,
+            pixelWidth: Int,
+            pixelHeight: Int,
+            title: String
+        ) {
+            self.id = id
+            self.index = index
+            self.assetToken = assetToken
+            self.fileURL = fileURL
+            self.pngData = pngData
+            self.pixelWidth = pixelWidth
+            self.pixelHeight = pixelHeight
+            self.title = title
+        }
+    }
+
+    public struct MomentsGridExportResult: Sendable {
+        public let tiles: [BatchRenderedTile]
+        public let compositeFileURL: URL
+        public let compositePngData: Data
+        public let tilePixelSize: Int
+        public let isDarkTheme: Bool
+
+        public var allFileURLs: [URL] {
+            tiles.map(\.fileURL)
+        }
+    }
+
+    public func exportMomentsGridBatch(
+        cells: [MomentsGridCell],
+        monochromeAssets: Set<String> = [],
+        isDarkTheme: Bool = true,
+        tilePixelSize: Int = 1080,
+        assetStore: LocalAssetStore = .shared
+    ) throws -> MomentsGridExportResult {
+        exportLock.lock()
+        defer { exportLock.unlock() }
+
+        guard !cells.isEmpty else {
+            throw ExportError.noEligibleFrames
+        }
+        for cell in cells {
+            guard assetStore.hasAsset(for: cell.frame.assetToken) else {
+                throw ExportError.missingAsset(cell.frame.assetToken)
+            }
+        }
+
+        let exportDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZeroExports", isDirectory: true)
+            .appendingPathComponent("Moments-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else {
+            throw ExportError.contextAllocationFailed
+        }
+
+        var tiles: [BatchRenderedTile] = []
+        var renderedSquareCGs: [CGImage] = []
+
+        for (idx, cell) in cells.prefix(9).enumerated() {
+            var producedCG: CGImage?
+            var missingToken: String?
+            autoreleasepool {
+                guard let raw = assetStore.loadDownsampledCGImage(for: cell.frame.assetToken, tier: .export) else {
+                    missingToken = cell.frame.assetToken
+                    return
+                }
+                let graded = renderGradedCGImage(
+                    source: raw,
+                    grade: cell.frame.manualGrade,
+                    isMonochrome: monochromeAssets.contains(cell.frame.assetToken)
+                )
+                guard let tileCtx = CGContext(
+                    data: nil,
+                    width: tilePixelSize,
+                    height: tilePixelSize,
+                    bitsPerComponent: 8,
+                    bytesPerRow: tilePixelSize * 4,
+                    space: colorSpace,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) else {
+                    return
+                }
+                tileCtx.translateBy(x: 0, y: CGFloat(tilePixelSize))
+                tileCtx.scaleBy(x: 1, y: -1)
+
+                let rect = CGRect(x: 0, y: 0, width: tilePixelSize, height: tilePixelSize)
+                let drawRect = SaliencyCropGeometry.aspectFillRect(
+                    imageSize: CGSize(width: graded.width, height: graded.height),
+                    targetRect: rect,
+                    saliencyBox: cell.frame.saliencyBox
+                )
+                tileCtx.saveGState()
+                tileCtx.clip(to: rect)
+                tileCtx.translateBy(x: 0, y: drawRect.minY + drawRect.maxY)
+                tileCtx.scaleBy(x: 1, y: -1)
+                tileCtx.draw(graded, in: drawRect)
+                tileCtx.restoreGState()
+
+                producedCG = tileCtx.makeImage()
+            }
+
+            if let missingToken {
+                throw ExportError.missingAsset(missingToken)
+            }
+            guard let squareCG = producedCG else {
+                throw ExportError.contextAllocationFailed
+            }
+            let data = try encodePNGData(from: squareCG)
+            let fileName = String(format: "FolioZero-Grid-%02d.png", idx + 1)
+            let url = exportDir.appendingPathComponent(fileName)
+            try data.write(to: url, options: [.atomic])
+            renderedSquareCGs.append(squareCG)
+
+            let roleSuffix = cell.isCenterHero ? " · C位封面" : (cell.isPortraitProtected ? " · 人像护色" : (cell.isNightProtected ? " · 夜景护光" : ""))
+            tiles.append(BatchRenderedTile(
+                id: "\(idx)_\(cell.frame.assetToken)",
+                index: idx + 1,
+                assetToken: cell.frame.assetToken,
+                fileURL: url,
+                pngData: data,
+                pixelWidth: tilePixelSize,
+                pixelHeight: tilePixelSize,
+                title: String(format: "%02d / %02d%@", idx + 1, min(9, cells.count), roleSuffix)
+            ))
+        }
+
+        // Compose a clean 3x3 board preview (1620 x 1620) for quick overview
+        let compositeSize = 1620
+        let pad: CGFloat = 48
+        let gap: CGFloat = 18
+        let cellW = (CGFloat(compositeSize) - pad * 2 - gap * 2) / 3.0
+        guard let compCtx = CGContext(
+            data: nil,
+            width: compositeSize,
+            height: compositeSize,
+            bitsPerComponent: 8,
+            bytesPerRow: compositeSize * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            throw ExportError.contextAllocationFailed
+        }
+        compCtx.translateBy(x: 0, y: CGFloat(compositeSize))
+        compCtx.scaleBy(x: 1, y: -1)
+        let bgColor = isDarkTheme ? srgbColor(10, 10, 11) : srgbColor(246, 244, 239)
+        compCtx.setFillColor(bgColor)
+        compCtx.fill(CGRect(x: 0, y: 0, width: compositeSize, height: compositeSize))
+
+        for (idx, cg) in renderedSquareCGs.enumerated() {
+            let row = idx / 3
+            let col = idx % 3
+            let rect = CGRect(
+                x: pad + CGFloat(col) * (cellW + gap),
+                y: pad + CGFloat(row) * (cellW + gap),
+                width: cellW,
+                height: cellW
+            )
+            compCtx.saveGState()
+            compCtx.translateBy(x: 0, y: rect.minY + rect.maxY)
+            compCtx.scaleBy(x: 1, y: -1)
+            compCtx.draw(cg, in: rect)
+            compCtx.restoreGState()
+        }
+
+        guard let compCG = compCtx.makeImage() else {
+            throw ExportError.contextAllocationFailed
+        }
+        let compData = try encodePNGData(from: compCG)
+        let compURL = exportDir.appendingPathComponent("FolioZero-Moments-9Grid-Preview.png")
+        try compData.write(to: compURL, options: [.atomic])
+
+        return MomentsGridExportResult(
+            tiles: tiles,
+            compositeFileURL: compURL,
+            compositePngData: compData,
+            tilePixelSize: tilePixelSize,
+            isDarkTheme: isDarkTheme
+        )
+    }
+
+    // MARK: - Editorial 3:4 Carousel Batch Export (1200x1600 Magazine Cards)
+
+    public struct CarouselExportResult: Sendable {
+        public let slides: [BatchRenderedTile]
+        public let pixelWidth: Int
+        public let pixelHeight: Int
+        public let isDarkTheme: Bool
+
+        public var allFileURLs: [URL] {
+            slides.map(\.fileURL)
+        }
+    }
+
+    public func exportEditorialCarouselBatch(
+        slides: [EditorialCarouselSlide],
+        monochromeAssets: Set<String> = [],
+        isDarkTheme: Bool = true,
+        assetStore: LocalAssetStore = .shared
+    ) throws -> CarouselExportResult {
+        exportLock.lock()
+        defer { exportLock.unlock() }
+
+        guard !slides.isEmpty else {
+            throw ExportError.noEligibleFrames
+        }
+        for slide in slides {
+            for frame in slide.frames {
+                guard assetStore.hasAsset(for: frame.assetToken) else {
+                    throw ExportError.missingAsset(frame.assetToken)
+                }
+            }
+        }
+
+        let cardW = 1200
+        let cardH = 1600
+        let margin: CGFloat = 78
+        let contentW = CGFloat(cardW) - margin * 2 // 1044
+
+        let bgColor = isDarkTheme ? srgbColor(10, 10, 11) : srgbColor(246, 244, 239)
+        let primaryInk = isDarkTheme ? srgbColor(244, 242, 237) : srgbColor(26, 25, 24)
+        let secondaryInk = isDarkTheme ? srgbColor(170, 167, 162) : srgbColor(102, 95, 88)
+        let hairlineInk = isDarkTheme ? srgbColor(52, 52, 55) : srgbColor(216, 209, 198)
+
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else {
+            throw ExportError.contextAllocationFailed
+        }
+
+        let exportDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZeroExports", isDirectory: true)
+            .appendingPathComponent("Carousel-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+
+        var renderedSlides: [BatchRenderedTile] = []
+
+        for slide in slides {
+            guard let ctx = CGContext(
+                data: nil,
+                width: cardW,
+                height: cardH,
+                bitsPerComponent: 8,
+                bytesPerRow: cardW * 4,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else {
+                throw ExportError.contextAllocationFailed
+            }
+
+            ctx.translateBy(x: 0, y: CGFloat(cardH))
+            ctx.scaleBy(x: 1, y: -1)
+
+            ctx.setFillColor(bgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: cardW, height: cardH))
+
+            // Top masthead
+            drawBrandMark(in: ctx, rect: CGRect(x: margin, y: 66, width: 32, height: 26), ink: primaryInk)
+            let brandAttr = makeEditorialAttributedString(
+                "FOLIOZERO",
+                fontSize: 24,
+                lineHeight: 34,
+                tracking: 4.5,
+                color: primaryInk,
+                style: .semibold
+            )
+            drawCoreText(brandAttr, in: ctx, rect: CGRect(x: margin + 46, y: 62, width: 420, height: 34))
+
+            let pageText = String(format: "%02d / %02d", slide.pageIndex, slide.totalPages)
+            let pageAttr = makeEditorialAttributedString(
+                pageText,
+                fontSize: 22,
+                lineHeight: 34,
+                tracking: 2.0,
+                color: secondaryInk,
+                style: .monospaced,
+                alignment: .right
+            )
+            drawCoreText(pageAttr, in: ctx, rect: CGRect(x: margin + 620, y: 64, width: contentW - 620, height: 34))
+
+            ctx.setFillColor(hairlineInk)
+            ctx.fill(CGRect(x: margin, y: 112, width: contentW, height: 2))
+
+            switch slide.kind {
+            case .cover:
+                if let hero = slide.frames.first {
+                    let photoRect = CGRect(x: margin, y: 146, width: contentW, height: 1030)
+                    let item = PrintFrameItem(frame: hero, isMonochrome: monochromeAssets.contains(hero.assetToken))
+                    try drawPrintImage(in: ctx, rect: photoRect, item: item, tier: .export, assetStore: assetStore)
+                }
+                let issueAttr = makeEditorialAttributedString(
+                    slide.issueLabel,
+                    fontSize: 22,
+                    lineHeight: 32,
+                    tracking: 2.4,
+                    color: secondaryInk,
+                    style: .monospaced
+                )
+                drawCoreText(issueAttr, in: ctx, rect: CGRect(x: margin, y: 1212, width: contentW, height: 34))
+
+                let titleAttr = makeEditorialAttributedString(
+                    slide.title,
+                    fontSize: 66,
+                    lineHeight: 84,
+                    tracking: 0.8,
+                    color: primaryInk,
+                    style: .chineseSerifPreferred
+                )
+                drawCoreText(titleAttr, in: ctx, rect: CGRect(x: margin, y: 1258, width: contentW, height: 170))
+
+            case .singlePlate:
+                if let frame = slide.frames.first {
+                    let photoRect = CGRect(x: margin + 32, y: 162, width: contentW - 64, height: 1020)
+                    let item = PrintFrameItem(frame: frame, isMonochrome: monochromeAssets.contains(frame.assetToken))
+                    try drawPrintImage(in: ctx, rect: photoRect, item: item, tier: .export, assetStore: assetStore)
+                }
+                let headingAttr = makeEditorialAttributedString(
+                    slide.title,
+                    fontSize: 42,
+                    lineHeight: 56,
+                    tracking: 0.6,
+                    color: primaryInk,
+                    style: .chineseSerifPreferred
+                )
+                drawCoreText(headingAttr, in: ctx, rect: CGRect(x: margin + 32, y: 1226, width: contentW - 64, height: 60))
+
+                let capAttr = makeEditorialAttributedString(
+                    slide.caption,
+                    fontSize: 28,
+                    lineHeight: 44,
+                    tracking: 0.4,
+                    color: secondaryInk,
+                    style: .body
+                )
+                drawCoreText(capAttr, in: ctx, rect: CGRect(x: margin + 32, y: 1296, width: contentW - 64, height: 110))
+
+            case .diptych:
+                if slide.frames.count >= 2 {
+                    let topRect = CGRect(x: margin, y: 152, width: contentW, height: 536)
+                    let bottomRect = CGRect(x: margin, y: 716, width: contentW, height: 536)
+                    let topItem = PrintFrameItem(frame: slide.frames[0], isMonochrome: monochromeAssets.contains(slide.frames[0].assetToken))
+                    let bottomItem = PrintFrameItem(frame: slide.frames[1], isMonochrome: monochromeAssets.contains(slide.frames[1].assetToken))
+                    try drawPrintImage(in: ctx, rect: topRect, item: topItem, tier: .export, assetStore: assetStore)
+                    try drawPrintImage(in: ctx, rect: bottomRect, item: bottomItem, tier: .export, assetStore: assetStore)
+                }
+                let capAttr = makeEditorialAttributedString(
+                    slide.caption,
+                    fontSize: 30,
+                    lineHeight: 46,
+                    tracking: 0.4,
+                    color: primaryInk,
+                    style: .body
+                )
+                drawCoreText(capAttr, in: ctx, rect: CGRect(x: margin, y: 1286, width: contentW, height: 116))
+            }
+
+            // Bottom 5-color palette corner badge + colophon line
+            ctx.setFillColor(hairlineInk)
+            ctx.fill(CGRect(x: margin, y: 1456, width: contentW, height: 2))
+
+            let swatchW: CGFloat = 46
+            let swatchH: CGFloat = 18
+            let swatchGap: CGFloat = 6
+            for (i, hex) in slide.paletteHexes.prefix(5).enumerated() {
+                let sRect = CGRect(
+                    x: margin + CGFloat(i) * (swatchW + swatchGap),
+                    y: 1488,
+                    width: swatchW,
+                    height: swatchH
+                )
+                ctx.setFillColor(Self.cgColor(fromHex: hex))
+                ctx.fill(sRect)
+            }
+
+            let footerMeta = makeEditorialAttributedString(
+                slide.subtitle ?? slide.issueLabel,
+                fontSize: 20,
+                lineHeight: 28,
+                tracking: 1.4,
+                color: secondaryInk,
+                style: .monospaced,
+                alignment: .right
+            )
+            drawCoreText(footerMeta, in: ctx, rect: CGRect(x: margin + 320, y: 1484, width: contentW - 320, height: 32))
+
+            guard let cardCG = ctx.makeImage() else {
+                throw ExportError.contextAllocationFailed
+            }
+            let pngData = try encodePNGData(from: cardCG)
+            let fileName = String(format: "FolioZero-Carousel-3x4-%02d.png", slide.pageIndex)
+            let url = exportDir.appendingPathComponent(fileName)
+            try pngData.write(to: url, options: [.atomic])
+
+            renderedSlides.append(BatchRenderedTile(
+                id: slide.id,
+                index: slide.pageIndex,
+                assetToken: slide.frames.first?.assetToken ?? slide.id,
+                fileURL: url,
+                pngData: pngData,
+                pixelWidth: cardW,
+                pixelHeight: cardH,
+                title: String(format: "%02d / %02d · %@", slide.pageIndex, slide.totalPages, slide.title)
+            ))
+        }
+
+        return CarouselExportResult(
+            slides: renderedSlides,
+            pixelWidth: cardW,
+            pixelHeight: cardH,
+            isDarkTheme: isDarkTheme
+        )
+    }
+
+    private func encodePNGData(from cgImage: CGImage) throws -> Data {
+        let pngData = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            pngData,
+            UTType.png.identifier as CFString,
+            1,
+            nil
+        ) else {
+            throw ExportError.pngEncodingFailed
+        }
+        CGImageDestinationAddImage(dest, cgImage, nil)
+        guard CGImageDestinationFinalize(dest) else {
+            throw ExportError.pngEncodingFailed
+        }
+        return pngData as Data
     }
 
     // MARK: - Helpers
