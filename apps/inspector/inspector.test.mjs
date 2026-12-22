@@ -16,6 +16,12 @@ import {
   evaluateUpstreamAction,
   replaySessionToFrame,
 } from "./protocol-engine.js";
+import {
+  applySliderScrubInput,
+  clearRevealPreviewState,
+  getDisplayedKelvin,
+  resolveDraftAfterUndo,
+} from "./view-state.js";
 import { computeGroupGradePlan as canonicalComputePlan } from "../../scripts/checks/grading-engine.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -49,6 +55,7 @@ test("Inspector generated bundles, grading engine, and 4 sample photos are 100% 
 test("Inspector JS modules pass Node syntax check and have zero external CDN dependencies", () => {
   const jsFiles = [
     "apps/inspector/app.js",
+    "apps/inspector/view-state.js",
     "apps/inspector/protocol-engine.js",
     "apps/inspector/grading-engine.js",
     "apps/inspector/data/scenarios.js",
@@ -175,4 +182,46 @@ test("All 13 chaos and privacy firewall violations are deterministically blocked
       assert.fail(`Unexpected chaos category: ${c.category}`);
     }
   }
+});
+
+test("Regression: compare-exit scrub, Step 1 animation preview isolation, undo draft preservation, and inspector mobile layout guards", () => {
+  // 1. Exiting compareOriginal via slider scrub flags dependent restoration and clears preview
+  const state = { kelvinDraft: -650, revealPreviewKelvin: -200, compareOriginal: true };
+  const scrubRes = applySliderScrubInput(state, 750);
+  assert.equal(scrubRes.exitedCompare, true);
+  assert.equal(state.compareOriginal, false);
+  assert.equal(state.kelvinDraft, 750);
+  assert.equal(state.revealPreviewKelvin, null);
+  assert.equal(getDisplayedKelvin(state), 750);
+
+  // Subsequent normal scrub does not re-trigger full compare-exit restoration
+  assert.equal(applySliderScrubInput(state, 500).exitedCompare, false);
+
+  // 2. Step 1 animation writes preview only; cancelling mid-flight leaves committed kelvinDraft untouched
+  const animState = { kelvinDraft: 0, revealPreviewKelvin: -100, compareOriginal: false };
+  assert.equal(getDisplayedKelvin(animState), -100);
+  assert.equal(clearRevealPreviewState(animState), true);
+  assert.equal(animState.kelvinDraft, 0);
+  assert.equal(getDisplayedKelvin(animState), 0);
+
+  // 3. Undo restores previousDraft only when user has not manually edited kelvinDraft after commit
+  const undoEntry = { previousDraft: 750, committedDraft: -650 };
+  assert.deepEqual(resolveDraftAfterUndo(-650, undoEntry), {
+    nextDraft: 750,
+    restoredPreviousDraft: true,
+  });
+  assert.deepEqual(resolveDraftAfterUndo(300, undoEntry), {
+    nextDraft: 300,
+    restoredPreviousDraft: false,
+  });
+
+  // 4. Narrow-viewport inspector CSS guards & live preview readout bindings remain intact
+  const css = fs.readFileSync(path.join(REPO_ROOT, "apps/inspector/styles.css"), "utf8");
+  const appJs = fs.readFileSync(path.join(REPO_ROOT, "apps/inspector/app.js"), "utf8");
+  assert.match(css, /\.hero-spread\s*\{[^}]*width:\s*100%/);
+  assert.match(css, /\.section-divider-label\s*\{[^}]*white-space:\s*normal/);
+  assert.match(css, /\.fallback-code\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(appJs, /deck-kicker-preview/);
+  assert.match(appJs, /relayout-preview-kelvin/);
+  assert.match(appJs, /syncExperienceSplitSpread/);
 });

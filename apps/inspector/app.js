@@ -18,6 +18,12 @@ import {
   getByJsonPointer,
   replaySessionToFrame,
 } from "./protocol-engine.js";
+import {
+  applySliderScrubInput,
+  clearRevealPreviewState,
+  getDisplayedKelvin,
+  resolveDraftAfterUndo,
+} from "./view-state.js";
 
 const DEFAULT_HERO_TOKEN = "asset://kyoto_citywalk_01/kyoto_alley_hero";
 const MUSEUM_TOKEN = "asset://kyoto_citywalk_01/museum_concrete_sky";
@@ -103,9 +109,10 @@ const appState = {
 
   // Local interactive darkroom state (starts at neutral 0K so Step 1 reveal is unmistakable)
   kelvinDraft: 0,
+  revealPreviewKelvin: null, // transient animation preview only; never mutates kelvinDraft until commit
   coverLockedOverride: true,
   workingFrames: structuredClone(SCENARIOS.kyoto_initial.outboundPayload.frames),
-  undoStack: [], // entries: { undoSnapshot, previousDraft, targetSummary }
+  undoStack: [], // entries: { undoSnapshot, previousDraft, committedDraft }
   appliedCount: 0,
   lastComputeMs: 0,
   actionLog: [],
@@ -113,6 +120,7 @@ const appState = {
   // Animation & scrub coordination
   revealRafId: null,
   scrubRafId: null,
+  pendingCompareExitSync: false,
   isScrubbing: false,
 };
 
@@ -458,7 +466,7 @@ function recordUserAction(actionId, payload) {
   renderActionLog();
 }
 
-function applyDaylightSync({ silentToast = false, previousDraft = null } = {}) {
+function applyDaylightSync({ silentToast = false, previousDraft = null, committedDraft = appState.kelvinDraft } = {}) {
   const plan = getLiveGradePlan();
   if (isSameSyncResult(plan) && previousDraft === null) {
     // Avoid stacking duplicate empty undo snapshots
@@ -481,6 +489,7 @@ function applyDaylightSync({ silentToast = false, previousDraft = null } = {}) {
   appState.undoStack.push({
     undoSnapshot,
     previousDraft,
+    committedDraft,
   });
   appState.appliedCount = appState.undoStack.length;
 
@@ -503,7 +512,7 @@ function applyDaylightSync({ silentToast = false, previousDraft = null } = {}) {
 function undoLastSync(silentToast = false) {
   const entry = appState.undoStack.pop();
   if (!entry) return false;
-  const { undoSnapshot, previousDraft } = entry;
+  const { undoSnapshot } = entry;
   appState.workingFrames = undoGradePlan(appState.workingFrames, undoSnapshot).map((f) => {
     if (!f.manualGrade && "appliedDampingFactor" in f) {
       const clone = { ...f };
@@ -514,11 +523,12 @@ function undoLastSync(silentToast = false) {
   });
   appState.appliedCount = appState.undoStack.length;
 
-  let msg = "已撤销两张日景同步，保留封面手调";
-  if (previousDraft !== null && previousDraft !== undefined) {
-    appState.kelvinDraft = previousDraft;
-    msg = `已撤销同步并恢复先前手调色温 ${formatKelvin(previousDraft)}`;
-  }
+  const { nextDraft, restoredPreviousDraft } = resolveDraftAfterUndo(appState.kelvinDraft, entry);
+  appState.kelvinDraft = nextDraft;
+
+  const msg = restoredPreviousDraft
+    ? `已撤销同步并恢复先前手调色温 ${formatKelvin(nextDraft)}`
+    : "已撤销两张日景同步，保留封面手调";
 
   recordUserAction("undo_grade", { restoredSnapshotId: undoSnapshot.snapshotId });
   if (!silentToast) {
@@ -528,10 +538,16 @@ function undoLastSync(silentToast = false) {
   return true;
 }
 
-function cancelRevealAnimation() {
+function cancelRevealAnimation({ syncVisuals = true } = {}) {
+  const hadRaf = Boolean(appState.revealRafId);
   if (appState.revealRafId) {
     cancelAnimationFrame(appState.revealRafId);
     appState.revealRafId = null;
+  }
+  const hadPreview = clearRevealPreviewState(appState);
+  el.expHeroImg?.classList.remove("is-scrubbing");
+  if ((hadRaf || hadPreview) && syncVisuals && appState.viewMode === "experience") {
+    updateExperienceScrubFrame();
   }
 }
 
@@ -928,11 +944,13 @@ function renderExperienceMode(livePlan) {
 
   // Hero photo & controls
   const heroLocked = Boolean(appState.coverLockedOverride);
-  const heroFilter = gradeToCssFilter(livePlan.referenceGrade, appState.compareOriginal);
+  const shownKelvin = getDisplayedKelvin(appState);
+  const shownGrade = buildDraftReferenceGrade(shownKelvin);
+  const heroFilter = gradeToCssFilter(shownGrade, appState.compareOriginal);
   el.expHeroImg.style.filter = heroFilter;
   el.expHeroHud.textContent = appState.compareOriginal
     ? "原图对照"
-    : `${formatKelvin(appState.kelvinDraft)} · 35mm`;
+    : `${formatKelvin(shownKelvin)} · 35mm`;
   el.expLockToggle.classList.toggle("locked", heroLocked);
   el.expLockToggle.setAttribute("aria-pressed", String(heroLocked));
   el.expLockIcon.innerHTML = heroLocked ? ICONS.lock : ICONS.unlock;
@@ -944,33 +962,12 @@ function renderExperienceMode(livePlan) {
   // Split spread — read ACTUAL applied grades from workingFrames (never livePlan draft!)
   el.expSplitWrap.classList.toggle("minimal-framed", isMinimal);
   el.expSplitGrid.classList.toggle("minimal", isMinimal);
-
-  const museumFrame = appState.workingFrames.find((f) => f.assetToken === MUSEUM_TOKEN);
-  const cafeFrame = appState.workingFrames.find((f) => f.assetToken === CAFE_TOKEN);
-  const museumApplied = museumFrame?.manualGrade ?? null;
-  const cafeApplied = cafeFrame?.manualGrade ?? null;
-
-  el.expSplitImg0.style.filter = gradeToCssFilter(museumApplied, appState.compareOriginal);
-  if (museumApplied && !appState.compareOriginal) {
-    el.expSplitBadge0.hidden = false;
-    el.expSplitBadge0.textContent = formatKelvin(museumApplied.tempDeltaK);
-  } else {
-    el.expSplitBadge0.hidden = true;
-  }
-
-  el.expSplitImg1.style.filter = gradeToCssFilter(cafeApplied, appState.compareOriginal);
-  if (cafeApplied && !appState.compareOriginal) {
-    const damp = cafeFrame?.appliedDampingFactor;
-    el.expSplitBadge1.hidden = false;
-    el.expSplitBadge1.textContent = damp && damp < 1
-      ? `${formatKelvin(cafeApplied.tempDeltaK)} ×${damp}`
-      : formatKelvin(cafeApplied.tempDeltaK);
-  } else {
-    el.expSplitBadge1.hidden = true;
-  }
+  syncExperienceSplitSpread();
 
   // Night lantern card (always filter: none, highlights amber rim when daylight sync applied)
-  const hasSyncedDaylight = Boolean(museumApplied || cafeApplied);
+  const hasSyncedDaylight = Boolean(
+    getAppliedFrameGrade(MUSEUM_TOKEN) || getAppliedFrameGrade(CAFE_TOKEN),
+  );
   el.expNightImg.style.filter = "none";
   el.expNightCard.classList.toggle("protected", hasSyncedDaylight);
   el.expNightBadge.textContent = hasSyncedDaylight ? "保留原色" : "夜景自动豁免";
@@ -1045,8 +1042,34 @@ function renderExperienceMode(livePlan) {
   }
 }
 
+function syncExperienceSplitSpread() {
+  const museumFrame = appState.workingFrames.find((f) => f.assetToken === MUSEUM_TOKEN);
+  const cafeFrame = appState.workingFrames.find((f) => f.assetToken === CAFE_TOKEN);
+  const museumApplied = museumFrame?.manualGrade ?? null;
+  const cafeApplied = cafeFrame?.manualGrade ?? null;
+
+  el.expSplitImg0.style.filter = gradeToCssFilter(museumApplied, appState.compareOriginal);
+  if (museumApplied && !appState.compareOriginal) {
+    el.expSplitBadge0.hidden = false;
+    el.expSplitBadge0.textContent = formatKelvin(museumApplied.tempDeltaK);
+  } else {
+    el.expSplitBadge0.hidden = true;
+  }
+
+  el.expSplitImg1.style.filter = gradeToCssFilter(cafeApplied, appState.compareOriginal);
+  if (cafeApplied && !appState.compareOriginal) {
+    const damp = cafeFrame?.appliedDampingFactor;
+    el.expSplitBadge1.hidden = false;
+    el.expSplitBadge1.textContent = damp && damp < 1
+      ? `${formatKelvin(cafeApplied.tempDeltaK)} ×${damp}`
+      : formatKelvin(cafeApplied.tempDeltaK);
+  } else {
+    el.expSplitBadge1.hidden = true;
+  }
+}
+
 function syncVernierVisuals() {
-  const k = appState.kelvinDraft;
+  const k = getDisplayedKelvin(appState);
   const pct = ((k + 1500) / 3000) * 100;
   const toneClass = k > 0 ? "warm" : k < 0 ? "cool" : "neutral";
 
@@ -1059,28 +1082,36 @@ function syncVernierVisuals() {
   el.expBtnCompare.textContent = appState.compareOriginal ? "看调色" : "对比";
 }
 
-function updateExperienceScrubFrame() {
-  const refGrade = buildDraftReferenceGrade(appState.kelvinDraft);
+function updateExperienceScrubFrame({ restoreCompareDependents = false } = {}) {
+  const shownKelvin = getDisplayedKelvin(appState);
+  const refGrade = buildDraftReferenceGrade(shownKelvin);
   const filterCss = gradeToCssFilter(refGrade, appState.compareOriginal);
 
   syncVernierVisuals();
   el.expHeroImg.style.filter = filterCss;
   el.expHeroHud.textContent = appState.compareOriginal
     ? "原图对照"
-    : `${formatKelvin(appState.kelvinDraft)} · 35mm`;
+    : `${formatKelvin(shownKelvin)} · 35mm`;
+
+  if (restoreCompareDependents) {
+    syncExperienceSplitSpread();
+    if (appState.expEvidenceOpen) {
+      renderExperienceEvidenceList(getLiveGradePlan(shownKelvin));
+    }
+  } else {
+    // Update only hero thumbnail in expanded evidence drawer without rebuilding DOM list
+    const heroEvImg = el.expEvidenceList.querySelector('[data-ev-img="hero"]');
+    if (heroEvImg) {
+      heroEvImg.style.filter = filterCss;
+    }
+    const heroEvStatus = el.expEvidenceList.querySelector('[data-ev-status="hero"]');
+    if (heroEvStatus) {
+      heroEvStatus.textContent = `${appState.coverLockedOverride ? "封面已锁" : "封面主图"} · ${formatKelvin(shownKelvin)}`;
+    }
+  }
 
   if (appState.expZoomOpen) {
     syncZoomVisuals();
-  }
-
-  // Update only hero thumbnail in expanded evidence drawer without rebuilding DOM list
-  const heroEvImg = el.expEvidenceList.querySelector('[data-ev-img="hero"]');
-  if (heroEvImg) {
-    heroEvImg.style.filter = filterCss;
-  }
-  const heroEvStatus = el.expEvidenceList.querySelector('[data-ev-status="hero"]');
-  if (heroEvStatus) {
-    heroEvStatus.textContent = `${appState.coverLockedOverride ? "封面已锁" : "封面主图"} · ${formatKelvin(appState.kelvinDraft)}`;
   }
 }
 
@@ -1173,9 +1204,14 @@ function triggerExperienceStep(stepNum, triggerEl = null) {
     const previousDraftForUndo = hadCustomDraft ? startK : null;
 
     const finalizeSync = () => {
+      appState.revealPreviewKelvin = null;
       appState.kelvinDraft = targetK;
       el.expHeroImg.classList.remove("is-scrubbing");
-      const { plan } = applyDaylightSync({ silentToast: true, previousDraft: previousDraftForUndo });
+      const { plan } = applyDaylightSync({
+        silentToast: true,
+        previousDraft: previousDraftForUndo,
+        committedDraft: targetK,
+      });
       appState.expCompletedSteps.add(1);
 
       const museumApplied = getAppliedFrameGrade(MUSEUM_TOKEN);
@@ -1194,7 +1230,7 @@ function triggerExperienceStep(stepNum, triggerEl = null) {
       return;
     }
 
-    // 380ms reveal sweep (if already at -650K, briefly dip from 0K so visual shift is always legible)
+    // 380ms reveal sweep — writes ONLY transient revealPreviewKelvin; commits kelvinDraft on finish
     const sweepFrom = startK === targetK ? 0 : startK;
     const duration = 380;
     const t0 = performance.now();
@@ -1203,7 +1239,7 @@ function triggerExperienceStep(stepNum, triggerEl = null) {
     const tick = (now) => {
       const raw = Math.min(1, (now - t0) / duration);
       const eased = 1 - Math.pow(1 - raw, 3);
-      appState.kelvinDraft = Math.round((sweepFrom + (targetK - sweepFrom) * eased) / 25) * 25;
+      appState.revealPreviewKelvin = Math.round((sweepFrom + (targetK - sweepFrom) * eased) / 25) * 25;
       updateExperienceScrubFrame();
       if (raw < 1) {
         appState.revealRafId = requestAnimationFrame(tick);
@@ -1289,7 +1325,8 @@ function resetZoomGestures() {
 }
 
 function syncZoomVisuals() {
-  const refGrade = buildDraftReferenceGrade(appState.kelvinDraft);
+  const shownKelvin = getDisplayedKelvin(appState);
+  const refGrade = buildDraftReferenceGrade(shownKelvin);
   const filterCss = gradeToCssFilter(refGrade, false);
   el.expZoomOrigImg.style.filter = "none";
   el.expZoomGradedImg.style.filter = filterCss;
@@ -1300,7 +1337,7 @@ function syncZoomVisuals() {
     el.expZoomDivider.hidden = false;
     el.expZoomDivider.style.left = `${pct}%`;
     el.expZoomBadgeLeft.hidden = false;
-    el.expZoomBadge.textContent = formatKelvin(appState.kelvinDraft);
+    el.expZoomBadge.textContent = formatKelvin(shownKelvin);
   } else if (zoomGesture.holdingOrig || appState.compareOriginal) {
     el.expZoomGradedLayer.style.clipPath = "inset(0 0 0 100%)";
     el.expZoomDivider.hidden = true;
@@ -1310,9 +1347,9 @@ function syncZoomVisuals() {
     el.expZoomGradedLayer.style.clipPath = "inset(0 0 0 0)";
     el.expZoomDivider.hidden = true;
     el.expZoomBadgeLeft.hidden = true;
-    el.expZoomBadge.textContent = appState.kelvinDraft === 0
+    el.expZoomBadge.textContent = shownKelvin === 0
       ? "0K 无偏移"
-      : `${formatKelvin(appState.kelvinDraft)} · 调色预览`;
+      : `${formatKelvin(shownKelvin)} · 调色预览`;
   }
 }
 
@@ -1684,13 +1721,13 @@ function renderA2UIComponent(nodeId, replayState, livePlan) {
               const damp = frameMeta?.appliedDampingFactor;
               const filterCss = gradeToCssFilter(appliedGrade, appState.compareOriginal);
               return `
-                <figure class="split-figure">
-                  <img src="${sample.src}" alt="${escapeHtml(sample.title)}" style="filter: ${filterCss};" />
+                <figure class="split-figure" data-split-token="${escapeHtml(it.assetToken)}">
+                  <img src="${sample.src}" alt="${escapeHtml(sample.title)}" data-split-img="${escapeHtml(it.assetToken)}" style="filter: ${filterCss};" />
                   <span class="scene-tag">${escapeHtml((frameMeta?.sceneCategory ?? "daylight").toUpperCase())}</span>
                   ${
-                    appliedGrade
-                      ? `<span class="sync-applied-tag">已同步 ${formatKelvin(appliedGrade.tempDeltaK)}${damp && damp < 1 ? ` ×${damp}` : ""}</span>`
-                      : ""
+                    appliedGrade && !appState.compareOriginal
+                      ? `<span class="sync-applied-tag" data-split-badge="${escapeHtml(it.assetToken)}">已同步 ${formatKelvin(appliedGrade.tempDeltaK)}${damp && damp < 1 ? ` ×${damp}` : ""}</span>`
+                      : `<span class="sync-applied-tag" data-split-badge="${escapeHtml(it.assetToken)}" hidden></span>`
                   }
                   <figcaption>
                     <span>${escapeHtml(it.caption ?? sample.title)}</span>
@@ -1757,7 +1794,7 @@ function renderA2UIComponent(nodeId, replayState, livePlan) {
               return `
                 <div class="film-cell ${isNight ? "night-protected" : ""}">
                   <div class="film-thumb">
-                    <img src="${sample.src}" alt="${escapeHtml(sample.title)}" style="filter: ${filterCss};" />
+                    <img src="${sample.src}" alt="${escapeHtml(sample.title)}" data-film-img="${escapeHtml(fr.assetToken)}" style="filter: ${filterCss};" />
                     <span class="film-badge ${isNight ? "night" : ""}">${badgeText}</span>
                   </div>
                   <div class="film-meta">
@@ -1844,7 +1881,7 @@ function renderDarkroomDeck(livePlan) {
     <section class="darkroom-deck" data-layer-tag="HOST CHROME · DarkroomGradingDeck + StrategySuggestionBar">
       <div class="deck-head">
         <div class="deck-label-group">
-          <span class="deck-kicker">HOST CHROME · LOCAL KELVIN VERNIER (样例基准 -650K · 当前预览 ${formatKelvin(k)})</span>
+          <span class="deck-kicker" id="deck-kicker-preview">HOST CHROME · LOCAL KELVIN VERNIER (样例基准 -650K · 当前预览 ${formatKelvin(k)})</span>
           <span class="deck-title">端侧交互式色温偏移尺（实时 CSS Filter + 真实 grading-engine 计算）</span>
         </div>
         <div class="kelvin-readout">
@@ -1909,9 +1946,8 @@ function renderDarkroomDeck(livePlan) {
 
   const slider = document.getElementById("kelvin-slider");
   slider?.addEventListener("input", (e) => {
-    appState.kelvinDraft = Number(e.target.value);
-    appState.compareOriginal = false;
-    updateLiveGradingFeedback();
+    const { exitedCompare } = applySliderScrubInput(appState, e.target.value);
+    updateLiveGradingFeedback({ exitedCompare });
   });
 
   document.getElementById("btn-compare-original")?.addEventListener("click", () => {
@@ -1935,7 +1971,7 @@ function renderDarkroomDeck(livePlan) {
   });
 }
 
-function updateLiveGradingFeedback() {
+function updateLiveGradingFeedback({ exitedCompare = false } = {}) {
   const plan = getLiveGradePlan();
   const k = appState.kelvinDraft;
   const pct = ((k + 1500) / 3000) * 100;
@@ -1951,6 +1987,14 @@ function updateLiveGradingFeedback() {
     readout.textContent = formatKelvin(k);
     readout.className = `kelvin-val ${toneClass}`;
   }
+  const deckKicker = document.getElementById("deck-kicker-preview");
+  if (deckKicker) {
+    deckKicker.textContent = `HOST CHROME · LOCAL KELVIN VERNIER (样例基准 -650K · 当前预览 ${formatKelvin(k)})`;
+  }
+  const relayoutPreviewPill = document.getElementById("relayout-preview-kelvin");
+  if (relayoutPreviewPill) {
+    relayoutPreviewPill.textContent = `用户预览 ${formatKelvin(k)}`;
+  }
   const compareBtn = document.getElementById("btn-compare-original");
   if (compareBtn) {
     compareBtn.classList.remove("active");
@@ -1965,6 +2009,35 @@ function updateLiveGradingFeedback() {
     const sample = getSampleMeta(DEFAULT_HERO_TOKEN);
     heroHud.textContent = `用户预览 ${formatKelvin(k)} · ${sample.cameraMeta}`;
   }
+
+  // Keep FilmStrip hero thumbnail synced live; if exiting compare mode, restore all filmstrip & split-spread applied filters
+  el.a2uiSurfaceRoot.querySelectorAll("[data-film-img]").forEach((img) => {
+    const tok = img.getAttribute("data-film-img");
+    if (tok === DEFAULT_HERO_TOKEN || exitedCompare) {
+      const effectiveGrade = getEffectiveFrameGrade(tok, plan);
+      img.style.filter = gradeToCssFilter(effectiveGrade, false);
+    }
+  });
+
+  if (exitedCompare) {
+    el.a2uiSurfaceRoot.querySelectorAll("[data-split-img]").forEach((img) => {
+      const tok = img.getAttribute("data-split-img");
+      const frameMeta = appState.workingFrames.find((f) => f.assetToken === tok);
+      const appliedGrade = getAppliedFrameGrade(tok);
+      const damp = frameMeta?.appliedDampingFactor;
+      img.style.filter = gradeToCssFilter(appliedGrade, false);
+      const badge = el.a2uiSurfaceRoot.querySelector(`[data-split-badge="${CSS.escape(tok)}"]`);
+      if (badge) {
+        if (appliedGrade) {
+          badge.hidden = false;
+          badge.textContent = `已同步 ${formatKelvin(appliedGrade.tempDeltaK)}${damp && damp < 1 ? ` ×${damp}` : ""}`;
+        } else {
+          badge.hidden = true;
+        }
+      }
+    });
+  }
+
   const replay = computeCurrentReplay();
   if (replay && replay.components.grade_strategy_card) {
     const oldCard = el.a2uiSurfaceRoot.querySelector(".strategy-card");
@@ -2126,7 +2199,7 @@ function renderInspectorMode(livePlan) {
       <div class="relayout-pills">
         <span class="mono-pill success">已锁 kyoto_alley_hero</span>
         <span class="mono-pill">样例基准 -650K</span>
-        <span class="mono-pill success">用户预览 ${formatKelvin(appState.kelvinDraft)}</span>
+        <span class="mono-pill success" id="relayout-preview-kelvin">用户预览 ${formatKelvin(appState.kelvinDraft)}</span>
       </div>
     `;
   } else {
@@ -2320,15 +2393,18 @@ el.expKelvinSlider.addEventListener("pointercancel", endScrubbing);
 el.expKelvinSlider.addEventListener("change", endScrubbing);
 
 el.expKelvinSlider.addEventListener("input", (e) => {
-  cancelRevealAnimation();
-  appState.kelvinDraft = Number(e.target.value);
-  // Dragging slider exits original compare mode and resets compare button + photo + readout together
-  appState.compareOriginal = false;
+  cancelRevealAnimation({ syncVisuals: false });
+  const { exitedCompare } = applySliderScrubInput(appState, e.target.value);
+  if (exitedCompare) {
+    appState.pendingCompareExitSync = true;
+  }
 
   if (!appState.scrubRafId) {
     appState.scrubRafId = requestAnimationFrame(() => {
       appState.scrubRafId = null;
-      updateExperienceScrubFrame();
+      const restoreCompareDependents = appState.pendingCompareExitSync;
+      appState.pendingCompareExitSync = false;
+      updateExperienceScrubFrame({ restoreCompareDependents });
     });
   }
 });
