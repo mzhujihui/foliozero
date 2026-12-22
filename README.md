@@ -1,86 +1,176 @@
-# RollMorph
+# FolioZero
 
-**Camera Roll as Ephemeral Native UI** — 把你刚截的一组比价图或刚拍的一批连拍，在 **0 字节原图出手机** 的前提下，通过 **AG-UI + A2UI 1.0** 协议实时“长”成可滑动重排、可左滑淘汰的原生 SwiftUI 决策微应用。
+**Understands Content, Never Touches Pixels — Privacy-first iOS SwiftUI Editorial Photo Folio powered by AG-UI 1.0 & A2UI 1.0**
 
-> 截完比价图别再丢群里问了：分享给 RollMorph，隐私打码后现场长出专属原生对比台，原图一字节不出手机。
+[![FolioZero CI](https://github.com/mzhujihui/foliozero/actions/workflows/ci.yml/badge.svg)](https://github.com/mzhujihui/foliozero/actions/workflows/ci.yml)
+[![Live Protocol Inspector](https://img.shields.io/badge/Live_Inspector-GitHub_Pages-0A0A0B?style=flat&logo=githubpages)](https://mzhujihui.github.io/foliozero/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
----
-
-## 核心特性与设计原则
-
-1. **单一交互语法，多场景无缝复用**
-   - `选定一批图 → 端侧隐私核验 → 权重滑块重排 → 左滑淘汰 → 落地行动`
-   - **场景 1（核心主角）**：截屏比价决策台（酒店 / 数码 / 租房 / 报价单），拖滑块在端侧 60fps 实时重算排位，不走网络请求。
-   - **场景 2（跨场景验证）**：连拍废片淘汰，**100% 复用同一套 A2UI 积木**，以不透明图片 Token 本地直连高清照片。
-2. **协议层锁死隐私（Zero-Raw-Image by Protocol）**
-   - 主入口采用 iOS 系统分享扩展与前台 `PhotosPicker`，**零全库相册权限起步**。
-   - 服务端与大模型只接收不透明图片 Token（`asset://batch/1`）与经用户在「隐私 X 光滑块」确认后的最小结构化字段，协议层与发送层双重拒绝原图二进制和未审核长文本。
-3. **严格对齐公开协议标准（AG-UI × A2UI 1.0）**
-   - **下行 SSE + 上行 HTTP POST**：标准 AG-UI 运行事件 + 扩展命名空间 `rollmorph.a2ui.v1` 承载标准 A2UI 1.0 扁平组件树与按路径增量更新。
-   - **三层组件隔离**：App 写死的 **Host Chrome 宿主外壳**（隐私盾牌、思考折叠流、危险删除确认、兜底错误卡）与模型可组合的 **6 个通用原语 + 3 个领域积木** 严格解耦，绝不让模型控制危险操作入口。
-4. **BYOK 模型无关 + 零 Key 离线秒开**
-   - 通过锁版 Vercel AI SDK Core 兼容 OpenAI / Claude / Gemini / DeepSeek / Ollama；内置脱敏样例与 JSONL 回放剧本，无需配置 API Key、无需授权私人相册即可体验完整闭环。
+[Live Protocol Inspector](https://mzhujihui.github.io/foliozero/) · [简体中文](./README.zh-CN.md) · [ADR-001: Protocol & Privacy](./docs/ADR-001-protocol-and-privacy.md) · [ADR-002: Local-First & Patch-in-Place](./docs/ADR-002-local-first-and-patch-in-place.md)
 
 ---
 
-## 目录结构
+FolioZero is a reference architecture and protocol implementation for turning a day of travel photos into a restrained, magazine-grade editorial folio **without ever uploading a single raw image pixel or raw GPS coordinate**.
+
+On-device vision and color pipelines extract compact semantic summaries (opaque `asset://` tokens, aspect ratio, aesthetics/sharpness scores, scene category, dominant hex palette, saliency box, and relative stop labels). A swappable AG-UI 1.0 agent streams narrative curation and official A2UI v1.0 layout envelopes, while all interactive darkroom color grading and batch alignment math run deterministically on device.
+
+---
+
+## Architecture
 
 ```text
-rollmorph/
-├── spec/                 # 单一真相源：AG-UI 事件、A2UI 1.0 Catalog、端侧打分表达式、隐私外发 Schema
-├── fixtures/             # 双场景黄金 JSONL 回放剧本 + 畸形/越权混沌安全反例
-├── scripts/checks/       # 零依赖契约门禁、Spec ↔ Server ↔ iOS 三方注册表双向差集门禁、端侧打分单测
-├── docs/                 # 架构决策记录（ADR-001）
-├── apps/server/          # Hono 轻服务端 + 锁版 AI SDK Core BYOK + 确定性 A2UI 投影器 + /mcp JSON-RPC 2.0 出口
-├── apps/ios/             # 原生 iOS SwiftUI（RollMorphKit + RollMorphApp）：三层 A2UI 渲染器、隐私 X 光、60fps 本地重排、零 Key 回放
-└── apps/inspector/       # 零后端静态 AG-UI × A2UI 1.0 协议时间轴回放与交互预览台（支持浅/暗双色与混沌测试）
++-----------------------------------------------------------------------------------+
+|                        iOS Device / Local Client (Local-First)                    |
+|                                                                                   |
+|  PhotosPicker (Explicit Selection)                                                |
+|        |                                                                          |
+|        v                                                                          |
+|  On-Device Vision & CoreImage Pipeline                                            |
+|   - Aesthetics / sharpness pre-cull (burst duplicates & motion blur folded)       |
+|   - Dominant 5-color hex palette, saliency box, scene category                    |
+|   - Opaque handles: asset://<tripId>/<frameId>  (0 raw pixels, 0 raw GPS)         |
+|        |                                                                          |
+|        v                                                                          |
+|  Host Chrome: PrivacyAuditSheet (explicit userConfirmedAudit: true)               |
+|        |   Outbound JSON (~3.4 KB semantic summary · 0 B raw image · 0 GPS)       |
++--------|--------------------------------------------------------------------------+
+         |
+         |  AG-UI 1.0 Swappable Agent Seam (Cloud BYOK / Offline Replay / On-Device)
+         |   - Downstream SSE: RUN_STARTED, TEXT_MESSAGE_*, STATE_SNAPSHOT,
+         |                     STATE_DELTA (RFC 6902), CUSTOM, RUN_FINISHED
+         |   - Upstream POST:  discrete userAction only (full sendDataModel banned)
+         v
++-----------------------------------------------------------------------------------+
+|                    Curator Agent / Reference Server (apps/server)                 |
+|   - Zero-Raw-Image Privacy Firewall (rejects base64, GPS, PII, file:// paths)     |
+|   - Editorial narrative & layout planner (BYOK LLM or zero-key FakeCurator)       |
+|   - Deterministic A2UI v1.0 projector (`foliozero.editorial.v1`, 7 components)    |
+|   - Streamable HTTP MCP endpoint (`POST /mcp`, JSON-RPC 2.0)                      |
++--------|--------------------------------------------------------------------------+
+         |
+         |  CUSTOM ("foliozero.a2ui.v1"): createSurface / updateDataModel /
+         |                                updateComponents / deleteSurface
+         v
++-----------------------------------------------------------------------------------+
+|                   A2UI v1.0 Editorial Canvas & Native Darkroom                    |
+|   - Editorial Catalog (7): HeroSpread, SplitSpread, FilmStrip, PaletteStrip,      |
+|                            EditorialNote, GradeStrategyCard, SectionDivider       |
+|   - Host Chrome (5, excluded from model catalog): PrivacyAuditSheet,              |
+|     DarkroomGradingDeck, StrategySuggestionBar, LocalCullBasket, FallbackErrorCard|
+|   - Deterministic On-Device Grading Engine (`grading-engine.mjs` / CoreImage):    |
+|     60/120Hz ProMotion local preview, daylight/golden_hour damping (x0.85),       |
+|     automatic night_scene & portrait protection, atomic undo snapshot             |
++-----------------------------------------------------------------------------------+
 ```
 
-## 快速体验与校验
+---
 
-### 1. 一键跑全仓契约、三方注册表与服务端单测
+## Core Design Principles
+
+1. **Understands Content, Never Touches Pixels (Protocol-Level Privacy Firewall)**
+   - Outbound payloads are strictly validated against [`spec/privacy-payload.schema.json`](./spec/privacy-payload.schema.json).
+   - Raw image bytes, `data:image/` URIs, Base64 blobs, raw GPS keys (`lat`/`lng`/`latitude`/`longitude`/`gps`/`coordinates`), raw OCR/PII keys (`phone`/`email`/`idNumber`/`rawOcrText`), and local filesystem paths are deterministically rejected before leaving the client and again at the server firewall.
+   - Only opaque `asset://<tripId>/<frameId>` tokens, relative stop labels (e.g., `Stop 01 · Morning Stone Alley`), and coarse time buckets (`07:30-08:00`) cross the wire, gated by explicit `userConfirmedAudit: true`.
+
+2. **Strict AG-UI 1.0 × A2UI v1.0 Alignment**
+   - Downstream SSE uses official AG-UI 1.0 event types (`RUN_STARTED`, `TEXT_MESSAGE_*`, `STATE_SNAPSHOT`, RFC 6902 `STATE_DELTA`, `CUSTOM`, `RUN_FINISHED`, `RUN_ERROR`) with optional integer epoch-ms `timestamp` and strictly contiguous 1-based `seq` for gap detection (`SEQ_GAP_DETECTED`).
+   - A2UI v1.0 envelopes (`createSurface`, `updateComponents`, `updateDataModel`, `deleteSurface`) ride inside `CUSTOM` events under namespace `foliozero.a2ui.v1`. Legacy envelopes and full `sendDataModel` round-trips are forbidden.
+   - **Host Chrome Isolation**: 5 security- and pixel-critical native shells (`PrivacyAuditSheet`, `DarkroomGradingDeck`, `StrategySuggestionBar`, `LocalCullBasket`, `FallbackErrorCard`) are permanently excluded from the model catalog. Any hijack attempt or unregistered component triggers `FallbackErrorCard`.
+
+3. **Deterministic On-Device Darkroom vs. Cloud Editorial Curation**
+   - The agent proposes editorial sequence, typography tone, and group-grading strategy — it never performs interactive pixel math or LLM arithmetic.
+   - Local group grading (`scripts/checks/grading-engine.mjs`) deterministically syncs `daylight` (`×1.00`) and `golden_hour` (`×0.85` cross-lighting damping), automatically excludes `night_scene`, `portrait`, locked, and culled frames, and records an atomic `undoSnapshot` for lossless one-tap rollback.
+
+4. **Patch-in-Place Relayout with Lock Protection**
+   - Asking the curator to switch narrative style (e.g., `editorial_classic` → `minimal_whitespace`) emits incremental `STATE_DELTA` + `updateDataModel` + `updateComponents` patches.
+   - Locked cover frames and user-tuned `manualGrade` vectors (such as `-650K`) are enforced in `STATE_SNAPSHOT.lockedAssets`, server validation, and client replay (`LOCKED_FRAME_OVERWRITE_FORBIDDEN`).
+
+---
+
+## Status & Roadmap
+
+FolioZero commits to transparent engineering status — distinguishing what is implemented and CI-verified today from what is planned next.
+
+| Area | Component / Capability | Status | Notes |
+| --- | --- | --- | --- |
+| **Protocol & Spec** | 4 JSON Schemas (`ag-ui-events`, `a2ui-catalog.v1`, `privacy-payload`, `grading-math`) | **Implemented** | Verified by `pnpm run check:spec` |
+| **Golden & Chaos Gate** | Kyoto 15-frame curation + 10-frame Patch-in-Place + 11 chaos/firewall cases | **Implemented** | Zero-dependency validator + cross-layer registry diff |
+| **Grading Math** | Deterministic on-device group grading engine & atomic undo snapshot | **Implemented** | `scripts/checks/grading-engine.mjs`, auto-excludes `night_scene` & `portrait` |
+| **Reference Server** | Hono SSE `/v1/runs/stream`, `/v1/runs/:runId/actions`, `/mcp` JSON-RPC 2.0 | **Implemented** | Zero-key `FakeCurator` default + BYOK model adapter |
+| **Web Inspector** | Zero-backend AG-UI 1.0 × A2UI v1.0 Darkroom Inspector (`apps/inspector/`) | **Implemented** | Darkroom Obsidian & Gallery Warm Paper themes, live Kelvin vernier dial (`-1500K..+1500K`), GitHub Pages ready |
+| **iOS Native Kit** | `apps/ios/FolioZeroKit` & SwiftUI Darkroom App (Vision/CoreImage, 60/120Hz ProMotion preview, ImageIO tiered cache, Local-First store) | **Planned** | Stage 2 parallel iOS track; CI job auto-enables once `apps/ios/FolioZeroKit/Package.swift` lands |
+| **On-Device Agent** | Local small-model / Apple Foundation Models adapter over AG-UI 1.0 seam | **Planned** | Reuses the exact same AG-UI 1.0 / A2UI v1.0 contract with zero renderer changes |
+| **System Extensions** | iOS Share Extension & non-destructive PhotoKit album export | **Planned** | Not implemented yet; FolioZero will never silently auto-delete photos from the user's system library |
+
+---
+
+## Repository Structure
+
+```text
+foliozero/
+├── spec/                  # Single source of truth: AG-UI 1.0, A2UI v1.0 catalog, privacy & grading schemas
+├── fixtures/
+│   ├── golden/            # Kyoto Citywalk semantic input, 15-frame curation & 10-frame Patch-in-Place JSONL
+│   └── chaos/             # 11 deterministic privacy, stream & upstream-action violation fixtures
+├── assets/samples/        # 4 clean-room 35mm sample photographs (Kyoto alley, concrete sky, cafe, rain lantern)
+├── scripts/checks/        # Zero-dependency spec/chaos gate, grading engine & cross-layer registry diff
+├── apps/
+│   ├── server/            # Hono SSE server, BYOK/Fake curator, privacy firewall, Patch-in-Place & /mcp
+│   └── inspector/         # Zero-backend static Darkroom Protocol Inspector (deployable to GitHub Pages)
+└── docs/
+    ├── ADR-001-protocol-and-privacy.md
+    └── ADR-002-local-first-and-patch-in-place.md
+```
+
+---
+
+## Quick Start
+
+### 1. Install dependencies & run the full verification gate
 
 ```bash
 pnpm install
+pnpm run build:inspector
 pnpm run verify
 ```
 
-`pnpm run verify` 会依次执行：
-- `check:spec`：校验 4 份 JSON Schema、黄金剧本、混沌反例，以及 **Spec ↔ Server ↔ iOS (`CatalogRegistry.swift`) 三方组件注册表双向差集门禁**
-- `check:inspector`：校验静态协议回放台内嵌数据与 `spec/` / `fixtures/` 同步
-- `test:checks` / `test:inspector` / `test:server`：打分引擎跨端一致性、协议回放器、隐私防火墙与 `/mcp` 全量集成测试
+`pnpm run verify` runs the complete end-to-end check suite:
+1. `check:spec` — validates all 4 schemas, Kyoto golden sessions, all 11 chaos cases, and cross-layer catalog registry parity.
+2. `check:inspector` — verifies zero drift across `apps/inspector/data/scenarios.js`, `grading-engine.js`, and `samples/*.jpg`.
+3. `test:checks` — unit tests for deterministic grading math, undo snapshots, and spec validators.
+4. `test:inspector` — unit tests for Inspector replay, Patch-in-Place preservation, grading parity, zero-CDN invariant, and 11 chaos cases.
+5. `test:server` — TypeScript typecheck and integration tests for SSE streaming, real `stop_run` abort, Patch-in-Place lock enforcement, and `/mcp` JSON-RPC 2.0 tools.
 
-### 2. 运行 iOS 原生引擎单测与 Simulator App（零 Key 可体验）
+### 2. Launch the Zero-Backend Web Protocol Inspector
 
-```bash
-# 运行 RollMorphKit 全部 19 项 Swift 单元测试（含与 JS 引擎 1:1 对齐的打分校验）
-swift test --package-path apps/ios/RollMorphKit
-
-# 在 Xcode 中打开即跑 iOS 模拟器（内置零 Key 离线回放与隐私 X 光）
-open apps/ios/RollMorphApp/RollMorphApp.xcodeproj
-```
-
-### 3. 本地启动服务端（SSE + `/mcp`）与静态协议回放台
+Open the hosted build at **[https://mzhujihui.github.io/foliozero/](https://mzhujihui.github.io/foliozero/)** or serve locally:
 
 ```bash
-# 启动轻服务端（默认 Fake Analyzer 零 Key 模式，监听 http://127.0.0.1:8787）
-pnpm run dev:server
-
-# 启动零后端静态协议回放网页（浏览器访问 http://127.0.0.1:4173）
 python3 -m http.server 4173 --directory apps/inspector
+# Open http://127.0.0.1:4173
 ```
 
-### 4. MCP 工具出口（`/mcp` JSON-RPC 2.0）
+### 3. Run the Reference Server (Zero-Key Default + `/mcp`)
 
-服务端在 `POST /mcp` 暴露标准 MCP 工具（支持 `initialize`、`tools/list`、`tools/call`）：
-- `compare_options`：接收经隐私防火墙校验的脱敏结构化字段，返回确定性 A2UI 1.0 Surface 与排位结果
-- `inspect_privacy_payload`：对候选请求体执行零原图隐私审计并返回拦截原因或安全载荷字节数
+```bash
+pnpm run dev:server
+# Listening on http://127.0.0.1:8787
+# GET  /health
+# GET  /v1/catalog
+# POST /v1/runs/stream
+# POST /v1/runs/:runId/actions
+# GET  /v1/runs/:runId/replay.jsonl
+# POST /mcp  (tools: curate_folio, inspect_privacy_payload)
+```
 
-## 架构决策文档
+---
 
-- [ADR-001: 协议分层、隐私边界与端侧计算分工](./docs/ADR-001-protocol-and-privacy.md)
-- [apps/ios/README.md](./apps/ios/README.md) · [apps/inspector/README.md](./apps/inspector/README.md)
+## Architecture Decision Records
+
+- [ADR-001: AG-UI 1.0 × A2UI v1.0 Protocol Alignment & Zero-Pixel Privacy Boundary](./docs/ADR-001-protocol-and-privacy.md)
+- [ADR-002: Local-First Persistence, Patch-in-Place Protection, Atomic Undo & Agent Seam](./docs/ADR-002-local-first-and-patch-in-place.md)
+- [Web Protocol Inspector Guide](./apps/inspector/README.md)
 
 ## License
 
-MIT
+[MIT](./LICENSE)

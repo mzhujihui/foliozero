@@ -1,37 +1,62 @@
-# ADR-001: 协议分层、零原图隐私边界与端侧计算分工
+# ADR-001: AG-UI 1.0 × A2UI v1.0 Protocol Alignment & Zero-Pixel Privacy Boundary
 
-- **状态**：已定稿（v1.0）
-- **日期**：2026-12-22
+- **Status**: Accepted (v1.0)
+- **Date**: 2026-12-22
+- **Scope**: `spec/`, `scripts/checks/`, `apps/server/`, `apps/inspector/`, `apps/ios/`
 
-## 1. 背景
+## 1. Context
 
-在移动端构建 AI 声明式交互界面时，常见的 4 个工程反模式是：
-1. 把私人截图或相册原图直接上传至云端多模态模型，引发强烈隐私焦虑与高昂流量/Token 成本；
-2. 把宿主安全外壳（隐私盾牌、危险删除确认）混入大模型可生成的组件目录，导致模型越权控制危险入口；
-3. 将每次滑块拖动都发往服务端重算或全量回传 `dataModel`，导致交互卡顿与协议膨胀；
-4. 在纯原生相册场景中强行塞入 WebView（如 MCP Apps `iframe`）渲染原图，破坏原生帧率与安全沙盒。
+When building an AI-assisted editorial photo curation and darkroom application on mobile, four engineering anti-patterns repeatedly undermine user trust, performance, and protocol longevity:
 
-## 2. 核心决策
+1. **Uploading raw private photos or GPS metadata to cloud vision models**, causing severe privacy risk, slow cellular uploads, and high token costs.
+2. **Allowing the model to emit security-critical host UI** (privacy confirmations, destructive delete dialogs, or native darkroom sliders), creating prompt-injection and UX-hijack surfaces.
+3. **Shipping custom ad-hoc streaming formats or echoing full `dataModel` snapshots on every interaction**, breaking interoperability and bloating network round-trips.
+4. **Delegating pixel-level color math or interactive slider recalculation to LLMs**, introducing arithmetic hallucination and ruining 60/120Hz ProMotion responsiveness.
 
-### 决策 A：下行 SSE + 上行 HTTP POST（官方 AG-UI 承载 A2UI 1.0）
-- SSE 仅作单向服务端事件下行，使用 AG-UI 官方事件名（`RUN_STARTED` / `TEXT_MESSAGE_*` / `STATE_SNAPSHOT` / `STATE_DELTA` / `CUSTOM` / `RUN_FINISHED` / `RUN_ERROR`）。
-- A2UI 1.0 界面消息（`surfaceUpdate` / `dataModelUpdate` / `beginRendering` / `deleteSurface`）封装于 `CUSTOM` 事件的 `name: "rollmorph.a2ui.v1"` 扩展命名空间下。
-- 客户端交互（左滑淘汰、追问、停止、确认落地）统一通过独立 HTTP POST 发送精简 `userAction`，禁止使用全量 `sendDataModel` 回传。
+FolioZero adopts the **"Understands Content, Never Touches Pixels"** principle and locks these boundaries directly into machine-checked JSON Schemas.
 
-### 决策 B：三层组件隔离（Host Chrome / Primitives / Domain）
-- **Host Chrome（不进模型 Catalog）**：隐私盾牌 HUD、思考折叠流、手选语音条、危险操作确认框、畸形包兜底错误卡，全部由客户端写死控制。
-- **通用原语（6 个）**：`Stack`, `Text`, `Metric`, `Badge`, `ButtonBar`, `Chart`。
-- **领域积木（3 个）**：`WeightSliderGroup`, `RankedSwipeList`, `LocalAssetGrid`。
-- 遇到未注册组件或残缺字段时，渲染器必须降级展示兜底错误卡，严禁白屏或闪退。
+## 2. Decisions
 
-### 决策 C：协议层零原图防线（Opaque Asset Token + 最小结构化外发）
-- 客户端与服务端之间只传递不透明图片 Token（`asset://<batch>/<item>`），服务端永远接触不到 `PHAsset` 原图或 `localIdentifier`。
-- 禁止上传图片二进制（`base64` / `data:image/`）或未经用户确认的自由 OCR 原始长文本；外发载荷仅包含用户在端侧「隐私 X 光滑块」确认后的结构化属性键值对。
+### Decision A: Official AG-UI 1.0 Downstream SSE + Discrete Upstream HTTP POST
+- Downstream SSE streams strictly conform to [`spec/ag-ui-events.schema.json`](../spec/ag-ui-events.schema.json) using official AG-UI 1.0 event names:
+  `RUN_STARTED`, `TEXT_MESSAGE_START`, `TEXT_MESSAGE_CONTENT`, `TEXT_MESSAGE_END`, `STATE_SNAPSHOT`, `STATE_DELTA`, `CUSTOM`, `RUN_FINISHED`, `RUN_ERROR`.
+- `timestamp` is an optional non-negative integer epoch in milliseconds (ISO date strings are rejected).
+- `STATE_DELTA` uses standard RFC 6902 JSON Patch arrays under `delta` (legacy `patches` keys are forbidden).
+- Every event carries a strictly contiguous 1-based `seq` (`1, 2, 3, ...`). Any gap (e.g., dropping frame 2 so `seq` jumps `1 → 3`) triggers `SEQ_GAP_DETECTED` and aborts surface rendering.
+- Upstream interactions (`POST /v1/runs/:runId/actions`) transmit only discrete `userAction` intents (`lock_cover`, `unlock_cover`, `apply_manual_grade`, `relayout_narrative`, `grade_strategy`, `cull_frame`, `restore_frame`, `stop_run`, `undo_grade`). Full `sendDataModel` round-trips are forbidden on both `createSurface` and upstream actions (`FULL_DATA_MODEL_ROUNDTRIP_FORBIDDEN`).
 
-### 决策 D：模型负责结构，端侧负责交互（受限打分表达式）
-- 大模型仅输出「候选项 × 数值/枚举属性矩阵」、默认权重与受限的 `weighted_sum` 打分表达式。
-- 权重滑块通过 JSON Pointer 绑定本地 `/weights`，用户拖动滑块时由端侧评分引擎在本地 60fps 实时重排，零网络延迟。
+### Decision B: Official A2UI v1.0 Envelopes Inside `foliozero.a2ui.v1`
+- Declarative editorial surfaces travel inside AG-UI `CUSTOM` events with `name: "foliozero.a2ui.v1"` (reasoning traces travel separately under `foliozero.reasoning.v1`).
+- Only official A2UI v1.0 top-level envelope commands are accepted: `createSurface`, `updateComponents`, `updateDataModel`, `deleteSurface`. Legacy envelope names (`beginRendering`, `surfaceUpdate`, `dataModelUpdate`) are deterministically rejected.
+- Every `createSurface` must declare `catalogId: "foliozero.editorial.v1"` and an explicit `rootComponentId`. Missing roots or dangling `children` references fail closed into `FallbackErrorCard`.
 
-### 决策 E：为什么 MVP 暂不在 iOS 端嵌入 MCP Apps WebView 宿主
-- 涉原图渲染必须留在 SwiftUI 原生层直接绑定本地资产，避免 Web 容器内存开销与跨层桥接风险；
-- MCP 生态协同优先在服务端提供标准 `/mcp` tools 出口，iOS 端专注把原生 A2UI 体验打磨到极致。
+### Decision C: Strict Boundary Between Host Chrome (5) and Editorial Catalog (7)
+Defined in [`spec/a2ui-catalog.v1.json`](../spec/a2ui-catalog.v1.json) and enforced across `spec/`, `apps/server/src/catalog.ts`, `apps/inspector/`, and `apps/ios/FolioZeroKit` via bidirectional set-diff checks:
+
+- **Host Chrome Excluded from Model Catalog (5 native-only components)**:
+  1. `PrivacyAuditSheet` — sole owner of outbound payload inspection and explicit `userConfirmedAudit: true` consent.
+  2. `DarkroomGradingDeck` — native CoreImage/Metal interactive darkroom vernier controls.
+  3. `StrategySuggestionBar` — host-level approval bar gating batch grading or relayout execution.
+  4. `LocalCullBasket` — destructive/culling confirmation boundary; models may never fabricate delete UI.
+  5. `FallbackErrorCard` — deterministic safety card rendered on any protocol violation, hijack attempt, or unknown component.
+- **Model-Composable Editorial Catalog (7 components)**:
+  `HeroSpread`, `SplitSpread`, `FilmStrip`, `PaletteStrip`, `EditorialNote`, `GradeStrategyCard`, `SectionDivider`.
+
+### Decision D: Zero-Raw-Image & Zero-Raw-GPS Outbound Semantic Contract
+Enforced by [`spec/privacy-payload.schema.json`](../spec/privacy-payload.schema.json) on both client pre-flight and server ingress:
+- Photos are referenced solely via opaque `asset://<tripId>/<frameId>` tokens; local filesystem paths and `PHAsset.localIdentifier` values never leave the device.
+- `additionalProperties: false` blocks undeclared fields. Recursive scanners reject image binary signatures (`data:image/`, `;base64,`, JPEG/PNG magic prefixes), image keys (`rawImage`, `imageBytes`, `imageBase64`, `base64`, `pixelBuffer`), raw GPS keys (`lat`, `lng`, `latitude`, `longitude`, `gps`, `coordinates`, `exactLocation`), and PII/raw OCR keys (`phone`, `email`, `idNumber`, `rawOcrText`).
+- Spatial and temporal context is coarsened on device to human-readable `relativeStopLabel` (e.g., `Stop 01 · Morning Stone Alley`) and `capturedTimeBucket` (e.g., `07:30-08:00`).
+
+### Decision E: Cloud Plans Narrative; Device Computes Grading Deterministically
+- Cloud/agent models propose editorial narrative order, whitespace density, and group-alignment strategy suggestions.
+- All color math follows [`spec/grading-math.schema.json`](../spec/grading-math.schema.json) and executes locally in deterministic code (`scripts/checks/grading-engine.mjs` and its native Swift counterpart):
+  - Same-lighting `daylight` targets sync at `1.0×`; cross-lighting `golden_hour` targets apply deterministic `0.85×` damping.
+  - `night_scene` and `portrait` frames are automatically excluded (`AUTO_EXCLUDED_NIGHT_SCENE`, `AUTO_EXCLUDED_PORTRAIT`) to protect shadow warmth and natural skin tones.
+  - Culled, locked, and user-excluded frames are never modified.
+
+## 3. Consequences
+
+- **Positive**: Privacy guarantees are auditable in bytes (`0 B` raw pixels, ~3–4 KB semantic JSON) and verified by 11 automated chaos tests in CI.
+- **Positive**: Native 60/120Hz ProMotion darkroom interaction works completely offline with 0 network requests during slider drags.
+- **Trade-off**: Because the cloud never sees raw pixels, semantic caption nuance depends on the quality of on-device Vision/CoreImage tags and color clusters. This is an intentional privacy-first trade-off and improves automatically as on-device Apple Vision / Foundation Models evolve.

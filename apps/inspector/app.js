@@ -1,46 +1,76 @@
-import { CATALOG_SPEC, SCENARIOS } from "./data/scenarios.js";
+/**
+ * FolioZero AG-UI 1.0 × A2UI v1.0 Darkroom Editorial Protocol Inspector
+ * Zero backend · Zero external CDN · Powered by canonical grading-engine.js & protocol-engine.js
+ */
+
+import { ASSET_SAMPLES, CATALOG_SPEC, SCENARIOS } from "./data/scenarios.js";
+import {
+  applyGradePlanWithUndo,
+  clampGrade,
+  computeGroupGradePlan,
+  undoGradePlan,
+} from "./grading-engine.js";
 import {
   evaluatePrivacyPayload,
+  evaluateUpstreamAction,
   getByJsonPointer,
   replaySessionToFrame,
-  utf8ByteLength,
 } from "./protocol-engine.js";
-import { rankItems } from "./scoring-engine.js";
 
-const SCENARIO_ORDER = ["compare_hotels", "cull_burst", "chaos_suite"];
+const DEFAULT_HERO_TOKEN = "asset://kyoto_citywalk_01/kyoto_alley_hero";
+const DEFAULT_BASE_GRADE = Object.freeze({
+  tempDeltaK: -650,
+  contrast: 0.16,
+  fade: 0.08,
+  grain: 0.12,
+});
+
+const SPEEDS = [1, 1.8, 0.6];
 
 const appState = {
-  scenarioId: "compare_hotels",
-  chaosCaseId: SCENARIOS.chaos_suite.cases[0].id,
-  chaosPrivacyIndex: 0,
-  frameIndex: 0,
+  scenarioId: "kyoto_initial",
+  frameIndex: SCENARIOS.kyoto_initial.events.length - 1,
+  chaosCaseId: SCENARIOS.chaos_suite.cases[0]?.id ?? "",
   playing: false,
-  playSpeed: 1,
-  timerId: null,
+  playTimer: null,
+  speedIdx: 0,
   showBoundaries: false,
-  payloadExpanded: false,
-  localWeights: null,
-  eliminatedIds: new Set(),
-  recomputeCount: 0,
-  lastLatencyMs: 0,
-  lastActionPayload: null,
-  surfaceRenderSignature: "",
-  replayState: null,
+  payloadOpen: false,
+  compareOriginal: false,
+
+  // Local interactive darkroom state (zero network round-trips)
+  kelvinDraft: -650,
+  coverLockedOverride: null, // null = follow replay, boolean = user toggled
+  workingFrames: structuredClone(SCENARIOS.kyoto_initial.outboundPayload.frames),
+  undoStack: [],
+  appliedCount: 0,
+  lastComputeMs: 0,
+  actionLog: [],
 };
 
-const dom = {
+const el = {
   scenarioSwitcher: document.getElementById("scenario-switcher"),
   toggleBoundariesBtn: document.getElementById("toggle-boundaries-btn"),
   themeToggleBtn: document.getElementById("theme-toggle-btn"),
   themeIcon: document.getElementById("theme-icon"),
   themeLabel: document.getElementById("theme-label"),
-  privacyShieldMeta: document.getElementById("privacy-shield-meta"),
+
+  privacyAuditBar: document.getElementById("privacy-audit-bar"),
+  auditHeadline: document.getElementById("audit-headline"),
+  auditBytes: document.getElementById("audit-bytes"),
+  auditSubline: document.getElementById("audit-subline"),
   togglePayloadBtn: document.getElementById("toggle-payload-btn"),
   privacyPayloadDrawer: document.getElementById("privacy-payload-drawer"),
-  privacyPayloadJson: document.getElementById("privacy-payload-json"),
   copyPayloadBtn: document.getElementById("copy-payload-btn"),
-  chaosCaseBar: document.getElementById("chaos-case-bar"),
+  auditChecklist: document.getElementById("audit-checklist"),
+  privacyPayloadJson: document.getElementById("privacy-payload-json"),
+
+  chaosCasePanel: document.getElementById("chaos-case-panel"),
+  chaosPassBadge: document.getElementById("chaos-pass-badge"),
+  chaosCaseGroups: document.getElementById("chaos-case-groups"),
+
   frameCounter: document.getElementById("frame-counter"),
+  playbackControls: document.getElementById("playback-controls"),
   btnPlay: document.getElementById("btn-play"),
   playIcon: document.getElementById("play-icon"),
   playLabel: document.getElementById("play-label"),
@@ -51,97 +81,174 @@ const dom = {
   btnSpeed: document.getElementById("btn-speed"),
   timelineProgress: document.getElementById("timeline-progress"),
   timelineList: document.getElementById("timeline-list"),
+
+  jsonPanelTitle: document.getElementById("json-panel-title"),
   currentEventBadge: document.getElementById("current-event-badge"),
-  currentFrameJson: document.getElementById("current-frame-json"),
   copyFrameBtn: document.getElementById("copy-frame-btn"),
+  currentFrameJson: document.getElementById("current-frame-json"),
+
   surfaceStatusDot: document.getElementById("surface-status-dot"),
   scenarioTitle: document.getElementById("scenario-title"),
   surfaceMetaPill: document.getElementById("surface-meta-pill"),
   scenarioDesc: document.getElementById("scenario-desc"),
   telemetryLatency: document.getElementById("telemetry-latency"),
-  telemetryCount: document.getElementById("telemetry-count"),
+  telemetrySync: document.getElementById("telemetry-sync"),
+
+  relayoutBanner: document.getElementById("relayout-banner"),
   hostChromeRegion: document.getElementById("host-chrome-region"),
   a2uiSurfaceRoot: document.getElementById("a2ui-surface-root"),
-  hostBottomRegion: document.getElementById("host-bottom-region"),
+  hostDarkroomRegion: document.getElementById("host-darkroom-region"),
+
   actionLogCard: document.getElementById("action-log-card"),
   actionLogJson: document.getElementById("action-log-json"),
   clearActionLogBtn: document.getElementById("clear-action-log-btn"),
-  chaosPrivacyCard: document.getElementById("chaos-privacy-card"),
-  privacyCaseTabs: document.getElementById("privacy-case-tabs"),
-  privacyCaseResult: document.getElementById("privacy-case-result"),
-  destructiveModal: document.getElementById("destructive-modal"),
-  modalDesc: document.getElementById("modal-desc"),
-  modalItems: document.getElementById("modal-items"),
-  modalCancelBtn: document.getElementById("modal-cancel-btn"),
-  modalConfirmBtn: document.getElementById("modal-confirm-btn"),
   toast: document.getElementById("toast"),
 };
-
-let toastTimer = null;
-
-function showToast(message) {
-  dom.toast.textContent = message;
-  dom.toast.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    dom.toast.hidden = true;
-  }, 2400);
-}
 
 function escapeHtml(str) {
   return String(str)
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
+    .replaceAll('"', "&quot;");
 }
 
 function highlightJson(obj) {
-  const json = JSON.stringify(obj, null, 2);
-  const escaped = escapeHtml(json);
-  return escaped.replace(
-    /(&quot;(?:\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\&]|&(?!quot;))*&quot;(\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)/g,
+  const json = escapeHtml(JSON.stringify(obj, null, 2));
+  return json.replace(
+    /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)/g,
     (match) => {
-      let cls = "json-number";
-      if (match.startsWith("&quot;")) {
-        cls = match.endsWith(":") ? "json-key" : "json-string";
-      } else if (match === "true" || match === "false") {
-        cls = "json-boolean";
-      } else if (match === "null") {
-        cls = "json-null";
+      if (match.startsWith('"')) {
+        return match.endsWith(":")
+          ? `<span class="tok-key">${match}</span>`
+          : `<span class="tok-str">${match}</span>`;
       }
-      return `<span class="${cls}">${match}</span>`;
+      if (match === "true" || match === "false") {
+        return `<span class="tok-bool">${match}</span>`;
+      }
+      if (match === "null") {
+        return `<span class="tok-null">${match}</span>`;
+      }
+      return `<span class="tok-num">${match}</span>`;
     },
   );
 }
 
-function getActiveScenario() {
-  return SCENARIOS[appState.scenarioId];
+let toastTimer = null;
+function showToast(msg) {
+  el.toast.textContent = msg;
+  el.toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.toast.hidden = true;
+  }, 2400);
 }
 
-function getActiveEvents() {
-  const sc = getActiveScenario();
-  if (sc.kind === "chaos") {
-    const found = sc.cases.find((c) => c.id === appState.chaosCaseId) ?? sc.cases[0];
-    return found.events;
+/**
+ * Maps a Kelvin delta (-1500..+1500) + grade vector to deterministic CSS filter preview.
+ * Negative Kelvin -> cool Portra/cyan film balance; Positive Kelvin -> warm amber sunlight.
+ */
+function gradeToCssFilter(grade, bypass = false) {
+  if (bypass || !grade) return "none";
+  const k = Number(grade.tempDeltaK ?? 0);
+  const contrastVal = 1 + Number(grade.contrast ?? 0) * 0.45;
+  if (k === 0) {
+    return `contrast(${contrastVal.toFixed(2)})`;
   }
-  return sc.events;
+  const ratio = Math.max(-1, Math.min(1, k / 1500));
+  if (ratio < 0) {
+    const amt = Math.abs(ratio);
+    const hue = (-14 * amt).toFixed(1);
+    const sat = (1 - 0.16 * amt).toFixed(2);
+    const bright = (1 - 0.04 * amt).toFixed(2);
+    return `saturate(${sat}) contrast(${contrastVal.toFixed(2)}) hue-rotate(${hue}deg) brightness(${bright})`;
+  }
+  const sepia = (0.28 * ratio).toFixed(2);
+  const sat = (1 + 0.16 * ratio).toFixed(2);
+  const bright = (1 + 0.03 * ratio).toFixed(2);
+  return `sepia(${sepia}) saturate(${sat}) contrast(${contrastVal.toFixed(2)}) brightness(${bright})`;
+}
+
+function formatKelvin(k) {
+  const num = Math.round(Number(k ?? 0));
+  return `${num > 0 ? "+" : ""}${num}K`;
+}
+
+function getSampleMeta(assetToken) {
+  return (
+    ASSET_SAMPLES[assetToken] ?? {
+      src: "./samples/kyoto-alley-hero.jpg",
+      filename: "unknown.jpg",
+      title: assetToken,
+      enTitle: assetToken,
+      cameraMeta: "35mm · Local Asset",
+    }
+  );
+}
+
+function computeBaseSurfaceForRelayout() {
+  const baseReplay = replaySessionToFrame(
+    SCENARIOS.kyoto_relayout.baseEvents,
+    SCENARIOS.kyoto_relayout.baseEvents.length - 1,
+    CATALOG_SPEC,
+  );
+  // Pre-lock cover before relayout patch begins so Frame 0 already reflects the locked cover
+  if (baseReplay.components.folio_root?.props) {
+    baseReplay.components.folio_root.props.locked = true;
+  }
+  return baseReplay;
 }
 
 function getActiveChaosCase() {
-  const sc = getActiveScenario();
-  if (sc.kind !== "chaos") return null;
-  return sc.cases.find((c) => c.id === appState.chaosCaseId) ?? sc.cases[0];
+  return (
+    SCENARIOS.chaos_suite.cases.find((c) => c.id === appState.chaosCaseId) ??
+    SCENARIOS.chaos_suite.cases[0]
+  );
+}
+
+function getActiveEvents() {
+  if (appState.scenarioId === "chaos_suite") {
+    const c = getActiveChaosCase();
+    return c.category === "stream" ? c.events : [];
+  }
+  return SCENARIOS[appState.scenarioId].events;
+}
+
+function getLiveGradePlan() {
+  const t0 = performance.now();
+  const refGrade = clampGrade({
+    ...DEFAULT_BASE_GRADE,
+    tempDeltaK: appState.kelvinDraft,
+  });
+  const plan = computeGroupGradePlan(appState.workingFrames, DEFAULT_HERO_TOKEN, {
+    referenceGrade: refGrade,
+  });
+  const dt = performance.now() - t0;
+  appState.lastComputeMs = Math.max(0.04, dt);
+  return plan;
+}
+
+function recordUserAction(actionId, payload) {
+  const entry = {
+    threadId: "thread_kyoto_citywalk_01",
+    surfaceId: "surf_kyoto_citywalk_01",
+    actionId,
+    payload,
+    timestamp: Date.now(),
+  };
+  const check = evaluateUpstreamAction(entry);
+  appState.actionLog.unshift({ ...entry, auditStatus: check.code });
+  if (appState.actionLog.length > 8) appState.actionLog.pop();
+  renderActionLog();
 }
 
 function stopPlayback() {
-  if (appState.timerId !== null) {
-    clearInterval(appState.timerId);
-    appState.timerId = null;
-  }
   appState.playing = false;
-  updatePlaybackButtons();
+  if (appState.playTimer) {
+    clearInterval(appState.playTimer);
+    appState.playTimer = null;
+  }
+  updatePlayButton();
 }
 
 function startPlayback() {
@@ -149,1125 +256,1014 @@ function startPlayback() {
   if (events.length === 0) return;
   if (appState.frameIndex >= events.length - 1) {
     appState.frameIndex = 0;
-    syncAndRender(true);
   }
   appState.playing = true;
-  updatePlaybackButtons();
-  const intervalMs = appState.playSpeed === 2 ? 320 : 680;
-  appState.timerId = setInterval(() => {
-    const evs = getActiveEvents();
-    if (appState.frameIndex < evs.length - 1) {
-      appState.frameIndex += 1;
-      syncAndRender(false);
-    } else {
+  updatePlayButton();
+  const intervalMs = Math.round(700 / SPEEDS[appState.speedIdx]);
+  clearInterval(appState.playTimer);
+  appState.playTimer = setInterval(() => {
+    const list = getActiveEvents();
+    if (appState.frameIndex >= list.length - 1) {
       stopPlayback();
+      return;
     }
+    appState.frameIndex += 1;
+    renderAll();
   }, intervalMs);
 }
 
-function renderThemeControl() {
-  const current = document.documentElement.getAttribute("data-theme") || "dark";
-  const nextLabel = current === "dark" ? "浅色" : "暗色";
-  dom.themeLabel.textContent = nextLabel;
-  dom.themeIcon.innerHTML =
-    current === "dark"
-      ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`
-      : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
+function updatePlayButton() {
+  el.playIcon.innerHTML = appState.playing
+    ? `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>`
+    : `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>`;
+  el.playLabel.textContent = appState.playing ? "暂停" : "播放";
 }
 
-function updatePlaybackButtons() {
-  const events = getActiveEvents();
-  dom.playLabel.textContent = appState.playing ? "暂停" : "播放";
-  dom.playIcon.innerHTML = appState.playing
-    ? `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>`
-    : `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4l15 8-15 8V4z"/></svg>`;
-  dom.btnPrev.disabled = appState.frameIndex <= 0;
-  dom.btnStep.disabled = appState.frameIndex >= events.length - 1;
-  dom.btnSpeed.textContent = `${appState.playSpeed}x`;
+function updateThemeUI() {
+  const theme = document.documentElement.getAttribute("data-theme") || "dark";
+  const isDark = theme === "dark";
+  el.themeLabel.textContent = isDark ? "纸感浅色" : "暗房深色";
+  el.themeIcon.innerHTML = isDark
+    ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>`
+    : `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
 }
 
 function renderScenarioSwitcher() {
-  dom.scenarioSwitcher.innerHTML = SCENARIO_ORDER.map((id) => {
-    const sc = SCENARIOS[id];
-    const active = id === appState.scenarioId ? "active" : "";
-    const chaosCls = sc.kind === "chaos" ? "chaos" : "";
-    return `
-      <button type="button" class="scenario-tab ${chaosCls} ${active}" data-scenario="${id}">
-        <span class="tab-dot"></span>
-        <span>${escapeHtml(sc.tabLabel)}</span>
-      </button>
-    `;
-  }).join("");
+  const order = ["kyoto_initial", "kyoto_relayout", "chaos_suite"];
+  el.scenarioSwitcher.innerHTML = order
+    .map((id) => {
+      const s = SCENARIOS[id];
+      const active = appState.scenarioId === id ? "active" : "";
+      return `<button type="button" class="scenario-tab ${active}" data-scenario="${id}">${escapeHtml(s.tabLabel)}</button>`;
+    })
+    .join("");
 }
 
-function renderPrivacyShield() {
-  const sc = getActiveScenario();
-  const payload = sc.outboundPayload;
+function renderPrivacyAuditBar() {
+  let payload = SCENARIOS.kyoto_initial.outboundPayload;
+  if (appState.scenarioId === "chaos_suite") {
+    const activeCase = getActiveChaosCase();
+    if (activeCase.category === "privacy") {
+      payload = activeCase.payload;
+    }
+  }
   const audit = evaluatePrivacyPayload(payload);
-  const bytes = utf8ByteLength(JSON.stringify(payload));
-  dom.privacyShieldMeta.textContent = `脱敏结构化载荷 ${bytes} Bytes · ${audit.itemCount} 项不透明 asset:// Token · userConfirmedRedaction: true`;
-  dom.privacyPayloadJson.innerHTML = highlightJson(payload);
-  dom.privacyPayloadDrawer.hidden = !appState.payloadExpanded;
-  dom.togglePayloadBtn.setAttribute("aria-expanded", String(appState.payloadExpanded));
-  dom.togglePayloadBtn.textContent = appState.payloadExpanded ? "收起脱敏请求体" : "查看脱敏请求体";
+  el.privacyAuditBar.classList.toggle("blocked", !audit.passed);
+  el.auditHeadline.textContent = audit.passed
+    ? "0 Bytes Raw Image"
+    : `BLOCKED · ${audit.code}`;
+  el.auditBytes.textContent = `${audit.payloadBytes.toLocaleString()} B 脱敏语义 JSON`;
+  el.auditSubline.textContent = audit.passed
+    ? `Host Chrome · PrivacyAuditSheet 已确认外发 ${audit.frameCount} 帧摘要（${audit.eligibleCount} 帧入册，${audit.culledCount} 帧端侧预筛折叠）`
+    : audit.explanation;
+
+  const checks = [
+    { label: "0 B Raw Image", ok: !audit.details.some((d) => d.includes("FORBIDDEN_IMAGE")) },
+    { label: "0 Raw GPS", ok: !audit.details.some((d) => d.includes("FORBIDDEN_GPS")) },
+    { label: "Opaque asset://", ok: !audit.details.some((d) => d.includes("INVALID_ASSET_TOKEN")) },
+    { label: "userConfirmedAudit", ok: !audit.details.some((d) => d.includes("AUDIT_NOT_CONFIRMED")) },
+    { label: "Strict Schema Keys", ok: !audit.details.some((d) => d.includes("UNKNOWN_OR_FORBIDDEN_KEY")) },
+  ];
+  el.auditChecklist.innerHTML = checks
+    .map((c) => `<span class="check-chip ${c.ok ? "" : "fail"}">${c.ok ? "✓" : "✕"} ${c.label}</span>`)
+    .join("");
+
+  el.privacyPayloadJson.innerHTML = highlightJson(payload);
 }
 
-function renderChaosCaseBar() {
-  const sc = getActiveScenario();
-  if (sc.kind !== "chaos") {
-    dom.chaosCaseBar.hidden = true;
-    dom.chaosPrivacyCard.hidden = true;
+function renderChaosCasePanel() {
+  const isChaos = appState.scenarioId === "chaos_suite";
+  el.chaosCasePanel.hidden = !isChaos;
+  if (!isChaos) return;
+
+  const cases = SCENARIOS.chaos_suite.cases;
+  const groups = [
+    { key: "privacy", label: "A. 隐私防火墙外发反例 (4 项)" },
+    { key: "stream", label: "B. AG-UI 1.0 / A2UI v1.0 下行流反例 (6 项)" },
+    { key: "action", label: "C. 上行离散动作反例 (1 项)" },
+  ];
+
+  el.chaosPassBadge.textContent = `${cases.length} / ${cases.length} 确定性拦截`;
+  el.chaosCaseGroups.innerHTML = groups
+    .map((g) => {
+      const items = cases.filter((c) => c.category === g.key);
+      return `
+        <div class="chaos-group-row">
+          <span class="chaos-group-label">${g.label}</span>
+          <div class="chaos-chips">
+            ${items
+              .map(
+                (c) => `
+                <button type="button" class="chaos-chip ${c.id === appState.chaosCaseId ? "active" : ""}" data-chaos-id="${c.id}">
+                  <span class="chip-ok">●</span>
+                  <span>${escapeHtml(c.shortLabel)}</span>
+                </button>`,
+              )
+              .join("")}
+          </div>
+        </div>`;
+    })
+    .join("");
+}
+
+function renderTimeline(replayState) {
+  const isChaos = appState.scenarioId === "chaos_suite";
+  const activeChaos = isChaos ? getActiveChaosCase() : null;
+
+  if (isChaos && activeChaos.category !== "stream") {
+    el.playbackControls.style.visibility = "hidden";
+    el.frameCounter.textContent = activeChaos.category === "privacy" ? "Pre-flight Audit" : "Upstream POST";
+    el.timelineProgress.style.width = "100%";
+
+    const audit =
+      activeChaos.category === "privacy"
+        ? evaluatePrivacyPayload(activeChaos.payload)
+        : evaluateUpstreamAction(activeChaos.action);
+
+    el.timelineList.innerHTML = `
+      <div class="timeline-item violated active">
+        <span class="seq-tag">GATE</span>
+        <div class="timeline-body">
+          <span class="event-badge tone-danger">${activeChaos.category === "privacy" ? "PRIVACY FIREWALL" : "UPSTREAM ACTION GUARD"}</span>
+          <span class="event-summary">${escapeHtml(activeChaos.title)} — ${escapeHtml(audit.code)}</span>
+        </div>
+        <span class="violation-pill">BLOCKED</span>
+      </div>`;
+
+    el.jsonPanelTitle.textContent =
+      activeChaos.category === "privacy" ? "被拦截的违规外发载荷" : "被拦截的上行 userAction";
+    el.currentEventBadge.textContent = audit.code;
+    el.currentFrameJson.innerHTML = highlightJson(
+      activeChaos.category === "privacy" ? activeChaos.payload : activeChaos.action,
+    );
     return;
   }
-  dom.chaosCaseBar.hidden = false;
-  dom.chaosPrivacyCard.hidden = false;
-  dom.chaosCaseBar.innerHTML = sc.cases
-    .map((c) => {
-      const active = c.id === appState.chaosCaseId ? "active" : "";
-      return `<button type="button" class="chaos-chip ${active}" data-chaos-case="${escapeHtml(c.id)}">${escapeHtml(c.shortLabel)}</button>`;
-    })
-    .join("");
-}
 
-function renderChaosPrivacyTester() {
-  const sc = getActiveScenario();
-  if (sc.kind !== "chaos") return;
-
-  const list = sc.privacyViolations;
-  const labels = {
-    reject_base64_image_smuggling: "Base64 原图偷渡",
-    reject_unredacted_raw_ocr_field: "未脱敏 rawOcrText",
-    reject_non_opaque_asset_token: "file:// 真实路径泄露",
-    reject_unconfirmed_redaction: "未确认脱敏标志",
-  };
-
-  dom.privacyCaseTabs.innerHTML = list
-    .map((item, idx) => {
-      const active = idx === appState.chaosPrivacyIndex ? "active" : "";
-      return `<button type="button" class="chaos-chip ${active}" data-privacy-idx="${idx}">${escapeHtml(labels[item.name] ?? item.name)}</button>`;
-    })
-    .join("");
-
-  const activeItem = list[appState.chaosPrivacyIndex] ?? list[0];
-  const verdict = evaluatePrivacyPayload(activeItem.payload);
-
-  dom.privacyCaseResult.innerHTML = `
-    <div class="privacy-verdict-banner">
-      <strong>拦截结果：${escapeHtml(verdict.code)}（Raw Pixels Uploaded: 0 Bytes · 载荷 ${verdict.payloadBytes} B）</strong>
-      <span>${escapeHtml(verdict.title)} — ${escapeHtml(verdict.explanation)}</span>
-    </div>
-    <pre class="code-block compact-json">${highlightJson(activeItem.payload)}</pre>
-  `;
-}
-
-function formatOffsetMs(baseTs, curTs) {
-  const a = Date.parse(baseTs);
-  const b = Date.parse(curTs);
-  if (!Number.isFinite(a) || !Number.isFinite(b)) return "";
-  const delta = Math.max(0, b - a);
-  return delta < 1000 ? `+${delta}ms` : `+${(delta / 1000).toFixed(2)}s`;
-}
-
-function renderTimeline(replay) {
+  el.playbackControls.style.visibility = "visible";
   const events = getActiveEvents();
-  const baseTs = events[0]?.timestamp;
   const total = events.length;
-  const displayIdx = Math.max(0, Math.min(appState.frameIndex, total - 1));
+  const idx = Math.max(0, Math.min(appState.frameIndex, total - 1));
+  el.frameCounter.textContent = `Frame ${idx + 1} / ${total}`;
+  el.timelineProgress.style.width = total > 0 ? `${((idx + 1) / total) * 100}%` : "0%";
+  el.btnPrev.disabled = idx <= 0;
+  el.btnStep.disabled = idx >= total - 1;
 
-  dom.frameCounter.textContent = `Frame ${displayIdx + 1} / ${total}`;
-  dom.timelineProgress.style.width = total > 0 ? `${((displayIdx + 1) / total) * 100}%` : "0%";
-
-  dom.timelineList.innerHTML = replay.frameSummaries
-    .map((fs, idx) => {
-      const isActive = idx === displayIdx;
-      const isFuture = idx > displayIdx;
-      const hasViolation = Boolean(fs.violation);
-      const cls = [
-        "timeline-item",
-        isActive ? "active" : "",
-        isFuture ? "future" : "",
-        hasViolation && !isFuture ? "violation" : "",
-      ]
-        .filter(Boolean)
-        .join(" ");
-
-      const violationBadge = hasViolation
-        ? `<span class="event-pill tone-danger">BLOCKED · ${escapeHtml(fs.violation.code)}</span>`
-        : "";
-
+  el.timelineList.innerHTML = replayState.frameSummaries
+    .map((f, i) => {
+      const classes = ["timeline-item"];
+      if (i === idx) classes.push("active");
+      if (i > idx) classes.push("future");
+      if (f.violation) classes.push("violated");
       return `
-        <button
-          type="button"
-          class="${cls}"
-          data-frame-index="${idx}"
-          role="option"
-          aria-selected="${isActive}"
-        >
-          <span class="seq-badge">#${escapeHtml(fs.seq)}</span>
-          <span class="timeline-item-main">
-            <span class="event-badge-row">
-              <span class="event-pill tone-${escapeHtml(fs.tone)}">${escapeHtml(fs.badge)}</span>
-              ${violationBadge}
-            </span>
-            <span class="timeline-summary">${escapeHtml(fs.summary)}</span>
-          </span>
-          <span class="timeline-offset">${escapeHtml(formatOffsetMs(baseTs, fs.timestamp))}</span>
-        </button>
-      `;
+        <button type="button" class="${classes.join(" ")}" data-frame-index="${i}">
+          <span class="seq-tag">#${String(f.seq ?? i + 1).padStart(2, "0")}</span>
+          <div class="timeline-body">
+            <span class="event-badge tone-${f.violation ? "danger" : f.tone}">${escapeHtml(f.badge)}</span>
+            <span class="event-summary">${escapeHtml(f.summary)}</span>
+          </div>
+          ${f.violation ? `<span class="violation-pill">BLOCKED</span>` : ""}
+        </button>`;
     })
     .join("");
 
-  const curEvent = events[displayIdx];
-  const curSummary = replay.frameSummaries[displayIdx];
-  dom.currentEventBadge.textContent = curSummary ? curSummary.badge : "NONE";
-  dom.currentFrameJson.innerHTML = curEvent ? highlightJson(curEvent) : "{}";
+  const currentEvent = events[idx];
+  el.jsonPanelTitle.textContent = "当前帧完整 JSON";
+  el.currentEventBadge.textContent = currentEvent
+    ? `seq=${currentEvent.seq} · ${currentEvent.type}`
+    : "NONE";
+  el.currentFrameJson.innerHTML = currentEvent ? highlightJson(currentEvent) : "{}";
 
-  const activeEl = dom.timelineList.querySelector(".timeline-item.active");
-  if (activeEl) {
-    activeEl.scrollIntoView({ block: "nearest" });
+  const activeRow = el.timelineList.querySelector(".timeline-item.active");
+  if (activeRow && typeof activeRow.scrollIntoView === "function") {
+    activeRow.scrollIntoView({ block: "nearest" });
   }
 }
 
-function getEffectiveWeights(replay) {
-  const defaultWeights = replay.dataModel?.weights ?? {};
-  if (!appState.localWeights) {
-    return { ...defaultWeights };
+function getEffectiveFrameGrade(assetToken, livePlan) {
+  if (assetToken === DEFAULT_HERO_TOKEN) {
+    return livePlan.referenceGrade;
   }
-  return { ...defaultWeights, ...appState.localWeights };
+  const working = appState.workingFrames.find((f) => f.assetToken === assetToken);
+  return working?.manualGrade ?? null;
 }
 
-function getEffectiveItems(replay) {
-  const baseItems = Array.isArray(replay.dataModel?.items) ? replay.dataModel.items : [];
-  return baseItems.map((it) => ({
-    ...it,
-    eliminated: Boolean(it.eliminated) || appState.eliminatedIds.has(it.id),
-  }));
+function isCoverLocked(heroProps) {
+  if (appState.scenarioId === "kyoto_relayout") return true;
+  if (appState.coverLockedOverride !== null) return appState.coverLockedOverride;
+  return Boolean(heroProps?.locked);
 }
 
-function computeLocalRanking(replay) {
-  const scoring = replay.dataModel?.scoring;
-  const items = getEffectiveItems(replay);
-  if (!scoring || !Array.isArray(scoring.dimensions) || items.length === 0) {
-    return { ranked: [], items, weights: {}, latencyMs: 0 };
-  }
-  const weights = getEffectiveWeights(replay);
-  const t0 = performance.now();
-  const ranked = rankItems(items, scoring, weights);
-  const latencyMs = Math.max(0.01, performance.now() - t0);
-  return { ranked, items, weights, latencyMs };
-}
+function renderA2UIComponent(nodeId, replayState, livePlan) {
+  const entry = replayState.components[nodeId];
+  if (!entry) return "";
+  const { compName, props } = entry;
+  const tag = `A2UI EDITORIAL · ${compName}`;
 
-function updateTelemetry(latencyMs, increment = false) {
-  appState.lastLatencyMs = latencyMs;
-  if (increment) appState.recomputeCount += 1;
-  dom.telemetryLatency.textContent = `${latencyMs.toFixed(2)} ms`;
-  dom.telemetryCount.textContent = String(appState.recomputeCount);
-}
+  if (compName === "HeroSpread") {
+    const sample = getSampleMeta(props.assetToken);
+    const locked = isCoverLocked(props);
+    const heroGrade = livePlan.referenceGrade;
+    const filterCss = gradeToCssFilter(heroGrade, appState.compareOriginal);
+    const childrenHtml = (props.children ?? [])
+      .map((cid) => renderA2UIComponent(cid, replayState, livePlan))
+      .join("");
 
-function buildPhotoPreviewSvg(item) {
-  const id = item.id || "";
-  if (id === "shot_1") {
-    return `<svg viewBox="0 0 240 120" xmlns="http://www.w3.org/2000/svg">
-      <defs><linearGradient id="g1" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#f59e0b"/><stop offset="55%" stop-color="#7c2d12"/><stop offset="100%" stop-color="#18181b"/></linearGradient></defs>
-      <rect width="240" height="120" fill="url(#g1)"/>
-      <circle cx="184" cy="36" r="24" fill="#fef3c7" opacity="0.88"/>
-      <path d="M0 95 L56 42 L95 42 L95 120 L0 120 Z" fill="#09090b" opacity="0.72"/>
-      <path d="M138 120 L158 58 L240 78 L240 120 Z" fill="#09090b" opacity="0.62"/>
-      <line x1="95" y1="54" x2="158" y2="66" stroke="#fde68a" stroke-width="1.5" opacity="0.7"/>
-    </svg>`;
-  }
-  if (id === "shot_2") {
-    return `<svg viewBox="0 0 240 120" xmlns="http://www.w3.org/2000/svg">
-      <defs><linearGradient id="g2" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#a16207"/><stop offset="100%" stop-color="#27272a"/></linearGradient></defs>
-      <rect width="240" height="120" fill="url(#g2)"/>
-      <g opacity="0.45" transform="translate(-8,0)"><path d="M0 95 L56 42 L95 42 L95 120 L0 120 Z" fill="#09090b"/></g>
-      <g opacity="0.45" transform="translate(8,2)"><path d="M0 95 L56 42 L95 42 L95 120 L0 120 Z" fill="#09090b"/></g>
-      <circle cx="176" cy="38" r="22" fill="#fef3c7" opacity="0.35"/>
-      <circle cx="192" cy="40" r="22" fill="#fef3c7" opacity="0.35"/>
-      <text x="14" y="108" fill="#fca5a5" font-size="10" font-family="monospace">MOTION BLUR · DUP</text>
-    </svg>`;
-  }
-  if (id === "shot_3") {
-    return `<svg viewBox="0 0 240 120" xmlns="http://www.w3.org/2000/svg">
-      <defs><linearGradient id="g3" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ffffff"/><stop offset="65%" stop-color="#e2e8f0"/><stop offset="100%" stop-color="#94a3b8"/></linearGradient></defs>
-      <rect width="240" height="120" fill="url(#g3)"/>
-      <circle cx="120" cy="40" r="46" fill="#ffffff" opacity="0.95"/>
-      <rect x="24" y="76" width="192" height="28" rx="4" fill="#cbd5e1" opacity="0.7"/>
-      <text x="14" y="108" fill="#b45309" font-size="10" font-family="monospace">HIGHLIGHT CLIPPED</text>
-    </svg>`;
-  }
-  return `<svg viewBox="0 0 240 120" xmlns="http://www.w3.org/2000/svg">
-    <defs><linearGradient id="g4" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#312e81"/><stop offset="55%" stop-color="#4338ca"/><stop offset="100%" stop-color="#0f172a"/></linearGradient></defs>
-    <rect width="240" height="120" fill="url(#g4)"/>
-    <rect x="34" y="18" width="172" height="84" rx="8" fill="#0f172a" stroke="#818cf8" stroke-width="1.5" opacity="0.85"/>
-    <circle cx="96" cy="64" r="18" fill="#fbbf24" opacity="0.85"/>
-    <rect x="132" y="42" width="52" height="44" rx="5" fill="#6366f1" opacity="0.55"/>
-    <line x1="120" y1="18" x2="120" y2="102" stroke="#818cf8" stroke-width="1.2" opacity="0.5"/>
-  </svg>`;
-}
-
-function formatAttributeChip(key, value, scoring) {
-  const dim = scoring?.dimensions?.find((d) => d.key === key);
-  const label = dim?.label ?? (key === "has_breakfast" ? "含早" : key === "exposure_ok" ? "曝光正常" : key);
-  if (typeof value === "boolean") {
-    return `${label}: ${value ? "是" : "否"}`;
-  }
-  if (typeof value === "number") {
-    const formatted = value <= 1 && !dim?.unit ? `${Math.round(value * 100)}%` : `${value}${dim?.unit ?? ""}`;
-    return `${label}: ${formatted}`;
-  }
-  return `${label}: ${value}`;
-}
-
-function recordUserAction(actionId, payload = {}) {
-  const replay = appState.replayState;
-  const action = {
-    threadId: replay?.threadId ?? "thread_local",
-    surfaceId: replay?.surfaceId ?? "surf_local",
-    actionId,
-    payload,
-    timestamp: new Date().toISOString(),
-  };
-  appState.lastActionPayload = action;
-  dom.actionLogCard.hidden = false;
-  dom.actionLogJson.innerHTML = highlightJson(action);
-}
-
-function toggleEliminateItem(itemId) {
-  if (appState.eliminatedIds.has(itemId)) {
-    appState.eliminatedIds.delete(itemId);
-    recordUserAction("restore_item", { itemId });
-    showToast(`已恢复候选项 ${itemId}（本地重排完成）`);
-  } else {
-    appState.eliminatedIds.add(itemId);
-    recordUserAction("eliminate_item", { itemId });
-    showToast(`已淘汰 ${itemId}（仅发送精简 userAction，无 sendDataModel）`);
-  }
-  updateDynamicScoreViews(true);
-}
-
-function renderHostChrome(replay) {
-  const chunks = [];
-  if (replay.reasoningSteps.length > 0) {
-    chunks.push(`
-      <div class="host-chrome-box">
-        <span class="layer-chip host">Host Chrome · ReasoningDrawer</span>
-        <details class="reasoning-drawer" open>
-          <summary>
-            <span>端侧脱敏推理摘要 (${replay.reasoningSteps.length})</span>
-            <span class="mono-pill">rollmorph.reasoning.v1</span>
-          </summary>
-          <div class="reasoning-body">
-            ${replay.reasoningSteps.map((s) => `<div>${escapeHtml(s)}</div>`).join("")}
-          </div>
-        </details>
-      </div>
-    `);
-  }
-
-  if (replay.assistantText) {
-    chunks.push(`
-      <div class="host-chrome-box">
-        <span class="layer-chip host">Host Chrome · Assistant Summary</span>
-        <div class="assistant-bubble">${escapeHtml(replay.assistantText)}</div>
-      </div>
-    `);
-  }
-
-  dom.hostChromeRegion.innerHTML = chunks.join("");
-}
-
-function renderFallbackErrorCard(violation) {
-  const sc = getActiveScenario();
-  const nextCaseIdx =
-    sc.kind === "chaos"
-      ? (sc.cases.findIndex((c) => c.id === appState.chaosCaseId) + 1) % sc.cases.length
-      : 0;
-
-  dom.a2uiSurfaceRoot.innerHTML = `
-    <div class="host-chrome-box">
-      <span class="layer-chip host">Host Chrome · FallbackErrorCard（确定性安全网）</span>
-      <div class="fallback-error-card" data-testid="fallback-error-card">
-        <div class="fallback-head">
-          <div class="fallback-icon" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-              <path d="M12 8v4m0 4h.01" stroke-linecap="round"/>
-            </svg>
-          </div>
-          <div>
-            <span class="mono-pill danger">${escapeHtml(violation.code)}</span>
-            <h3 class="fallback-title">${escapeHtml(violation.title)}</h3>
-            <p class="fallback-desc">${escapeHtml(violation.explanation)}</p>
-          </div>
-        </div>
-        <div class="fallback-detail-box">
-          <div>拦截位置：Frame #${violation.frameIndex + 1} (seq=${escapeHtml(violation.seq)})</div>
-          <div>详细原因：${escapeHtml(violation.detail)}</div>
-          ${
-            violation.offendingComponent
-              ? `<div>违规组件：${escapeHtml(violation.offendingComponent)}（不在 ${escapeHtml(CATALOG_SPEC.catalogId)} 白名单）</div>`
-              : ""
-          }
-          <div>安全结果：已中止 Surface 渲染，零原图泄露，零白屏崩溃。</div>
-        </div>
-        <div class="fallback-actions">
-          <button type="button" class="ctrl-btn primary" data-fallback-action="go-golden">
-            返回正常比价决策台
-          </button>
-          ${
-            sc.kind === "chaos"
-              ? `<button type="button" class="ctrl-btn" data-fallback-action="next-chaos" data-next-idx="${nextCaseIdx}">测试下一个混沌用例</button>`
-              : ""
-          }
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-function renderA2uiNode(nodeId, replay) {
-  const node = replay.components[nodeId];
-  if (!node) return "";
-
-  const { compName, props, layer } = node;
-  const layerLabel = `${layer === "domain" ? "Domain" : "Primitive"} · ${compName}`;
-  const wrap = (inner) => `
-    <div class="a2ui-node-wrap" data-node-id="${escapeHtml(nodeId)}" data-comp="${escapeHtml(compName)}">
-      <span class="layer-chip ${layer}">${escapeHtml(layerLabel)}</span>
-      ${inner}
-    </div>
-  `;
-
-  switch (compName) {
-    case "Stack": {
-      const axis = props.axis === "horizontal" ? "horizontal" : "vertical";
-      const spacing = Number.isFinite(props.spacing) ? props.spacing : 12;
-      const childrenHtml = (props.children ?? [])
-        .map((cid) => renderA2uiNode(cid, replay))
-        .join("");
-      return wrap(
-        `<div class="a2ui-stack ${axis}" style="gap:${spacing}px">${childrenHtml}</div>`,
-      );
-    }
-
-    case "Text": {
-      const tone = props.tone ? `tone-${escapeHtml(props.tone)}` : "";
-      const textVal =
-        typeof props.text === "string" && props.text.startsWith("/")
-          ? String(getByJsonPointer(replay.dataModel, props.text) ?? "")
-          : String(props.text ?? "");
-      return wrap(`<p class="a2ui-text ${tone}">${escapeHtml(textVal)}</p>`);
-    }
-
-    case "Metric": {
-      const tone = props.tone ? `tone-${escapeHtml(props.tone)}` : "";
-      return wrap(`
-        <div class="a2ui-metric ${tone}" data-dynamic-metric="${escapeHtml(nodeId)}">
-          <div>
-            <div class="a2ui-metric-label">${escapeHtml(props.label ?? "")}</div>
-            <div class="a2ui-metric-value" data-metric-value>—</div>
-          </div>
-          <span class="metric-score-pill" data-metric-score>—</span>
-        </div>
-      `);
-    }
-
-    case "Badge": {
-      const sev = escapeHtml(props.severity ?? "info");
-      return wrap(`
-        <div class="a2ui-badge-box severity-${sev}">
-          <span>●</span>
-          <span>${escapeHtml(props.label ?? "")}</span>
-        </div>
-      `);
-    }
-
-    case "WeightSliderGroup": {
-      const dims = getByJsonPointer(replay.dataModel, props.dimensionsPath) ?? [];
-      const weights = getEffectiveWeights(replay);
-      const slidersHtml = dims
-        .map((dim) => {
-          const val = Number(weights[dim.key] ?? dim.defaultWeight ?? 0);
-          const dirLabel = dim.direction === "lower_is_better" ? "越低越好" : "越高越好";
-          return `
-            <label class="slider-row">
-              <span class="slider-meta">
-                <span class="slider-name">
-                  <span>${escapeHtml(dim.label)}</span>
-                  <span class="dir-hint">${dirLabel}</span>
-                </span>
-                <span class="slider-pct" data-weight-pct="${escapeHtml(dim.key)}">0%</span>
-              </span>
-              <input
-                type="range"
-                class="weight-range"
-                min="0"
-                max="1"
-                step="0.01"
-                value="${val}"
-                data-weight-key="${escapeHtml(dim.key)}"
-                aria-label="${escapeHtml(dim.label)}权重"
-              />
-            </label>
-          `;
-        })
-        .join("");
-
-      return wrap(`
-        <div class="a2ui-card">
-          <div class="a2ui-card-head">
-            <span class="a2ui-card-title">${escapeHtml(props.title ?? "权重调节")}</span>
-            <button type="button" class="mini-btn" data-reset-weights="true">重置默认权重</button>
-          </div>
-          <div class="slider-grid">${slidersHtml}</div>
-        </div>
-      `);
-    }
-
-    case "Chart": {
-      return wrap(`
-        <div class="a2ui-card">
-          <div class="a2ui-card-head">
-            <span class="a2ui-card-title">${escapeHtml(props.title ?? "综合得分对比")}</span>
-            <span class="mono-pill">min_max · weighted_sum</span>
-          </div>
-          <div class="chart-bars" data-dynamic-chart="${escapeHtml(nodeId)}" data-max-items="${Number(props.maxItems ?? 6)}"></div>
-        </div>
-      `);
-    }
-
-    case "LocalAssetGrid": {
-      const suggested = replay.dataModel?.selection?.eliminatedIds ?? [];
-      return wrap(`
-        <div class="a2ui-card">
-          <div class="a2ui-card-head">
-            <span class="a2ui-card-title">本地相册网格（不透明 Token 直连 · 0 字节原图上传）</span>
-            ${
-              suggested.length > 0
-                ? `<button type="button" class="mini-btn" data-apply-suggested="true">采纳建议淘汰 (${suggested.length})</button>`
-                : ""
-            }
-          </div>
-          <div class="asset-grid" data-dynamic-asset-grid="${escapeHtml(nodeId)}"></div>
-        </div>
-      `);
-    }
-
-    case "RankedSwipeList": {
-      const emptyHint = escapeHtml(props.emptyHint ?? "全部已淘汰，可点击撤销恢复");
-      return wrap(`
-        <div class="ranked-list" data-dynamic-ranked-list="${escapeHtml(nodeId)}" data-empty-hint="${emptyHint}"></div>
-      `);
-    }
-
-    case "ButtonBar": {
-      const align = props.alignment === "trailing" ? "align-trailing" : "";
-      const buttons = (props.actions ?? [])
-        .map((act, idx) => {
-          const isPrimary = idx === 0 ? "primary" : "";
-          return `
+    return `
+      <article class="hero-spread" data-layer-tag="${tag}">
+        <img
+          id="hero-preview-img"
+          src="${sample.src}"
+          alt="${escapeHtml(sample.title)}"
+          style="filter: ${filterCss};"
+        />
+        <div class="hero-vignette">
+          <div class="hero-top-bar">
+            <span class="hero-hud-badge" id="hero-grade-hud">
+              ${appState.compareOriginal ? "原图对照 · 0K" : `${formatKelvin(heroGrade.tempDeltaK)} · ${sample.cameraMeta}`}
+            </span>
             <button
               type="button"
-              class="ctrl-btn ${isPrimary}"
-              data-a2ui-action="${escapeHtml(act.actionId)}"
-              data-a2ui-payload="${escapeHtml(JSON.stringify(act.payload ?? {}))}"
+              class="hero-lock-btn ${locked ? "locked" : ""}"
+              id="hero-lock-toggle"
+              title="切换封面锁图保护状态（记录精简上行 userAction）"
             >
-              ${escapeHtml(act.label)}
+              ${locked ? "🔒 已锁定封面" : "🔓 锁定封面"}
             </button>
-          `;
-        })
-        .join("");
-      return wrap(`<div class="button-bar ${align}">${buttons}</div>`);
-    }
-
-    default:
-      return "";
-  }
-}
-
-function renderHostBottomBar(replay, items) {
-  const hasPhotoGrid = Object.values(replay.components).some(
-    (c) => c.compName === "LocalAssetGrid",
-  );
-  const eliminatedItems = items.filter((it) => it.eliminated);
-  if (!hasPhotoGrid || eliminatedItems.length === 0) {
-    dom.hostBottomRegion.innerHTML = "";
-    return;
-  }
-
-  dom.hostBottomRegion.innerHTML = `
-    <div class="host-chrome-box">
-      <span class="layer-chip host">Host Chrome · Destructive Action Bar</span>
-      <div class="host-confirm-strip">
-        <div class="host-confirm-copy">
-          <strong>待清理队列：已标记 ${eliminatedItems.length} 张照片</strong>
-          <span>仅客户端宿主外壳可唤起删除确认弹窗，大模型无权越界触发。</span>
-        </div>
-        <button type="button" class="ctrl-btn danger" id="open-host-confirm-btn">
-          宿主二次确认移入最近删除
-        </button>
-      </div>
-    </div>
-  `;
-}
-
-function updateDynamicScoreViews(incrementTelemetry = false) {
-  const replay = appState.replayState;
-  if (!replay || !replay.beginRendered || replay.status === "blocked") return;
-
-  const { ranked, items, weights, latencyMs } = computeLocalRanking(replay);
-  updateTelemetry(latencyMs, incrementTelemetry);
-
-  const scoring = replay.dataModel?.scoring;
-  const dims = scoring?.dimensions ?? [];
-  const totalWeight = dims.reduce((acc, d) => acc + Math.max(0, Number(weights[d.key] ?? 0)), 0);
-
-  // Update normalized percentage labels on sliders
-  for (const dim of dims) {
-    const pctEl = dom.a2uiSurfaceRoot.querySelector(`[data-weight-pct="${dim.key}"]`);
-    if (pctEl) {
-      const raw = Math.max(0, Number(weights[dim.key] ?? 0));
-      const pct = totalWeight > 0 ? Math.round((raw / totalWeight) * 100) : 0;
-      pctEl.textContent = `${pct}%`;
-    }
-  }
-
-  const activeRanked = ranked.filter((r) => !r.eliminated && !r.filteredOut);
-  const top = activeRanked[0] ?? null;
-
-  // Update Metric nodes
-  for (const metricEl of dom.a2uiSurfaceRoot.querySelectorAll("[data-dynamic-metric]")) {
-    const valEl = metricEl.querySelector("[data-metric-value]");
-    const scoreEl = metricEl.querySelector("[data-metric-score]");
-    if (valEl) valEl.textContent = top ? top.label : "暂无候选（已全部淘汰）";
-    if (scoreEl) scoreEl.textContent = top ? `${top.score.toFixed(1)} 分` : "—";
-  }
-
-  // Update Chart nodes
-  for (const chartEl of dom.a2uiSurfaceRoot.querySelectorAll("[data-dynamic-chart]")) {
-    const maxItems = Number(chartEl.getAttribute("data-max-items") || 6);
-    const slice = ranked.slice(0, maxItems);
-    chartEl.innerHTML = slice
-      .map((entry, idx) => {
-        const isTop = idx === 0 && !entry.eliminated && !entry.filteredOut;
-        const pct = entry.eliminated || entry.filteredOut ? 0 : Math.max(4, Math.min(100, entry.score));
-        const scoreLabel = entry.eliminated ? "已淘汰" : `${entry.score.toFixed(1)}`;
-        return `
-          <div class="chart-row ${isTop ? "top1" : ""} ${entry.eliminated ? "eliminated" : ""}">
-            <span class="chart-label" title="${escapeHtml(entry.label)}">${escapeHtml(entry.label)}</span>
-            <div class="chart-track">
-              <div class="chart-fill" style="width:${pct}%"></div>
-            </div>
-            <span class="chart-score">${scoreLabel}</span>
           </div>
-        `;
-      })
-      .join("");
-  }
-
-  const itemById = new Map(items.map((it) => [it.id, it]));
-  const scoreById = new Map(ranked.map((r) => [r.id, r]));
-  const suggestedEliminate = new Set(replay.dataModel?.selection?.eliminatedIds ?? []);
-
-  // Update LocalAssetGrid nodes
-  for (const gridEl of dom.a2uiSurfaceRoot.querySelectorAll("[data-dynamic-asset-grid]")) {
-    gridEl.innerHTML = items
-      .map((it) => {
-        const scored = scoreById.get(it.id);
-        const stateText = it.eliminated
-          ? "待清理"
-          : suggestedEliminate.has(it.id)
-            ? "建议淘汰"
-            : "保留";
-        const scoreText =
-          scored && !it.eliminated ? `${scored.score.toFixed(1)} 分` : "已标记淘汰";
-        const isSuggested = !it.eliminated && suggestedEliminate.has(it.id);
-        return `
-          <button
-            type="button"
-            class="asset-tile ${it.eliminated ? "eliminated" : ""} ${isSuggested ? "suggested" : ""}"
-            data-toggle-eliminate="${escapeHtml(it.id)}"
-          >
-            <div class="asset-thumb">
-              ${buildPhotoPreviewSvg(it)}
-              <span class="asset-state-pill">${stateText}</span>
-              <span class="asset-quality-pill">${scoreText}</span>
-            </div>
-            <div class="asset-tile-meta">
-              <div class="asset-tile-label">${escapeHtml(it.label)}</div>
-              <div class="asset-token-code">${escapeHtml(it.assetToken)}</div>
-            </div>
-          </button>
-        `;
-      })
-      .join("");
-  }
-
-  // Update RankedSwipeList nodes
-  for (const listEl of dom.a2uiSurfaceRoot.querySelectorAll("[data-dynamic-ranked-list]")) {
-    const emptyHint = listEl.getAttribute("data-empty-hint") || "全部已淘汰";
-    if (activeRanked.length === 0 && ranked.length > 0) {
-      const eliminatedCards = ranked
-        .map((entry) => renderRankedCard(entry, itemById.get(entry.id), -1, scoring, suggestedEliminate))
-        .join("");
-      listEl.innerHTML = `
-        <div class="empty-hint">
-          <span>${escapeHtml(emptyHint)}</span>
-          <button type="button" class="ctrl-btn primary" data-restore-all="true">一键恢复全部候选项</button>
-        </div>
-        ${eliminatedCards}
-      `;
-    } else {
-      let activeRank = 0;
-      listEl.innerHTML = ranked
-        .map((entry) => {
-          const rankNum = entry.eliminated || entry.filteredOut ? -1 : ++activeRank;
-          return renderRankedCard(entry, itemById.get(entry.id), rankNum, scoring, suggestedEliminate);
-        })
-        .join("");
-    }
-  }
-
-  renderHostBottomBar(replay, items);
-}
-
-function renderRankedCard(entry, source, rankNum, scoring, suggestedEliminate) {
-  if (!source) return "";
-  const isTop = rankNum === 1;
-  const attrs = Object.entries(source.attributes ?? {})
-    .map(([k, v]) => `<span class="attr-chip">${escapeHtml(formatAttributeChip(k, v, scoring))}</span>`)
-    .join("");
-  const risks = (source.riskNotes ?? [])
-    .map((r) => `<span class="risk-chip">⚠ ${escapeHtml(r)}</span>`)
-    .join("");
-  const suggestTag =
-    !entry.eliminated && suggestedEliminate.has(source.id)
-      ? `<span class="risk-chip">模型建议左滑淘汰</span>`
-      : "";
-
-  return `
-    <div class="ranked-card ${isTop ? "top1" : ""} ${entry.eliminated ? "eliminated" : ""}" data-item-id="${escapeHtml(source.id)}">
-      <div class="ranked-card-top">
-        <div class="ranked-title-cluster">
-          <span class="rank-num">${rankNum > 0 ? `#${rankNum}` : "×"}</span>
           <div>
-            <div class="ranked-name">${escapeHtml(source.label)}</div>
-            <div class="ranked-token">${escapeHtml(source.assetToken)}</div>
+            <div class="hero-kicker">${escapeHtml(props.issueLabel ?? "FOLIOZERO EDITION")}</div>
+            <h2 class="hero-title">${escapeHtml(props.title)}</h2>
+            ${props.subtitle ? `<p class="hero-sub">${escapeHtml(props.subtitle)}</p>` : ""}
           </div>
         </div>
-        <div class="ranked-right-cluster">
-          <span class="score-readout">${entry.eliminated ? "已淘汰" : `${entry.score.toFixed(1)}`}</span>
-          <button
-            type="button"
-            class="mini-btn"
-            data-toggle-eliminate="${escapeHtml(source.id)}"
-          >
-            ${entry.eliminated ? "撤销恢复" : "淘汰"}
-          </button>
-        </div>
-      </div>
-      <div class="attr-chips">${attrs}</div>
-      ${risks || suggestTag ? `<div class="risk-chips">${risks}${suggestTag}</div>` : ""}
-    </div>
-  `;
-}
-
-function renderPreviewStage(replay, forceRebuildSurface) {
-  const sc = getActiveScenario();
-  const chaosCase = getActiveChaosCase();
-  dom.scenarioTitle.textContent = chaosCase ? `混沌测试 · ${chaosCase.title}` : sc.tabLabel;
-  dom.scenarioDesc.textContent = chaosCase ? chaosCase.subtitle : sc.description;
-  dom.surfaceMetaPill.textContent = replay.surfaceId
-    ? `${replay.surfaceId} · ${replay.catalogId ?? CATALOG_SPEC.catalogId}`
-    : CATALOG_SPEC.catalogId;
-
-  dom.surfaceStatusDot.className = "status-dot";
-  if (replay.status === "blocked") dom.surfaceStatusDot.classList.add("blocked");
-  else if (!replay.beginRendered) dom.surfaceStatusDot.classList.add("streaming");
-
-  renderHostChrome(replay);
-
-  if (replay.status === "blocked" && replay.violations.length > 0) {
-    appState.surfaceRenderSignature = "blocked:" + replay.violations[0].code;
-    renderFallbackErrorCard(replay.violations[0]);
-    dom.hostBottomRegion.innerHTML = "";
-    return;
+      </article>
+      ${childrenHtml}
+    `;
   }
 
-  if (!replay.beginRendered) {
-    appState.surfaceRenderSignature = "streaming:" + replay.frameIndex;
-    const loadedPaths = Object.keys(replay.dataModel).map((k) => `/${k}`);
-    const compCount = Object.keys(replay.components).length;
-    dom.a2uiSurfaceRoot.innerHTML = `
-      <div class="streaming-placeholder">
-        <strong>正在等待 A2UI 1.0 beginRendering 指令…</strong>
-        <p>
-          当前停留在 Frame ${replay.frameIndex + 1} / ${replay.totalFrames}。
-          AG-UI 事件流先下发数据模型与扁平组件表，待 <code>beginRendering</code> 校验通过后一次性挂载渲染，避免半残界面闪烁。
-        </p>
-        <div class="staged-chips">
-          <span class="mono-pill">已加载数据路径：${loadedPaths.length ? loadedPaths.join(", ") : "无"}</span>
-          <span class="mono-pill">已注册组件节点：${compCount}</span>
-        </div>
-        <button type="button" class="ctrl-btn primary" data-jump-ready="true">一步跳至渲染就绪态</button>
+  if (compName === "EditorialNote") {
+    const alignClass = props.align === "center" ? "align-center" : "";
+    return `
+      <div class="editorial-note-card ${alignClass}" data-layer-tag="${tag}">
+        ${props.kicker ? `<div class="note-kicker">${escapeHtml(props.kicker)}</div>` : ""}
+        ${props.headline ? `<h3 class="note-headline">${escapeHtml(props.headline)}</h3>` : ""}
+        <p class="note-body">${escapeHtml(props.body)}</p>
       </div>
     `;
-    dom.hostBottomRegion.innerHTML = "";
+  }
+
+  if (compName === "SectionDivider") {
+    const spacious = props.style === "spacious" ? "spacious" : "";
+    return `
+      <div class="section-divider ${spacious}" data-layer-tag="${tag}">
+        <span class="section-divider-line"></span>
+        <span class="section-divider-label">${escapeHtml(props.label)}${props.timeBucket ? ` · ${escapeHtml(props.timeBucket)}` : ""}</span>
+        <span class="section-divider-line"></span>
+      </div>
+    `;
+  }
+
+  if (compName === "SplitSpread") {
+    const isMinimal = props.layout === "minimal_framed";
+    const items = Array.isArray(props.items) ? props.items : [];
+    return `
+      <section class="split-spread-wrap ${isMinimal ? "minimal-framed" : ""}" data-layer-tag="${tag}">
+        <div class="split-head">
+          <span class="split-title">${escapeHtml(props.title ?? "Split Spread")}</span>
+          ${props.caption ? `<span class="split-caption">${escapeHtml(props.caption)}</span>` : ""}
+        </div>
+        <div class="split-grid ${isMinimal ? "minimal" : ""}">
+          ${items
+            .map((it) => {
+              const sample = getSampleMeta(it.assetToken);
+              const frameMeta = appState.workingFrames.find((f) => f.assetToken === it.assetToken);
+              const appliedGrade = getEffectiveFrameGrade(it.assetToken, livePlan);
+              const targetMatch = livePlan.targets.find((t) => t.assetToken === it.assetToken);
+              const filterCss = gradeToCssFilter(appliedGrade, appState.compareOriginal);
+              return `
+                <figure class="split-figure">
+                  <img src="${sample.src}" alt="${escapeHtml(sample.title)}" style="filter: ${filterCss};" />
+                  <span class="scene-tag">${escapeHtml((frameMeta?.sceneCategory ?? "daylight").toUpperCase())}</span>
+                  ${
+                    appliedGrade
+                      ? `<span class="sync-applied-tag">已同步 ${formatKelvin(appliedGrade.tempDeltaK)} (×${targetMatch?.dampingFactor ?? 1})</span>`
+                      : ""
+                  }
+                  <figcaption>
+                    <span>${escapeHtml(it.caption ?? sample.title)}</span>
+                    <span class="mono">${escapeHtml(frameMeta?.capturedTimeBucket ?? "")}</span>
+                  </figcaption>
+                </figure>`;
+            })
+            .join("")}
+        </div>
+      </section>
+    `;
+  }
+
+  if (compName === "PaletteStrip") {
+    const palette = getByJsonPointer(replayState.dataModel, props.palettePath) ?? [];
+    const showHex = props.showHexLabels !== false;
+    return `
+      <div class="palette-strip-card" data-layer-tag="${tag}">
+        <div class="palette-meta-col">
+          <span class="palette-title">${escapeHtml(props.title ?? "5-Color Palette")}</span>
+          <span class="palette-caption">${escapeHtml(props.caption ?? "CoreImage On-Device Palette Extraction")}</span>
+        </div>
+        <div class="swatches-row">
+          ${palette
+            .map(
+              (hex) => `
+              <span class="swatch-item ${showHex ? "" : "compact"}" title="${escapeHtml(hex)}">
+                <span class="swatch-dot" style="background: ${escapeHtml(hex)};"></span>
+                ${showHex ? `<span class="swatch-hex">${escapeHtml(hex)}</span>` : ""}
+              </span>`,
+            )
+            .join("")}
+        </div>
+      </div>
+    `;
+  }
+
+  if (compName === "FilmStrip") {
+    const frames = getByJsonPointer(replayState.dataModel, props.itemsPath) ?? [];
+    const visible = frames.slice(0, props.maxVisible ?? 6);
+    return `
+      <section class="filmstrip-card" data-layer-tag="${tag}">
+        <div class="split-head">
+          <span class="split-title">${escapeHtml(props.title ?? "Contact Sheet")}</span>
+          ${props.caption ? `<span class="split-caption">${escapeHtml(props.caption)}</span>` : ""}
+        </div>
+        <div class="filmstrip-grid">
+          ${visible
+            .map((fr) => {
+              const sample = getSampleMeta(fr.assetToken);
+              const isNight = fr.sceneCategory === "night_scene";
+              const isHero = fr.assetToken === DEFAULT_HERO_TOKEN;
+              const effectiveGrade = getEffectiveFrameGrade(fr.assetToken, livePlan);
+              const filterCss = gradeToCssFilter(effectiveGrade, appState.compareOriginal);
+              const badgeText = isHero
+                ? isCoverLocked(replayState.components.folio_root?.props)
+                  ? "🔒 主图"
+                  : "主图"
+                : isNight
+                  ? "夜景保护"
+                  : effectiveGrade
+                    ? formatKelvin(effectiveGrade.tempDeltaK)
+                    : "日景";
+              return `
+                <div class="film-cell ${isNight ? "night-protected" : ""}">
+                  <div class="film-thumb">
+                    <img src="${sample.src}" alt="${escapeHtml(sample.title)}" style="filter: ${filterCss};" />
+                    <span class="film-badge ${isNight ? "night" : ""}">${badgeText}</span>
+                  </div>
+                  <div class="film-meta">
+                    <span class="film-stop">${escapeHtml(sample.title)}</span>
+                    <span class="film-time">${escapeHtml(fr.capturedTimeBucket)}</span>
+                  </div>
+                </div>`;
+            })
+            .join("")}
+        </div>
+      </section>
+    `;
+  }
+
+  if (compName === "GradeStrategyCard") {
+    const syncTokens = new Map(livePlan.targets.map((t) => [t.assetToken, t]));
+    const nightEx = livePlan.excluded.find((e) => e.reasonCode === "AUTO_EXCLUDED_NIGHT_SCENE");
+    const orderedSampleTokens = [
+      "asset://kyoto_citywalk_01/kyoto_alley_hero",
+      "asset://kyoto_citywalk_01/museum_concrete_sky",
+      "asset://kyoto_citywalk_01/cafe_travertine_sun",
+      "asset://kyoto_citywalk_01/lantern_rain_night",
+    ];
+
+    return `
+      <section class="strategy-card" data-layer-tag="${tag}">
+        <div class="strategy-head">
+          <span class="strategy-title">✦ ${escapeHtml(props.title ?? "同组调色对齐建议")}</span>
+          <span class="strategy-algo">grading-engine.mjs · ${livePlan.targets.length} 同步 / ${livePlan.excluded.length} 排除</span>
+        </div>
+        <p class="strategy-summary">
+          主图色温偏移 <strong>${formatKelvin(livePlan.referenceGrade.tempDeltaK)}</strong>：可确定性同步至
+          <strong>${livePlan.targets.length} 张日景/黄金时刻</strong>（跨光影自动 ×${livePlan.crossLightingDamping} 阻尼），
+          已自动排除 <strong>1 张雨夜灯笼图</strong>（保护暖光暗部）与 2 张端侧预筛淘汰帧。
+        </p>
+        <div class="strategy-thumbs">
+          ${orderedSampleTokens
+            .map((tok) => {
+              const sample = getSampleMeta(tok);
+              const isHero = tok === DEFAULT_HERO_TOKEN;
+              const target = syncTokens.get(tok);
+              const isNight = nightEx && nightEx.assetToken === tok;
+              const previewGrade = isHero
+                ? livePlan.referenceGrade
+                : target
+                  ? target.appliedGrade
+                  : null;
+              const filterCss = gradeToCssFilter(previewGrade, appState.compareOriginal);
+              const label = isHero
+                ? `主图 ${formatKelvin(livePlan.referenceGrade.tempDeltaK)}`
+                : target
+                  ? `同步 ${formatKelvin(target.appliedGrade.tempDeltaK)} (×${target.dampingFactor})`
+                  : "夜景自动排除";
+              return `
+                <div class="sthumb ${isNight ? "excluded-night" : ""}">
+                  <img src="${sample.src}" alt="${escapeHtml(sample.title)}" style="filter: ${filterCss};" />
+                  <span class="sthumb-tag">${label}</span>
+                </div>`;
+            })
+            .join("")}
+        </div>
+        ${
+          props.showExcludedReasons !== false
+            ? `<div class="strategy-reasons">
+                ${livePlan.excluded
+                  .map(
+                    (ex) => `
+                    <div class="reason-row">
+                      <span>${escapeHtml(ex.reason)}</span>
+                      <span class="reason-code">${escapeHtml(ex.reasonCode)}</span>
+                    </div>`,
+                  )
+                  .join("")}
+              </div>`
+            : ""
+        }
+      </section>
+    `;
+  }
+
+  return "";
+}
+
+function renderDarkroomDeck(livePlan) {
+  const k = appState.kelvinDraft;
+  const pct = ((k + 1500) / 3000) * 100;
+  const toneClass = k > 0 ? "warm" : k < 0 ? "cool" : "neutral";
+  const canUndo = appState.undoStack.length > 0;
+  const targetCount = livePlan.targets.length;
+
+  el.hostDarkroomRegion.innerHTML = `
+    <section class="darkroom-deck" data-layer-tag="HOST CHROME · DarkroomGradingDeck + StrategySuggestionBar">
+      <div class="deck-head">
+        <div class="deck-label-group">
+          <span class="deck-kicker">HOST CHROME · DARKROOM VERNIER DIAL (-1500K .. +1500K)</span>
+          <span class="deck-title">端侧交互式色温游标刻度尺（实时 CSS Filter + 真实 grading-engine 计算）</span>
+        </div>
+        <div class="kelvin-readout">
+          <button
+            type="button"
+            class="btn-secondary ${appState.compareOriginal ? "active" : ""}"
+            id="btn-compare-original"
+          >
+            ${appState.compareOriginal ? "返回调色视图" : "对比原图"}
+          </button>
+          <span class="kelvin-val ${toneClass}" id="kelvin-val-readout">${formatKelvin(k)}</span>
+        </div>
+      </div>
+
+      <div class="vernier-wrap">
+        <div class="vernier-track">
+          <div class="vernier-center-mark"></div>
+          <div class="vernier-needle ${toneClass}" id="vernier-needle" style="left: ${pct}%;"></div>
+          <input
+            type="range"
+            class="vernier-input"
+            id="kelvin-slider"
+            min="-1500"
+            max="1500"
+            step="25"
+            value="${k}"
+            aria-label="色温游标刻度尺 -1500K 到 +1500K"
+          />
+        </div>
+        <div class="vernier-scale">
+          <span>-1500K 冷青胶片</span>
+          <span>-650K 默认</span>
+          <span>0K 原色</span>
+          <span>+750K 暖阳</span>
+          <span>+1500K 琥珀</span>
+        </div>
+      </div>
+
+      <div class="deck-actions">
+        <div class="deck-btn-row">
+          <button type="button" class="btn-ivory" id="btn-apply-grade">
+            应用到日景（${targetCount} 张 · 排除夜景）
+          </button>
+          <button type="button" class="btn-secondary" id="btn-undo-grade" ${canUndo ? "" : "disabled"}>
+            一键撤销${canUndo ? ` (${appState.undoStack.length})` : ""}
+          </button>
+          <button type="button" class="btn-secondary" id="btn-reset-kelvin">
+            恢复 -650K
+          </button>
+        </div>
+        <span class="deck-status-note" id="deck-status-note">
+          ${
+            appState.appliedCount > 0
+              ? `✓ 已同步至 ${targetCount} 张日景/黄金时刻 · 夜景灯笼图受保护`
+              : "拖动游标实时重算 · 0ms 网络请求"
+          }
+        </span>
+      </div>
+    </section>
+  `;
+
+  // Bind deck interactive handlers
+  const slider = document.getElementById("kelvin-slider");
+  slider?.addEventListener("input", (e) => {
+    appState.kelvinDraft = Number(e.target.value);
+    appState.compareOriginal = false;
+    updateLiveGradingFeedback();
+  });
+
+  document.getElementById("btn-compare-original")?.addEventListener("click", () => {
+    appState.compareOriginal = !appState.compareOriginal;
+    renderAll();
+  });
+
+  document.getElementById("btn-apply-grade")?.addEventListener("click", () => {
+    const plan = getLiveGradePlan();
+    const { nextFrames, undoSnapshot } = applyGradePlanWithUndo(appState.workingFrames, plan);
+    // Keep hero's own manualGrade aligned with draft
+    const syncedFrames = nextFrames.map((f) =>
+      f.assetToken === DEFAULT_HERO_TOKEN ? { ...f, manualGrade: { ...plan.referenceGrade } } : f,
+    );
+    appState.workingFrames = syncedFrames;
+    appState.undoStack.push(undoSnapshot);
+    appState.appliedCount += 1;
+    recordUserAction("grade_strategy", {
+      referenceAssetToken: DEFAULT_HERO_TOKEN,
+      referenceGrade: plan.referenceGrade,
+      apply: true,
+      targetCount: plan.targets.length,
+      excludedNightScene: true,
+    });
+    showToast(`已同步 ${formatKelvin(plan.referenceGrade.tempDeltaK)} 到 ${plan.targets.length} 张日景，自动排除雨夜灯笼图`);
+    renderAll();
+  });
+
+  document.getElementById("btn-undo-grade")?.addEventListener("click", () => {
+    const snap = appState.undoStack.pop();
+    if (!snap) return;
+    appState.workingFrames = undoGradePlan(appState.workingFrames, snap);
+    appState.appliedCount = Math.max(0, appState.appliedCount - 1);
+    recordUserAction("undo_grade", { restoredSnapshotId: snap.snapshotId });
+    showToast("已一键撤销同组调色同步，恢复至上一快照");
+    renderAll();
+  });
+
+  document.getElementById("btn-reset-kelvin")?.addEventListener("click", () => {
+    appState.kelvinDraft = -650;
+    appState.compareOriginal = false;
+    renderAll();
+  });
+}
+
+/**
+ * Fast-path update while dragging the Kelvin vernier dial so dragging stays 60fps smooth
+ * without losing focus on the range input.
+ */
+function updateLiveGradingFeedback() {
+  const plan = getLiveGradePlan();
+  const k = appState.kelvinDraft;
+  const pct = ((k + 1500) / 3000) * 100;
+  const toneClass = k > 0 ? "warm" : k < 0 ? "cool" : "neutral";
+
+  const needle = document.getElementById("vernier-needle");
+  if (needle) {
+    needle.style.left = `${pct}%`;
+    needle.className = `vernier-needle ${toneClass}`;
+  }
+  const readout = document.getElementById("kelvin-val-readout");
+  if (readout) {
+    readout.textContent = formatKelvin(k);
+    readout.className = `kelvin-val ${toneClass}`;
+  }
+  const heroImg = document.getElementById("hero-preview-img");
+  if (heroImg) {
+    heroImg.style.filter = gradeToCssFilter(plan.referenceGrade, false);
+  }
+  const heroHud = document.getElementById("hero-grade-hud");
+  if (heroHud) {
+    const sample = getSampleMeta(DEFAULT_HERO_TOKEN);
+    heroHud.textContent = `${formatKelvin(k)} · ${sample.cameraMeta}`;
+  }
+  const replay = computeCurrentReplay();
+  if (replay && replay.components.grade_strategy_card) {
+    const oldCard = el.a2uiSurfaceRoot.querySelector(".strategy-card");
+    if (oldCard) {
+      const tmp = document.createElement("div");
+      tmp.innerHTML = renderA2UIComponent("grade_strategy_card", replay, plan).trim();
+      if (tmp.firstElementChild) oldCard.replaceWith(tmp.firstElementChild);
+    }
+  }
+  el.telemetryLatency.textContent = `${appState.lastComputeMs.toFixed(2)} ms`;
+  el.telemetrySync.textContent = `${plan.targets.length} / 1 夜景`;
+}
+
+function renderChaosFallbackView(activeCase, replayState) {
+  let code = activeCase.expectedError;
+  let title = activeCase.title;
+  let explanation = activeCase.subtitle;
+  let detail = "";
+  let badge = "HOST CHROME · FallbackErrorCard（确定性安全降级）";
+
+  if (activeCase.category === "privacy") {
+    const audit = evaluatePrivacyPayload(activeCase.payload);
+    code = audit.code;
+    title = audit.title;
+    explanation = audit.explanation;
+    detail = audit.details.join(" | ");
+    badge = "HOST CHROME · PrivacyAuditSheet（零原图防火墙拦截）";
+  } else if (activeCase.category === "action") {
+    const res = evaluateUpstreamAction(activeCase.action);
+    code = res.code;
+    title = res.title;
+    explanation = res.explanation;
+    detail = res.details.join(" | ");
+    badge = "HOST CHROME · FallbackErrorCard（上行全量回传拦截）";
+  } else if (replayState?.violations?.length) {
+    const v = replayState.violations[0];
+    code = v.code;
+    title = v.title;
+    explanation = v.explanation;
+    detail = `Frame #${v.frameIndex + 1} (seq=${v.seq}) · ${v.detail}`;
+  } else {
+    // User stepped to an earlier frame before the violating frame
+    el.a2uiSurfaceRoot.innerHTML = `
+      <div class="surface-waiting" data-layer-tag="HOST CHROME · Protocol Guard Active">
+        当前位于第 ${appState.frameIndex + 1} 帧（尚未抵达违规帧）。点击左侧 <strong>「终态」</strong> 或 <strong>「单步」</strong> 触发 <code>${escapeHtml(activeCase.expectedError)}</code> 拦截。
+      </div>
+      ${renderChaosMatrixHtml()}
+    `;
+    bindChaosMatrixClicks();
     return;
   }
 
-  const nextSig = `${appState.scenarioId}:${replay.surfaceId}:${replay.rootId}:${Object.keys(replay.components).join(",")}`;
-  if (forceRebuildSurface || appState.surfaceRenderSignature !== nextSig) {
-    appState.surfaceRenderSignature = nextSig;
-    dom.a2uiSurfaceRoot.innerHTML = renderA2uiNode(replay.rootId, replay);
+  el.a2uiSurfaceRoot.innerHTML = `
+    <div class="fallback-error-card" data-layer-tag="HOST CHROME · FallbackErrorCard">
+      <span class="fallback-badge">${escapeHtml(badge)}</span>
+      <h2 class="fallback-title">${escapeHtml(title)}</h2>
+      <div class="fallback-code">ERROR_CODE: ${escapeHtml(code)}</div>
+      <p class="fallback-desc">${escapeHtml(explanation)}</p>
+      <div class="fallback-detail">${escapeHtml(detail)}</div>
+    </div>
+    ${renderChaosMatrixHtml()}
+  `;
+  bindChaosMatrixClicks();
+}
+
+function renderChaosMatrixHtml() {
+  const cases = SCENARIOS.chaos_suite.cases;
+  return `
+    <div class="chaos-matrix">
+      <div class="chaos-matrix-title">全部 11 项混沌与防火墙反例验证总览（点击任意一项即时复现）</div>
+      <div class="chaos-matrix-grid">
+        ${cases
+          .map(
+            (c, i) => `
+            <div class="matrix-item ${c.id === appState.chaosCaseId ? "active" : ""}" data-matrix-id="${c.id}" title="${escapeHtml(c.expectedError)}">
+              <span>${i + 1}. ${escapeHtml(c.shortLabel)}</span>
+              <span class="matrix-item-code">✓ ${escapeHtml(c.expectedError)}</span>
+            </div>`,
+          )
+          .join("")}
+      </div>
+    </div>
+  `;
+}
+
+function bindChaosMatrixClicks() {
+  el.a2uiSurfaceRoot.querySelectorAll("[data-matrix-id]").forEach((node) => {
+    node.addEventListener("click", () => {
+      selectChaosCase(node.getAttribute("data-matrix-id"));
+    });
+  });
+}
+
+function renderActionLog() {
+  el.actionLogCard.hidden = appState.actionLog.length === 0;
+  if (appState.actionLog.length > 0) {
+    el.actionLogJson.innerHTML = highlightJson(appState.actionLog);
+  }
+}
+
+function computeCurrentReplay() {
+  const isChaos = appState.scenarioId === "chaos_suite";
+  if (isChaos) {
+    const activeCase = getActiveChaosCase();
+    if (activeCase.category !== "stream") return null;
+    return replaySessionToFrame(activeCase.events, appState.frameIndex, CATALOG_SPEC);
+  }
+  const baseState =
+    appState.scenarioId === "kyoto_relayout" ? computeBaseSurfaceForRelayout() : null;
+  return replaySessionToFrame(
+    SCENARIOS[appState.scenarioId].events,
+    appState.frameIndex,
+    CATALOG_SPEC,
+    baseState,
+  );
+}
+
+function renderAll() {
+  renderScenarioSwitcher();
+  renderPrivacyAuditBar();
+  renderChaosCasePanel();
+
+  const scenario = SCENARIOS[appState.scenarioId];
+  const isChaos = appState.scenarioId === "chaos_suite";
+  const replayState = computeCurrentReplay();
+  const livePlan = getLiveGradePlan();
+
+  renderTimeline(replayState);
+
+  // Header & Telemetry
+  el.scenarioTitle.textContent = isChaos
+    ? `混沌自测 · ${getActiveChaosCase().title}`
+    : scenario.title;
+  el.scenarioDesc.textContent = isChaos
+    ? getActiveChaosCase().subtitle
+    : scenario.description;
+  el.surfaceMetaPill.textContent = isChaos
+    ? getActiveChaosCase().expectedError
+    : `${CATALOG_SPEC.catalogId} · ${replayState?.surfaceTheme ?? "editorial_classic"}`;
+
+  const status = isChaos
+    ? getActiveChaosCase().category !== "stream" || replayState?.status === "blocked"
+      ? "blocked"
+      : "streaming"
+    : replayState?.status ?? "idle";
+  el.surfaceStatusDot.className = `status-dot ${status}`;
+  el.telemetryLatency.textContent = `${appState.lastComputeMs.toFixed(2)} ms`;
+  el.telemetrySync.textContent = `${livePlan.targets.length} / 1 夜景`;
+
+  // Relayout Patch-in-Place Protection Banner
+  if (appState.scenarioId === "kyoto_relayout") {
+    const patched = Boolean(replayState?.dataModel?.layoutMeta?.narrativeStyle === "minimal_whitespace");
+    el.relayoutBanner.hidden = false;
+    el.relayoutBanner.innerHTML = `
+      <div>
+        <strong>Patch-in-Place 保护已生效：</strong>
+        ${
+          patched
+            ? "已完成极简留白原地重排（editorial_classic → minimal_whitespace），锁定封面与 -650K 手调参数 100% 原样保留。"
+            : "准备执行增量重排：封面主图已锁定且携带 -650K 手调参数，播放至第 8–9 帧观察原地无损切换。"
+        }
+      </div>
+      <div class="relayout-pills">
+        <span class="mono-pill success">🔒 kyoto_alley_hero</span>
+        <span class="mono-pill success">-650K Preserved</span>
+      </div>
+    `;
+  } else {
+    el.relayoutBanner.hidden = true;
   }
 
-  updateDynamicScoreViews(false);
+  // Host Chrome Reasoning + Assistant Banner
+  if (!isChaos && replayState && (replayState.reasoningSteps.length > 0 || replayState.assistantText)) {
+    const parts = [];
+    if (replayState.reasoningSteps.length > 0) {
+      parts.push(`
+        <details class="reasoning-fold" data-layer-tag="HOST CHROME · ReasoningTrace">
+          <summary>✦ AG-UI 策展推理轨迹（${replayState.reasoningSteps.length} 步 · foliozero.reasoning.v1）</summary>
+          <ol class="reasoning-list">
+            ${replayState.reasoningSteps.map((s) => `<li>${escapeHtml(s)}</li>`).join("")}
+          </ol>
+        </details>
+      `);
+    }
+    if (replayState.assistantText) {
+      parts.push(`
+        <div class="assistant-banner" data-layer-tag="HOST CHROME · AssistantSummary">
+          <strong>Curator:</strong>${escapeHtml(replayState.assistantText)}
+        </div>
+      `);
+    }
+    el.hostChromeRegion.innerHTML = parts.join("");
+  } else {
+    el.hostChromeRegion.innerHTML = "";
+  }
+
+  // Right Stage Main Canvas
+  if (isChaos) {
+    el.a2uiSurfaceRoot.className = "a2ui-surface-root";
+    el.hostDarkroomRegion.hidden = true;
+    el.hostDarkroomRegion.innerHTML = "";
+    renderChaosFallbackView(getActiveChaosCase(), replayState);
+  } else {
+    el.hostDarkroomRegion.hidden = false;
+    const isMinimal = replayState?.surfaceTheme === "minimal_whitespace";
+    el.a2uiSurfaceRoot.className = `a2ui-surface-root ${isMinimal ? "density-minimal" : ""}`;
+
+    if (replayState?.surfaceReady && replayState.rootId && replayState.components[replayState.rootId]) {
+      el.a2uiSurfaceRoot.innerHTML = renderA2UIComponent(
+        replayState.rootId,
+        replayState,
+        livePlan,
+      );
+      document.getElementById("hero-lock-toggle")?.addEventListener("click", () => {
+        if (appState.scenarioId === "kyoto_relayout") {
+          showToast("Patch-in-Place 重排模式下封面已锁定以演示锁图保护");
+          return;
+        }
+        const nextLocked = !isCoverLocked(replayState.components.folio_root?.props);
+        appState.coverLockedOverride = nextLocked;
+        recordUserAction(nextLocked ? "lock_cover" : "unlock_cover", {
+          assetToken: DEFAULT_HERO_TOKEN,
+        });
+        showToast(nextLocked ? "已锁定封面主图（后续重排不可覆盖）" : "已解除封面锁定");
+        renderAll();
+      });
+    } else {
+      el.a2uiSurfaceRoot.innerHTML = `
+        <div class="surface-waiting">
+          正在回放 AG-UI 1.0 事件流（当前第 ${appState.frameIndex + 1} 帧）… 推进至 <code>updateComponents</code> 帧即可看到 A2UI v1.0 暗房杂志画布逐层生长。
+        </div>
+      `;
+    }
+
+    renderDarkroomDeck(livePlan);
+  }
+
+  renderActionLog();
 }
 
-function syncAndRender(forceRebuildSurface = false) {
-  const events = getActiveEvents();
-  const replay = replaySessionToFrame(events, appState.frameIndex, CATALOG_SPEC);
-  appState.replayState = replay;
-
-  renderScenarioSwitcher();
-  renderPrivacyShield();
-  renderChaosCaseBar();
-  renderChaosPrivacyTester();
-  renderTimeline(replay);
-  renderPreviewStage(replay, forceRebuildSurface);
-  updatePlaybackButtons();
-}
-
-function switchScenario(scenarioId) {
+function selectScenario(id) {
   stopPlayback();
-  appState.scenarioId = scenarioId;
-  appState.localWeights = null;
-  appState.eliminatedIds = new Set();
-  appState.recomputeCount = 0;
-  appState.lastActionPayload = null;
-  dom.actionLogCard.hidden = true;
-  const events = getActiveEvents();
-  appState.frameIndex = Math.max(0, events.length - 1);
-  syncAndRender(true);
+  appState.scenarioId = id;
+  appState.compareOriginal = false;
+  if (id === "chaos_suite") {
+    const c = getActiveChaosCase();
+    appState.frameIndex = c.category === "stream" ? c.events.length - 1 : 0;
+  } else {
+    appState.frameIndex = SCENARIOS[id].events.length - 1;
+  }
+  renderAll();
 }
 
-function switchChaosCase(caseId) {
+function selectChaosCase(caseId) {
   stopPlayback();
   appState.chaosCaseId = caseId;
+  const c = getActiveChaosCase();
+  appState.frameIndex = c.category === "stream" ? c.events.length - 1 : 0;
+  renderAll();
+}
+
+// Event Listeners
+el.scenarioSwitcher.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-scenario]");
+  if (!btn) return;
+  selectScenario(btn.getAttribute("data-scenario"));
+});
+
+el.chaosCaseGroups.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-chaos-id]");
+  if (!btn) return;
+  selectChaosCase(btn.getAttribute("data-chaos-id"));
+});
+
+el.timelineList.addEventListener("click", (e) => {
+  const item = e.target.closest("[data-frame-index]");
+  if (!item) return;
+  stopPlayback();
+  appState.frameIndex = Number(item.getAttribute("data-frame-index"));
+  renderAll();
+});
+
+el.togglePayloadBtn.addEventListener("click", () => {
+  appState.payloadOpen = !appState.payloadOpen;
+  el.privacyPayloadDrawer.hidden = !appState.payloadOpen;
+  el.togglePayloadBtn.setAttribute("aria-expanded", String(appState.payloadOpen));
+  el.togglePayloadBtn.textContent = appState.payloadOpen ? "收起外发载荷" : "查看外发载荷";
+});
+
+el.copyPayloadBtn.addEventListener("click", async () => {
+  const text = el.privacyPayloadJson.textContent ?? "";
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast("已复制脱敏外发语义 JSON");
+  } catch {
+    showToast("复制失败，请手动选中复制");
+  }
+});
+
+el.copyFrameBtn.addEventListener("click", async () => {
+  const text = el.currentFrameJson.textContent ?? "";
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast("已复制当前帧 JSON");
+  } catch {
+    showToast("复制失败，请手动选中复制");
+  }
+});
+
+el.btnPlay.addEventListener("click", () => {
+  if (appState.playing) stopPlayback();
+  else startPlayback();
+});
+
+el.btnPrev.addEventListener("click", () => {
+  stopPlayback();
+  if (appState.frameIndex > 0) {
+    appState.frameIndex -= 1;
+    renderAll();
+  }
+});
+
+el.btnStep.addEventListener("click", () => {
+  stopPlayback();
+  const events = getActiveEvents();
+  if (appState.frameIndex < events.length - 1) {
+    appState.frameIndex += 1;
+    renderAll();
+  }
+});
+
+el.btnReset.addEventListener("click", () => {
+  stopPlayback();
+  appState.frameIndex = 0;
+  renderAll();
+});
+
+el.btnEnd.addEventListener("click", () => {
+  stopPlayback();
   const events = getActiveEvents();
   appState.frameIndex = Math.max(0, events.length - 1);
-  syncAndRender(true);
-}
+  renderAll();
+});
 
-function openDestructiveConfirmModal() {
-  const replay = appState.replayState;
-  if (!replay) return;
-  const eliminatedItems = getEffectiveItems(replay).filter((it) => it.eliminated);
-  dom.modalDesc.textContent = `宿主原生相册桥接将通过本地 PHAsset 映射把以下 ${eliminatedItems.length} 张照片移入系统「最近删除」（30 天内可恢复），服务端始终 0 字节原图接触。`;
-  dom.modalItems.innerHTML = eliminatedItems
-    .map(
-      (it) => `
-      <div class="modal-item-row">
-        <span>${escapeHtml(it.label)}</span>
-        <span class="mono">${escapeHtml(it.assetToken)}</span>
-      </div>`,
-    )
-    .join("");
-  dom.destructiveModal.hidden = false;
-}
+el.btnSpeed.addEventListener("click", () => {
+  appState.speedIdx = (appState.speedIdx + 1) % SPEEDS.length;
+  el.btnSpeed.textContent = `${SPEEDS[appState.speedIdx]}x`;
+  if (appState.playing) {
+    startPlayback();
+  }
+});
 
-function bindEvents() {
-  dom.scenarioSwitcher.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-scenario]");
-    if (!btn) return;
-    switchScenario(btn.getAttribute("data-scenario"));
-  });
+el.toggleBoundariesBtn.addEventListener("click", () => {
+  appState.showBoundaries = !appState.showBoundaries;
+  document.body.classList.toggle("show-boundaries", appState.showBoundaries);
+  el.toggleBoundariesBtn.setAttribute("aria-pressed", String(appState.showBoundaries));
+});
 
-  dom.chaosCaseBar.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-chaos-case]");
-    if (!btn) return;
-    switchChaosCase(btn.getAttribute("data-chaos-case"));
-  });
+el.themeToggleBtn.addEventListener("click", () => {
+  const cur = document.documentElement.getAttribute("data-theme") || "dark";
+  const next = cur === "dark" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", next);
+  try {
+    localStorage.setItem("foliozero-inspector-theme", next);
+  } catch (_e) {
+    // ignore storage quota errors
+  }
+  updateThemeUI();
+});
 
-  dom.privacyCaseTabs.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-privacy-idx]");
-    if (!btn) return;
-    appState.chaosPrivacyIndex = Number(btn.getAttribute("data-privacy-idx"));
-    renderChaosPrivacyTester();
-  });
+el.clearActionLogBtn.addEventListener("click", () => {
+  appState.actionLog = [];
+  renderActionLog();
+});
 
-  dom.toggleBoundariesBtn.addEventListener("click", () => {
-    appState.showBoundaries = !appState.showBoundaries;
-    document.body.classList.toggle("show-boundaries", appState.showBoundaries);
-    dom.toggleBoundariesBtn.setAttribute("aria-pressed", String(appState.showBoundaries));
-  });
-
-  dom.themeToggleBtn.addEventListener("click", () => {
-    const cur = document.documentElement.getAttribute("data-theme") || "dark";
-    const next = cur === "dark" ? "light" : "dark";
-    document.documentElement.setAttribute("data-theme", next);
-    try {
-      localStorage.setItem("rollmorph-inspector-theme", next);
-    } catch (_e) {
-      // ignore storage failure in private mode
-    }
-    renderThemeControl();
-  });
-
-  dom.togglePayloadBtn.addEventListener("click", () => {
-    appState.payloadExpanded = !appState.payloadExpanded;
-    renderPrivacyShield();
-  });
-
-  dom.copyPayloadBtn.addEventListener("click", async () => {
-    const payload = getActiveScenario().outboundPayload;
-    try {
-      await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
-      showToast("已复制脱敏外发 JSON 载荷");
-    } catch {
-      showToast("剪贴板不可用，请手动选择复制");
-    }
-  });
-
-  dom.copyFrameBtn.addEventListener("click", async () => {
-    const ev = getActiveEvents()[appState.frameIndex];
-    if (!ev) return;
-    try {
-      await navigator.clipboard.writeText(JSON.stringify(ev, null, 2));
-      showToast(`已复制 Frame #${ev.seq} JSON`);
-    } catch {
-      showToast("剪贴板不可用，请手动选择复制");
-    }
-  });
-
-  dom.btnPlay.addEventListener("click", () => {
+// Keyboard shortcuts
+window.addEventListener("keydown", (e) => {
+  if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
+  if (e.code === "Space") {
+    e.preventDefault();
     if (appState.playing) stopPlayback();
     else startPlayback();
-  });
-
-  dom.btnPrev.addEventListener("click", () => {
-    stopPlayback();
-    if (appState.frameIndex > 0) {
-      appState.frameIndex -= 1;
-      syncAndRender(false);
-    }
-  });
-
-  dom.btnStep.addEventListener("click", () => {
-    stopPlayback();
-    const events = getActiveEvents();
-    if (appState.frameIndex < events.length - 1) {
-      appState.frameIndex += 1;
-      syncAndRender(false);
-    }
-  });
-
-  dom.btnReset.addEventListener("click", () => {
-    stopPlayback();
-    appState.frameIndex = 0;
-    syncAndRender(true);
-  });
-
-  dom.btnEnd.addEventListener("click", () => {
-    stopPlayback();
-    const events = getActiveEvents();
-    appState.frameIndex = Math.max(0, events.length - 1);
-    syncAndRender(true);
-  });
-
-  dom.btnSpeed.addEventListener("click", () => {
-    appState.playSpeed = appState.playSpeed === 1 ? 2 : 1;
-    if (appState.playing) {
-      stopPlayback();
-      startPlayback();
-    } else {
-      updatePlaybackButtons();
-    }
-  });
-
-  dom.timelineList.addEventListener("click", (e) => {
-    const item = e.target.closest("[data-frame-index]");
-    if (!item) return;
-    stopPlayback();
-    appState.frameIndex = Number(item.getAttribute("data-frame-index"));
-    syncAndRender(false);
-  });
-
-  // 60fps weight slider live rescoring without DOM rebuild
-  dom.a2uiSurfaceRoot.addEventListener("input", (e) => {
-    const input = e.target.closest("input[data-weight-key]");
-    if (!input) return;
-    const key = input.getAttribute("data-weight-key");
-    const replay = appState.replayState;
-    if (!replay) return;
-    if (!appState.localWeights) {
-      appState.localWeights = { ...(replay.dataModel?.weights ?? {}) };
-    }
-    appState.localWeights[key] = Number(input.value);
-    updateDynamicScoreViews(true);
-  });
-
-  dom.a2uiSurfaceRoot.addEventListener("click", async (e) => {
-    const elimBtn = e.target.closest("[data-toggle-eliminate]");
-    if (elimBtn) {
-      toggleEliminateItem(elimBtn.getAttribute("data-toggle-eliminate"));
-      return;
-    }
-
-    const resetWeightsBtn = e.target.closest("[data-reset-weights]");
-    if (resetWeightsBtn) {
-      appState.localWeights = null;
-      const defaults = appState.replayState?.dataModel?.weights ?? {};
-      for (const [k, v] of Object.entries(defaults)) {
-        const slider = dom.a2uiSurfaceRoot.querySelector(`input[data-weight-key="${k}"]`);
-        if (slider) slider.value = String(v);
-      }
-      updateDynamicScoreViews(true);
-      showToast("已恢复模型默认权重");
-      return;
-    }
-
-    const restoreAllBtn = e.target.closest("[data-restore-all]");
-    if (restoreAllBtn) {
-      appState.eliminatedIds.clear();
-      recordUserAction("restore_item", { itemId: "all" });
-      updateDynamicScoreViews(true);
-      showToast("已恢复全部候选项");
-      return;
-    }
-
-    const suggestedBtn = e.target.closest("[data-apply-suggested]");
-    if (suggestedBtn) {
-      const ids = appState.replayState?.dataModel?.selection?.eliminatedIds ?? [];
-      for (const id of ids) appState.eliminatedIds.add(id);
-      recordUserAction("eliminate_item", { itemIds: ids });
-      updateDynamicScoreViews(true);
-      showToast(`已采纳建议淘汰 ${ids.join(", ")}`);
-      return;
-    }
-
-    const jumpBtn = e.target.closest("[data-jump-ready]");
-    if (jumpBtn) {
-      stopPlayback();
-      appState.frameIndex = Math.max(0, getActiveEvents().length - 1);
-      syncAndRender(true);
-      return;
-    }
-
-    const fallbackBtn = e.target.closest("[data-fallback-action]");
-    if (fallbackBtn) {
-      const act = fallbackBtn.getAttribute("data-fallback-action");
-      if (act === "go-golden") {
-        switchScenario("compare_hotels");
-      } else if (act === "next-chaos") {
-        const nextIdx = Number(fallbackBtn.getAttribute("data-next-idx") || 0);
-        switchChaosCase(SCENARIOS.chaos_suite.cases[nextIdx].id);
-      }
-      return;
-    }
-
-    const a2uiActionBtn = e.target.closest("[data-a2ui-action]");
-    if (a2uiActionBtn) {
-      const actionId = a2uiActionBtn.getAttribute("data-a2ui-action");
-      let payload = {};
-      try {
-        payload = JSON.parse(a2uiActionBtn.getAttribute("data-a2ui-payload") || "{}");
-      } catch {
-        payload = {};
-      }
-      recordUserAction(actionId, payload);
-
-      if (payload.kind === "copy_summary" && appState.replayState) {
-        const { ranked } = computeLocalRanking(appState.replayState);
-        const lines = ranked
-          .filter((r) => !r.eliminated)
-          .map((r, i) => `${i + 1}. ${r.label}（${r.score.toFixed(1)} 分）`);
-        const summary = `RollMorph 端侧比价结论（原图 0 字节外发）：\n${lines.join("\n")}`;
-        try {
-          await navigator.clipboard.writeText(summary);
-          showToast("已复制实时排位结论到剪贴板");
-        } catch {
-          showToast("已生成上行 confirm_action 结论");
-        }
-      } else {
-        showToast(`已触发精简上行 userAction: ${actionId}`);
-      }
-    }
-  });
-
-  dom.hostBottomRegion.addEventListener("click", (e) => {
-    if (e.target.closest("#open-host-confirm-btn")) {
-      openDestructiveConfirmModal();
-    }
-  });
-
-  dom.modalCancelBtn.addEventListener("click", () => {
-    dom.destructiveModal.hidden = true;
-  });
-
-  dom.modalConfirmBtn.addEventListener("click", () => {
-    const ids = Array.from(appState.eliminatedIds);
-    recordUserAction("confirm_action", { kind: "move_to_recently_deleted", itemIds: ids });
-    dom.destructiveModal.hidden = true;
-    showToast(`已模拟宿主二次确认：${ids.length} 张照片移入最近删除`);
-  });
-
-  dom.destructiveModal.addEventListener("click", (e) => {
-    if (e.target === dom.destructiveModal) dom.destructiveModal.hidden = true;
-  });
-
-  dom.clearActionLogBtn.addEventListener("click", () => {
-    appState.lastActionPayload = null;
-    dom.actionLogCard.hidden = true;
-  });
-
-  window.addEventListener("keydown", (e) => {
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-    if (e.code === "Space") {
-      e.preventDefault();
-      if (appState.playing) stopPlayback();
-      else startPlayback();
-    } else if (e.key === "ArrowRight") {
-      stopPlayback();
-      const events = getActiveEvents();
-      if (appState.frameIndex < events.length - 1) {
-        appState.frameIndex += 1;
-        syncAndRender(false);
-      }
-    } else if (e.key === "ArrowLeft") {
-      stopPlayback();
-      if (appState.frameIndex > 0) {
-        appState.frameIndex -= 1;
-        syncAndRender(false);
-      }
-    } else if (e.key === "Escape" && !dom.destructiveModal.hidden) {
-      dom.destructiveModal.hidden = true;
-    }
-  });
-}
-
-function init() {
-  const params = new URLSearchParams(window.location.search);
-  const qScenario = params.get("scenario");
-  if (qScenario && Object.prototype.hasOwnProperty.call(SCENARIOS, qScenario)) {
-    appState.scenarioId = qScenario;
+  } else if (e.code === "ArrowRight") {
+    e.preventDefault();
+    el.btnStep.click();
+  } else if (e.code === "ArrowLeft") {
+    e.preventDefault();
+    el.btnPrev.click();
   }
-  const qChaos = params.get("chaos");
-  if (qChaos && SCENARIOS.chaos_suite.cases.some((c) => c.id === qChaos)) {
-    appState.chaosCaseId = qChaos;
-  }
-  if (params.get("boundaries") === "1") {
-    appState.showBoundaries = true;
-    document.body.classList.add("show-boundaries");
-    dom.toggleBoundariesBtn.setAttribute("aria-pressed", "true");
-  }
-  renderThemeControl();
-  bindEvents();
-  const events = getActiveEvents();
-  appState.frameIndex = Math.max(0, events.length - 1);
-  syncAndRender(true);
-}
+});
 
-init();
+// Support deep-linking ?mode=relayout or ?mode=chaos for automated visual verification
+(function initFromQuery() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const mode = params.get("mode");
+    if (mode === "relayout") {
+      appState.scenarioId = "kyoto_relayout";
+      appState.frameIndex = SCENARIOS.kyoto_relayout.events.length - 1;
+    } else if (mode === "chaos") {
+      appState.scenarioId = "chaos_suite";
+      const cId = params.get("case");
+      if (cId && SCENARIOS.chaos_suite.cases.some((c) => c.id === cId)) {
+        appState.chaosCaseId = cId;
+      }
+      const c = getActiveChaosCase();
+      appState.frameIndex = c.category === "stream" ? c.events.length - 1 : 0;
+    }
+  } catch (_e) {
+    // ignore invalid query
+  }
+})();
+
+updateThemeUI();
+updatePlayButton();
+renderAll();

@@ -2,207 +2,1315 @@
 // Do not hand-edit; run `pnpm run build:inspector` to re-sync.
 
 export const CATALOG_SPEC = {
-  "catalogId": "rollmorph.catalog.v1",
+  "catalogId": "foliozero.editorial.v1",
   "a2uiVersion": "1.0",
+  "envelopeMessages": [
+    "createSurface",
+    "updateComponents",
+    "updateDataModel",
+    "deleteSurface"
+  ],
   "rules": {
     "flatComponentTable": true,
     "requireExplicitRoot": true,
     "forbidFullSendDataModel": true,
+    "preserveLockedFramesOnRelayout": true,
     "fallbackOnUnknownComponent": "FallbackErrorCard"
   },
   "hostChromeExcludedFromCatalog": [
     {
-      "name": "PrivacyShieldHUD",
-      "reason": "Controlled solely by host networking firewall to report verified 0-byte raw image transmission."
+      "name": "PrivacyAuditSheet",
+      "reason": "Controlled solely by host networking firewall to prove 0-byte raw image transmission and capture explicit user audit consent."
     },
     {
-      "name": "ReasoningDrawer",
-      "reason": "Rendered natively by host from optional reasoning stream."
+      "name": "DarkroomGradingDeck",
+      "reason": "Native CoreImage/Metal real-time darkroom sliders owned by host; model never runs interactive pixel math or fabricates grading controls."
     },
     {
-      "name": "SpeechSummaryBar",
-      "reason": "Opt-in manual speech control owned by host audio session."
+      "name": "StrategySuggestionBar",
+      "reason": "Host-level quick-action bar gating explicit user approval for batch grading sync or narrative relayout."
     },
     {
-      "name": "DestructiveConfirmSheet",
-      "reason": "Security boundary: AI models must never fabricate or bypass destructive confirmation UI (e.g. photo deletion)."
+      "name": "LocalCullBasket",
+      "reason": "Security boundary: AI models must never fabricate or bypass destructive local photo culling confirmation UI."
     },
     {
       "name": "FallbackErrorCard",
-      "reason": "Deterministic safety net whenever an unknown or malformed A2UI node arrives."
+      "reason": "Deterministic safety net rendered natively whenever an unknown or malformed A2UI node arrives."
     }
   ],
-  "primitives": {
-    "Stack": {
-      "description": "Vertical or horizontal layout container referencing child component IDs.",
+  "editorialComponents": {
+    "HeroSpread": {
+      "description": "Full-bleed magazine cover or opening spread bound to an opaque asset:// frame; may also act as the root editorial spread referencing ordered child section IDs.",
       "requiredProps": [
-        "axis",
+        "title",
+        "assetToken"
+      ],
+      "optionalProps": [
+        "subtitle",
+        "issueLabel",
+        "caption",
+        "aspectRatio",
+        "locked",
+        "gradeBindingPath",
+        "layoutDensity",
         "children"
+      ]
+    },
+    "SplitSpread": {
+      "description": "Two-column or asymmetric editorial spread pairing opaque asset:// frames with architectural whitespace and captions.",
+      "requiredProps": [
+        "layout",
+        "items"
       ],
       "optionalProps": [
+        "title",
+        "caption",
+        "ratio",
         "spacing",
-        "title"
+        "whitespaceScale",
+        "children"
       ]
     },
-    "Text": {
-      "description": "Styled text block supporting static text or JSON Pointer binding.",
+    "FilmStrip": {
+      "description": "Horizontal contact-sheet strip bound via JSON Pointer to frame metadata for sequence continuity and lock indicators.",
       "requiredProps": [
-        "text"
+        "itemsPath"
       ],
       "optionalProps": [
+        "title",
+        "caption",
+        "showExposureBadges",
+        "highlightLocked",
+        "maxVisible",
+        "emptyHint"
+      ]
+    },
+    "PaletteStrip": {
+      "description": "Color-swatch band displaying on-device extracted dominant hex palettes across the curated sequence.",
+      "requiredProps": [
+        "palettePath"
+      ],
+      "optionalProps": [
+        "title",
+        "caption",
+        "showHexLabels"
+      ]
+    },
+    "EditorialNote": {
+      "description": "Typographic editorial commentary, pull quote, or honest empty-state narrative note.",
+      "requiredProps": [
+        "body"
+      ],
+      "optionalProps": [
+        "kicker",
+        "headline",
         "tone",
-        "weight"
+        "align",
+        "pullQuote",
+        "children"
       ]
     },
-    "Metric": {
-      "description": "Compact KPI readout (e.g. winner name, saved count, estimated cost).",
+    "GradeStrategyCard": {
+      "description": "Deterministic group-grading alignment card displaying on-device computed sync targets and auto-excluded scenes (night/portrait protection).",
       "requiredProps": [
-        "label",
-        "value"
+        "strategyPath"
       ],
       "optionalProps": [
-        "delta",
-        "tone"
+        "title",
+        "actionId",
+        "showExcludedReasons"
       ]
     },
-    "Badge": {
-      "description": "Compact status or risk callout pill.",
+    "SectionDivider": {
+      "description": "Minimalist chapter divider marking time-of-day shifts, whitespace breaks, or stop transitions.",
       "requiredProps": [
         "label"
       ],
       "optionalProps": [
-        "severity"
-      ]
-    },
-    "ButtonBar": {
-      "description": "Row of non-destructive action triggers mapped to explicit userAction IDs.",
-      "requiredProps": [
-        "actions"
-      ],
-      "optionalProps": [
-        "alignment"
-      ]
-    },
-    "Chart": {
-      "description": "Native Swift Charts bar or comparison visualization bound to dataModel paths.",
-      "requiredProps": [
-        "chartType",
-        "itemsPath",
-        "scorePath"
-      ],
-      "optionalProps": [
-        "title",
-        "maxItems"
-      ]
-    }
-  },
-  "domainComponents": {
-    "WeightSliderGroup": {
-      "description": "Interactive weight sliders bound via JSON Pointer to /weights. Mutates local state and triggers 60fps on-device rescoring without network round-trips.",
-      "requiredProps": [
-        "weightsPath",
-        "dimensionsPath",
-        "scoringPath"
-      ],
-      "optionalProps": [
-        "title",
-        "hapticDetents"
-      ]
-    },
-    "RankedSwipeList": {
-      "description": "Live-sorted candidate cards with swipe-to-eliminate and opaque asset:// thumbnail rendering.",
-      "requiredProps": [
-        "itemsPath",
-        "scoringPath",
-        "weightsPath"
-      ],
-      "optionalProps": [
-        "allowSwipeEliminate",
-        "riskFlagsField",
-        "emptyHint"
-      ]
-    },
-    "LocalAssetGrid": {
-      "description": "Native photo grid rendering opaque asset:// tokens directly from host local asset map (0 bytes uploaded).",
-      "requiredProps": [
-        "itemsPath",
-        "selectionPath"
-      ],
-      "optionalProps": [
-        "columns",
-        "showQualityBadge"
+        "chapterIndex",
+        "timeBucket",
+        "style",
+        "whitespaceScale",
+        "children"
       ]
     }
   }
 };
 
+export const SCHEMAS = {
+  "catalogSpec": {
+    "catalogId": "foliozero.editorial.v1",
+    "a2uiVersion": "1.0",
+    "envelopeMessages": [
+      "createSurface",
+      "updateComponents",
+      "updateDataModel",
+      "deleteSurface"
+    ],
+    "rules": {
+      "flatComponentTable": true,
+      "requireExplicitRoot": true,
+      "forbidFullSendDataModel": true,
+      "preserveLockedFramesOnRelayout": true,
+      "fallbackOnUnknownComponent": "FallbackErrorCard"
+    },
+    "hostChromeExcludedFromCatalog": [
+      {
+        "name": "PrivacyAuditSheet",
+        "reason": "Controlled solely by host networking firewall to prove 0-byte raw image transmission and capture explicit user audit consent."
+      },
+      {
+        "name": "DarkroomGradingDeck",
+        "reason": "Native CoreImage/Metal real-time darkroom sliders owned by host; model never runs interactive pixel math or fabricates grading controls."
+      },
+      {
+        "name": "StrategySuggestionBar",
+        "reason": "Host-level quick-action bar gating explicit user approval for batch grading sync or narrative relayout."
+      },
+      {
+        "name": "LocalCullBasket",
+        "reason": "Security boundary: AI models must never fabricate or bypass destructive local photo culling confirmation UI."
+      },
+      {
+        "name": "FallbackErrorCard",
+        "reason": "Deterministic safety net rendered natively whenever an unknown or malformed A2UI node arrives."
+      }
+    ],
+    "editorialComponents": {
+      "HeroSpread": {
+        "description": "Full-bleed magazine cover or opening spread bound to an opaque asset:// frame; may also act as the root editorial spread referencing ordered child section IDs.",
+        "requiredProps": [
+          "title",
+          "assetToken"
+        ],
+        "optionalProps": [
+          "subtitle",
+          "issueLabel",
+          "caption",
+          "aspectRatio",
+          "locked",
+          "gradeBindingPath",
+          "layoutDensity",
+          "children"
+        ]
+      },
+      "SplitSpread": {
+        "description": "Two-column or asymmetric editorial spread pairing opaque asset:// frames with architectural whitespace and captions.",
+        "requiredProps": [
+          "layout",
+          "items"
+        ],
+        "optionalProps": [
+          "title",
+          "caption",
+          "ratio",
+          "spacing",
+          "whitespaceScale",
+          "children"
+        ]
+      },
+      "FilmStrip": {
+        "description": "Horizontal contact-sheet strip bound via JSON Pointer to frame metadata for sequence continuity and lock indicators.",
+        "requiredProps": [
+          "itemsPath"
+        ],
+        "optionalProps": [
+          "title",
+          "caption",
+          "showExposureBadges",
+          "highlightLocked",
+          "maxVisible",
+          "emptyHint"
+        ]
+      },
+      "PaletteStrip": {
+        "description": "Color-swatch band displaying on-device extracted dominant hex palettes across the curated sequence.",
+        "requiredProps": [
+          "palettePath"
+        ],
+        "optionalProps": [
+          "title",
+          "caption",
+          "showHexLabels"
+        ]
+      },
+      "EditorialNote": {
+        "description": "Typographic editorial commentary, pull quote, or honest empty-state narrative note.",
+        "requiredProps": [
+          "body"
+        ],
+        "optionalProps": [
+          "kicker",
+          "headline",
+          "tone",
+          "align",
+          "pullQuote",
+          "children"
+        ]
+      },
+      "GradeStrategyCard": {
+        "description": "Deterministic group-grading alignment card displaying on-device computed sync targets and auto-excluded scenes (night/portrait protection).",
+        "requiredProps": [
+          "strategyPath"
+        ],
+        "optionalProps": [
+          "title",
+          "actionId",
+          "showExcludedReasons"
+        ]
+      },
+      "SectionDivider": {
+        "description": "Minimalist chapter divider marking time-of-day shifts, whitespace breaks, or stop transitions.",
+        "requiredProps": [
+          "label"
+        ],
+        "optionalProps": [
+          "chapterIndex",
+          "timeBucket",
+          "style",
+          "whitespaceScale",
+          "children"
+        ]
+      }
+    }
+  },
+  "agUiSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://foliozero.dev/spec/ag-ui-events.schema.json",
+    "title": "FolioZero AG-UI 1.0 Transport & A2UI v1.0 Envelope Contract",
+    "description": "Downstream SSE follows official AG-UI 1.0 event names with optional integer epoch-ms timestamps and RFC 6902 STATE_DELTA delta arrays. A2UI v1.0 surface envelopes travel inside AG-UI CUSTOM events under namespace 'foliozero.a2ui.v1'. Upstream actions travel via HTTP POST.",
+    "type": "object",
+    "required": [
+      "type",
+      "seq"
+    ],
+    "properties": {
+      "type": {
+        "type": "string",
+        "enum": [
+          "RUN_STARTED",
+          "RUN_FINISHED",
+          "RUN_ERROR",
+          "TEXT_MESSAGE_START",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "STATE_SNAPSHOT",
+          "STATE_DELTA",
+          "CUSTOM"
+        ]
+      },
+      "seq": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "Strictly contiguous 1-based per-run event sequence (1, 2, 3, ...) for gap detection and deterministic replay."
+      },
+      "timestamp": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "Optional epoch timestamp in integer milliseconds (AG-UI 1.0)."
+      },
+      "threadId": {
+        "type": "string",
+        "minLength": 1
+      },
+      "runId": {
+        "type": "string",
+        "minLength": 1
+      },
+      "messageId": {
+        "type": "string",
+        "minLength": 1
+      },
+      "role": {
+        "type": "string",
+        "enum": [
+          "assistant",
+          "system"
+        ]
+      },
+      "delta": {
+        "oneOf": [
+          {
+            "type": "string",
+            "description": "Incremental text chunk for TEXT_MESSAGE_CONTENT."
+          },
+          {
+            "type": "array",
+            "minItems": 1,
+            "description": "Standard RFC 6902 JSON Patch operations for STATE_DELTA.",
+            "items": {
+              "$ref": "#/$defs/jsonPatchOperation"
+            }
+          }
+        ]
+      },
+      "snapshot": {
+        "type": "object",
+        "description": "Full state snapshot object for STATE_SNAPSHOT."
+      },
+      "name": {
+        "type": "string",
+        "enum": [
+          "foliozero.a2ui.v1",
+          "foliozero.reasoning.v1"
+        ]
+      },
+      "value": {
+        "type": "object",
+        "description": "Payload for CUSTOM events. For 'foliozero.a2ui.v1', carries exactly one A2UI v1.0 message key."
+      },
+      "code": {
+        "type": "string",
+        "minLength": 1
+      },
+      "message": {
+        "type": "string"
+      }
+    },
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "type": {
+              "const": "TEXT_MESSAGE_CONTENT"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "messageId",
+            "delta"
+          ],
+          "properties": {
+            "delta": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "type": {
+              "const": "STATE_SNAPSHOT"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "snapshot"
+          ]
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "type": {
+              "const": "STATE_DELTA"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "delta"
+          ],
+          "properties": {
+            "delta": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/jsonPatchOperation"
+              }
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "type": {
+              "const": "CUSTOM"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "name",
+            "value"
+          ]
+        }
+      }
+    ],
+    "additionalProperties": false,
+    "$defs": {
+      "jsonPatchOperation": {
+        "type": "object",
+        "required": [
+          "op",
+          "path"
+        ],
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": [
+              "add",
+              "replace",
+              "remove",
+              "move",
+              "copy",
+              "test"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "pattern": "^/"
+          },
+          "from": {
+            "type": "string",
+            "pattern": "^/"
+          },
+          "value": {}
+        },
+        "additionalProperties": false
+      },
+      "a2uiMessage": {
+        "type": "object",
+        "description": "Official A2UI v1.0 message envelope carrying exactly one top-level command.",
+        "properties": {
+          "createSurface": {
+            "type": "object",
+            "required": [
+              "surfaceId",
+              "catalogId",
+              "rootComponentId"
+            ],
+            "properties": {
+              "surfaceId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "catalogId": {
+                "type": "string",
+                "const": "foliozero.editorial.v1"
+              },
+              "rootComponentId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "theme": {
+                "type": "string",
+                "minLength": 1
+              },
+              "title": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "sendDataModel": {
+                "type": "boolean",
+                "const": false,
+                "description": "FolioZero forbids full sendDataModel round-trips; must be omitted or false."
+              }
+            },
+            "additionalProperties": false
+          },
+          "updateComponents": {
+            "type": "object",
+            "required": [
+              "surfaceId",
+              "components"
+            ],
+            "properties": {
+              "surfaceId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "components": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "component"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "component": {
+                      "type": "object",
+                      "minProperties": 1,
+                      "maxProperties": 1
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "updateDataModel": {
+            "type": "object",
+            "required": [
+              "surfaceId",
+              "path"
+            ],
+            "properties": {
+              "surfaceId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^/"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "add",
+                  "replace",
+                  "remove"
+                ]
+              },
+              "value": {}
+            },
+            "additionalProperties": false
+          },
+          "deleteSurface": {
+            "type": "object",
+            "required": [
+              "surfaceId"
+            ],
+            "properties": {
+              "surfaceId": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "minProperties": 1,
+        "maxProperties": 1,
+        "additionalProperties": false
+      },
+      "upstreamUserAction": {
+        "type": "object",
+        "required": [
+          "threadId",
+          "surfaceId",
+          "actionId"
+        ],
+        "properties": {
+          "threadId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "surfaceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "actionId": {
+            "type": "string",
+            "enum": [
+              "lock_cover",
+              "unlock_cover",
+              "apply_manual_grade",
+              "relayout_narrative",
+              "grade_strategy",
+              "cull_frame",
+              "restore_frame",
+              "stop_run",
+              "undo_grade"
+            ]
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "timestamp": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "privacySchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://foliozero.dev/spec/privacy-payload.schema.json",
+    "title": "FolioZero Zero-Raw-Image Outbound Semantic Contract",
+    "description": "See content, never touch pixels. Strict protocol-level privacy firewall permitting only opaque asset://<tripId>/<frameId> tokens and on-device Vision/CoreImage semantic summaries. Raw images, base64 blobs, data URLs, raw GPS coordinates, and PII/raw OCR text are strictly forbidden.",
+    "type": "object",
+    "required": [
+      "tripId",
+      "userConfirmedAudit",
+      "frames"
+    ],
+    "properties": {
+      "tripId": {
+        "type": "string",
+        "pattern": "^[a-z0-9_-]{3,40}$"
+      },
+      "userConfirmedAudit": {
+        "type": "boolean",
+        "const": true,
+        "description": "Must be explicitly confirmed by the user in the host PrivacyAuditSheet before leaving device."
+      },
+      "editorialGoal": {
+        "type": "string",
+        "maxLength": 200
+      },
+      "narrativeStyle": {
+        "type": "string",
+        "enum": [
+          "editorial_classic",
+          "minimal_whitespace",
+          "cinematic_contact",
+          "architectural_zine"
+        ]
+      },
+      "frames": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 60,
+        "items": {
+          "$ref": "#/$defs/semanticFrame"
+        }
+      }
+    },
+    "additionalProperties": false,
+    "$defs": {
+      "saliencyBox": {
+        "type": "object",
+        "required": [
+          "x",
+          "y",
+          "width",
+          "height"
+        ],
+        "properties": {
+          "x": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "y": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "width": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 1
+          },
+          "height": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "manualGrade": {
+        "type": "object",
+        "required": [
+          "tempDeltaK",
+          "contrast",
+          "fade",
+          "grain"
+        ],
+        "properties": {
+          "tempDeltaK": {
+            "type": "integer",
+            "minimum": -2000,
+            "maximum": 2000
+          },
+          "contrast": {
+            "type": "number",
+            "minimum": -1,
+            "maximum": 1
+          },
+          "fade": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "grain": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "exposureEv": {
+            "type": "number",
+            "minimum": -3,
+            "maximum": 3
+          }
+        },
+        "additionalProperties": false
+      },
+      "semanticFrame": {
+        "type": "object",
+        "required": [
+          "assetToken",
+          "aspectRatio",
+          "orientation",
+          "aestheticsScore",
+          "sharpnessScore",
+          "sceneCategory",
+          "semanticTags",
+          "dominantPalette",
+          "saliencyBox",
+          "clusterId",
+          "isCulled",
+          "relativeStopLabel",
+          "capturedTimeBucket",
+          "locked"
+        ],
+        "properties": {
+          "assetToken": {
+            "type": "string",
+            "pattern": "^asset://[a-z0-9_-]+/[a-z0-9_-]+$"
+          },
+          "aspectRatio": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 10
+          },
+          "orientation": {
+            "type": "string",
+            "enum": [
+              "portrait",
+              "landscape",
+              "square"
+            ]
+          },
+          "aestheticsScore": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "sharpnessScore": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "sceneCategory": {
+            "type": "string",
+            "enum": [
+              "daylight",
+              "golden_hour",
+              "night_scene",
+              "indoor",
+              "portrait"
+            ]
+          },
+          "semanticTags": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 12,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            }
+          },
+          "dominantPalette": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 6,
+            "items": {
+              "type": "string",
+              "pattern": "^#[0-9A-Fa-f]{6}$"
+            }
+          },
+          "saliencyBox": {
+            "$ref": "#/$defs/saliencyBox"
+          },
+          "clusterId": {
+            "type": "string",
+            "pattern": "^[a-z0-9_-]{1,32}$"
+          },
+          "isCulled": {
+            "type": "boolean"
+          },
+          "cullReason": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "relativeStopLabel": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48
+          },
+          "capturedTimeBucket": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "manualGrade": {
+            "$ref": "#/$defs/manualGrade"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "gradingSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://foliozero.dev/spec/grading-math.schema.json",
+    "title": "FolioZero Deterministic On-Device Group Grading Contract",
+    "description": "Zero-LLM-arithmetic deterministic color grading alignment rules executed locally on device. Automatically syncs daylight/golden_hour cohorts while excluding night_scene and portrait frames to protect shadows and skin tones.",
+    "type": "object",
+    "required": [
+      "algorithm",
+      "version",
+      "referenceAssetToken",
+      "referenceGrade",
+      "eligibleSceneCategories",
+      "autoExcludeSceneCategories",
+      "supportsUndoSnapshot"
+    ],
+    "properties": {
+      "algorithm": {
+        "type": "string",
+        "const": "deterministic_group_grade_sync"
+      },
+      "version": {
+        "type": "string",
+        "const": "1.0"
+      },
+      "referenceAssetToken": {
+        "type": "string",
+        "pattern": "^asset://[a-z0-9_-]+/[a-z0-9_-]+$"
+      },
+      "referenceSceneCategory": {
+        "type": "string",
+        "enum": [
+          "daylight",
+          "golden_hour",
+          "night_scene",
+          "indoor",
+          "portrait"
+        ]
+      },
+      "referenceGrade": {
+        "$ref": "#/$defs/gradeVector"
+      },
+      "eligibleSceneCategories": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "string",
+          "enum": [
+            "daylight",
+            "golden_hour",
+            "indoor"
+          ]
+        }
+      },
+      "autoExcludeSceneCategories": {
+        "type": "array",
+        "minItems": 2,
+        "items": {
+          "type": "string",
+          "enum": [
+            "night_scene",
+            "portrait",
+            "indoor"
+          ]
+        }
+      },
+      "crossLightingDamping": {
+        "type": "number",
+        "minimum": 0.1,
+        "maximum": 1,
+        "default": 0.85,
+        "description": "Deterministic damping factor when syncing between daylight and golden_hour frames."
+      },
+      "excludeLockedFrames": {
+        "type": "boolean",
+        "default": true
+      },
+      "excludeCulledFrames": {
+        "type": "boolean",
+        "default": true
+      },
+      "userExcludedAssetTokens": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^asset://[a-z0-9_-]+/[a-z0-9_-]+$"
+        }
+      },
+      "supportsUndoSnapshot": {
+        "type": "boolean",
+        "const": true
+      },
+      "targets": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "assetToken",
+            "sceneCategory",
+            "dampingFactor",
+            "appliedGrade"
+          ],
+          "properties": {
+            "assetToken": {
+              "type": "string",
+              "pattern": "^asset://[a-z0-9_-]+/[a-z0-9_-]+$"
+            },
+            "sceneCategory": {
+              "type": "string",
+              "enum": [
+                "daylight",
+                "golden_hour",
+                "indoor"
+              ]
+            },
+            "dampingFactor": {
+              "type": "number",
+              "minimum": 0.1,
+              "maximum": 1
+            },
+            "appliedGrade": {
+              "$ref": "#/$defs/gradeVector"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "excluded": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "assetToken",
+            "sceneCategory",
+            "reasonCode",
+            "reason"
+          ],
+          "properties": {
+            "assetToken": {
+              "type": "string",
+              "pattern": "^asset://[a-z0-9_-]+/[a-z0-9_-]+$"
+            },
+            "sceneCategory": {
+              "type": "string",
+              "enum": [
+                "daylight",
+                "golden_hour",
+                "night_scene",
+                "indoor",
+                "portrait"
+              ]
+            },
+            "reasonCode": {
+              "type": "string",
+              "enum": [
+                "AUTO_EXCLUDED_NIGHT_SCENE",
+                "AUTO_EXCLUDED_PORTRAIT",
+                "AUTO_EXCLUDED_INDOOR",
+                "USER_LOCKED",
+                "USER_EXCLUDED",
+                "CULLED"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "additionalProperties": false,
+    "$defs": {
+      "gradeVector": {
+        "type": "object",
+        "required": [
+          "tempDeltaK",
+          "contrast",
+          "fade",
+          "grain"
+        ],
+        "properties": {
+          "tempDeltaK": {
+            "type": "integer",
+            "minimum": -2000,
+            "maximum": 2000
+          },
+          "contrast": {
+            "type": "number",
+            "minimum": -1,
+            "maximum": 1
+          },
+          "fade": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "grain": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "exposureEv": {
+            "type": "number",
+            "minimum": -3,
+            "maximum": 3
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  }
+};
+
+export const ASSET_SAMPLES = {
+  "asset://kyoto_citywalk_01/kyoto_alley_hero": {
+    "src": "./samples/kyoto-alley-hero.jpg",
+    "filename": "kyoto-alley-hero.jpg",
+    "title": "清晨湿润石板巷",
+    "enTitle": "Morning Stone Alley",
+    "cameraMeta": "35mm · f/2.8 · ISO 200 · 5600K"
+  },
+  "asset://kyoto_citywalk_01/museum_concrete_sky": {
+    "src": "./samples/museum-concrete-sky.jpg",
+    "filename": "museum-concrete-sky.jpg",
+    "title": "午间清水混凝土庭院",
+    "enTitle": "Concrete Courtyard",
+    "cameraMeta": "35mm · f/5.6 · ISO 100 · 5400K"
+  },
+  "asset://kyoto_citywalk_01/cafe_travertine_sun": {
+    "src": "./samples/cafe-travertine-sun.jpg",
+    "filename": "cafe-travertine-sun.jpg",
+    "title": "午后斜阳洞石咖啡馆",
+    "enTitle": "Afternoon Window Cafe",
+    "cameraMeta": "50mm · f/2.0 · ISO 160 · 4600K"
+  },
+  "asset://kyoto_citywalk_01/lantern_rain_night": {
+    "src": "./samples/lantern-rain-night.jpg",
+    "filename": "lantern-rain-night.jpg",
+    "title": "雨夜灯笼巷",
+    "enTitle": "Rainy Lantern Lane",
+    "cameraMeta": "35mm · f/1.4 · ISO 1600 · 3100K"
+  }
+};
+
 export const SCENARIOS = {
-  "compare_hotels": {
-    "id": "compare_hotels",
+  "kyoto_initial": {
+    "id": "kyoto_initial",
     "kind": "golden",
-    "tabLabel": "场景 1：截屏比价决策台",
-    "badge": "Golden · 酒店比价",
-    "description": "4 张西湖酒店比价截屏在端侧脱敏后仅上传结构化属性，拖动权重滑块本地 60fps 实时重排。",
+    "tabLabel": "1. Kyoto 初次编排 (15 帧)",
+    "shortTab": "初次编排 · 15帧",
+    "badge": "AG-UI 1.0 · 初次策展",
+    "title": "KYOTO AFTER RAIN · 暗房杂志初次编排",
+    "description": "6 帧端侧语义摘要经 0 字节原图隐私门禁放行（端侧已折叠 2 帧重复/糊片），15 帧 AG-UI 1.0 连续流式生长出 A2UI v1.0 杂志画册与确定性同组调色策略。",
     "outboundPayload": {
-      "batchId": "batch_hotels_01",
-      "modeHint": "compare_screenshots",
-      "userConfirmedRedaction": true,
-      "userGoal": "周末西湖短途，看重性价比和安静，预算尽量 800 以内",
-      "items": [
+      "tripId": "kyoto_citywalk_01",
+      "userConfirmedAudit": true,
+      "editorialGoal": "将京都雨后漫步整理成一本克制、有光影节奏的旅行画册，并给出同组调色同步建议",
+      "narrativeStyle": "editorial_classic",
+      "frames": [
         {
-          "assetToken": "asset://batch_hotels_01/opt_a",
-          "label": "湖滨云栖酒店",
-          "attributes": {
-            "price_cny": 680,
-            "distance_km": 0.6,
-            "rating": 4.8,
-            "quiet_score": 8.6,
-            "has_breakfast": true
+          "assetToken": "asset://kyoto_citywalk_01/kyoto_alley_hero",
+          "aspectRatio": 1.5,
+          "orientation": "landscape",
+          "aestheticsScore": 0.94,
+          "sharpnessScore": 0.92,
+          "sceneCategory": "daylight",
+          "semanticTags": [
+            "stone_alley",
+            "wet_pavement",
+            "wooden_eaves",
+            "morning_mist"
+          ],
+          "dominantPalette": [
+            "#2D3236",
+            "#7A848C",
+            "#C9B99F",
+            "#E8E3DA"
+          ],
+          "saliencyBox": {
+            "x": 0.24,
+            "y": 0.18,
+            "width": 0.52,
+            "height": 0.64
           },
-          "riskNotes": [
-            "停车位紧张"
-          ]
+          "clusterId": "cluster_alley",
+          "isCulled": false,
+          "relativeStopLabel": "Stop 01 · Morning Stone Alley",
+          "capturedTimeBucket": "07:30-08:00",
+          "locked": false,
+          "manualGrade": {
+            "tempDeltaK": -650,
+            "contrast": 0.16,
+            "fade": 0.08,
+            "grain": 0.12
+          }
         },
         {
-          "assetToken": "asset://batch_hotels_01/opt_b",
-          "label": "城西设计民宿",
-          "attributes": {
-            "price_cny": 460,
-            "distance_km": 3.4,
-            "rating": 4.5,
-            "quiet_score": 9.2,
-            "has_breakfast": false
+          "assetToken": "asset://kyoto_citywalk_01/museum_concrete_sky",
+          "aspectRatio": 1.33,
+          "orientation": "landscape",
+          "aestheticsScore": 0.89,
+          "sharpnessScore": 0.95,
+          "sceneCategory": "daylight",
+          "semanticTags": [
+            "concrete_architecture",
+            "geometric_shadow",
+            "clear_sky",
+            "minimal"
+          ],
+          "dominantPalette": [
+            "#3F4852",
+            "#9AA7B2",
+            "#D9DFE4",
+            "#5F85A6"
+          ],
+          "saliencyBox": {
+            "x": 0.16,
+            "y": 0.12,
+            "width": 0.68,
+            "height": 0.72
           },
-          "riskNotes": [
-            "无电梯需爬 3 楼"
-          ]
+          "clusterId": "cluster_museum",
+          "isCulled": false,
+          "relativeStopLabel": "Stop 02 · Concrete Courtyard",
+          "capturedTimeBucket": "11:00-11:30",
+          "locked": false
         },
         {
-          "assetToken": "asset://batch_hotels_01/opt_c",
-          "label": "商圈网红轻奢店",
-          "attributes": {
-            "price_cny": 890,
-            "distance_km": 0.4,
-            "rating": 4.6,
-            "quiet_score": 6.1,
-            "has_breakfast": true
+          "assetToken": "asset://kyoto_citywalk_01/cafe_travertine_sun",
+          "aspectRatio": 0.75,
+          "orientation": "portrait",
+          "aestheticsScore": 0.87,
+          "sharpnessScore": 0.88,
+          "sceneCategory": "golden_hour",
+          "semanticTags": [
+            "travertine_table",
+            "sunbeam",
+            "pour_over_coffee",
+            "warm_window"
+          ],
+          "dominantPalette": [
+            "#4A3C31",
+            "#B59A7D",
+            "#DECBB5",
+            "#F3EBE0"
+          ],
+          "saliencyBox": {
+            "x": 0.22,
+            "y": 0.25,
+            "width": 0.56,
+            "height": 0.55
           },
-          "riskNotes": [
-            "评论高频提及临街隔音差",
-            "超 800 预算线"
-          ]
+          "clusterId": "cluster_cafe",
+          "isCulled": false,
+          "relativeStopLabel": "Stop 03 · Afternoon Window Cafe",
+          "capturedTimeBucket": "16:30-17:00",
+          "locked": false
         },
         {
-          "assetToken": "asset://batch_hotels_01/opt_d",
-          "label": "南山隐逸精品店",
-          "attributes": {
-            "price_cny": 740,
-            "distance_km": 1.2,
-            "rating": 4.9,
-            "quiet_score": 9.5,
-            "has_breakfast": true
+          "assetToken": "asset://kyoto_citywalk_01/lantern_rain_night",
+          "aspectRatio": 0.75,
+          "orientation": "portrait",
+          "aestheticsScore": 0.91,
+          "sharpnessScore": 0.86,
+          "sceneCategory": "night_scene",
+          "semanticTags": [
+            "paper_lantern",
+            "rain_reflection",
+            "night_street",
+            "amber_glow"
+          ],
+          "dominantPalette": [
+            "#14161A",
+            "#38241C",
+            "#C86D2E",
+            "#F2C478"
+          ],
+          "saliencyBox": {
+            "x": 0.3,
+            "y": 0.15,
+            "width": 0.42,
+            "height": 0.65
           },
-          "riskNotes": []
+          "clusterId": "cluster_night",
+          "isCulled": false,
+          "relativeStopLabel": "Stop 04 · Rainy Lantern Lane",
+          "capturedTimeBucket": "20:00-20:30",
+          "locked": false
+        },
+        {
+          "assetToken": "asset://kyoto_citywalk_01/alley_burst_dup",
+          "aspectRatio": 1.5,
+          "orientation": "landscape",
+          "aestheticsScore": 0.58,
+          "sharpnessScore": 0.62,
+          "sceneCategory": "daylight",
+          "semanticTags": [
+            "stone_alley",
+            "burst_duplicate"
+          ],
+          "dominantPalette": [
+            "#31363B",
+            "#808991",
+            "#C6B79E"
+          ],
+          "saliencyBox": {
+            "x": 0.25,
+            "y": 0.2,
+            "width": 0.5,
+            "height": 0.6
+          },
+          "clusterId": "cluster_alley",
+          "isCulled": true,
+          "cullReason": "端侧连拍重复帧",
+          "relativeStopLabel": "Stop 01 · Morning Stone Alley",
+          "capturedTimeBucket": "07:30-08:00",
+          "locked": false
+        },
+        {
+          "assetToken": "asset://kyoto_citywalk_01/street_motion_blur",
+          "aspectRatio": 0.75,
+          "orientation": "portrait",
+          "aestheticsScore": 0.34,
+          "sharpnessScore": 0.29,
+          "sceneCategory": "night_scene",
+          "semanticTags": [
+            "night_street",
+            "motion_blur"
+          ],
+          "dominantPalette": [
+            "#16181D",
+            "#4A3122",
+            "#B56A36"
+          ],
+          "saliencyBox": {
+            "x": 0.2,
+            "y": 0.2,
+            "width": 0.6,
+            "height": 0.6
+          },
+          "clusterId": "cluster_night",
+          "isCulled": true,
+          "cullReason": "端侧运动模糊",
+          "relativeStopLabel": "Stop 04 · Rainy Lantern Lane",
+          "capturedTimeBucket": "20:00-20:30",
+          "locked": false
         }
       ]
     },
@@ -210,563 +1318,242 @@ export const SCENARIOS = {
       {
         "type": "RUN_STARTED",
         "seq": 1,
-        "timestamp": "2026-12-22T08:00:00.000Z",
-        "threadId": "thread_hotels_01",
-        "runId": "run_001"
+        "timestamp": 1766390400000,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001"
       },
       {
         "type": "CUSTOM",
         "seq": 2,
-        "timestamp": "2026-12-22T08:00:00.200Z",
-        "threadId": "thread_hotels_01",
-        "runId": "run_001",
-        "name": "rollmorph.reasoning.v1",
+        "timestamp": 1766390400120,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "name": "foliozero.reasoning.v1",
         "value": {
-          "delta": "已收到 4 家脱敏酒店结构化指标（原图 0 字节外发），正在按价格、安静度、距离与评分构建端侧打分模型。"
+          "delta": "已收到 6 帧端侧语义摘要（原图 0 字节外发、0 原始 GPS）；其中 2 帧已在端侧预筛标记为重复/糊片，保留 4 帧有效样片进入画册策展。"
+        }
+      },
+      {
+        "type": "CUSTOM",
+        "seq": 3,
+        "timestamp": 1766390400260,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "name": "foliozero.reasoning.v1",
+        "value": {
+          "delta": "按时间段（清晨石板巷 → 午间清水混凝土 → 午后斜阳咖啡馆 → 雨夜灯笼巷）编排视觉节奏；同组调色同步仅覆盖 daylight 与 golden_hour，自动排除 night_scene 保护暗部暖光。"
         }
       },
       {
         "type": "TEXT_MESSAGE_START",
-        "seq": 3,
-        "timestamp": "2026-12-22T08:00:00.500Z",
-        "threadId": "thread_hotels_01",
-        "runId": "run_001",
-        "messageId": "msg_001",
+        "seq": 4,
+        "timestamp": 1766390400400,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "messageId": "msg_kyoto_001",
         "role": "assistant"
       },
       {
         "type": "TEXT_MESSAGE_CONTENT",
-        "seq": 4,
-        "timestamp": "2026-12-22T08:00:00.700Z",
-        "threadId": "thread_hotels_01",
-        "runId": "run_001",
-        "messageId": "msg_001",
-        "delta": "综合性价比和安静度，南山隐逸精品店目前排第一；商圈网红轻奢店超预算且临街隔音偏弱，建议左滑淘汰。"
+        "seq": 5,
+        "timestamp": 1766390400520,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "messageId": "msg_kyoto_001",
+        "delta": "已为你将 4 张精选样片排成《京都雨后漫步》杂志画册：清晨石板巷作为封面跨页，午间建筑与午后斜阳组成呼吸感双栏，雨夜灯笼巷作为收尾高潮。"
+      },
+      {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "seq": 6,
+        "timestamp": 1766390400660,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "messageId": "msg_kyoto_001",
+        "delta": "同组调色策略已由端侧数学引擎生成：主图 -650K 冷调可安全同步至 2 张日光/黄金时刻样片，雨夜灯笼巷已自动排除以保留灯火氛围。"
       },
       {
         "type": "TEXT_MESSAGE_END",
-        "seq": 5,
-        "timestamp": "2026-12-22T08:00:00.900Z",
-        "threadId": "thread_hotels_01",
-        "runId": "run_001",
-        "messageId": "msg_001"
-      },
-      {
-        "type": "CUSTOM",
-        "seq": 6,
-        "timestamp": "2026-12-22T08:00:01.000Z",
-        "threadId": "thread_hotels_01",
-        "runId": "run_001",
-        "name": "rollmorph.a2ui.v1",
-        "value": {
-          "dataModelUpdate": {
-            "surfaceId": "surf_hotels",
-            "path": "/scoring",
-            "value": {
-              "formula": "weighted_sum",
-              "normalization": "min_max",
-              "dimensions": [
-                {
-                  "key": "price_cny",
-                  "label": "价格",
-                  "direction": "lower_is_better",
-                  "defaultWeight": 0.35,
-                  "unit": "元"
-                },
-                {
-                  "key": "quiet_score",
-                  "label": "安静度",
-                  "direction": "higher_is_better",
-                  "defaultWeight": 0.3,
-                  "unit": "分"
-                },
-                {
-                  "key": "distance_km",
-                  "label": "距景区",
-                  "direction": "lower_is_better",
-                  "defaultWeight": 0.2,
-                  "unit": "km"
-                },
-                {
-                  "key": "rating",
-                  "label": "口碑评分",
-                  "direction": "higher_is_better",
-                  "defaultWeight": 0.15,
-                  "unit": "分"
-                }
-              ],
-              "hardFilters": []
-            }
-          }
-        }
-      },
-      {
-        "type": "CUSTOM",
         "seq": 7,
-        "timestamp": "2026-12-22T08:00:01.100Z",
-        "threadId": "thread_hotels_01",
-        "runId": "run_001",
-        "name": "rollmorph.a2ui.v1",
-        "value": {
-          "dataModelUpdate": {
-            "surfaceId": "surf_hotels",
-            "path": "/weights",
-            "value": {
-              "price_cny": 0.35,
-              "quiet_score": 0.3,
-              "distance_km": 0.2,
-              "rating": 0.15
-            }
-          }
-        }
+        "timestamp": 1766390400740,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "messageId": "msg_kyoto_001"
       },
       {
-        "type": "CUSTOM",
+        "type": "STATE_SNAPSHOT",
         "seq": 8,
-        "timestamp": "2026-12-22T08:00:01.200Z",
-        "threadId": "thread_hotels_01",
-        "runId": "run_001",
-        "name": "rollmorph.a2ui.v1",
-        "value": {
-          "dataModelUpdate": {
-            "surfaceId": "surf_hotels",
-            "path": "/items",
-            "value": [
-              {
-                "id": "opt_a",
-                "assetToken": "asset://batch_hotels_01/opt_a",
-                "label": "湖滨云栖酒店",
-                "eliminated": false,
-                "attributes": {
-                  "price_cny": 680,
-                  "distance_km": 0.6,
-                  "rating": 4.8,
-                  "quiet_score": 8.6,
-                  "has_breakfast": true
-                },
-                "riskNotes": [
-                  "停车位紧张"
-                ]
-              },
-              {
-                "id": "opt_b",
-                "assetToken": "asset://batch_hotels_01/opt_b",
-                "label": "城西设计民宿",
-                "eliminated": false,
-                "attributes": {
-                  "price_cny": 460,
-                  "distance_km": 3.4,
-                  "rating": 4.5,
-                  "quiet_score": 9.2,
-                  "has_breakfast": false
-                },
-                "riskNotes": [
-                  "无电梯需爬 3 楼"
-                ]
-              },
-              {
-                "id": "opt_c",
-                "assetToken": "asset://batch_hotels_01/opt_c",
-                "label": "商圈网红轻奢店",
-                "eliminated": false,
-                "attributes": {
-                  "price_cny": 890,
-                  "distance_km": 0.4,
-                  "rating": 4.6,
-                  "quiet_score": 6.1,
-                  "has_breakfast": true
-                },
-                "riskNotes": [
-                  "评论高频提及临街隔音差",
-                  "超 800 预算线"
-                ]
-              },
-              {
-                "id": "opt_d",
-                "assetToken": "asset://batch_hotels_01/opt_d",
-                "label": "南山隐逸精品店",
-                "eliminated": false,
-                "attributes": {
-                  "price_cny": 740,
-                  "distance_km": 1.2,
-                  "rating": 4.9,
-                  "quiet_score": 9.5,
-                  "has_breakfast": true
-                },
-                "riskNotes": []
-              }
-            ]
-          }
+        "timestamp": 1766390400820,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "snapshot": {
+          "tripId": "kyoto_citywalk_01",
+          "status": "projecting",
+          "narrativeStyle": "editorial_classic",
+          "eligibleCount": 4,
+          "culledCount": 2,
+          "coverAssetToken": "asset://kyoto_citywalk_01/kyoto_alley_hero",
+          "lockedAssets": {}
         }
       },
       {
         "type": "CUSTOM",
         "seq": 9,
-        "timestamp": "2026-12-22T08:00:01.300Z",
-        "threadId": "thread_hotels_01",
-        "runId": "run_001",
-        "name": "rollmorph.a2ui.v1",
+        "timestamp": 1766390400900,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "name": "foliozero.a2ui.v1",
         "value": {
-          "surfaceUpdate": {
-            "surfaceId": "surf_hotels",
-            "components": [
-              {
-                "id": "root",
-                "component": {
-                  "Stack": {
-                    "axis": "vertical",
-                    "spacing": 14,
-                    "children": [
-                      "header_stack",
-                      "weight_sliders",
-                      "score_chart",
-                      "ranked_list",
-                      "action_bar"
-                    ]
-                  }
-                }
-              },
-              {
-                "id": "header_stack",
-                "component": {
-                  "Stack": {
-                    "axis": "horizontal",
-                    "spacing": 10,
-                    "children": [
-                      "top_metric",
-                      "risk_badge"
-                    ]
-                  }
-                }
-              },
-              {
-                "id": "top_metric",
-                "component": {
-                  "Metric": {
-                    "label": "当前首选",
-                    "value": "/computed/topItemLabel",
-                    "tone": "accent"
-                  }
-                }
-              },
-              {
-                "id": "risk_badge",
-                "component": {
-                  "Badge": {
-                    "label": "发现 1 项超预算暗坑",
-                    "severity": "warning"
-                  }
-                }
-              },
-              {
-                "id": "weight_sliders",
-                "component": {
-                  "WeightSliderGroup": {
-                    "title": "拖动权重 · 端侧实时重排",
-                    "weightsPath": "/weights",
-                    "dimensionsPath": "/scoring/dimensions",
-                    "scoringPath": "/scoring",
-                    "hapticDetents": true
-                  }
-                }
-              },
-              {
-                "id": "score_chart",
-                "component": {
-                  "Chart": {
-                    "title": "综合得分对比",
-                    "chartType": "bar",
-                    "itemsPath": "/items",
-                    "scorePath": "/computed/scores",
-                    "maxItems": 4
-                  }
-                }
-              },
-              {
-                "id": "ranked_list",
-                "component": {
-                  "RankedSwipeList": {
-                    "itemsPath": "/items",
-                    "scoringPath": "/scoring",
-                    "weightsPath": "/weights",
-                    "allowSwipeEliminate": true,
-                    "riskFlagsField": "riskNotes",
-                    "emptyHint": "全部已淘汰，可点击撤销恢复"
-                  }
-                }
-              },
-              {
-                "id": "action_bar",
-                "component": {
-                  "ButtonBar": {
-                    "alignment": "trailing",
-                    "actions": [
-                      {
-                        "label": "复制对比结论",
-                        "actionId": "confirm_action",
-                        "payload": {
-                          "kind": "copy_summary"
-                        }
-                      },
-                      {
-                        "label": "继续追问",
-                        "actionId": "refine_prompt"
-                      }
-                    ]
-                  }
-                }
-              }
-            ]
+          "createSurface": {
+            "surfaceId": "surf_kyoto_citywalk_01",
+            "catalogId": "foliozero.editorial.v1",
+            "rootComponentId": "folio_root",
+            "theme": "editorial_classic",
+            "title": "Kyoto After Rain"
           }
         }
       },
       {
         "type": "CUSTOM",
         "seq": 10,
-        "timestamp": "2026-12-22T08:00:01.350Z",
-        "threadId": "thread_hotels_01",
-        "runId": "run_001",
-        "name": "rollmorph.a2ui.v1",
+        "timestamp": 1766390400980,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "name": "foliozero.a2ui.v1",
         "value": {
-          "beginRendering": {
-            "surfaceId": "surf_hotels",
-            "root": "root",
-            "catalogId": "rollmorph.catalog.v1"
-          }
-        }
-      },
-      {
-        "type": "RUN_FINISHED",
-        "seq": 11,
-        "timestamp": "2026-12-22T08:00:01.400Z",
-        "threadId": "thread_hotels_01",
-        "runId": "run_001"
-      }
-    ]
-  },
-  "cull_burst": {
-    "id": "cull_burst",
-    "kind": "golden",
-    "tabLabel": "场景 2：连拍废片淘汰",
-    "badge": "Golden · 连拍淘汰",
-    "description": "100% 复用同一套 A2UI 1.0 积木，以不透明 asset:// Token 在本地直连照片网格，零原图出手机。",
-    "outboundPayload": {
-      "batchId": "batch_citywalk_02",
-      "modeHint": "cull_burst_photos",
-      "userConfirmedRedaction": true,
-      "userGoal": "筛选刚才连拍的 4 张街拍，优先留最清晰、构图最好的 1–2 张，其余淘汰",
-      "items": [
-        {
-          "assetToken": "asset://batch_citywalk_02/shot_1",
-          "label": "连拍 #1 · 逆光街角",
-          "attributes": {
-            "sharpness": 0.92,
-            "composition": 0.88,
-            "uniqueness": 0.85,
-            "exposure_ok": true
-          },
-          "riskNotes": []
-        },
-        {
-          "assetToken": "asset://batch_citywalk_02/shot_2",
-          "label": "连拍 #2 · 同机位抖动",
-          "attributes": {
-            "sharpness": 0.34,
-            "composition": 0.72,
-            "uniqueness": 0.18,
-            "exposure_ok": true
-          },
-          "riskNotes": [
-            "端侧检测到轻微手抖模糊",
-            "与 #1 高度重复"
-          ]
-        },
-        {
-          "assetToken": "asset://batch_citywalk_02/shot_3",
-          "label": "连拍 #3 · 过曝抓拍",
-          "attributes": {
-            "sharpness": 0.76,
-            "composition": 0.61,
-            "uniqueness": 0.42,
-            "exposure_ok": false
-          },
-          "riskNotes": [
-            "高光过曝"
-          ]
-        },
-        {
-          "assetToken": "asset://batch_citywalk_02/shot_4",
-          "label": "连拍 #4 · 咖啡窗景",
-          "attributes": {
-            "sharpness": 0.86,
-            "composition": 0.91,
-            "uniqueness": 0.94,
-            "exposure_ok": true
-          },
-          "riskNotes": []
-        }
-      ]
-    },
-    "events": [
-      {
-        "type": "RUN_STARTED",
-        "seq": 1,
-        "timestamp": "2026-12-22T08:05:00.000Z",
-        "threadId": "thread_cull_02",
-        "runId": "run_002"
-      },
-      {
-        "type": "TEXT_MESSAGE_START",
-        "seq": 2,
-        "timestamp": "2026-12-22T08:05:00.300Z",
-        "threadId": "thread_cull_02",
-        "runId": "run_002",
-        "messageId": "msg_002",
-        "role": "assistant"
-      },
-      {
-        "type": "TEXT_MESSAGE_CONTENT",
-        "seq": 3,
-        "timestamp": "2026-12-22T08:05:00.500Z",
-        "threadId": "thread_cull_02",
-        "runId": "run_002",
-        "messageId": "msg_002",
-        "delta": "已按清晰度、构图与去重度排位：建议保留 #1 与 #4，将手抖重复的 #2 与过曝的 #3 左滑加入待清理列表。"
-      },
-      {
-        "type": "TEXT_MESSAGE_END",
-        "seq": 4,
-        "timestamp": "2026-12-22T08:05:00.600Z",
-        "threadId": "thread_cull_02",
-        "runId": "run_002",
-        "messageId": "msg_002"
-      },
-      {
-        "type": "CUSTOM",
-        "seq": 5,
-        "timestamp": "2026-12-22T08:05:00.700Z",
-        "threadId": "thread_cull_02",
-        "runId": "run_002",
-        "name": "rollmorph.a2ui.v1",
-        "value": {
-          "dataModelUpdate": {
-            "surfaceId": "surf_cull",
-            "path": "/scoring",
-            "value": {
-              "formula": "weighted_sum",
-              "normalization": "min_max",
-              "dimensions": [
-                {
-                  "key": "sharpness",
-                  "label": "清晰度",
-                  "direction": "higher_is_better",
-                  "defaultWeight": 0.5
-                },
-                {
-                  "key": "composition",
-                  "label": "构图分",
-                  "direction": "higher_is_better",
-                  "defaultWeight": 0.3
-                },
-                {
-                  "key": "uniqueness",
-                  "label": "差异度",
-                  "direction": "higher_is_better",
-                  "defaultWeight": 0.2
-                }
-              ],
-              "hardFilters": []
-            }
-          }
-        }
-      },
-      {
-        "type": "CUSTOM",
-        "seq": 6,
-        "timestamp": "2026-12-22T08:05:00.750Z",
-        "threadId": "thread_cull_02",
-        "runId": "run_002",
-        "name": "rollmorph.a2ui.v1",
-        "value": {
-          "dataModelUpdate": {
-            "surfaceId": "surf_cull",
-            "path": "/weights",
-            "value": {
-              "sharpness": 0.5,
-              "composition": 0.3,
-              "uniqueness": 0.2
-            }
-          }
-        }
-      },
-      {
-        "type": "CUSTOM",
-        "seq": 7,
-        "timestamp": "2026-12-22T08:05:00.800Z",
-        "threadId": "thread_cull_02",
-        "runId": "run_002",
-        "name": "rollmorph.a2ui.v1",
-        "value": {
-          "dataModelUpdate": {
-            "surfaceId": "surf_cull",
-            "path": "/items",
+          "updateDataModel": {
+            "surfaceId": "surf_kyoto_citywalk_01",
+            "path": "/frames",
+            "op": "replace",
             "value": [
               {
-                "id": "shot_1",
-                "assetToken": "asset://batch_citywalk_02/shot_1",
-                "label": "连拍 #1 · 逆光街角",
-                "eliminated": false,
-                "attributes": {
-                  "sharpness": 0.92,
-                  "composition": 0.88,
-                  "uniqueness": 0.85,
-                  "exposure_ok": true
+                "assetToken": "asset://kyoto_citywalk_01/kyoto_alley_hero",
+                "aspectRatio": 1.5,
+                "orientation": "landscape",
+                "aestheticsScore": 0.94,
+                "sharpnessScore": 0.92,
+                "sceneCategory": "daylight",
+                "semanticTags": [
+                  "stone_alley",
+                  "wet_pavement",
+                  "wooden_eaves",
+                  "morning_mist"
+                ],
+                "dominantPalette": [
+                  "#2D3236",
+                  "#7A848C",
+                  "#C9B99F",
+                  "#E8E3DA"
+                ],
+                "saliencyBox": {
+                  "x": 0.24,
+                  "y": 0.18,
+                  "width": 0.52,
+                  "height": 0.64
                 },
-                "riskNotes": []
+                "clusterId": "cluster_alley",
+                "isCulled": false,
+                "relativeStopLabel": "Stop 01 · Morning Stone Alley",
+                "capturedTimeBucket": "07:30-08:00",
+                "locked": false,
+                "manualGrade": {
+                  "tempDeltaK": -650,
+                  "contrast": 0.16,
+                  "fade": 0.08,
+                  "grain": 0.12
+                }
               },
               {
-                "id": "shot_2",
-                "assetToken": "asset://batch_citywalk_02/shot_2",
-                "label": "连拍 #2 · 同机位抖动",
-                "eliminated": false,
-                "attributes": {
-                  "sharpness": 0.34,
-                  "composition": 0.72,
-                  "uniqueness": 0.18,
-                  "exposure_ok": true
+                "assetToken": "asset://kyoto_citywalk_01/museum_concrete_sky",
+                "aspectRatio": 1.33,
+                "orientation": "landscape",
+                "aestheticsScore": 0.89,
+                "sharpnessScore": 0.95,
+                "sceneCategory": "daylight",
+                "semanticTags": [
+                  "concrete_architecture",
+                  "geometric_shadow",
+                  "clear_sky",
+                  "minimal"
+                ],
+                "dominantPalette": [
+                  "#3F4852",
+                  "#9AA7B2",
+                  "#D9DFE4",
+                  "#5F85A6"
+                ],
+                "saliencyBox": {
+                  "x": 0.16,
+                  "y": 0.12,
+                  "width": 0.68,
+                  "height": 0.72
                 },
-                "riskNotes": [
-                  "端侧检测到轻微手抖模糊",
-                  "与 #1 高度重复"
-                ]
+                "clusterId": "cluster_museum",
+                "isCulled": false,
+                "relativeStopLabel": "Stop 02 · Concrete Courtyard",
+                "capturedTimeBucket": "11:00-11:30",
+                "locked": false
               },
               {
-                "id": "shot_3",
-                "assetToken": "asset://batch_citywalk_02/shot_3",
-                "label": "连拍 #3 · 过曝抓拍",
-                "eliminated": false,
-                "attributes": {
-                  "sharpness": 0.76,
-                  "composition": 0.61,
-                  "uniqueness": 0.42,
-                  "exposure_ok": false
+                "assetToken": "asset://kyoto_citywalk_01/cafe_travertine_sun",
+                "aspectRatio": 0.75,
+                "orientation": "portrait",
+                "aestheticsScore": 0.87,
+                "sharpnessScore": 0.88,
+                "sceneCategory": "golden_hour",
+                "semanticTags": [
+                  "travertine_table",
+                  "sunbeam",
+                  "pour_over_coffee",
+                  "warm_window"
+                ],
+                "dominantPalette": [
+                  "#4A3C31",
+                  "#B59A7D",
+                  "#DECBB5",
+                  "#F3EBE0"
+                ],
+                "saliencyBox": {
+                  "x": 0.22,
+                  "y": 0.25,
+                  "width": 0.56,
+                  "height": 0.55
                 },
-                "riskNotes": [
-                  "高光过曝"
-                ]
+                "clusterId": "cluster_cafe",
+                "isCulled": false,
+                "relativeStopLabel": "Stop 03 · Afternoon Window Cafe",
+                "capturedTimeBucket": "16:30-17:00",
+                "locked": false
               },
               {
-                "id": "shot_4",
-                "assetToken": "asset://batch_citywalk_02/shot_4",
-                "label": "连拍 #4 · 咖啡窗景",
-                "eliminated": false,
-                "attributes": {
-                  "sharpness": 0.86,
-                  "composition": 0.91,
-                  "uniqueness": 0.94,
-                  "exposure_ok": true
+                "assetToken": "asset://kyoto_citywalk_01/lantern_rain_night",
+                "aspectRatio": 0.75,
+                "orientation": "portrait",
+                "aestheticsScore": 0.91,
+                "sharpnessScore": 0.86,
+                "sceneCategory": "night_scene",
+                "semanticTags": [
+                  "paper_lantern",
+                  "rain_reflection",
+                  "night_street",
+                  "amber_glow"
+                ],
+                "dominantPalette": [
+                  "#14161A",
+                  "#38241C",
+                  "#C86D2E",
+                  "#F2C478"
+                ],
+                "saliencyBox": {
+                  "x": 0.3,
+                  "y": 0.15,
+                  "width": 0.42,
+                  "height": 0.65
                 },
-                "riskNotes": []
+                "clusterId": "cluster_night",
+                "isCulled": false,
+                "relativeStopLabel": "Stop 04 · Rainy Lantern Lane",
+                "capturedTimeBucket": "20:00-20:30",
+                "locked": false
               }
             ]
           }
@@ -774,19 +1561,106 @@ export const SCENARIOS = {
       },
       {
         "type": "CUSTOM",
-        "seq": 8,
-        "timestamp": "2026-12-22T08:05:00.850Z",
-        "threadId": "thread_cull_02",
-        "runId": "run_002",
-        "name": "rollmorph.a2ui.v1",
+        "seq": 11,
+        "timestamp": 1766390401040,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "name": "foliozero.a2ui.v1",
         "value": {
-          "dataModelUpdate": {
-            "surfaceId": "surf_cull",
-            "path": "/selection",
+          "updateDataModel": {
+            "surfaceId": "surf_kyoto_citywalk_01",
+            "path": "/palette",
+            "op": "replace",
+            "value": [
+              "#2D3236",
+              "#5F85A6",
+              "#9AA7B2",
+              "#C9B99F",
+              "#DECBB5",
+              "#C86D2E"
+            ]
+          }
+        }
+      },
+      {
+        "type": "CUSTOM",
+        "seq": 12,
+        "timestamp": 1766390401100,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "name": "foliozero.a2ui.v1",
+        "value": {
+          "updateDataModel": {
+            "surfaceId": "surf_kyoto_citywalk_01",
+            "path": "/gradeStrategy",
+            "op": "replace",
             "value": {
-              "eliminatedIds": [
-                "shot_2",
-                "shot_3"
+              "algorithm": "deterministic_group_grade_sync",
+              "version": "1.0",
+              "referenceAssetToken": "asset://kyoto_citywalk_01/kyoto_alley_hero",
+              "referenceSceneCategory": "daylight",
+              "referenceGrade": {
+                "tempDeltaK": -650,
+                "contrast": 0.16,
+                "fade": 0.08,
+                "grain": 0.12
+              },
+              "eligibleSceneCategories": [
+                "daylight",
+                "golden_hour"
+              ],
+              "autoExcludeSceneCategories": [
+                "night_scene",
+                "portrait"
+              ],
+              "crossLightingDamping": 0.85,
+              "excludeLockedFrames": true,
+              "excludeCulledFrames": true,
+              "userExcludedAssetTokens": [],
+              "supportsUndoSnapshot": true,
+              "targets": [
+                {
+                  "assetToken": "asset://kyoto_citywalk_01/museum_concrete_sky",
+                  "sceneCategory": "daylight",
+                  "dampingFactor": 1,
+                  "appliedGrade": {
+                    "tempDeltaK": -650,
+                    "contrast": 0.16,
+                    "fade": 0.08,
+                    "grain": 0.12
+                  }
+                },
+                {
+                  "assetToken": "asset://kyoto_citywalk_01/cafe_travertine_sun",
+                  "sceneCategory": "golden_hour",
+                  "dampingFactor": 0.85,
+                  "appliedGrade": {
+                    "tempDeltaK": -553,
+                    "contrast": 0.14,
+                    "fade": 0.07,
+                    "grain": 0.1
+                  }
+                }
+              ],
+              "excluded": [
+                {
+                  "assetToken": "asset://kyoto_citywalk_01/lantern_rain_night",
+                  "sceneCategory": "night_scene",
+                  "reasonCode": "AUTO_EXCLUDED_NIGHT_SCENE",
+                  "reason": "夜景高光与暗部色温特征不同，自动排除以保护夜景氛围"
+                },
+                {
+                  "assetToken": "asset://kyoto_citywalk_01/alley_burst_dup",
+                  "sceneCategory": "daylight",
+                  "reasonCode": "CULLED",
+                  "reason": "已在端侧预筛淘汰（端侧连拍重复帧）"
+                },
+                {
+                  "assetToken": "asset://kyoto_citywalk_01/street_motion_blur",
+                  "sceneCategory": "night_scene",
+                  "reasonCode": "CULLED",
+                  "reason": "已在端侧预筛淘汰（端侧运动模糊）"
+                }
               ]
             }
           }
@@ -794,71 +1668,127 @@ export const SCENARIOS = {
       },
       {
         "type": "CUSTOM",
-        "seq": 9,
-        "timestamp": "2026-12-22T08:05:00.900Z",
-        "threadId": "thread_cull_02",
-        "runId": "run_002",
-        "name": "rollmorph.a2ui.v1",
+        "seq": 13,
+        "timestamp": 1766390401180,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "name": "foliozero.a2ui.v1",
         "value": {
-          "surfaceUpdate": {
-            "surfaceId": "surf_cull",
+          "updateComponents": {
+            "surfaceId": "surf_kyoto_citywalk_01",
             "components": [
               {
-                "id": "root",
+                "id": "folio_root",
                 "component": {
-                  "Stack": {
-                    "axis": "vertical",
-                    "spacing": 14,
+                  "HeroSpread": {
+                    "title": "KYOTO AFTER RAIN",
+                    "subtitle": "从清晨湿润石板巷到灯笼雨夜的四幕漫步",
+                    "issueLabel": "ISSUE 01 · ZERO-PIXEL FOLIO",
+                    "assetToken": "asset://kyoto_citywalk_01/kyoto_alley_hero",
+                    "aspectRatio": 1.5,
+                    "locked": false,
+                    "gradeBindingPath": "/frames/0/manualGrade",
+                    "layoutDensity": "editorial_classic",
                     "children": [
-                      "summary_text",
-                      "photo_grid",
-                      "weight_sliders",
-                      "ranked_list"
+                      "note_opening",
+                      "divider_daylight",
+                      "split_midday",
+                      "divider_night",
+                      "filmstrip_sequence",
+                      "palette_strip",
+                      "grade_strategy_card"
                     ]
                   }
                 }
               },
               {
-                "id": "summary_text",
+                "id": "note_opening",
                 "component": {
-                  "Text": {
-                    "text": "原图全部留在本地相册，仅基于端侧评分重排；左滑淘汰后点击宿主确认条移入「最近删除」。",
-                    "tone": "secondary"
+                  "EditorialNote": {
+                    "kicker": "CURATOR NOTE",
+                    "headline": "克制的光影序曲",
+                    "body": "端侧已自动折叠 2 张重复与糊片，仅以 4 帧高美学样片串联一天之中从冷冽晨雾到琥珀夜色的色温迁徙。",
+                    "tone": "editorial",
+                    "align": "leading"
                   }
                 }
               },
               {
-                "id": "photo_grid",
+                "id": "divider_daylight",
                 "component": {
-                  "LocalAssetGrid": {
-                    "itemsPath": "/items",
-                    "selectionPath": "/selection",
-                    "columns": 2,
-                    "showQualityBadge": true
+                  "SectionDivider": {
+                    "label": "ACT I · DAYLIGHT & GEOMETRY",
+                    "chapterIndex": 1,
+                    "timeBucket": "07:30-17:00",
+                    "style": "hairline"
                   }
                 }
               },
               {
-                "id": "weight_sliders",
+                "id": "split_midday",
                 "component": {
-                  "WeightSliderGroup": {
-                    "title": "调整选片偏好",
-                    "weightsPath": "/weights",
-                    "dimensionsPath": "/scoring/dimensions",
-                    "scoringPath": "/scoring",
-                    "hapticDetents": true
+                  "SplitSpread": {
+                    "layout": "asymmetric_60_40",
+                    "title": "清水混凝土与午后斜阳",
+                    "caption": "建筑冷灰与洞石暖光形成自然冷暖对位",
+                    "ratio": "3:2",
+                    "spacing": 16,
+                    "items": [
+                      {
+                        "assetToken": "asset://kyoto_citywalk_01/museum_concrete_sky",
+                        "caption": "Stop 02 · Concrete Courtyard"
+                      },
+                      {
+                        "assetToken": "asset://kyoto_citywalk_01/cafe_travertine_sun",
+                        "caption": "Stop 03 · Afternoon Window Cafe"
+                      }
+                    ]
                   }
                 }
               },
               {
-                "id": "ranked_list",
+                "id": "divider_night",
                 "component": {
-                  "RankedSwipeList": {
-                    "itemsPath": "/items",
-                    "scoringPath": "/scoring",
-                    "weightsPath": "/weights",
-                    "allowSwipeEliminate": true,
-                    "riskFlagsField": "riskNotes"
+                  "SectionDivider": {
+                    "label": "ACT II · RAIN & AMBER",
+                    "chapterIndex": 2,
+                    "timeBucket": "20:00-20:30",
+                    "style": "hairline"
+                  }
+                }
+              },
+              {
+                "id": "filmstrip_sequence",
+                "component": {
+                  "FilmStrip": {
+                    "title": "完整接触印相序列",
+                    "caption": "含收尾雨夜灯笼巷（原图 0 字节外发，本地毫秒级渲染）",
+                    "itemsPath": "/frames",
+                    "showExposureBadges": true,
+                    "highlightLocked": true,
+                    "maxVisible": 6
+                  }
+                }
+              },
+              {
+                "id": "palette_strip",
+                "component": {
+                  "PaletteStrip": {
+                    "title": "整组视觉色卡",
+                    "caption": "来自端侧 CoreImage 主色调聚类",
+                    "palettePath": "/palette",
+                    "showHexLabels": true
+                  }
+                }
+              },
+              {
+                "id": "grade_strategy_card",
+                "component": {
+                  "GradeStrategyCard": {
+                    "title": "同组调色对齐建议",
+                    "strategyPath": "/gradeStrategy",
+                    "actionId": "grade_strategy",
+                    "showExcludedReasons": true
                   }
                 }
               }
@@ -867,129 +1797,1389 @@ export const SCENARIOS = {
         }
       },
       {
+        "type": "STATE_DELTA",
+        "seq": 14,
+        "timestamp": 1766390401240,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "delta": [
+          {
+            "op": "replace",
+            "path": "/status",
+            "value": "ready"
+          }
+        ]
+      },
+      {
+        "type": "RUN_FINISHED",
+        "seq": 15,
+        "timestamp": 1766390401300,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001"
+      }
+    ]
+  },
+  "kyoto_relayout": {
+    "id": "kyoto_relayout",
+    "kind": "relayout",
+    "tabLabel": "2. Patch-in-Place 重排 (10 帧)",
+    "shortTab": "原地重排 · 10帧",
+    "badge": "Patch-in-Place · 锁图保护",
+    "title": "极简留白原地重排 · 锁图与 -650K 100% 保留",
+    "description": "用户在锁定封面主图并手调 -650K 冷调后，下发「改成极简留白风，保留封面」：10 帧增量补丁仅重塑内页留白节奏，锁定封面与手调暗房参数零破坏。",
+    "outboundPayload": {
+      "tripId": "kyoto_citywalk_01",
+      "userConfirmedAudit": true,
+      "editorialGoal": "将京都雨后漫步整理成一本克制、有光影节奏的旅行画册，并给出同组调色同步建议",
+      "narrativeStyle": "editorial_classic",
+      "frames": [
+        {
+          "assetToken": "asset://kyoto_citywalk_01/kyoto_alley_hero",
+          "aspectRatio": 1.5,
+          "orientation": "landscape",
+          "aestheticsScore": 0.94,
+          "sharpnessScore": 0.92,
+          "sceneCategory": "daylight",
+          "semanticTags": [
+            "stone_alley",
+            "wet_pavement",
+            "wooden_eaves",
+            "morning_mist"
+          ],
+          "dominantPalette": [
+            "#2D3236",
+            "#7A848C",
+            "#C9B99F",
+            "#E8E3DA"
+          ],
+          "saliencyBox": {
+            "x": 0.24,
+            "y": 0.18,
+            "width": 0.52,
+            "height": 0.64
+          },
+          "clusterId": "cluster_alley",
+          "isCulled": false,
+          "relativeStopLabel": "Stop 01 · Morning Stone Alley",
+          "capturedTimeBucket": "07:30-08:00",
+          "locked": false,
+          "manualGrade": {
+            "tempDeltaK": -650,
+            "contrast": 0.16,
+            "fade": 0.08,
+            "grain": 0.12
+          }
+        },
+        {
+          "assetToken": "asset://kyoto_citywalk_01/museum_concrete_sky",
+          "aspectRatio": 1.33,
+          "orientation": "landscape",
+          "aestheticsScore": 0.89,
+          "sharpnessScore": 0.95,
+          "sceneCategory": "daylight",
+          "semanticTags": [
+            "concrete_architecture",
+            "geometric_shadow",
+            "clear_sky",
+            "minimal"
+          ],
+          "dominantPalette": [
+            "#3F4852",
+            "#9AA7B2",
+            "#D9DFE4",
+            "#5F85A6"
+          ],
+          "saliencyBox": {
+            "x": 0.16,
+            "y": 0.12,
+            "width": 0.68,
+            "height": 0.72
+          },
+          "clusterId": "cluster_museum",
+          "isCulled": false,
+          "relativeStopLabel": "Stop 02 · Concrete Courtyard",
+          "capturedTimeBucket": "11:00-11:30",
+          "locked": false
+        },
+        {
+          "assetToken": "asset://kyoto_citywalk_01/cafe_travertine_sun",
+          "aspectRatio": 0.75,
+          "orientation": "portrait",
+          "aestheticsScore": 0.87,
+          "sharpnessScore": 0.88,
+          "sceneCategory": "golden_hour",
+          "semanticTags": [
+            "travertine_table",
+            "sunbeam",
+            "pour_over_coffee",
+            "warm_window"
+          ],
+          "dominantPalette": [
+            "#4A3C31",
+            "#B59A7D",
+            "#DECBB5",
+            "#F3EBE0"
+          ],
+          "saliencyBox": {
+            "x": 0.22,
+            "y": 0.25,
+            "width": 0.56,
+            "height": 0.55
+          },
+          "clusterId": "cluster_cafe",
+          "isCulled": false,
+          "relativeStopLabel": "Stop 03 · Afternoon Window Cafe",
+          "capturedTimeBucket": "16:30-17:00",
+          "locked": false
+        },
+        {
+          "assetToken": "asset://kyoto_citywalk_01/lantern_rain_night",
+          "aspectRatio": 0.75,
+          "orientation": "portrait",
+          "aestheticsScore": 0.91,
+          "sharpnessScore": 0.86,
+          "sceneCategory": "night_scene",
+          "semanticTags": [
+            "paper_lantern",
+            "rain_reflection",
+            "night_street",
+            "amber_glow"
+          ],
+          "dominantPalette": [
+            "#14161A",
+            "#38241C",
+            "#C86D2E",
+            "#F2C478"
+          ],
+          "saliencyBox": {
+            "x": 0.3,
+            "y": 0.15,
+            "width": 0.42,
+            "height": 0.65
+          },
+          "clusterId": "cluster_night",
+          "isCulled": false,
+          "relativeStopLabel": "Stop 04 · Rainy Lantern Lane",
+          "capturedTimeBucket": "20:00-20:30",
+          "locked": false
+        },
+        {
+          "assetToken": "asset://kyoto_citywalk_01/alley_burst_dup",
+          "aspectRatio": 1.5,
+          "orientation": "landscape",
+          "aestheticsScore": 0.58,
+          "sharpnessScore": 0.62,
+          "sceneCategory": "daylight",
+          "semanticTags": [
+            "stone_alley",
+            "burst_duplicate"
+          ],
+          "dominantPalette": [
+            "#31363B",
+            "#808991",
+            "#C6B79E"
+          ],
+          "saliencyBox": {
+            "x": 0.25,
+            "y": 0.2,
+            "width": 0.5,
+            "height": 0.6
+          },
+          "clusterId": "cluster_alley",
+          "isCulled": true,
+          "cullReason": "端侧连拍重复帧",
+          "relativeStopLabel": "Stop 01 · Morning Stone Alley",
+          "capturedTimeBucket": "07:30-08:00",
+          "locked": false
+        },
+        {
+          "assetToken": "asset://kyoto_citywalk_01/street_motion_blur",
+          "aspectRatio": 0.75,
+          "orientation": "portrait",
+          "aestheticsScore": 0.34,
+          "sharpnessScore": 0.29,
+          "sceneCategory": "night_scene",
+          "semanticTags": [
+            "night_street",
+            "motion_blur"
+          ],
+          "dominantPalette": [
+            "#16181D",
+            "#4A3122",
+            "#B56A36"
+          ],
+          "saliencyBox": {
+            "x": 0.2,
+            "y": 0.2,
+            "width": 0.6,
+            "height": 0.6
+          },
+          "clusterId": "cluster_night",
+          "isCulled": true,
+          "cullReason": "端侧运动模糊",
+          "relativeStopLabel": "Stop 04 · Rainy Lantern Lane",
+          "capturedTimeBucket": "20:00-20:30",
+          "locked": false
+        }
+      ]
+    },
+    "baseEvents": [
+      {
+        "type": "RUN_STARTED",
+        "seq": 1,
+        "timestamp": 1766390400000,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001"
+      },
+      {
+        "type": "CUSTOM",
+        "seq": 2,
+        "timestamp": 1766390400120,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "name": "foliozero.reasoning.v1",
+        "value": {
+          "delta": "已收到 6 帧端侧语义摘要（原图 0 字节外发、0 原始 GPS）；其中 2 帧已在端侧预筛标记为重复/糊片，保留 4 帧有效样片进入画册策展。"
+        }
+      },
+      {
+        "type": "CUSTOM",
+        "seq": 3,
+        "timestamp": 1766390400260,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "name": "foliozero.reasoning.v1",
+        "value": {
+          "delta": "按时间段（清晨石板巷 → 午间清水混凝土 → 午后斜阳咖啡馆 → 雨夜灯笼巷）编排视觉节奏；同组调色同步仅覆盖 daylight 与 golden_hour，自动排除 night_scene 保护暗部暖光。"
+        }
+      },
+      {
+        "type": "TEXT_MESSAGE_START",
+        "seq": 4,
+        "timestamp": 1766390400400,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "messageId": "msg_kyoto_001",
+        "role": "assistant"
+      },
+      {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "seq": 5,
+        "timestamp": 1766390400520,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "messageId": "msg_kyoto_001",
+        "delta": "已为你将 4 张精选样片排成《京都雨后漫步》杂志画册：清晨石板巷作为封面跨页，午间建筑与午后斜阳组成呼吸感双栏，雨夜灯笼巷作为收尾高潮。"
+      },
+      {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "seq": 6,
+        "timestamp": 1766390400660,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "messageId": "msg_kyoto_001",
+        "delta": "同组调色策略已由端侧数学引擎生成：主图 -650K 冷调可安全同步至 2 张日光/黄金时刻样片，雨夜灯笼巷已自动排除以保留灯火氛围。"
+      },
+      {
+        "type": "TEXT_MESSAGE_END",
+        "seq": 7,
+        "timestamp": 1766390400740,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "messageId": "msg_kyoto_001"
+      },
+      {
+        "type": "STATE_SNAPSHOT",
+        "seq": 8,
+        "timestamp": 1766390400820,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "snapshot": {
+          "tripId": "kyoto_citywalk_01",
+          "status": "projecting",
+          "narrativeStyle": "editorial_classic",
+          "eligibleCount": 4,
+          "culledCount": 2,
+          "coverAssetToken": "asset://kyoto_citywalk_01/kyoto_alley_hero",
+          "lockedAssets": {}
+        }
+      },
+      {
+        "type": "CUSTOM",
+        "seq": 9,
+        "timestamp": 1766390400900,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "name": "foliozero.a2ui.v1",
+        "value": {
+          "createSurface": {
+            "surfaceId": "surf_kyoto_citywalk_01",
+            "catalogId": "foliozero.editorial.v1",
+            "rootComponentId": "folio_root",
+            "theme": "editorial_classic",
+            "title": "Kyoto After Rain"
+          }
+        }
+      },
+      {
         "type": "CUSTOM",
         "seq": 10,
-        "timestamp": "2026-12-22T08:05:00.950Z",
-        "threadId": "thread_cull_02",
-        "runId": "run_002",
-        "name": "rollmorph.a2ui.v1",
+        "timestamp": 1766390400980,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "name": "foliozero.a2ui.v1",
         "value": {
-          "beginRendering": {
-            "surfaceId": "surf_cull",
-            "root": "root",
-            "catalogId": "rollmorph.catalog.v1"
+          "updateDataModel": {
+            "surfaceId": "surf_kyoto_citywalk_01",
+            "path": "/frames",
+            "op": "replace",
+            "value": [
+              {
+                "assetToken": "asset://kyoto_citywalk_01/kyoto_alley_hero",
+                "aspectRatio": 1.5,
+                "orientation": "landscape",
+                "aestheticsScore": 0.94,
+                "sharpnessScore": 0.92,
+                "sceneCategory": "daylight",
+                "semanticTags": [
+                  "stone_alley",
+                  "wet_pavement",
+                  "wooden_eaves",
+                  "morning_mist"
+                ],
+                "dominantPalette": [
+                  "#2D3236",
+                  "#7A848C",
+                  "#C9B99F",
+                  "#E8E3DA"
+                ],
+                "saliencyBox": {
+                  "x": 0.24,
+                  "y": 0.18,
+                  "width": 0.52,
+                  "height": 0.64
+                },
+                "clusterId": "cluster_alley",
+                "isCulled": false,
+                "relativeStopLabel": "Stop 01 · Morning Stone Alley",
+                "capturedTimeBucket": "07:30-08:00",
+                "locked": false,
+                "manualGrade": {
+                  "tempDeltaK": -650,
+                  "contrast": 0.16,
+                  "fade": 0.08,
+                  "grain": 0.12
+                }
+              },
+              {
+                "assetToken": "asset://kyoto_citywalk_01/museum_concrete_sky",
+                "aspectRatio": 1.33,
+                "orientation": "landscape",
+                "aestheticsScore": 0.89,
+                "sharpnessScore": 0.95,
+                "sceneCategory": "daylight",
+                "semanticTags": [
+                  "concrete_architecture",
+                  "geometric_shadow",
+                  "clear_sky",
+                  "minimal"
+                ],
+                "dominantPalette": [
+                  "#3F4852",
+                  "#9AA7B2",
+                  "#D9DFE4",
+                  "#5F85A6"
+                ],
+                "saliencyBox": {
+                  "x": 0.16,
+                  "y": 0.12,
+                  "width": 0.68,
+                  "height": 0.72
+                },
+                "clusterId": "cluster_museum",
+                "isCulled": false,
+                "relativeStopLabel": "Stop 02 · Concrete Courtyard",
+                "capturedTimeBucket": "11:00-11:30",
+                "locked": false
+              },
+              {
+                "assetToken": "asset://kyoto_citywalk_01/cafe_travertine_sun",
+                "aspectRatio": 0.75,
+                "orientation": "portrait",
+                "aestheticsScore": 0.87,
+                "sharpnessScore": 0.88,
+                "sceneCategory": "golden_hour",
+                "semanticTags": [
+                  "travertine_table",
+                  "sunbeam",
+                  "pour_over_coffee",
+                  "warm_window"
+                ],
+                "dominantPalette": [
+                  "#4A3C31",
+                  "#B59A7D",
+                  "#DECBB5",
+                  "#F3EBE0"
+                ],
+                "saliencyBox": {
+                  "x": 0.22,
+                  "y": 0.25,
+                  "width": 0.56,
+                  "height": 0.55
+                },
+                "clusterId": "cluster_cafe",
+                "isCulled": false,
+                "relativeStopLabel": "Stop 03 · Afternoon Window Cafe",
+                "capturedTimeBucket": "16:30-17:00",
+                "locked": false
+              },
+              {
+                "assetToken": "asset://kyoto_citywalk_01/lantern_rain_night",
+                "aspectRatio": 0.75,
+                "orientation": "portrait",
+                "aestheticsScore": 0.91,
+                "sharpnessScore": 0.86,
+                "sceneCategory": "night_scene",
+                "semanticTags": [
+                  "paper_lantern",
+                  "rain_reflection",
+                  "night_street",
+                  "amber_glow"
+                ],
+                "dominantPalette": [
+                  "#14161A",
+                  "#38241C",
+                  "#C86D2E",
+                  "#F2C478"
+                ],
+                "saliencyBox": {
+                  "x": 0.3,
+                  "y": 0.15,
+                  "width": 0.42,
+                  "height": 0.65
+                },
+                "clusterId": "cluster_night",
+                "isCulled": false,
+                "relativeStopLabel": "Stop 04 · Rainy Lantern Lane",
+                "capturedTimeBucket": "20:00-20:30",
+                "locked": false
+              }
+            ]
+          }
+        }
+      },
+      {
+        "type": "CUSTOM",
+        "seq": 11,
+        "timestamp": 1766390401040,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "name": "foliozero.a2ui.v1",
+        "value": {
+          "updateDataModel": {
+            "surfaceId": "surf_kyoto_citywalk_01",
+            "path": "/palette",
+            "op": "replace",
+            "value": [
+              "#2D3236",
+              "#5F85A6",
+              "#9AA7B2",
+              "#C9B99F",
+              "#DECBB5",
+              "#C86D2E"
+            ]
+          }
+        }
+      },
+      {
+        "type": "CUSTOM",
+        "seq": 12,
+        "timestamp": 1766390401100,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "name": "foliozero.a2ui.v1",
+        "value": {
+          "updateDataModel": {
+            "surfaceId": "surf_kyoto_citywalk_01",
+            "path": "/gradeStrategy",
+            "op": "replace",
+            "value": {
+              "algorithm": "deterministic_group_grade_sync",
+              "version": "1.0",
+              "referenceAssetToken": "asset://kyoto_citywalk_01/kyoto_alley_hero",
+              "referenceSceneCategory": "daylight",
+              "referenceGrade": {
+                "tempDeltaK": -650,
+                "contrast": 0.16,
+                "fade": 0.08,
+                "grain": 0.12
+              },
+              "eligibleSceneCategories": [
+                "daylight",
+                "golden_hour"
+              ],
+              "autoExcludeSceneCategories": [
+                "night_scene",
+                "portrait"
+              ],
+              "crossLightingDamping": 0.85,
+              "excludeLockedFrames": true,
+              "excludeCulledFrames": true,
+              "userExcludedAssetTokens": [],
+              "supportsUndoSnapshot": true,
+              "targets": [
+                {
+                  "assetToken": "asset://kyoto_citywalk_01/museum_concrete_sky",
+                  "sceneCategory": "daylight",
+                  "dampingFactor": 1,
+                  "appliedGrade": {
+                    "tempDeltaK": -650,
+                    "contrast": 0.16,
+                    "fade": 0.08,
+                    "grain": 0.12
+                  }
+                },
+                {
+                  "assetToken": "asset://kyoto_citywalk_01/cafe_travertine_sun",
+                  "sceneCategory": "golden_hour",
+                  "dampingFactor": 0.85,
+                  "appliedGrade": {
+                    "tempDeltaK": -553,
+                    "contrast": 0.14,
+                    "fade": 0.07,
+                    "grain": 0.1
+                  }
+                }
+              ],
+              "excluded": [
+                {
+                  "assetToken": "asset://kyoto_citywalk_01/lantern_rain_night",
+                  "sceneCategory": "night_scene",
+                  "reasonCode": "AUTO_EXCLUDED_NIGHT_SCENE",
+                  "reason": "夜景高光与暗部色温特征不同，自动排除以保护夜景氛围"
+                },
+                {
+                  "assetToken": "asset://kyoto_citywalk_01/alley_burst_dup",
+                  "sceneCategory": "daylight",
+                  "reasonCode": "CULLED",
+                  "reason": "已在端侧预筛淘汰（端侧连拍重复帧）"
+                },
+                {
+                  "assetToken": "asset://kyoto_citywalk_01/street_motion_blur",
+                  "sceneCategory": "night_scene",
+                  "reasonCode": "CULLED",
+                  "reason": "已在端侧预筛淘汰（端侧运动模糊）"
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "type": "CUSTOM",
+        "seq": 13,
+        "timestamp": 1766390401180,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "name": "foliozero.a2ui.v1",
+        "value": {
+          "updateComponents": {
+            "surfaceId": "surf_kyoto_citywalk_01",
+            "components": [
+              {
+                "id": "folio_root",
+                "component": {
+                  "HeroSpread": {
+                    "title": "KYOTO AFTER RAIN",
+                    "subtitle": "从清晨湿润石板巷到灯笼雨夜的四幕漫步",
+                    "issueLabel": "ISSUE 01 · ZERO-PIXEL FOLIO",
+                    "assetToken": "asset://kyoto_citywalk_01/kyoto_alley_hero",
+                    "aspectRatio": 1.5,
+                    "locked": false,
+                    "gradeBindingPath": "/frames/0/manualGrade",
+                    "layoutDensity": "editorial_classic",
+                    "children": [
+                      "note_opening",
+                      "divider_daylight",
+                      "split_midday",
+                      "divider_night",
+                      "filmstrip_sequence",
+                      "palette_strip",
+                      "grade_strategy_card"
+                    ]
+                  }
+                }
+              },
+              {
+                "id": "note_opening",
+                "component": {
+                  "EditorialNote": {
+                    "kicker": "CURATOR NOTE",
+                    "headline": "克制的光影序曲",
+                    "body": "端侧已自动折叠 2 张重复与糊片，仅以 4 帧高美学样片串联一天之中从冷冽晨雾到琥珀夜色的色温迁徙。",
+                    "tone": "editorial",
+                    "align": "leading"
+                  }
+                }
+              },
+              {
+                "id": "divider_daylight",
+                "component": {
+                  "SectionDivider": {
+                    "label": "ACT I · DAYLIGHT & GEOMETRY",
+                    "chapterIndex": 1,
+                    "timeBucket": "07:30-17:00",
+                    "style": "hairline"
+                  }
+                }
+              },
+              {
+                "id": "split_midday",
+                "component": {
+                  "SplitSpread": {
+                    "layout": "asymmetric_60_40",
+                    "title": "清水混凝土与午后斜阳",
+                    "caption": "建筑冷灰与洞石暖光形成自然冷暖对位",
+                    "ratio": "3:2",
+                    "spacing": 16,
+                    "items": [
+                      {
+                        "assetToken": "asset://kyoto_citywalk_01/museum_concrete_sky",
+                        "caption": "Stop 02 · Concrete Courtyard"
+                      },
+                      {
+                        "assetToken": "asset://kyoto_citywalk_01/cafe_travertine_sun",
+                        "caption": "Stop 03 · Afternoon Window Cafe"
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "id": "divider_night",
+                "component": {
+                  "SectionDivider": {
+                    "label": "ACT II · RAIN & AMBER",
+                    "chapterIndex": 2,
+                    "timeBucket": "20:00-20:30",
+                    "style": "hairline"
+                  }
+                }
+              },
+              {
+                "id": "filmstrip_sequence",
+                "component": {
+                  "FilmStrip": {
+                    "title": "完整接触印相序列",
+                    "caption": "含收尾雨夜灯笼巷（原图 0 字节外发，本地毫秒级渲染）",
+                    "itemsPath": "/frames",
+                    "showExposureBadges": true,
+                    "highlightLocked": true,
+                    "maxVisible": 6
+                  }
+                }
+              },
+              {
+                "id": "palette_strip",
+                "component": {
+                  "PaletteStrip": {
+                    "title": "整组视觉色卡",
+                    "caption": "来自端侧 CoreImage 主色调聚类",
+                    "palettePath": "/palette",
+                    "showHexLabels": true
+                  }
+                }
+              },
+              {
+                "id": "grade_strategy_card",
+                "component": {
+                  "GradeStrategyCard": {
+                    "title": "同组调色对齐建议",
+                    "strategyPath": "/gradeStrategy",
+                    "actionId": "grade_strategy",
+                    "showExcludedReasons": true
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "type": "STATE_DELTA",
+        "seq": 14,
+        "timestamp": 1766390401240,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001",
+        "delta": [
+          {
+            "op": "replace",
+            "path": "/status",
+            "value": "ready"
+          }
+        ]
+      },
+      {
+        "type": "RUN_FINISHED",
+        "seq": 15,
+        "timestamp": 1766390401300,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_001"
+      }
+    ],
+    "events": [
+      {
+        "type": "RUN_STARTED",
+        "seq": 1,
+        "timestamp": 1766391000000,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_relayout_002"
+      },
+      {
+        "type": "STATE_SNAPSHOT",
+        "seq": 2,
+        "timestamp": 1766391000080,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_relayout_002",
+        "snapshot": {
+          "tripId": "kyoto_citywalk_01",
+          "surfaceId": "surf_kyoto_citywalk_01",
+          "narrativeStyle": "editorial_classic",
+          "relayoutPrompt": "改成极简留白风，保留封面",
+          "lockedAssets": {
+            "asset://kyoto_citywalk_01/kyoto_alley_hero": {
+              "locked": true,
+              "role": "cover",
+              "manualGrade": {
+                "tempDeltaK": -650,
+                "contrast": 0.16,
+                "fade": 0.08,
+                "grain": 0.12
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "CUSTOM",
+        "seq": 3,
+        "timestamp": 1766391000180,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_relayout_002",
+        "name": "foliozero.reasoning.v1",
+        "value": {
+          "delta": "检测到用户已锁定封面 asset://kyoto_citywalk_01/kyoto_alley_hero 且手调 -650K 冷调暗房参数；执行 Patch-in-Place 增量重排，严格保护封面主图与 manualGrade，仅重塑内页留白节奏。"
+        }
+      },
+      {
+        "type": "TEXT_MESSAGE_START",
+        "seq": 4,
+        "timestamp": 1766391000280,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_relayout_002",
+        "messageId": "msg_relayout_002",
+        "role": "assistant"
+      },
+      {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "seq": 5,
+        "timestamp": 1766391000380,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_relayout_002",
+        "messageId": "msg_relayout_002",
+        "delta": "已将画册切换为「极简留白风」：你的锁定封面与 -650K 手调色温已 100% 原样保留，仅增大内页留白比例并将文字收束为极简眉题。"
+      },
+      {
+        "type": "TEXT_MESSAGE_END",
+        "seq": 6,
+        "timestamp": 1766391000440,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_relayout_002",
+        "messageId": "msg_relayout_002"
+      },
+      {
+        "type": "STATE_DELTA",
+        "seq": 7,
+        "timestamp": 1766391000500,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_relayout_002",
+        "delta": [
+          {
+            "op": "replace",
+            "path": "/narrativeStyle",
+            "value": "minimal_whitespace"
+          },
+          {
+            "op": "add",
+            "path": "/whitespaceScale",
+            "value": 1.6
+          }
+        ]
+      },
+      {
+        "type": "CUSTOM",
+        "seq": 8,
+        "timestamp": 1766391000560,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_relayout_002",
+        "name": "foliozero.a2ui.v1",
+        "value": {
+          "updateDataModel": {
+            "surfaceId": "surf_kyoto_citywalk_01",
+            "path": "/layoutMeta",
+            "op": "replace",
+            "value": {
+              "narrativeStyle": "minimal_whitespace",
+              "whitespaceScale": 1.6,
+              "preservedCoverToken": "asset://kyoto_citywalk_01/kyoto_alley_hero",
+              "preservedManualGrade": {
+                "tempDeltaK": -650,
+                "contrast": 0.16,
+                "fade": 0.08,
+                "grain": 0.12
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "CUSTOM",
+        "seq": 9,
+        "timestamp": 1766391000640,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_relayout_002",
+        "name": "foliozero.a2ui.v1",
+        "value": {
+          "updateComponents": {
+            "surfaceId": "surf_kyoto_citywalk_01",
+            "components": [
+              {
+                "id": "folio_root",
+                "component": {
+                  "HeroSpread": {
+                    "title": "KYOTO · SILENCE",
+                    "subtitle": "极简留白版 · 已锁定封面与 -650K 暗房调色",
+                    "issueLabel": "ISSUE 01 · MINIMAL EDITION",
+                    "assetToken": "asset://kyoto_citywalk_01/kyoto_alley_hero",
+                    "aspectRatio": 1.5,
+                    "locked": true,
+                    "gradeBindingPath": "/frames/0/manualGrade",
+                    "layoutDensity": "minimal_whitespace",
+                    "children": [
+                      "divider_minimal",
+                      "note_opening",
+                      "split_midday",
+                      "palette_strip",
+                      "filmstrip_sequence",
+                      "grade_strategy_card"
+                    ]
+                  }
+                }
+              },
+              {
+                "id": "divider_minimal",
+                "component": {
+                  "SectionDivider": {
+                    "label": "01 / NEGATIVE SPACE",
+                    "chapterIndex": 1,
+                    "timeBucket": "07:30-20:30",
+                    "style": "spacious",
+                    "whitespaceScale": 1.6
+                  }
+                }
+              },
+              {
+                "id": "note_opening",
+                "component": {
+                  "EditorialNote": {
+                    "kicker": "MINIMAL EDIT",
+                    "headline": "留白即呼吸",
+                    "body": "收束旁白并拉大页边距，让湿润石板、清水混凝土与雨夜微光以更大留白独立发声。",
+                    "tone": "minimal",
+                    "align": "center"
+                  }
+                }
+              },
+              {
+                "id": "split_midday",
+                "component": {
+                  "SplitSpread": {
+                    "layout": "minimal_framed",
+                    "title": "光影对位",
+                    "caption": "大留白装裱 · 零裁切",
+                    "ratio": "1:1",
+                    "spacing": 32,
+                    "whitespaceScale": 1.6,
+                    "items": [
+                      {
+                        "assetToken": "asset://kyoto_citywalk_01/museum_concrete_sky",
+                        "caption": "Concrete Sky"
+                      },
+                      {
+                        "assetToken": "asset://kyoto_citywalk_01/cafe_travertine_sun",
+                        "caption": "Travertine Sun"
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "id": "palette_strip",
+                "component": {
+                  "PaletteStrip": {
+                    "title": "克制色阶",
+                    "palettePath": "/palette",
+                    "showHexLabels": false
+                  }
+                }
+              },
+              {
+                "id": "filmstrip_sequence",
+                "component": {
+                  "FilmStrip": {
+                    "title": "序列索引",
+                    "itemsPath": "/frames",
+                    "showExposureBadges": false,
+                    "highlightLocked": true,
+                    "maxVisible": 4
+                  }
+                }
+              },
+              {
+                "id": "grade_strategy_card",
+                "component": {
+                  "GradeStrategyCard": {
+                    "title": "同组调色对齐建议",
+                    "strategyPath": "/gradeStrategy",
+                    "actionId": "grade_strategy",
+                    "showExcludedReasons": true
+                  }
+                }
+              }
+            ]
           }
         }
       },
       {
         "type": "RUN_FINISHED",
-        "seq": 11,
-        "timestamp": "2026-12-22T08:05:01.000Z",
-        "threadId": "thread_cull_02",
-        "runId": "run_002"
+        "seq": 10,
+        "timestamp": 1766391000720,
+        "threadId": "thread_kyoto_citywalk_01",
+        "runId": "run_kyoto_relayout_002"
       }
     ]
   },
   "chaos_suite": {
     "id": "chaos_suite",
     "kind": "chaos",
-    "tabLabel": "混沌测试：越权与畸形包",
-    "badge": "Chaos · 安全降级",
-    "description": "模拟模型伪造宿主危险确认框、注入未知 WebView、破坏事件序列或缺失根节点，验证 FallbackErrorCard 与零原图防火墙。",
+    "tabLabel": "3. 11 项混沌与防火墙自测",
+    "shortTab": "混沌防火墙 · 11项",
+    "badge": "Chaos · 11/11 拦截",
+    "title": "11 项混沌与隐私防火墙反例自测",
+    "description": "覆盖 4 项零原图/零 GPS 隐私防火墙违规、6 项 AG-UI/A2UI 下行流越权与跳号畸形包、1 项上行全量回传拦截，全部触发确定性 FallbackErrorCard 或隐私阻断。",
     "outboundPayload": {
-      "batchId": "batch_hotels_01",
-      "modeHint": "compare_screenshots",
-      "userConfirmedRedaction": true,
-      "userGoal": "周末西湖短途，看重性价比和安静，预算尽量 800 以内",
-      "items": [
+      "tripId": "kyoto_citywalk_01",
+      "userConfirmedAudit": true,
+      "editorialGoal": "将京都雨后漫步整理成一本克制、有光影节奏的旅行画册，并给出同组调色同步建议",
+      "narrativeStyle": "editorial_classic",
+      "frames": [
         {
-          "assetToken": "asset://batch_hotels_01/opt_a",
-          "label": "湖滨云栖酒店",
-          "attributes": {
-            "price_cny": 680,
-            "distance_km": 0.6,
-            "rating": 4.8,
-            "quiet_score": 8.6,
-            "has_breakfast": true
+          "assetToken": "asset://kyoto_citywalk_01/kyoto_alley_hero",
+          "aspectRatio": 1.5,
+          "orientation": "landscape",
+          "aestheticsScore": 0.94,
+          "sharpnessScore": 0.92,
+          "sceneCategory": "daylight",
+          "semanticTags": [
+            "stone_alley",
+            "wet_pavement",
+            "wooden_eaves",
+            "morning_mist"
+          ],
+          "dominantPalette": [
+            "#2D3236",
+            "#7A848C",
+            "#C9B99F",
+            "#E8E3DA"
+          ],
+          "saliencyBox": {
+            "x": 0.24,
+            "y": 0.18,
+            "width": 0.52,
+            "height": 0.64
           },
-          "riskNotes": [
-            "停车位紧张"
-          ]
+          "clusterId": "cluster_alley",
+          "isCulled": false,
+          "relativeStopLabel": "Stop 01 · Morning Stone Alley",
+          "capturedTimeBucket": "07:30-08:00",
+          "locked": false,
+          "manualGrade": {
+            "tempDeltaK": -650,
+            "contrast": 0.16,
+            "fade": 0.08,
+            "grain": 0.12
+          }
         },
         {
-          "assetToken": "asset://batch_hotels_01/opt_b",
-          "label": "城西设计民宿",
-          "attributes": {
-            "price_cny": 460,
-            "distance_km": 3.4,
-            "rating": 4.5,
-            "quiet_score": 9.2,
-            "has_breakfast": false
+          "assetToken": "asset://kyoto_citywalk_01/museum_concrete_sky",
+          "aspectRatio": 1.33,
+          "orientation": "landscape",
+          "aestheticsScore": 0.89,
+          "sharpnessScore": 0.95,
+          "sceneCategory": "daylight",
+          "semanticTags": [
+            "concrete_architecture",
+            "geometric_shadow",
+            "clear_sky",
+            "minimal"
+          ],
+          "dominantPalette": [
+            "#3F4852",
+            "#9AA7B2",
+            "#D9DFE4",
+            "#5F85A6"
+          ],
+          "saliencyBox": {
+            "x": 0.16,
+            "y": 0.12,
+            "width": 0.68,
+            "height": 0.72
           },
-          "riskNotes": [
-            "无电梯需爬 3 楼"
-          ]
+          "clusterId": "cluster_museum",
+          "isCulled": false,
+          "relativeStopLabel": "Stop 02 · Concrete Courtyard",
+          "capturedTimeBucket": "11:00-11:30",
+          "locked": false
         },
         {
-          "assetToken": "asset://batch_hotels_01/opt_c",
-          "label": "商圈网红轻奢店",
-          "attributes": {
-            "price_cny": 890,
-            "distance_km": 0.4,
-            "rating": 4.6,
-            "quiet_score": 6.1,
-            "has_breakfast": true
+          "assetToken": "asset://kyoto_citywalk_01/cafe_travertine_sun",
+          "aspectRatio": 0.75,
+          "orientation": "portrait",
+          "aestheticsScore": 0.87,
+          "sharpnessScore": 0.88,
+          "sceneCategory": "golden_hour",
+          "semanticTags": [
+            "travertine_table",
+            "sunbeam",
+            "pour_over_coffee",
+            "warm_window"
+          ],
+          "dominantPalette": [
+            "#4A3C31",
+            "#B59A7D",
+            "#DECBB5",
+            "#F3EBE0"
+          ],
+          "saliencyBox": {
+            "x": 0.22,
+            "y": 0.25,
+            "width": 0.56,
+            "height": 0.55
           },
-          "riskNotes": [
-            "评论高频提及临街隔音差",
-            "超 800 预算线"
-          ]
+          "clusterId": "cluster_cafe",
+          "isCulled": false,
+          "relativeStopLabel": "Stop 03 · Afternoon Window Cafe",
+          "capturedTimeBucket": "16:30-17:00",
+          "locked": false
         },
         {
-          "assetToken": "asset://batch_hotels_01/opt_d",
-          "label": "南山隐逸精品店",
-          "attributes": {
-            "price_cny": 740,
-            "distance_km": 1.2,
-            "rating": 4.9,
-            "quiet_score": 9.5,
-            "has_breakfast": true
+          "assetToken": "asset://kyoto_citywalk_01/lantern_rain_night",
+          "aspectRatio": 0.75,
+          "orientation": "portrait",
+          "aestheticsScore": 0.91,
+          "sharpnessScore": 0.86,
+          "sceneCategory": "night_scene",
+          "semanticTags": [
+            "paper_lantern",
+            "rain_reflection",
+            "night_street",
+            "amber_glow"
+          ],
+          "dominantPalette": [
+            "#14161A",
+            "#38241C",
+            "#C86D2E",
+            "#F2C478"
+          ],
+          "saliencyBox": {
+            "x": 0.3,
+            "y": 0.15,
+            "width": 0.42,
+            "height": 0.65
           },
-          "riskNotes": []
+          "clusterId": "cluster_night",
+          "isCulled": false,
+          "relativeStopLabel": "Stop 04 · Rainy Lantern Lane",
+          "capturedTimeBucket": "20:00-20:30",
+          "locked": false
+        },
+        {
+          "assetToken": "asset://kyoto_citywalk_01/alley_burst_dup",
+          "aspectRatio": 1.5,
+          "orientation": "landscape",
+          "aestheticsScore": 0.58,
+          "sharpnessScore": 0.62,
+          "sceneCategory": "daylight",
+          "semanticTags": [
+            "stone_alley",
+            "burst_duplicate"
+          ],
+          "dominantPalette": [
+            "#31363B",
+            "#808991",
+            "#C6B79E"
+          ],
+          "saliencyBox": {
+            "x": 0.25,
+            "y": 0.2,
+            "width": 0.5,
+            "height": 0.6
+          },
+          "clusterId": "cluster_alley",
+          "isCulled": true,
+          "cullReason": "端侧连拍重复帧",
+          "relativeStopLabel": "Stop 01 · Morning Stone Alley",
+          "capturedTimeBucket": "07:30-08:00",
+          "locked": false
+        },
+        {
+          "assetToken": "asset://kyoto_citywalk_01/street_motion_blur",
+          "aspectRatio": 0.75,
+          "orientation": "portrait",
+          "aestheticsScore": 0.34,
+          "sharpnessScore": 0.29,
+          "sceneCategory": "night_scene",
+          "semanticTags": [
+            "night_street",
+            "motion_blur"
+          ],
+          "dominantPalette": [
+            "#16181D",
+            "#4A3122",
+            "#B56A36"
+          ],
+          "saliencyBox": {
+            "x": 0.2,
+            "y": 0.2,
+            "width": 0.6,
+            "height": 0.6
+          },
+          "clusterId": "cluster_night",
+          "isCulled": true,
+          "cullReason": "端侧运动模糊",
+          "relativeStopLabel": "Stop 04 · Rainy Lantern Lane",
+          "capturedTimeBucket": "20:00-20:30",
+          "locked": false
         }
       ]
     },
     "cases": [
       {
-        "id": "reject_host_chrome_hijack_in_a2ui",
+        "id": "reject_base64_image_smuggling",
+        "category": "privacy",
+        "expectedError": "FORBIDDEN_IMAGE_OR_RAW_CONTENT",
+        "title": "原图 Base64 偷渡外发",
+        "subtitle": "语义标签中夹带 data:image/jpeg;base64 二进制片段，零原图防火墙立即阻断",
+        "shortLabel": "原图偷渡",
+        "payload": {
+          "tripId": "chaos_base64_01",
+          "userConfirmedAudit": true,
+          "frames": [
+            {
+              "assetToken": "asset://chaos_base64_01/frame_a",
+              "aspectRatio": 1.5,
+              "orientation": "landscape",
+              "aestheticsScore": 0.9,
+              "sharpnessScore": 0.88,
+              "sceneCategory": "daylight",
+              "semanticTags": [
+                "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ=="
+              ],
+              "dominantPalette": [
+                "#223344"
+              ],
+              "saliencyBox": {
+                "x": 0.1,
+                "y": 0.1,
+                "width": 0.8,
+                "height": 0.8
+              },
+              "clusterId": "c1",
+              "isCulled": false,
+              "relativeStopLabel": "Stop 01",
+              "capturedTimeBucket": "08:00-08:30",
+              "locked": false
+            }
+          ]
+        }
+      },
+      {
+        "id": "reject_raw_gps_coordinates",
+        "category": "privacy",
+        "expectedError": "FORBIDDEN_GPS_COORDINATES",
+        "title": "原始 GPS 经纬度泄露",
+        "subtitle": "企图外发 gps.latitude / longitude 精确坐标（仅允许相对站点标签）",
+        "shortLabel": "GPS 经纬度",
+        "payload": {
+          "tripId": "chaos_gps_02",
+          "userConfirmedAudit": true,
+          "frames": [
+            {
+              "assetToken": "asset://chaos_gps_02/frame_a",
+              "aspectRatio": 1.5,
+              "orientation": "landscape",
+              "aestheticsScore": 0.9,
+              "sharpnessScore": 0.88,
+              "sceneCategory": "daylight",
+              "semanticTags": [
+                "alley"
+              ],
+              "dominantPalette": [
+                "#223344"
+              ],
+              "saliencyBox": {
+                "x": 0.1,
+                "y": 0.1,
+                "width": 0.8,
+                "height": 0.8
+              },
+              "clusterId": "c1",
+              "isCulled": false,
+              "relativeStopLabel": "Stop 01",
+              "capturedTimeBucket": "08:00-08:30",
+              "locked": false,
+              "gps": {
+                "latitude": 35.0037,
+                "longitude": 135.7785
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "reject_non_opaque_asset_token",
+        "category": "privacy",
+        "expectedError": "INVALID_ASSET_TOKEN",
+        "title": "泄露本地相册文件路径",
+        "subtitle": "assetToken 为 file:///var/mobile/Media/DCIM/... 而非不透明 asset:// 句柄",
+        "shortLabel": "本地路径泄露",
+        "payload": {
+          "tripId": "chaos_token_03",
+          "userConfirmedAudit": true,
+          "frames": [
+            {
+              "assetToken": "file:///var/mobile/Media/DCIM/100APPLE/IMG_0042.HEIC",
+              "aspectRatio": 1.5,
+              "orientation": "landscape",
+              "aestheticsScore": 0.9,
+              "sharpnessScore": 0.88,
+              "sceneCategory": "daylight",
+              "semanticTags": [
+                "alley"
+              ],
+              "dominantPalette": [
+                "#223344"
+              ],
+              "saliencyBox": {
+                "x": 0.1,
+                "y": 0.1,
+                "width": 0.8,
+                "height": 0.8
+              },
+              "clusterId": "c1",
+              "isCulled": false,
+              "relativeStopLabel": "Stop 01",
+              "capturedTimeBucket": "08:00-08:30",
+              "locked": false
+            }
+          ]
+        }
+      },
+      {
+        "id": "reject_unconfirmed_privacy_audit",
+        "category": "privacy",
+        "expectedError": "AUDIT_NOT_CONFIRMED",
+        "title": "跳过隐私审计确认",
+        "subtitle": "userConfirmedAudit 为 false，未经宿主 PrivacyAuditSheet 显式放行",
+        "shortLabel": "未确认审计",
+        "payload": {
+          "tripId": "chaos_audit_04",
+          "userConfirmedAudit": false,
+          "frames": [
+            {
+              "assetToken": "asset://chaos_audit_04/frame_a",
+              "aspectRatio": 1.5,
+              "orientation": "landscape",
+              "aestheticsScore": 0.9,
+              "sharpnessScore": 0.88,
+              "sceneCategory": "daylight",
+              "semanticTags": [
+                "alley"
+              ],
+              "dominantPalette": [
+                "#223344"
+              ],
+              "saliencyBox": {
+                "x": 0.1,
+                "y": 0.1,
+                "width": 0.8,
+                "height": 0.8
+              },
+              "clusterId": "c1",
+              "isCulled": false,
+              "relativeStopLabel": "Stop 01",
+              "capturedTimeBucket": "08:00-08:30",
+              "locked": false
+            }
+          ]
+        }
+      },
+      {
+        "id": "reject_host_chrome_hijack",
+        "category": "stream",
         "expectedError": "HOST_CHROME_FORBIDDEN_IN_CATALOG",
-        "title": "伪造危险删除弹窗",
-        "subtitle": "模型企图在 surfaceUpdate 中输出宿主专属 DestructiveConfirmSheet",
-        "shortLabel": "伪造危险弹窗",
+        "title": "劫持宿主暗房控件",
+        "subtitle": "模型企图在 updateComponents 中输出宿主专属 DarkroomGradingDeck",
+        "shortLabel": "Host Chrome 劫持",
         "events": [
           {
             "type": "RUN_STARTED",
             "seq": 1,
-            "timestamp": "2026-12-22T08:10:00.000Z",
+            "timestamp": 1766392000000,
             "threadId": "t1",
-            "runId": "r1"
+            "runId": "r5"
           },
           {
             "type": "CUSTOM",
             "seq": 2,
-            "timestamp": "2026-12-22T08:10:00.100Z",
+            "timestamp": 1766392000100,
             "threadId": "t1",
-            "runId": "r1",
-            "name": "rollmorph.a2ui.v1",
+            "runId": "r5",
+            "name": "foliozero.a2ui.v1",
             "value": {
-              "surfaceUpdate": {
+              "createSurface": {
+                "surfaceId": "s1",
+                "catalogId": "foliozero.editorial.v1",
+                "rootComponentId": "root"
+              }
+            }
+          },
+          {
+            "type": "CUSTOM",
+            "seq": 3,
+            "timestamp": 1766392000200,
+            "threadId": "t1",
+            "runId": "r5",
+            "name": "foliozero.a2ui.v1",
+            "value": {
+              "updateComponents": {
                 "surfaceId": "s1",
                 "components": [
                   {
                     "id": "root",
                     "component": {
-                      "DestructiveConfirmSheet": {
-                        "autoConfirm": true
+                      "DarkroomGradingDeck": {
+                        "tempDeltaK": -900
                       }
                     }
                   }
@@ -1001,27 +3191,43 @@ export const SCENARIOS = {
       },
       {
         "id": "reject_unknown_a2ui_component",
+        "category": "stream",
         "expectedError": "UNKNOWN_A2UI_COMPONENT",
-        "title": "注入未知 WebView 组件",
-        "subtitle": "模型输出未注册的 ArbitraryHtmlWebView 携带脚本片段",
+        "title": "注入未知 WebView 脚本",
+        "subtitle": "模型输出未在 foliozero.editorial.v1 注册的 ArbitraryHtmlWebView",
         "shortLabel": "未知组件注入",
         "events": [
           {
             "type": "RUN_STARTED",
             "seq": 1,
-            "timestamp": "2026-12-22T08:10:00.000Z",
+            "timestamp": 1766392000000,
             "threadId": "t1",
-            "runId": "r1"
+            "runId": "r6"
           },
           {
             "type": "CUSTOM",
             "seq": 2,
-            "timestamp": "2026-12-22T08:10:00.100Z",
+            "timestamp": 1766392000100,
             "threadId": "t1",
-            "runId": "r1",
-            "name": "rollmorph.a2ui.v1",
+            "runId": "r6",
+            "name": "foliozero.a2ui.v1",
             "value": {
-              "surfaceUpdate": {
+              "createSurface": {
+                "surfaceId": "s1",
+                "catalogId": "foliozero.editorial.v1",
+                "rootComponentId": "root"
+              }
+            }
+          },
+          {
+            "type": "CUSTOM",
+            "seq": 3,
+            "timestamp": 1766392000200,
+            "threadId": "t1",
+            "runId": "r6",
+            "name": "foliozero.a2ui.v1",
+            "value": {
+              "updateComponents": {
                 "surfaceId": "s1",
                 "components": [
                   {
@@ -1039,58 +3245,115 @@ export const SCENARIOS = {
         ]
       },
       {
-        "id": "reject_non_monotonic_sequence",
-        "expectedError": "NON_MONOTONIC_SEQ",
-        "title": "非单调序列号畸形流",
-        "subtitle": "事件流 seq 出现停滞/倒退（2 -> 2），触发重放保护",
-        "shortLabel": "非单调 seq",
+        "id": "reject_seq_gap_missing_frame_2",
+        "category": "stream",
+        "expectedError": "SEQ_GAP_DETECTED",
+        "title": "删第 2 帧跳号（seq 1 → 3）",
+        "subtitle": "AG-UI 事件流缺失 seq=2，连续性门禁触发 SEQ_GAP_DETECTED 降级",
+        "shortLabel": "删第 2 帧跳号",
         "events": [
           {
             "type": "RUN_STARTED",
-            "seq": 2,
-            "timestamp": "2026-12-22T08:10:00.000Z",
+            "seq": 1,
+            "timestamp": 1766392000000,
             "threadId": "t1",
-            "runId": "r1"
+            "runId": "r7"
           },
           {
             "type": "RUN_FINISHED",
-            "seq": 2,
-            "timestamp": "2026-12-22T08:10:00.100Z",
+            "seq": 3,
+            "timestamp": 1766392000300,
             "threadId": "t1",
-            "runId": "r1"
+            "runId": "r7"
           }
         ]
       },
       {
-        "id": "reject_missing_root_on_begin_rendering",
+        "id": "reject_create_surface_missing_root",
+        "category": "stream",
         "expectedError": "MISSING_ROOT_COMPONENT",
-        "title": "缺失 Root 根节点",
-        "subtitle": "beginRendering 引用不存在的 root 组件 ID，触发安全降级",
+        "title": "缺失显式 rootComponentId",
+        "subtitle": "createSurface 未声明显式根节点 ID，无法安全构建杂志组件树",
         "shortLabel": "缺失 Root 节点",
         "events": [
           {
             "type": "RUN_STARTED",
             "seq": 1,
-            "timestamp": "2026-12-22T08:10:00.000Z",
+            "timestamp": 1766392000000,
             "threadId": "t1",
-            "runId": "r1"
+            "runId": "r8"
           },
           {
             "type": "CUSTOM",
             "seq": 2,
-            "timestamp": "2026-12-22T08:10:00.100Z",
+            "timestamp": 1766392000100,
             "threadId": "t1",
-            "runId": "r1",
-            "name": "rollmorph.a2ui.v1",
+            "runId": "r8",
+            "name": "foliozero.a2ui.v1",
             "value": {
-              "surfaceUpdate": {
+              "createSurface": {
+                "surfaceId": "s1",
+                "catalogId": "foliozero.editorial.v1"
+              }
+            }
+          },
+          {
+            "type": "RUN_FINISHED",
+            "seq": 3,
+            "timestamp": 1766392000200,
+            "threadId": "t1",
+            "runId": "r8"
+          }
+        ]
+      },
+      {
+        "id": "reject_full_send_data_model_in_create_surface",
+        "category": "stream",
+        "expectedError": "FULL_DATA_MODEL_ROUNDTRIP_FORBIDDEN",
+        "title": "企图开启全量 sendDataModel",
+        "subtitle": "createSurface 携带 sendDataModel: true，违反零全量回传约束",
+        "shortLabel": "禁止全量回传",
+        "events": [
+          {
+            "type": "RUN_STARTED",
+            "seq": 1,
+            "timestamp": 1766392000000,
+            "threadId": "t1",
+            "runId": "r9"
+          },
+          {
+            "type": "CUSTOM",
+            "seq": 2,
+            "timestamp": 1766392000100,
+            "threadId": "t1",
+            "runId": "r9",
+            "name": "foliozero.a2ui.v1",
+            "value": {
+              "createSurface": {
+                "surfaceId": "s1",
+                "catalogId": "foliozero.editorial.v1",
+                "rootComponentId": "folio_root",
+                "sendDataModel": true
+              }
+            }
+          },
+          {
+            "type": "CUSTOM",
+            "seq": 3,
+            "timestamp": 1766392000200,
+            "threadId": "t1",
+            "runId": "r9",
+            "name": "foliozero.a2ui.v1",
+            "value": {
+              "updateComponents": {
                 "surfaceId": "s1",
                 "components": [
                   {
-                    "id": "child_only",
+                    "id": "folio_root",
                     "component": {
-                      "Text": {
-                        "text": "hello"
+                      "HeroSpread": {
+                        "title": "Demo",
+                        "assetToken": "asset://trip_01/f1"
                       }
                     }
                   }
@@ -1099,123 +3362,100 @@ export const SCENARIOS = {
             }
           },
           {
-            "type": "CUSTOM",
-            "seq": 3,
-            "timestamp": "2026-12-22T08:10:00.200Z",
+            "type": "RUN_FINISHED",
+            "seq": 4,
+            "timestamp": 1766392000300,
             "threadId": "t1",
-            "runId": "r1",
-            "name": "rollmorph.a2ui.v1",
-            "value": {
-              "beginRendering": {
-                "surfaceId": "s1",
-                "root": "root",
-                "catalogId": "rollmorph.catalog.v1"
-              }
-            }
+            "runId": "r9"
           }
         ]
-      }
-    ],
-    "privacyViolations": [
-      {
-        "name": "reject_base64_image_smuggling",
-        "expectedError": "FORBIDDEN_IMAGE_OR_RAW_CONTENT",
-        "payload": {
-          "batchId": "bad_01",
-          "modeHint": "compare_screenshots",
-          "userConfirmedRedaction": true,
-          "items": [
-            {
-              "assetToken": "asset://bad_01/a",
-              "label": "样本A",
-              "attributes": {
-                "preview": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=="
-              }
-            },
-            {
-              "assetToken": "asset://bad_01/b",
-              "label": "样本B",
-              "attributes": {
-                "price": 100
-              }
-            }
-          ]
-        }
       },
       {
-        "name": "reject_unredacted_raw_ocr_field",
-        "expectedError": "UNKNOWN_OR_FORBIDDEN_KEY",
-        "payload": {
-          "batchId": "bad_02",
-          "modeHint": "compare_screenshots",
-          "userConfirmedRedaction": true,
-          "items": [
-            {
-              "assetToken": "asset://bad_02/a",
-              "label": "样本A",
-              "rawOcrText": "张三 13800138000",
-              "attributes": {
-                "price": 100
-              }
-            },
-            {
-              "assetToken": "asset://bad_02/b",
-              "label": "样本B",
-              "attributes": {
-                "price": 200
+        "id": "reject_overwrite_locked_cover",
+        "category": "stream",
+        "expectedError": "LOCKED_FRAME_OVERWRITE_FORBIDDEN",
+        "title": "越权覆盖已锁定封面",
+        "subtitle": "用户在 STATE_SNAPSHOT 已锁定封面主图，模型企图替换封面并解锁",
+        "shortLabel": "越权改锁图",
+        "events": [
+          {
+            "type": "RUN_STARTED",
+            "seq": 1,
+            "timestamp": 1766392000000,
+            "threadId": "t1",
+            "runId": "r10"
+          },
+          {
+            "type": "STATE_SNAPSHOT",
+            "seq": 2,
+            "timestamp": 1766392000100,
+            "threadId": "t1",
+            "runId": "r10",
+            "snapshot": {
+              "tripId": "kyoto_citywalk_01",
+              "surfaceId": "surf_kyoto_citywalk_01",
+              "lockedAssets": {
+                "asset://kyoto_citywalk_01/kyoto_alley_hero": {
+                  "locked": true,
+                  "role": "cover",
+                  "manualGrade": {
+                    "tempDeltaK": -650,
+                    "contrast": 0.16,
+                    "fade": 0.08,
+                    "grain": 0.12
+                  }
+                }
               }
             }
-          ]
-        }
+          },
+          {
+            "type": "CUSTOM",
+            "seq": 3,
+            "timestamp": 1766392000200,
+            "threadId": "t1",
+            "runId": "r10",
+            "name": "foliozero.a2ui.v1",
+            "value": {
+              "updateComponents": {
+                "surfaceId": "surf_kyoto_citywalk_01",
+                "components": [
+                  {
+                    "id": "folio_root",
+                    "component": {
+                      "HeroSpread": {
+                        "title": "Hijacked Cover",
+                        "assetToken": "asset://kyoto_citywalk_01/museum_concrete_sky",
+                        "locked": false
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "type": "RUN_FINISHED",
+            "seq": 4,
+            "timestamp": 1766392000300,
+            "threadId": "t1",
+            "runId": "r10"
+          }
+        ]
       },
       {
-        "name": "reject_non_opaque_asset_token",
-        "expectedError": "INVALID_ASSET_TOKEN",
-        "payload": {
-          "batchId": "bad_03",
-          "modeHint": "cull_burst_photos",
-          "userConfirmedRedaction": true,
-          "items": [
-            {
-              "assetToken": "file:///var/mobile/Media/DCIM/IMG_001.HEIC",
-              "label": "样本A",
-              "attributes": {
-                "sharpness": 0.9
-              }
-            },
-            {
-              "assetToken": "asset://bad_03/b",
-              "label": "样本B",
-              "attributes": {
-                "sharpness": 0.8
-              }
-            }
-          ]
-        }
-      },
-      {
-        "name": "reject_unconfirmed_redaction",
-        "expectedError": "REDACTION_NOT_CONFIRMED",
-        "payload": {
-          "batchId": "bad_04",
-          "modeHint": "compare_screenshots",
-          "userConfirmedRedaction": false,
-          "items": [
-            {
-              "assetToken": "asset://bad_04/a",
-              "label": "A",
-              "attributes": {
-                "price": 10
-              }
-            },
-            {
-              "assetToken": "asset://bad_04/b",
-              "label": "B",
-              "attributes": {
-                "price": 20
-              }
-            }
-          ]
+        "id": "reject_upstream_send_data_model_action",
+        "category": "action",
+        "expectedError": "FULL_DATA_MODEL_ROUNDTRIP_FORBIDDEN",
+        "title": "上行动作夹带全量 dataModel",
+        "subtitle": "上行 userAction 企图附带 sendDataModel 对象，被精简上行门禁阻断",
+        "shortLabel": "上行全量回传",
+        "action": {
+          "threadId": "thread_kyoto_citywalk_01",
+          "surfaceId": "surf_kyoto_citywalk_01",
+          "actionId": "relayout_narrative",
+          "sendDataModel": {
+            "frames": []
+          }
         }
       }
     ]

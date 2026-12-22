@@ -3,25 +3,23 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>RollMorph Protocol Inspector · AG-UI × A2UI 1.0 时间轴回放台</title>
+    <title>FolioZero Protocol Inspector · AG-UI 1.0 × A2UI v1.0 暗房杂志回放台</title>
     <meta
       name="description"
-      content="Zero-backend static AG-UI & A2UI 1.0 protocol timeline replay, privacy audit shield, and 60fps local scoring preview for RollMorph."
+      content="Understands Content, Never Touches Pixels — Zero-backend static AG-UI 1.0 & A2UI v1.0 darkroom editorial timeline inspector, privacy firewall verifier, and deterministic on-device grading simulator."
     />
     <script>
       (function () {
         try {
           var params = new URLSearchParams(window.location.search);
           var qTheme = params.get("theme");
-          var saved = localStorage.getItem("rollmorph-inspector-theme");
+          var saved = localStorage.getItem("foliozero-inspector-theme");
           var theme =
             qTheme === "light" || qTheme === "dark"
               ? qTheme
               : saved === "light" || saved === "dark"
                 ? saved
-                : window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches
-                  ? "light"
-                  : "dark";
+                : "dark";
           document.documentElement.setAttribute("data-theme", theme);
         } catch (_e) {
           document.documentElement.setAttribute("data-theme", "dark");
@@ -36,19 +34,19 @@
         <div class="brand-cluster">
           <div class="brand-mark" aria-hidden="true">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-              <rect x="3" y="3" width="8" height="8" rx="2.2" stroke="currentColor" stroke-width="2" />
-              <rect x="13" y="3" width="8" height="8" rx="2.2" fill="currentColor" opacity="0.28" stroke="currentColor" stroke-width="2" />
-              <rect x="3" y="13" width="8" height="8" rx="2.2" stroke="currentColor" stroke-width="2" />
-              <path d="M13 17h8M17 13v8" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+              <rect x="3" y="4" width="18" height="16" rx="3" stroke="currentColor" stroke-width="1.8" />
+              <line x1="11.5" y1="4" x2="11.5" y2="20" stroke="currentColor" stroke-width="1.4" opacity="0.55" />
+              <circle cx="7.25" cy="9.5" r="1.75" fill="currentColor" />
+              <path d="M14.5 9.5h4M14.5 13h3.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
             </svg>
           </div>
           <div class="brand-copy">
-            <span class="brand-title">RollMorph</span>
-            <span class="brand-pill">AG-UI × A2UI 1.0 Inspector</span>
+            <span class="brand-wordmark">FOLIOZERO</span>
+            <span class="brand-pill">AG-UI 1.0 × A2UI v1.0</span>
           </div>
         </div>
 
-        <nav class="scenario-switcher" id="scenario-switcher" aria-label="场景切换"></nav>
+        <nav class="scenario-switcher" id="scenario-switcher" aria-label="协议模式切换"></nav>
 
         <div class="topbar-actions">
           <button
@@ -56,44 +54,42 @@
             class="icon-pill-btn"
             id="toggle-boundaries-btn"
             aria-pressed="false"
-            title="显示 Host Chrome / Primitive / Domain 三层组件边界标注"
+            title="高亮显示 Host Chrome 与 A2UI Editorial 组件边界"
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="4 3" />
-              <path d="M9 3v18M15 3v18" opacity="0.6" />
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+              <rect x="3" y="3" width="18" height="18" rx="2.5" stroke-dasharray="4 3" />
+              <line x1="10" y1="3" x2="10" y2="21" opacity="0.65" />
             </svg>
-            <span>分层标注</span>
+            <span>边界标注</span>
           </button>
           <button
             type="button"
             class="icon-pill-btn"
             id="theme-toggle-btn"
-            aria-label="切换浅色或暗色主题"
+            aria-label="切换暗房黑曜石与画廊纸感模式"
           >
             <span class="theme-icon" id="theme-icon"></span>
-            <span id="theme-label">浅色</span>
+            <span id="theme-label">纸感浅色</span>
           </button>
         </div>
       </header>
 
       <main class="workspace-grid">
-        <!-- Left Pane: Privacy Shield + AG-UI / A2UI 1.0 Timeline Replay -->
-        <section class="pane pane-timeline" aria-label="协议时间轴回放器">
-          <div class="privacy-shield" id="privacy-shield">
-            <div class="privacy-shield-head">
-              <div class="privacy-shield-title">
-                <span class="shield-icon" aria-hidden="true">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-                    <path d="m9 12 2 2 4-4" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                </span>
-                <div>
-                  <div class="shield-headline">
-                    <strong>Raw Pixels Uploaded: 0 Bytes</strong>
-                    <span class="chrome-tag">Host Chrome · PrivacyShieldHUD</span>
+        <!-- Left Column: Host Chrome Privacy Audit Bar + AG-UI 1.0 Timeline + Frame JSON -->
+        <section class="pane pane-timeline" aria-label="隐私审计与协议事件时间轴">
+          <div class="privacy-audit-bar" id="privacy-audit-bar" data-layer-tag="HOST CHROME · PrivacyAuditSheet">
+            <div class="privacy-audit-top">
+              <div class="privacy-audit-left">
+                <span class="audit-dot" id="audit-dot" aria-hidden="true"></span>
+                <div class="audit-copy">
+                  <div class="audit-headline-row">
+                    <strong class="audit-headline" id="audit-headline">0 Bytes Raw Image</strong>
+                    <span class="audit-sep">·</span>
+                    <span class="audit-bytes mono" id="audit-bytes">0 B 脱敏语义 JSON</span>
+                    <span class="audit-sep">·</span>
+                    <span class="audit-gps mono">0 Raw GPS</span>
                   </div>
-                  <div class="shield-subline" id="privacy-shield-meta"></div>
+                  <div class="audit-subline" id="audit-subline"></div>
                 </div>
               </div>
               <button
@@ -102,36 +98,45 @@
                 id="toggle-payload-btn"
                 aria-expanded="false"
               >
-                查看脱敏请求体
+                查看外发载荷
               </button>
             </div>
             <div class="privacy-payload-drawer" id="privacy-payload-drawer" hidden>
               <div class="drawer-toolbar">
-                <span class="drawer-caption">仅外发不透明 asset:// Token 与用户确认的结构化指标</span>
+                <span class="drawer-caption">
+                  Host Chrome · PrivacyAuditSheet — 仅外发不透明 asset:// 句柄与端侧语义摘要
+                </span>
                 <button type="button" class="mini-btn" id="copy-payload-btn">复制 JSON</button>
               </div>
+              <div class="audit-checklist" id="audit-checklist"></div>
               <pre class="code-block" id="privacy-payload-json"></pre>
             </div>
           </div>
 
-          <div class="chaos-case-bar" id="chaos-case-bar" hidden></div>
+          <div class="chaos-case-panel" id="chaos-case-panel" hidden>
+            <div class="chaos-panel-head">
+              <span class="chaos-panel-title">11 项混沌与隐私防火墙反例自测</span>
+              <span class="mono-pill danger" id="chaos-pass-badge">11 / 11 确定性拦截</span>
+            </div>
+            <div class="chaos-case-groups" id="chaos-case-groups"></div>
+          </div>
 
           <div class="panel-card timeline-card">
             <div class="panel-head">
               <div class="panel-title-group">
-                <h2>协议事件时间轴</h2>
+                <h2>AG-UI 1.0 连续帧时间轴</h2>
                 <span class="mono-pill" id="frame-counter">Frame 0 / 0</span>
               </div>
-              <div class="playback-controls">
+              <div class="playback-controls" id="playback-controls">
                 <button type="button" class="ctrl-btn primary" id="btn-play" title="播放 / 暂停 (Space)">
                   <span id="play-icon"></span>
                   <span id="play-label">播放</span>
                 </button>
-                <button type="button" class="ctrl-btn" id="btn-prev" title="单步后退 (←)">上一步</button>
-                <button type="button" class="ctrl-btn" id="btn-step" title="单步前进 (→)">单步</button>
-                <button type="button" class="ctrl-btn" id="btn-reset" title="重置到起始帧">重置</button>
+                <button type="button" class="ctrl-btn" id="btn-prev" title="上一步 (←)">上一步</button>
+                <button type="button" class="ctrl-btn" id="btn-step" title="单步 (→)">单步</button>
+                <button type="button" class="ctrl-btn" id="btn-reset" title="重置到第 1 帧">重置</button>
                 <button type="button" class="ctrl-btn" id="btn-end" title="跳至终态">终态</button>
-                <button type="button" class="ctrl-btn speed-btn" id="btn-speed" title="切换回放倍速">1x</button>
+                <button type="button" class="ctrl-btn speed-btn" id="btn-speed" title="切换播放倍速">1x</button>
               </div>
             </div>
 
@@ -145,87 +150,64 @@
           <div class="panel-card inspector-card">
             <div class="panel-head">
               <div class="panel-title-group">
-                <h2>当前帧完整 JSON</h2>
+                <h2 id="json-panel-title">当前帧完整 JSON</h2>
                 <span class="mono-pill" id="current-event-badge">NONE</span>
               </div>
-              <button type="button" class="mini-btn" id="copy-frame-btn">复制帧 JSON</button>
+              <button type="button" class="mini-btn" id="copy-frame-btn">复制 JSON</button>
             </div>
             <pre class="code-block frame-json" id="current-frame-json"></pre>
           </div>
         </section>
 
-        <!-- Right Pane: Live Interactive A2UI 1.0 Preview Stage -->
-        <section class="pane pane-preview" aria-label="实时交互式 A2UI 预览台">
+        <!-- Right Column: Editorial Darkroom Canvas + Interactive Kelvin Vernier Deck -->
+        <section class="pane pane-preview" aria-label="FolioZero 暗房杂志画布与调色台">
           <div class="preview-header">
             <div class="preview-status-left">
               <span class="status-dot" id="surface-status-dot"></span>
-              <div>
+              <div class="preview-headings">
                 <div class="preview-title-row">
-                  <h1 id="scenario-title">截屏比价决策台</h1>
-                  <span class="mono-pill" id="surface-meta-pill">rollmorph.catalog.v1</span>
+                  <h1 id="scenario-title">KYOTO AFTER RAIN</h1>
+                  <span class="mono-pill" id="surface-meta-pill">foliozero.editorial.v1</span>
                 </div>
                 <p class="preview-desc" id="scenario-desc"></p>
               </div>
             </div>
             <div class="telemetry-strip">
               <div class="telemetry-chip">
-                <span class="telemetry-label">端侧重算</span>
+                <span class="telemetry-label">端侧调色计算</span>
                 <strong class="mono" id="telemetry-latency">0.0 ms</strong>
               </div>
               <div class="telemetry-chip">
-                <span class="telemetry-label">本地重排次数</span>
-                <strong class="mono" id="telemetry-count">0</strong>
+                <span class="telemetry-label">同步 / 排除</span>
+                <strong class="mono" id="telemetry-sync">2 / 1 夜景</strong>
               </div>
               <div class="telemetry-chip success">
-                <span class="telemetry-label">滑块网络请求</span>
+                <span class="telemetry-label">调色网络请求</span>
                 <strong class="mono">0</strong>
               </div>
             </div>
           </div>
 
-          <div class="device-stage" id="device-stage">
+          <div class="relayout-banner" id="relayout-banner" hidden></div>
+
+          <div class="folio-stage" id="folio-stage">
             <div class="host-chrome-region" id="host-chrome-region"></div>
+            <div class="host-darkroom-region" id="host-darkroom-region"></div>
             <div class="a2ui-surface-root" id="a2ui-surface-root"></div>
-            <div class="host-bottom-region" id="host-bottom-region"></div>
           </div>
 
           <div class="panel-card action-log-card" id="action-log-card" hidden>
             <div class="panel-head">
               <div class="panel-title-group">
-                <h2>上行精简 userAction 审计</h2>
+                <h2>上行离散 userAction 审计</h2>
                 <span class="mono-pill">POST /v1/runs/:id/actions · 禁止 sendDataModel</span>
               </div>
               <button type="button" class="mini-btn" id="clear-action-log-btn">清空</button>
             </div>
             <pre class="code-block compact-json" id="action-log-json"></pre>
           </div>
-
-          <div class="panel-card chaos-privacy-card" id="chaos-privacy-card" hidden>
-            <div class="panel-head">
-              <div class="panel-title-group">
-                <h2>零原图隐私防火墙 · 混沌违规拦截测试</h2>
-                <span class="mono-pill danger">4 / 4 确定性拦截</span>
-              </div>
-            </div>
-            <div class="privacy-case-tabs" id="privacy-case-tabs"></div>
-            <div class="privacy-case-result" id="privacy-case-result"></div>
-          </div>
         </section>
       </main>
-    </div>
-
-    <!-- Host Chrome Destructive Confirmation Modal (only controlled by host, never model) -->
-    <div class="modal-backdrop" id="destructive-modal" hidden>
-      <div class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-        <div class="modal-badge">Host Chrome · DestructiveConfirmSheet（模型不可伪造）</div>
-        <h3 id="modal-title">确认将待淘汰照片移入系统「最近删除」？</h3>
-        <p id="modal-desc"></p>
-        <div class="modal-items" id="modal-items"></div>
-        <div class="modal-actions">
-          <button type="button" class="ctrl-btn" id="modal-cancel-btn">取消</button>
-          <button type="button" class="ctrl-btn danger" id="modal-confirm-btn">模拟移入最近删除</button>
-        </div>
-      </div>
     </div>
 
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>

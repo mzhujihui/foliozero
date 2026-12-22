@@ -4,34 +4,53 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildGeneratedOutputs } from "./build.mjs";
-import { CATALOG_SPEC, SCENARIOS } from "./data/scenarios.js";
-import { evaluatePrivacyPayload, replaySessionToFrame } from "./protocol-engine.js";
-import { rankItems as inspectorRankItems } from "./scoring-engine.js";
-import { rankItems as canonicalRankItems } from "../../scripts/checks/scoring-engine.mjs";
+import { ASSET_SAMPLE_MAP, buildGeneratedOutputs, SAMPLE_FILES } from "./build.mjs";
+import { ASSET_SAMPLES, CATALOG_SPEC, SCENARIOS } from "./data/scenarios.js";
+import {
+  applyGradePlanWithUndo as inspectorApplyGrade,
+  computeGroupGradePlan as inspectorComputePlan,
+  undoGradePlan as inspectorUndoGrade,
+} from "./grading-engine.js";
+import {
+  evaluatePrivacyPayload,
+  evaluateUpstreamAction,
+  replaySessionToFrame,
+} from "./protocol-engine.js";
+import { computeGroupGradePlan as canonicalComputePlan } from "../../scripts/checks/grading-engine.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
 
-test("Inspector generated bundles are 100% synchronized with fixtures/ and spec/", () => {
+test("Inspector generated bundles, grading engine, and 4 sample photos are 100% synchronized", () => {
   const outputs = buildGeneratedOutputs();
+  assert.equal(outputs.length, 2 + SAMPLE_FILES.length);
   for (const out of outputs) {
     const absPath = path.join(REPO_ROOT, out.relPath);
     assert.equal(fs.existsSync(absPath), true, `Missing generated file: ${out.relPath}`);
-    const actual = fs.readFileSync(absPath, "utf8");
-    assert.equal(
-      actual,
-      out.content,
-      `${out.relPath} is out of sync with fixtures/ or spec/ — run pnpm run build:inspector`,
-    );
+    if (out.encoding === "binary") {
+      const actualBuf = fs.readFileSync(absPath);
+      assert.equal(
+        actualBuf.equals(out.content),
+        true,
+        `${out.relPath} binary mismatch — run pnpm run build:inspector`,
+      );
+    } else {
+      const actual = fs.readFileSync(absPath, "utf8");
+      assert.equal(
+        actual,
+        out.content,
+        `${out.relPath} is out of sync — run pnpm run build:inspector`,
+      );
+    }
   }
+  assert.deepEqual(ASSET_SAMPLES, ASSET_SAMPLE_MAP);
 });
 
 test("Inspector JS modules pass Node syntax check and have zero external CDN dependencies", () => {
   const jsFiles = [
     "apps/inspector/app.js",
     "apps/inspector/protocol-engine.js",
-    "apps/inspector/scoring-engine.js",
+    "apps/inspector/grading-engine.js",
     "apps/inspector/data/scenarios.js",
     "apps/inspector/build.mjs",
   ];
@@ -45,66 +64,115 @@ test("Inspector JS modules pass Node syntax check and have zero external CDN dep
   assert.equal(/https?:\/\//i.test(css), false, "styles.css must not depend on external CDNs");
 });
 
-test("Golden hotel and burst culling scenarios replay cleanly and match canonical scoring engine", () => {
-  for (const key of ["compare_hotels", "cull_burst"]) {
-    const scenario = SCENARIOS[key];
-    const audit = evaluatePrivacyPayload(scenario.outboundPayload);
-    assert.equal(audit.passed, true, `Expected golden payload ${key} to pass privacy audit`);
-    assert.equal(audit.rawImageBytes, 0);
+test("Kyoto initial curation (15 frames) and Patch-in-Place relayout (10 frames) replay cleanly with lock preservation", () => {
+  const initialScenario = SCENARIOS.kyoto_initial;
+  assert.equal(initialScenario.events.length, 15);
 
-    const replay = replaySessionToFrame(
-      scenario.events,
-      scenario.events.length - 1,
-      CATALOG_SPEC,
-    );
-    assert.equal(replay.status, "finished");
-    assert.equal(replay.beginRendered, true);
-    assert.deepEqual(replay.violations, []);
-    assert.ok(replay.rootId && replay.components[replay.rootId]);
+  const audit = evaluatePrivacyPayload(initialScenario.outboundPayload);
+  assert.equal(audit.passed, true);
+  assert.equal(audit.rawImageBytes, 0);
+  assert.equal(audit.eligibleCount, 4);
+  assert.equal(audit.culledCount, 2);
 
-    const { items, scoring, weights } = replay.dataModel;
-    const fromInspector = inspectorRankItems(items, scoring, weights);
-    const fromCanonical = canonicalRankItems(items, scoring, weights);
-    assert.deepEqual(fromInspector, fromCanonical);
-  }
-
-  // Verify local slider weight drag flips hotel winner to cheapest option
-  const hotelReplay = replaySessionToFrame(
-    SCENARIOS.compare_hotels.events,
-    SCENARIOS.compare_hotels.events.length - 1,
+  const initialReplay = replaySessionToFrame(
+    initialScenario.events,
+    initialScenario.events.length - 1,
     CATALOG_SPEC,
   );
-  const priceOnly = inspectorRankItems(hotelReplay.dataModel.items, hotelReplay.dataModel.scoring, {
-    price_cny: 1,
-    quiet_score: 0,
-    distance_km: 0,
-    rating: 0,
+  assert.equal(initialReplay.status, "finished");
+  assert.equal(initialReplay.surfaceReady, true);
+  assert.deepEqual(initialReplay.violations, []);
+  assert.equal(initialReplay.rootId, "folio_root");
+  assert.ok(initialReplay.components.folio_root);
+  assert.ok(initialReplay.components.palette_strip);
+  assert.ok(initialReplay.components.split_midday);
+  assert.ok(initialReplay.components.grade_strategy_card);
+
+  // Patch-in-Place relayout (10 frames) layered over the initial surface
+  const relayoutScenario = SCENARIOS.kyoto_relayout;
+  assert.equal(relayoutScenario.events.length, 10);
+  const relayoutReplay = replaySessionToFrame(
+    relayoutScenario.events,
+    relayoutScenario.events.length - 1,
+    CATALOG_SPEC,
+    initialReplay,
+  );
+  assert.equal(relayoutReplay.status, "finished");
+  assert.equal(relayoutReplay.surfaceReady, true);
+  assert.deepEqual(relayoutReplay.violations, []);
+  assert.equal(relayoutReplay.surfaceTheme, "minimal_whitespace");
+  assert.equal(
+    relayoutReplay.components.folio_root.props.assetToken,
+    "asset://kyoto_citywalk_01/kyoto_alley_hero",
+  );
+  assert.equal(relayoutReplay.components.folio_root.props.locked, true);
+  assert.deepEqual(relayoutReplay.dataModel.layoutMeta.preservedManualGrade, {
+    tempDeltaK: -650,
+    contrast: 0.16,
+    fade: 0.08,
+    grain: 0.12,
   });
-  assert.equal(priceOnly[0].id, "opt_b");
-  assert.equal(priceOnly[0].score, 100);
 });
 
-test("Chaos stream scenarios deterministically trigger FallbackErrorCard with exact error codes", () => {
-  for (const chaosCase of SCENARIOS.chaos_suite.cases) {
-    const replay = replaySessionToFrame(
-      chaosCase.events,
-      chaosCase.events.length - 1,
-      CATALOG_SPEC,
-    );
-    assert.equal(replay.status, "blocked", `Chaos case ${chaosCase.id} must be blocked`);
-    assert.equal(replay.beginRendered, false);
-    assert.ok(
-      replay.violations.some((v) => v.code === chaosCase.expectedError),
-      `Chaos case ${chaosCase.id} expected ${chaosCase.expectedError}, got ${replay.violations.map((v) => v.code).join(",")}`,
-    );
-  }
+test("Inspector grading-engine matches canonical engine and supports apply + atomic undo", () => {
+  const frames = SCENARIOS.kyoto_initial.outboundPayload.frames;
+  const heroToken = "asset://kyoto_citywalk_01/kyoto_alley_hero";
+  const customGrade = { tempDeltaK: -900, contrast: 0.16, fade: 0.08, grain: 0.12 };
+
+  const fromInspector = inspectorComputePlan(frames, heroToken, { referenceGrade: customGrade });
+  const fromCanonical = canonicalComputePlan(frames, heroToken, { referenceGrade: customGrade });
+  assert.deepEqual(fromInspector, fromCanonical);
+
+  assert.equal(fromInspector.targets.length, 2);
+  assert.ok(
+    fromInspector.excluded.some(
+      (e) =>
+        e.assetToken === "asset://kyoto_citywalk_01/lantern_rain_night" &&
+        e.reasonCode === "AUTO_EXCLUDED_NIGHT_SCENE",
+    ),
+  );
+
+  const { nextFrames, undoSnapshot } = inspectorApplyGrade(frames, fromInspector);
+  const museumAfter = nextFrames.find(
+    (f) => f.assetToken === "asset://kyoto_citywalk_01/museum_concrete_sky",
+  );
+  const nightAfter = nextFrames.find(
+    (f) => f.assetToken === "asset://kyoto_citywalk_01/lantern_rain_night",
+  );
+  assert.equal(museumAfter.manualGrade.tempDeltaK, -900);
+  assert.equal(nightAfter.manualGrade, undefined);
+
+  const restored = inspectorUndoGrade(nextFrames, undoSnapshot);
+  const museumRestored = restored.find(
+    (f) => f.assetToken === "asset://kyoto_citywalk_01/museum_concrete_sky",
+  );
+  assert.equal(museumRestored.manualGrade, undefined);
 });
 
-test("Chaos privacy violations are deterministically blocked by client privacy evaluator", () => {
-  for (const pv of SCENARIOS.chaos_suite.privacyViolations) {
-    const audit = evaluatePrivacyPayload(pv.payload);
-    assert.equal(audit.passed, false, `Expected ${pv.name} to be blocked`);
-    assert.equal(audit.code, pv.expectedError);
-    assert.equal(audit.rawImageBytes, 0);
+test("All 11 chaos and privacy firewall violations are deterministically blocked with exact error codes", () => {
+  const cases = SCENARIOS.chaos_suite.cases;
+  assert.equal(cases.length, 11, "Expected exactly 11 chaos violation cases");
+
+  for (const c of cases) {
+    if (c.category === "privacy") {
+      const audit = evaluatePrivacyPayload(c.payload);
+      assert.equal(audit.passed, false, `Privacy case ${c.id} must be blocked`);
+      assert.equal(audit.code, c.expectedError);
+      assert.equal(audit.rawImageBytes, 0);
+    } else if (c.category === "stream") {
+      const replay = replaySessionToFrame(c.events, c.events.length - 1, CATALOG_SPEC);
+      assert.equal(replay.status, "blocked", `Stream case ${c.id} must be blocked`);
+      assert.equal(replay.surfaceReady, false);
+      assert.ok(
+        replay.violations.some((v) => v.code === c.expectedError),
+        `Stream case ${c.id} expected ${c.expectedError}, got ${replay.violations.map((v) => v.code).join(",")}`,
+      );
+    } else if (c.category === "action") {
+      const res = evaluateUpstreamAction(c.action);
+      assert.equal(res.passed, false, `Action case ${c.id} must be blocked`);
+      assert.equal(res.code, c.expectedError);
+    } else {
+      assert.fail(`Unexpected chaos category: ${c.category}`);
+    }
   }
 });
