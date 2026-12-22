@@ -16,8 +16,6 @@ jobs:
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
-        with:
-          version: 10.10.0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -28,14 +26,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run Spec & Chaos Gate
-        run: pnpm run check:spec
-
-      - name: Run Grading & Validator Unit Tests
-        run: pnpm run test:checks
-
-      - name: Run Server Typecheck & Test Suite
-        run: pnpm run test:server
+      - name: Run Full Protocol, Inspector & Server Verification
+        run: pnpm run verify
 
   macos-ios-kit:
     name: FolioZeroKit Swift Package Tests (macOS)
