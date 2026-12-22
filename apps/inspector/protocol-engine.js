@@ -72,6 +72,20 @@ const ALLOWED_NARRATIVE_STYLES = new Set([
 ]);
 
 const FORBIDDEN_BINARY_PATTERNS = [/data:image\//i, /;base64,/i, /^\/9j\//, /^iVBORw0KGgo/];
+const FORBIDDEN_PII_TEXT_PATTERNS = [
+  /(?<!\d)(?:\+?\d{1,3}[\s-]?)?1[3-9]\d[\s-]?\d{4}[\s-]?\d{4}(?!\d)/,
+  /(?<!\d)(?:\+\d{1,3}[\s-]?)?\d{3}[\s-]\d{3,4}[\s-]\d{4}(?!\d)/,
+  /(?<!\d)\d{10,15}(?!\d)/,
+  /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/,
+  /(?<!\d)\d{17}[\dXx](?!\d)/,
+  /https?:\/\/\S+/i,
+  /\bwww\.[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/i,
+  /\b[A-Za-z0-9-]+\.(?:com|cn|net|org|io|dev|app|jp|co|me|gov|edu)(?:\/\S*)?\b/i,
+];
+const FORBIDDEN_GPS_TEXT_PATTERNS = [
+  /(?<!\d)-?(?:[1-8]?\d(?:\.\d{3,})|90(?:\.0{3,}))\s*[,，/\s]\s*-?(?:1[0-7]\d(?:\.\d{3,})|[1-9]?\d(?:\.\d{3,})|180(?:\.0{3,}))(?!\d)/,
+  /\d{1,3}°\s*\d{1,2}['′]/,
+];
 const FORBIDDEN_GPS_KEYS = new Set([
   "lat",
   "lng",
@@ -94,6 +108,7 @@ const ALLOWED_PAYLOAD_KEYS = new Set([
   "tripId",
   "userConfirmedAudit",
   "editorialGoal",
+  "narrativeAnchor",
   "narrativeStyle",
   "frames",
 ]);
@@ -114,9 +129,16 @@ const ALLOWED_FRAME_KEYS = new Set([
   "capturedTimeBucket",
   "locked",
   "manualGrade",
+  "toneProfile",
+  "subjectCoverage",
+  "containsPortrait",
+  "ambientKeywords",
+  "localCaption",
 ]);
 const ALLOWED_SALIENCY_KEYS = new Set(["x", "y", "width", "height"]);
 const ALLOWED_GRADE_KEYS = new Set(["tempDeltaK", "contrast", "fade", "grain", "exposureEv"]);
+const ALLOWED_TONE_PROFILE_KEYS = new Set(["highlightRatio", "midtoneRatio", "shadowRatio", "keyMood"]);
+const ALLOWED_KEY_MOODS = new Set(["high_key", "balanced", "low_key", "high_contrast"]);
 
 export const ERROR_EXPLANATIONS = Object.freeze({
   FORBIDDEN_IMAGE_OR_RAW_CONTENT: {
@@ -203,6 +225,27 @@ export function utf8ByteLength(str) {
   return new TextEncoder().encode(str).length;
 }
 
+function scanTextForSensitiveContent(text, fieldLabel, errors) {
+  for (const re of FORBIDDEN_BINARY_PATTERNS) {
+    if (re.test(text)) {
+      errors.push({ code: "FORBIDDEN_IMAGE_OR_RAW_CONTENT", detail: fieldLabel });
+      return;
+    }
+  }
+  for (const re of FORBIDDEN_GPS_TEXT_PATTERNS) {
+    if (re.test(text)) {
+      errors.push({ code: "FORBIDDEN_GPS_COORDINATES", detail: fieldLabel });
+      return;
+    }
+  }
+  for (const re of FORBIDDEN_PII_TEXT_PATTERNS) {
+    if (re.test(text)) {
+      errors.push({ code: "FORBIDDEN_PII_OR_RAW_OCR", detail: fieldLabel });
+      return;
+    }
+  }
+}
+
 function scanForbiddenRecursive(value, errors) {
   if (typeof value === "string") {
     for (const re of FORBIDDEN_BINARY_PATTERNS) {
@@ -275,6 +318,15 @@ export function evaluatePrivacyPayload(payload) {
         code: "AUDIT_NOT_CONFIRMED",
         detail: "userConfirmedAudit must be true",
       });
+    }
+
+    if (
+      payload.narrativeAnchor !== undefined &&
+      (typeof payload.narrativeAnchor !== "string" || payload.narrativeAnchor.length > 64)
+    ) {
+      errors.push({ code: "INVALID_NARRATIVE_ANCHOR", detail: "root.narrativeAnchor" });
+    } else if (typeof payload.narrativeAnchor === "string") {
+      scanTextForSensitiveContent(payload.narrativeAnchor, "root.narrativeAnchor", errors);
     }
 
     if (
@@ -357,6 +409,40 @@ export function evaluatePrivacyPayload(payload) {
               }
             }
           }
+        }
+        if (frame.toneProfile !== undefined) {
+          const tp = frame.toneProfile;
+          if (!tp || typeof tp !== "object" || Array.isArray(tp)) {
+            errors.push({ code: "INVALID_TONE_PROFILE", detail: `frames[${idx}].toneProfile` });
+          } else {
+            for (const tk of Object.keys(tp)) {
+              if (!ALLOWED_TONE_PROFILE_KEYS.has(tk)) {
+                errors.push({
+                  code: "UNKNOWN_OR_FORBIDDEN_KEY",
+                  detail: `frames[${idx}].toneProfile.${tk}`,
+                });
+              }
+            }
+            if (!ALLOWED_KEY_MOODS.has(tp.keyMood)) {
+              errors.push({ code: "INVALID_TONE_PROFILE", detail: `frames[${idx}].toneProfile.keyMood` });
+            }
+          }
+        }
+        if (frame.ambientKeywords !== undefined) {
+          if (!Array.isArray(frame.ambientKeywords) || frame.ambientKeywords.length > 4) {
+            errors.push({ code: "INVALID_AMBIENT_KEYWORDS", detail: `frames[${idx}].ambientKeywords` });
+          } else {
+            for (const [kIdx, kw] of frame.ambientKeywords.entries()) {
+              if (typeof kw !== "string") {
+                errors.push({ code: "INVALID_AMBIENT_KEYWORDS", detail: `frames[${idx}].ambientKeywords[${kIdx}]` });
+              } else {
+                scanTextForSensitiveContent(kw, `frames[${idx}].ambientKeywords[${kIdx}]`, errors);
+              }
+            }
+          }
+        }
+        if (typeof frame.localCaption === "string") {
+          scanTextForSensitiveContent(frame.localCaption, `frames[${idx}].localCaption`, errors);
         }
       }
     }

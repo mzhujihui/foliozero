@@ -149,9 +149,9 @@ test("Inspector grading-engine matches canonical engine and supports apply + ato
   assert.equal(museumRestored.manualGrade, undefined);
 });
 
-test("All 11 chaos and privacy firewall violations are deterministically blocked with exact error codes", () => {
+test("All 13 chaos and privacy firewall violations are deterministically blocked with exact error codes", () => {
   const cases = SCENARIOS.chaos_suite.cases;
-  assert.equal(cases.length, 11, "Expected exactly 11 chaos violation cases");
+  assert.equal(cases.length, 13, "Expected exactly 13 chaos violation cases");
 
   for (const c of cases) {
     if (c.category === "privacy") {

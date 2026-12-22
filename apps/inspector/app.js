@@ -1551,7 +1551,7 @@ function renderChaosMatrixHtml() {
   const cases = SCENARIOS.chaos_suite.cases;
   return `
     <div class="chaos-matrix">
-      <div class="chaos-matrix-title">全部 11 项混沌与防火墙反例验证总览（点击任意一项即时复现）</div>
+      <div class="chaos-matrix-title">全部 13 项混沌与防火墙反例验证总览（点击任意一项即时复现）</div>
       <div class="chaos-matrix-grid">
         ${cases
           .map(

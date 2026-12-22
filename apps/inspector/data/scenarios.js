@@ -664,6 +664,12 @@ export const SCHEMAS = {
         "type": "string",
         "maxLength": 200
       },
+      "narrativeAnchor": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "description": "Optional user-authored 3-second thematic anchor (e.g. '京都雨后半日建筑散步'). Strictly audited against PII, raw GPS coordinates, and binary/base64 payloads."
+      },
       "narrativeStyle": {
         "type": "string",
         "enum": [
@@ -749,6 +755,42 @@ export const SCHEMAS = {
             "type": "number",
             "minimum": -3,
             "maximum": 3
+          }
+        },
+        "additionalProperties": false
+      },
+      "toneProfile": {
+        "type": "object",
+        "required": [
+          "highlightRatio",
+          "midtoneRatio",
+          "shadowRatio",
+          "keyMood"
+        ],
+        "properties": {
+          "highlightRatio": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "midtoneRatio": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "shadowRatio": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "keyMood": {
+            "type": "string",
+            "enum": [
+              "high_key",
+              "balanced",
+              "low_key",
+              "high_contrast"
+            ]
           }
         },
         "additionalProperties": false
@@ -857,6 +899,35 @@ export const SCHEMAS = {
           },
           "manualGrade": {
             "$ref": "#/$defs/manualGrade"
+          },
+          "toneProfile": {
+            "$ref": "#/$defs/toneProfile"
+          },
+          "subjectCoverage": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "Normalized foreground subject coverage ratio derived from on-device saliency bounding box area."
+          },
+          "containsPortrait": {
+            "type": "boolean",
+            "description": "Boolean face presence indicator derived from face count > 0. Face coordinates, landmarks, and embeddings are strictly forbidden."
+          },
+          "ambientKeywords": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 24
+            },
+            "description": "Up to 4 PII-sanitized public signage short words (e.g. 'Coffee', 'Gallery'). Phones, emails, IDs, URLs, raw GPS, and base64 blobs are strictly forbidden."
+          },
+          "localCaption": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "description": "Optional short on-device visual summary reserved for local VLM extensions (e.g. FastVLM/MLX). Audited against PII, GPS, and binary data."
           }
         },
         "additionalProperties": false
@@ -1122,6 +1193,7 @@ export const SCENARIOS = {
       "tripId": "kyoto_citywalk_01",
       "userConfirmedAudit": true,
       "editorialGoal": "将京都雨后漫步整理成一本克制、有光影节奏的旅行画册，并给出同组调色同步建议",
+      "narrativeAnchor": "京都雨后半日建筑散步",
       "narrativeStyle": "editorial_classic",
       "frames": [
         {
@@ -1159,7 +1231,19 @@ export const SCENARIOS = {
             "contrast": 0.16,
             "fade": 0.08,
             "grain": 0.12
-          }
+          },
+          "toneProfile": {
+            "highlightRatio": 0.24,
+            "midtoneRatio": 0.44,
+            "shadowRatio": 0.32,
+            "keyMood": "balanced"
+          },
+          "subjectCoverage": 0.33,
+          "containsPortrait": false,
+          "ambientKeywords": [
+            "Kyoto",
+            "Tea"
+          ]
         },
         {
           "assetToken": "asset://kyoto_citywalk_01/museum_concrete_sky",
@@ -1190,7 +1274,19 @@ export const SCENARIOS = {
           "isCulled": false,
           "relativeStopLabel": "Stop 02 · Concrete Courtyard",
           "capturedTimeBucket": "11:00-11:30",
-          "locked": false
+          "locked": false,
+          "toneProfile": {
+            "highlightRatio": 0.54,
+            "midtoneRatio": 0.31,
+            "shadowRatio": 0.15,
+            "keyMood": "high_key"
+          },
+          "subjectCoverage": 0.49,
+          "containsPortrait": false,
+          "ambientKeywords": [
+            "Gallery",
+            "Museum"
+          ]
         },
         {
           "assetToken": "asset://kyoto_citywalk_01/cafe_travertine_sun",
@@ -1221,7 +1317,19 @@ export const SCENARIOS = {
           "isCulled": false,
           "relativeStopLabel": "Stop 03 · Afternoon Window Cafe",
           "capturedTimeBucket": "16:30-17:00",
-          "locked": false
+          "locked": false,
+          "toneProfile": {
+            "highlightRatio": 0.34,
+            "midtoneRatio": 0.36,
+            "shadowRatio": 0.3,
+            "keyMood": "high_contrast"
+          },
+          "subjectCoverage": 0.31,
+          "containsPortrait": false,
+          "ambientKeywords": [
+            "Coffee",
+            "Roastery"
+          ]
         },
         {
           "assetToken": "asset://kyoto_citywalk_01/lantern_rain_night",
@@ -1252,7 +1360,19 @@ export const SCENARIOS = {
           "isCulled": false,
           "relativeStopLabel": "Stop 04 · Rainy Lantern Lane",
           "capturedTimeBucket": "20:00-20:30",
-          "locked": false
+          "locked": false,
+          "toneProfile": {
+            "highlightRatio": 0.14,
+            "midtoneRatio": 0.24,
+            "shadowRatio": 0.62,
+            "keyMood": "low_key"
+          },
+          "subjectCoverage": 0.27,
+          "containsPortrait": false,
+          "ambientKeywords": [
+            "Lantern",
+            "Bistro"
+          ]
         },
         {
           "assetToken": "asset://kyoto_citywalk_01/alley_burst_dup",
@@ -1831,6 +1951,7 @@ export const SCENARIOS = {
       "tripId": "kyoto_citywalk_01",
       "userConfirmedAudit": true,
       "editorialGoal": "将京都雨后漫步整理成一本克制、有光影节奏的旅行画册，并给出同组调色同步建议",
+      "narrativeAnchor": "京都雨后半日建筑散步",
       "narrativeStyle": "editorial_classic",
       "frames": [
         {
@@ -1868,7 +1989,19 @@ export const SCENARIOS = {
             "contrast": 0.16,
             "fade": 0.08,
             "grain": 0.12
-          }
+          },
+          "toneProfile": {
+            "highlightRatio": 0.24,
+            "midtoneRatio": 0.44,
+            "shadowRatio": 0.32,
+            "keyMood": "balanced"
+          },
+          "subjectCoverage": 0.33,
+          "containsPortrait": false,
+          "ambientKeywords": [
+            "Kyoto",
+            "Tea"
+          ]
         },
         {
           "assetToken": "asset://kyoto_citywalk_01/museum_concrete_sky",
@@ -1899,7 +2032,19 @@ export const SCENARIOS = {
           "isCulled": false,
           "relativeStopLabel": "Stop 02 · Concrete Courtyard",
           "capturedTimeBucket": "11:00-11:30",
-          "locked": false
+          "locked": false,
+          "toneProfile": {
+            "highlightRatio": 0.54,
+            "midtoneRatio": 0.31,
+            "shadowRatio": 0.15,
+            "keyMood": "high_key"
+          },
+          "subjectCoverage": 0.49,
+          "containsPortrait": false,
+          "ambientKeywords": [
+            "Gallery",
+            "Museum"
+          ]
         },
         {
           "assetToken": "asset://kyoto_citywalk_01/cafe_travertine_sun",
@@ -1930,7 +2075,19 @@ export const SCENARIOS = {
           "isCulled": false,
           "relativeStopLabel": "Stop 03 · Afternoon Window Cafe",
           "capturedTimeBucket": "16:30-17:00",
-          "locked": false
+          "locked": false,
+          "toneProfile": {
+            "highlightRatio": 0.34,
+            "midtoneRatio": 0.36,
+            "shadowRatio": 0.3,
+            "keyMood": "high_contrast"
+          },
+          "subjectCoverage": 0.31,
+          "containsPortrait": false,
+          "ambientKeywords": [
+            "Coffee",
+            "Roastery"
+          ]
         },
         {
           "assetToken": "asset://kyoto_citywalk_01/lantern_rain_night",
@@ -1961,7 +2118,19 @@ export const SCENARIOS = {
           "isCulled": false,
           "relativeStopLabel": "Stop 04 · Rainy Lantern Lane",
           "capturedTimeBucket": "20:00-20:30",
-          "locked": false
+          "locked": false,
+          "toneProfile": {
+            "highlightRatio": 0.14,
+            "midtoneRatio": 0.24,
+            "shadowRatio": 0.62,
+            "keyMood": "low_key"
+          },
+          "subjectCoverage": 0.27,
+          "containsPortrait": false,
+          "ambientKeywords": [
+            "Lantern",
+            "Bistro"
+          ]
         },
         {
           "assetToken": "asset://kyoto_citywalk_01/alley_burst_dup",
@@ -2781,6 +2950,7 @@ export const SCENARIOS = {
       "tripId": "kyoto_citywalk_01",
       "userConfirmedAudit": true,
       "editorialGoal": "将京都雨后漫步整理成一本克制、有光影节奏的旅行画册，并给出同组调色同步建议",
+      "narrativeAnchor": "京都雨后半日建筑散步",
       "narrativeStyle": "editorial_classic",
       "frames": [
         {
@@ -2818,7 +2988,19 @@ export const SCENARIOS = {
             "contrast": 0.16,
             "fade": 0.08,
             "grain": 0.12
-          }
+          },
+          "toneProfile": {
+            "highlightRatio": 0.24,
+            "midtoneRatio": 0.44,
+            "shadowRatio": 0.32,
+            "keyMood": "balanced"
+          },
+          "subjectCoverage": 0.33,
+          "containsPortrait": false,
+          "ambientKeywords": [
+            "Kyoto",
+            "Tea"
+          ]
         },
         {
           "assetToken": "asset://kyoto_citywalk_01/museum_concrete_sky",
@@ -2849,7 +3031,19 @@ export const SCENARIOS = {
           "isCulled": false,
           "relativeStopLabel": "Stop 02 · Concrete Courtyard",
           "capturedTimeBucket": "11:00-11:30",
-          "locked": false
+          "locked": false,
+          "toneProfile": {
+            "highlightRatio": 0.54,
+            "midtoneRatio": 0.31,
+            "shadowRatio": 0.15,
+            "keyMood": "high_key"
+          },
+          "subjectCoverage": 0.49,
+          "containsPortrait": false,
+          "ambientKeywords": [
+            "Gallery",
+            "Museum"
+          ]
         },
         {
           "assetToken": "asset://kyoto_citywalk_01/cafe_travertine_sun",
@@ -2880,7 +3074,19 @@ export const SCENARIOS = {
           "isCulled": false,
           "relativeStopLabel": "Stop 03 · Afternoon Window Cafe",
           "capturedTimeBucket": "16:30-17:00",
-          "locked": false
+          "locked": false,
+          "toneProfile": {
+            "highlightRatio": 0.34,
+            "midtoneRatio": 0.36,
+            "shadowRatio": 0.3,
+            "keyMood": "high_contrast"
+          },
+          "subjectCoverage": 0.31,
+          "containsPortrait": false,
+          "ambientKeywords": [
+            "Coffee",
+            "Roastery"
+          ]
         },
         {
           "assetToken": "asset://kyoto_citywalk_01/lantern_rain_night",
@@ -2911,7 +3117,19 @@ export const SCENARIOS = {
           "isCulled": false,
           "relativeStopLabel": "Stop 04 · Rainy Lantern Lane",
           "capturedTimeBucket": "20:00-20:30",
-          "locked": false
+          "locked": false,
+          "toneProfile": {
+            "highlightRatio": 0.14,
+            "midtoneRatio": 0.24,
+            "shadowRatio": 0.62,
+            "keyMood": "low_key"
+          },
+          "subjectCoverage": 0.27,
+          "containsPortrait": false,
+          "ambientKeywords": [
+            "Lantern",
+            "Bistro"
+          ]
         },
         {
           "assetToken": "asset://kyoto_citywalk_01/alley_burst_dup",
@@ -3108,6 +3326,90 @@ export const SCENARIOS = {
           "frames": [
             {
               "assetToken": "asset://chaos_audit_04/frame_a",
+              "aspectRatio": 1.5,
+              "orientation": "landscape",
+              "aestheticsScore": 0.9,
+              "sharpnessScore": 0.88,
+              "sceneCategory": "daylight",
+              "semanticTags": [
+                "alley"
+              ],
+              "dominantPalette": [
+                "#223344"
+              ],
+              "saliencyBox": {
+                "x": 0.1,
+                "y": 0.1,
+                "width": 0.8,
+                "height": 0.8
+              },
+              "clusterId": "c1",
+              "isCulled": false,
+              "relativeStopLabel": "Stop 01",
+              "capturedTimeBucket": "08:00-08:30",
+              "locked": false
+            }
+          ]
+        }
+      },
+      {
+        "id": "reject_pii_phone_in_ambient_keywords",
+        "category": "privacy",
+        "expectedError": "FORBIDDEN_PII_OR_RAW_OCR",
+        "title": "reject_pii_phone_in_ambient_keywords",
+        "subtitle": "FORBIDDEN_PII_OR_RAW_OCR",
+        "shortLabel": "reject_pii_phone_in_ambient_keywords",
+        "payload": {
+          "tripId": "chaos_ambient_pii_05",
+          "userConfirmedAudit": true,
+          "narrativeAnchor": "京都雨后建筑散步",
+          "frames": [
+            {
+              "assetToken": "asset://chaos_ambient_pii_05/frame_a",
+              "aspectRatio": 1.5,
+              "orientation": "landscape",
+              "aestheticsScore": 0.9,
+              "sharpnessScore": 0.88,
+              "sceneCategory": "daylight",
+              "semanticTags": [
+                "cafe"
+              ],
+              "dominantPalette": [
+                "#223344"
+              ],
+              "saliencyBox": {
+                "x": 0.1,
+                "y": 0.1,
+                "width": 0.8,
+                "height": 0.8
+              },
+              "clusterId": "c1",
+              "isCulled": false,
+              "relativeStopLabel": "Stop 01",
+              "capturedTimeBucket": "08:00-08:30",
+              "locked": false,
+              "ambientKeywords": [
+                "Coffee",
+                "13800138000"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "id": "reject_raw_gps_in_narrative_anchor",
+        "category": "privacy",
+        "expectedError": "FORBIDDEN_GPS_COORDINATES",
+        "title": "reject_raw_gps_in_narrative_anchor",
+        "subtitle": "FORBIDDEN_GPS_COORDINATES",
+        "shortLabel": "reject_raw_gps_in_narrative_anchor",
+        "payload": {
+          "tripId": "chaos_anchor_gps_06",
+          "userConfirmedAudit": true,
+          "narrativeAnchor": "京都散步 35.0037, 135.7785",
+          "frames": [
+            {
+              "assetToken": "asset://chaos_anchor_gps_06/frame_a",
               "aspectRatio": 1.5,
               "orientation": "landscape",
               "aestheticsScore": 0.9,
