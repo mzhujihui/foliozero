@@ -66,6 +66,7 @@ private struct HomeShowcaseCardModel: Identifiable {
 /// - Task-bound export & share pipeline eliminating cross-project stale file sharing.
 public struct FolioZeroRootView: View {
     @StateObject private var store: SurfaceStore
+    @StateObject private var recommendationController: PhotoLibraryRecommendationController
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
@@ -76,9 +77,12 @@ public struct FolioZeroRootView: View {
 
     // Photo picker & streaming import state (up to 100 photos, cancellable)
     @State private var showPhotoPicker: Bool = false
+    @State private var showInlinePickerSheet: Bool = false
+    @State private var showRecommendationExplainerSheet: Bool = false
     @State private var pendingImportCreatesNewProject: Bool = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var photoLoadTask: Task<Void, Never>?
+    @State private var recommendationImportTask: Task<Void, Never>?
     @State private var importReturnGuardUntil: Date = .distantPast
 
     // In-place selection, compare-original, and Layer 2 fine-tune
@@ -118,8 +122,60 @@ public struct FolioZeroRootView: View {
 
     private let agUiClient = AgUiClient()
 
-    public init(store: SurfaceStore? = nil) {
+    public init(
+        store: SurfaceStore? = nil,
+        recommendationController: PhotoLibraryRecommendationController? = nil
+    ) {
         _store = StateObject(wrappedValue: store ?? SurfaceStore.forAppLaunch())
+        if let recommendationController {
+            _recommendationController = StateObject(wrappedValue: recommendationController)
+        } else {
+            _recommendationController = StateObject(wrappedValue: Self.makeInitialRecommendationController())
+        }
+    }
+
+    private static func makeInitialRecommendationController() -> PhotoLibraryRecommendationController {
+        let args = ProcessInfo.processInfo.arguments
+        for arg in args {
+            if arg == "--folio-rec-preview=authorized" {
+                let prefs = RecommendationLocalPreferenceStore(
+                    fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("fz-rec-preview-auth-\(UUID().uuidString).json"),
+                    defaultEnabled: true
+                )
+                return PhotoLibraryRecommendationController(
+                    provider: DemoPreviewRecommendationProvider(status: .authorized),
+                    prefStore: prefs
+                )
+            } else if arg == "--folio-rec-preview=limited" {
+                let prefs = RecommendationLocalPreferenceStore(
+                    fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("fz-rec-preview-lim-\(UUID().uuidString).json"),
+                    defaultEnabled: true
+                )
+                return PhotoLibraryRecommendationController(
+                    provider: DemoPreviewRecommendationProvider(status: .limited),
+                    prefStore: prefs
+                )
+            } else if arg == "--folio-rec-preview=notDetermined" {
+                let prefs = RecommendationLocalPreferenceStore(
+                    fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("fz-rec-preview-nd-\(UUID().uuidString).json"),
+                    defaultEnabled: false
+                )
+                return PhotoLibraryRecommendationController(
+                    provider: DemoPreviewRecommendationProvider(status: .notDetermined),
+                    prefStore: prefs
+                )
+            } else if arg == "--folio-rec-preview=denied" {
+                let prefs = RecommendationLocalPreferenceStore(
+                    fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("fz-rec-preview-den-\(UUID().uuidString).json"),
+                    defaultEnabled: false
+                )
+                return PhotoLibraryRecommendationController(
+                    provider: DemoPreviewRecommendationProvider(status: .denied),
+                    prefStore: prefs
+                )
+            }
+        }
+        return PhotoLibraryRecommendationController()
     }
 
     /// App chrome dark/light state (follows system or user appearance preference).
@@ -245,7 +301,23 @@ public struct FolioZeroRootView: View {
                     mainWorkspaceView(metrics: metrics, viewportHeight: rootGeo.size.height)
                 }
 
-                if store.isBusy || isSavingExport {
+                if let recProgress = recommendationController.activeImportProgress {
+                    RecommendationImportProgressOverlay(
+                        progress: recProgress,
+                        onChooseDownloadCloud: {
+                            recommendationController.resolveCloudImportChoice(.downloadFromCloud)
+                        },
+                        onChooseLocalOnly: {
+                            recommendationController.resolveCloudImportChoice(.localOnly)
+                        },
+                        onCancel: {
+                            recommendationImportTask?.cancel()
+                            recommendationImportTask = nil
+                            recommendationController.cancelActiveImport()
+                            store.cancelOngoingImport()
+                        }
+                    )
+                } else if store.isBusy || isSavingExport {
                     busyOverlay
                 }
             }
@@ -253,13 +325,23 @@ public struct FolioZeroRootView: View {
         .preferredColorScheme(preferredScheme)
         .onAppear {
             applyLaunchOverridesIfPresent()
+            // Passive status check ONLY (never triggers authorization alert on cold launch!)
+            recommendationController.handleForegroundActive()
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active && store.exportPermissionDenied {
-                let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
-                if status == .authorized || status == .limited {
-                    store.invalidateTransientExportState()
+            switch phase {
+            case .active:
+                recommendationController.handleForegroundActive()
+                if store.exportPermissionDenied {
+                    let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+                    if status == .authorized || status == .limited {
+                        store.invalidateTransientExportState()
+                    }
                 }
+            case .inactive, .background:
+                recommendationController.handleSceneBackgrounded()
+            @unknown default:
+                break
             }
         }
         .onChange(of: store.currentProjectRevision) { _, _ in
@@ -320,10 +402,54 @@ public struct FolioZeroRootView: View {
                 },
                 onAppendToCurrentProject: {
                     openPhotoPicker(createNewProject: false)
+                },
+                recommendationController: recommendationController,
+                onSelectRecommendation: { card in
+                    triggerRecommendationImport(card)
+                },
+                onRequestEnableRecommendation: {
+                    showRecommendationExplainerSheet = true
                 }
             )
             .preferredColorScheme(preferredScheme)
             .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showRecommendationExplainerSheet) {
+            RecommendationConsentExplainerSheet(
+                palette: palette,
+                hairline: hairline,
+                onConfirmAuthorize: {
+                    Task {
+                        let status = await recommendationController.requestAuthorizationAndEnable()
+                        if status == .denied {
+                            presentToast("未开启读取权限，可随时直接手动选图")
+                        }
+                    }
+                },
+                onChooseManuallyInstead: {
+                    openInlineZeroPermissionPicker(createNewProject: true)
+                }
+            )
+            .preferredColorScheme(preferredScheme)
+            .presentationDetents([.medium])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showInlinePickerSheet) {
+            InlineZeroPermissionPickerSheet(
+                palette: palette,
+                createNewProject: pendingImportCreatesNewProject,
+                hairline: hairline,
+                onConfirmItems: { items in
+                    let createNew = pendingImportCreatesNewProject
+                    photoLoadTask?.cancel()
+                    photoLoadTask = Task {
+                        await streamImportSelectedPhotos(items, createNewProject: createNew)
+                    }
+                }
+            )
+            .preferredColorScheme(preferredScheme)
+            .presentationDetents([.large])
             .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showUnselectedPoolSheet) {
@@ -365,6 +491,10 @@ public struct FolioZeroRootView: View {
                 },
                 onTestServerConnection: { url in
                     await agUiClient.checkHealth(baseURLString: url)
+                },
+                recommendationController: recommendationController,
+                onRequestEnableRecommendation: {
+                    showRecommendationExplainerSheet = true
                 }
             )
             .preferredColorScheme(preferredScheme)
@@ -390,7 +520,11 @@ public struct FolioZeroRootView: View {
     // MARK: - State ①: Live Real-Engine Showcase Gallery Home (Zero Empty Gray Boxes!)
 
     private func emptyLandingView(metrics: FolioMetrics, viewportHeight: CGFloat) -> some View {
-        let cardW = min(max(220, metrics.containerWidth * 0.68), min(286, (viewportHeight * 0.43) * 0.75))
+        let showingRecommendations = recommendationController.accessStatus.canReadLibrary && recommendationController.isFeatureEnabled
+        let cardW = min(
+            max(206, metrics.containerWidth * (showingRecommendations ? 0.56 : 0.64)),
+            min(showingRecommendations ? 236 : 268, (viewportHeight * (showingRecommendations ? 0.34 : 0.39)) * 0.75)
+        )
         let sidePad = max(metrics.horizontalMargin, (metrics.containerWidth - cardW) * 0.5)
 
         return VStack(spacing: 0) {
@@ -419,136 +553,226 @@ public struct FolioZeroRootView: View {
             .frame(height: 50)
             .padding(.horizontal, metrics.horizontalMargin)
 
-            // Surface any import failure cleanly on empty landing too!
-            if let banner = store.statusBanner {
-                HStack(spacing: 8) {
-                    Text(banner)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(palette.primaryText)
-                        .lineLimit(2)
-                    Spacer(minLength: 4)
-                    Button {
-                        store.setStatusBanner(nil)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(palette.secondaryText)
-                            .frame(width: 30, height: 30)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(palette.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(palette.copperStroke, lineWidth: hairline))
-                .padding(.horizontal, metrics.horizontalMargin)
-                .padding(.bottom, 6)
-            }
-
-            VStack(spacing: 6) {
-                Text("好照片，该有自己的排法")
-                    .font(FolioFonts.chapterTitle())
-                    .foregroundStyle(palette.primaryText)
-                    .multilineTextAlignment(.center)
-
-                Text("自动挑出最清楚的几张，按光线与画幅配好纸色与版式")
-                    .font(FolioFonts.secondary())
-                    .foregroundStyle(palette.secondaryText)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-            }
-            .padding(.horizontal, metrics.horizontalMargin)
-            .padding(.top, 8)
-            .padding(.bottom, 14)
-
-            // Live Real-Engine Showcase Gallery (3 contrasting collections rendered via EditorialPageSpec)
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 16) {
-                    ForEach(Array(homeShowcaseCards.enumerated()), id: \.element.id) { idx, card in
-                        Button {
-                            FolioHaptics.selection()
-                            store.openReadOnlyDemoShowcase(kind: card.kind)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 10) {
-                                EditorialPageSpecCardView(
-                                    spec: card.coverSpec,
-                                    cardWidth: cardW,
-                                    monochromeAssets: card.monochromeAssets,
-                                    tier: .display,
-                                    isInteractive: false
-                                )
-
-                                HStack(alignment: .center, spacing: 6) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(card.kind.fullTitle)
-                                            .font(.system(size: 14, weight: .semibold))
-                                            .foregroundStyle(palette.primaryText)
-                                            .lineLimit(1)
-                                        Text(card.kind.gallerySubtitle)
-                                            .font(.system(size: 11.5, weight: .regular))
-                                            .foregroundStyle(palette.secondaryText)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer(minLength: 4)
-                                    Text("示例")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 3)
-                                        .background(palette.ghostButtonBg)
-                                        .foregroundStyle(palette.secondaryText)
-                                        .clipShape(Capsule())
-                                }
-                                .frame(width: cardW)
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 16) {
+                    // Surface any import failure cleanly on empty landing too!
+                    if let banner = store.statusBanner {
+                        HStack(spacing: 8) {
+                            Text(banner)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(palette.primaryText)
+                                .lineLimit(2)
+                            Spacer(minLength: 4)
+                            Button {
+                                store.setStatusBanner(nil)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(palette.secondaryText)
+                                    .frame(width: 30, height: 30)
                             }
                         }
-                        .buttonStyle(FolioPhotoPressStyle())
-                        .scrollTransition(.interactive, axis: .horizontal) { content, phase in
-                            content
-                                .scaleEffect((reduceMotion || phase.isIdentity) ? 1.0 : 0.94)
-                                .opacity((reduceMotion || phase.isIdentity) ? 1.0 : 0.85)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(palette.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(palette.copperStroke, lineWidth: hairline))
+                        .padding(.horizontal, metrics.horizontalMargin)
+                    }
+
+                    // Three-tier progressive recommendation strip:
+                    // 1) .authorized / .limited + enabled -> Auto-Recommended Album Feed (1-3 cards)
+                    // 2) .notDetermined -> Gentle Opt-In Card (Zero cold-launch alert!)
+                    // 3) .denied / .restricted -> Zero nag; jump seamlessly to Showcase Gallery + Zero-Permission Picker
+                    if showingRecommendations {
+                        RecommendedAlbumCarouselSection(
+                            controller: recommendationController,
+                            palette: palette,
+                            containerWidth: metrics.containerWidth,
+                            horizontalMargin: metrics.horizontalMargin,
+                            hairline: hairline,
+                            compact: false,
+                            onSelectCard: { card in
+                                triggerRecommendationImport(card)
+                            },
+                            onManualPickFallback: {
+                                openInlineZeroPermissionPicker(createNewProject: true)
+                            }
+                        )
+                    } else if recommendationController.accessStatus == .notDetermined {
+                        VStack(spacing: 6) {
+                            Text("好照片，该有自己的排法")
+                                .font(FolioFonts.chapterTitle())
+                                .foregroundStyle(palette.primaryText)
+                                .multilineTextAlignment(.center)
+
+                            Text("自动挑出最清楚的几张，按光线与画幅配好纸色与版式")
+                                .font(FolioFonts.secondary())
+                                .foregroundStyle(palette.secondaryText)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2)
                         }
-                        .id(idx)
-                        .accessibilityLabel("查看示例：\(card.kind.fullTitle)，\(card.kind.gallerySubtitle)")
+                        .padding(.horizontal, metrics.horizontalMargin)
+                        .padding(.top, 2)
+
+                        RecommendationOptInBannerCard(
+                            palette: palette,
+                            title: "让我从最近照片里帮你挑一组",
+                            subtitle: "纯前台本机整理近期成组照片，原图 0 字节上传",
+                            buttonTitle: "开启",
+                            hairline: hairline,
+                            onTapAction: {
+                                showRecommendationExplainerSheet = true
+                            }
+                        )
+                        .padding(.horizontal, metrics.horizontalMargin)
+                    } else {
+                        VStack(spacing: 6) {
+                            Text("好照片，该有自己的排法")
+                                .font(FolioFonts.chapterTitle())
+                                .foregroundStyle(palette.primaryText)
+                                .multilineTextAlignment(.center)
+
+                            Text("无需相册读取权限，随时手动挑几张直接出成片")
+                                .font(FolioFonts.secondary())
+                                .foregroundStyle(palette.secondaryText)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2)
+                        }
+                        .padding(.horizontal, metrics.horizontalMargin)
+                        .padding(.top, 2)
+                    }
+
+                    // Live Real-Engine Showcase Gallery (3 contrasting collections rendered via EditorialPageSpec)
+                    VStack(alignment: .leading, spacing: 8) {
+                        if showingRecommendations {
+                            HStack {
+                                Text("3 组示范画廊")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(palette.primaryText)
+                                Spacer()
+                                Text("点任意一张试玩版式变化")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(palette.secondaryText)
+                            }
+                            .padding(.horizontal, metrics.horizontalMargin)
+                        }
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(spacing: 14) {
+                                ForEach(Array(homeShowcaseCards.enumerated()), id: \.element.id) { idx, card in
+                                    Button {
+                                        FolioHaptics.selection()
+                                        store.openReadOnlyDemoShowcase(kind: card.kind)
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 8) {
+                                            EditorialPageSpecCardView(
+                                                spec: card.coverSpec,
+                                                cardWidth: cardW,
+                                                monochromeAssets: card.monochromeAssets,
+                                                tier: .display,
+                                                isInteractive: false
+                                            )
+
+                                            HStack(alignment: .center, spacing: 6) {
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text(card.kind.fullTitle)
+                                                        .font(.system(size: 13.5, weight: .semibold))
+                                                        .foregroundStyle(palette.primaryText)
+                                                        .lineLimit(1)
+                                                    Text(card.kind.gallerySubtitle)
+                                                        .font(.system(size: 11, weight: .regular))
+                                                        .foregroundStyle(palette.secondaryText)
+                                                        .lineLimit(1)
+                                                }
+                                                Spacer(minLength: 4)
+                                                Text("示例")
+                                                    .font(.system(size: 10, weight: .semibold))
+                                                    .padding(.horizontal, 7)
+                                                    .padding(.vertical, 3)
+                                                    .background(palette.ghostButtonBg)
+                                                    .foregroundStyle(palette.secondaryText)
+                                                    .clipShape(Capsule())
+                                            }
+                                            .frame(width: cardW)
+                                        }
+                                    }
+                                    .buttonStyle(FolioPhotoPressStyle())
+                                    .scrollTransition(.interactive, axis: .horizontal) { content, phase in
+                                        content
+                                            .scaleEffect((reduceMotion || phase.isIdentity) ? 1.0 : 0.94)
+                                            .opacity((reduceMotion || phase.isIdentity) ? 1.0 : 0.85)
+                                    }
+                                    .id(idx)
+                                    .accessibilityLabel("查看示例：\(card.kind.fullTitle)，\(card.kind.gallerySubtitle)")
+                                }
+                            }
+                            .scrollTargetLayout()
+                            .padding(.horizontal, showingRecommendations ? metrics.horizontalMargin : sidePad)
+                            .padding(.vertical, 4)
+                        }
+                        .scrollTargetBehavior(.viewAligned)
+                        .scrollPosition(id: $activeHomeGalleryIndex)
+
+                        // Subtle 3-dot gallery indicator
+                        HStack(spacing: 6) {
+                            ForEach(0..<homeShowcaseCards.count, id: \.self) { idx in
+                                let isCurrent = idx == (activeHomeGalleryIndex ?? 0)
+                                Capsule()
+                                    .fill(isCurrent ? palette.copperAccent : palette.border)
+                                    .frame(width: isCurrent ? 18 : 6, height: 4)
+                                    .animation(.easeOut(duration: 0.18), value: activeHomeGalleryIndex)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
                     }
                 }
-                .scrollTargetLayout()
-                .padding(.horizontal, sidePad)
-                .padding(.vertical, 4)
+                .padding(.top, 4)
+                .padding(.bottom, 16)
             }
-            .scrollTargetBehavior(.viewAligned)
-            .scrollPosition(id: $activeHomeGalleryIndex)
 
-            // Subtle 3-dot gallery indicator
-            HStack(spacing: 6) {
-                ForEach(0..<homeShowcaseCards.count, id: \.self) { idx in
-                    let isCurrent = idx == (activeHomeGalleryIndex ?? 0)
-                    Capsule()
-                        .fill(isCurrent ? palette.copperAccent : palette.border)
-                        .frame(width: isCurrent ? 18 : 6, height: 4)
-                        .animation(.easeOut(duration: 0.18), value: activeHomeGalleryIndex)
-                }
-            }
-            .padding(.top, 10)
+            // Thumb-zone 52pt CTA + Zero-Permission Embedded Picker Entry + Privacy Reassurance
+            VStack(spacing: 8) {
+                HStack(spacing: 10) {
+                    Button {
+                        FolioHaptics.selection()
+                        openPhotoPicker(createNewProject: true)
+                    } label: {
+                        Text("选照片")
+                            .font(.system(size: 16, weight: .semibold))
+                            .frame(maxWidth: .infinity, minHeight: 52)
+                            .background(palette.primaryButtonBg)
+                            .foregroundStyle(palette.primaryButtonFg)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("选照片开始，单次最多选 100 张")
 
-            Spacer(minLength: 14)
-
-            // Thumb-zone 52pt CTA + quiet privacy reassurance
-            VStack(spacing: 10) {
-                Button {
-                    FolioHaptics.selection()
-                    openPhotoPicker(createNewProject: true)
-                } label: {
-                    Text("选照片")
-                        .font(.system(size: 16, weight: .semibold))
-                        .frame(maxWidth: .infinity, minHeight: 52)
-                        .background(palette.primaryButtonBg)
-                        .foregroundStyle(palette.primaryButtonFg)
+                    Button {
+                        FolioHaptics.selection()
+                        openInlineZeroPermissionPicker(createNewProject: true)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "square.grid.2x2")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Text("页内直选")
+                                .font(.system(size: 14, weight: .semibold))
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 52)
+                        .background(palette.surface)
+                        .foregroundStyle(palette.primaryText)
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(palette.border, lineWidth: hairline)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("零权限页内嵌入式选图器，直接点选照片")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("选照片开始，单次最多选 100 张")
 
-                HStack(spacing: 16) {
+                HStack(spacing: 14) {
                     Button {
                         FolioHaptics.selection()
                         let currentIdx = activeHomeGalleryIndex ?? 0
@@ -558,9 +782,9 @@ public struct FolioZeroRootView: View {
                         store.openReadOnlyDemoShowcase(kind: kind)
                     } label: {
                         Text("进入当前示例")
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(palette.copperAccent)
-                            .frame(minHeight: 36)
+                            .frame(minHeight: 32)
                     }
                     .buttonStyle(.plain)
 
@@ -574,13 +798,15 @@ public struct FolioZeroRootView: View {
                         Text("照片只在你手机里 ›")
                             .font(.system(size: 12.5, weight: .regular))
                             .foregroundStyle(palette.secondaryText)
-                            .frame(minHeight: 36)
+                            .frame(minHeight: 32)
                     }
                     .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, metrics.horizontalMargin)
-            .padding(.bottom, 14)
+            .padding(.top, 8)
+            .padding(.bottom, 12)
+            .background(workspaceCanvasColor)
             .frame(maxWidth: metrics.contentWidth + metrics.horizontalMargin * 2)
         }
     }
@@ -1674,6 +1900,23 @@ public struct FolioZeroRootView: View {
         showPhotoPicker = true
     }
 
+    private func openInlineZeroPermissionPicker(createNewProject: Bool) {
+        pendingImportCreatesNewProject = createNewProject
+        showInlinePickerSheet = true
+    }
+
+    private func triggerRecommendationImport(_ card: RecommendedAlbumCard) {
+        recommendationImportTask?.cancel()
+        recommendationImportTask = Task {
+            let ok = await recommendationController.openOrImportRecommendation(card, into: store)
+            if ok {
+                importReturnGuardUntil = Date().addingTimeInterval(0.40)
+                selectedAssetToken = nil
+                FolioHaptics.notifySuccess()
+            }
+        }
+    }
+
     private func triggerDirectSaveForCurrentMode(forceRepeatWrite: Bool) {
         guard !isSavingExport, !store.snapshot.eligibleFrames.isEmpty else { return }
         if !forceRepeatWrite && store.hasAlreadySavedCurrentExport() && store.validatedShareableFileURLs() != nil {
@@ -2150,16 +2393,22 @@ private enum BatchPhotoKitSaver {
 
     private static func writeBatch(fileURLs: [URL], onComplete: @escaping (Result<Int, Error>) -> Void) {
         let baseDate = Date()
+        var createdLocalIds: [String] = []
         PHPhotoLibrary.shared().performChanges({
             for (idx, url) in fileURLs.enumerated() {
                 let req = PHAssetCreationRequest.forAsset()
                 // Increment creationDate by +1s per slide/tile so Photos Recents keeps exact 1 -> N reading order
                 req.creationDate = baseDate.addingTimeInterval(Double(idx))
                 req.addResource(with: .photo, fileURL: url, options: nil)
+                if let placeholderId = req.placeholderForCreatedAsset?.localIdentifier {
+                    createdLocalIds.append(placeholderId)
+                }
             }
         }) { success, error in
             Task { @MainActor in
                 if success {
+                    // Record self-exported localIdentifiers so exported grids/posters are NEVER re-recommended back!
+                    SelfExportLedger.shared.recordExportedAssetIdentifiers(createdLocalIds)
                     onComplete(.success(fileURLs.count))
                 } else {
                     onComplete(.failure(error ?? NSError(domain: "FolioZero", code: 3, userInfo: [

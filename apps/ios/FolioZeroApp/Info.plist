@@ -28,7 +28,11 @@
 		<true/>
 	</dict>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>将你导出的画册长图保存到相册，不会修改原照片。</string>
+	<string>把你选择保存的照片、拼图或长图存到相册，不会修改原照片。</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>读取你允许的照片和拍摄时间，只在本机整理并推荐适合成组的照片，原图绝不上传。</string>
+	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
+	<true/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

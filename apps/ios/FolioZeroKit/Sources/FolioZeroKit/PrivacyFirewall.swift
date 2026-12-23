@@ -97,6 +97,7 @@ public enum PrivacyFirewall {
     ]
     private static let forbiddenPiiKeys: Set<String> = [
         "phone", "email", "idNumber", "rawOcrText",
+        "localIdentifier", "phAssetId", "phAssetLocalIdentifier", "photoLibraryId",
     ]
 
     private static let allowedPayloadKeys: Set<String> = [
@@ -131,6 +132,7 @@ public enum PrivacyFirewall {
         "(?i)https?://\\S+",
         "(?i)\\bwww\\.[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b",
         "(?i)\\b[A-Za-z0-9-]+\\.(?:com|cn|net|org|io|dev|app|jp|co|me|gov|edu)(?:/\\S*)?\\b",
+        "(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/l\\d+/\\d+",
     ]
 
     private static let gpsTextPatterns: [String] = [

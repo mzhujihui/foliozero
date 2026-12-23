@@ -21,9 +21,12 @@ public struct PrivacyAuditSheetView: View {
     public let onUseLocalRelayoutOnly: ((String) -> Void)?
     public let onTriggerExport: () -> Void
     public let onTestServerConnection: (String) async -> Bool
+    public let recommendationController: PhotoLibraryRecommendationController?
+    public let onRequestEnableRecommendation: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openURL) private var openURL
 
     @State private var activeTab: Tab
     @State private var showCulledDescriptions: Bool = false
@@ -34,6 +37,7 @@ public struct PrivacyAuditSheetView: View {
     @State private var serverDraftURL: String = ""
     @State private var serverProbeMessage: String?
     @State private var isProbingServer: Bool = false
+    @State private var recommendationActionBanner: String?
 
     // Isolated 5-case chaos self-test state
     @State private var isRunningChaos: Bool = false
@@ -50,7 +54,9 @@ public struct PrivacyAuditSheetView: View {
         onApproveRemoteSend: ((String) -> Void)? = nil,
         onUseLocalRelayoutOnly: ((String) -> Void)? = nil,
         onTriggerExport: @escaping () -> Void,
-        onTestServerConnection: @escaping (String) async -> Bool
+        onTestServerConnection: @escaping (String) async -> Bool,
+        recommendationController: PhotoLibraryRecommendationController? = nil,
+        onRequestEnableRecommendation: (() -> Void)? = nil
     ) {
         self.store = store
         self.palette = palette
@@ -59,6 +65,8 @@ public struct PrivacyAuditSheetView: View {
         self.onUseLocalRelayoutOnly = onUseLocalRelayoutOnly
         self.onTriggerExport = onTriggerExport
         self.onTestServerConnection = onTestServerConnection
+        self.recommendationController = recommendationController
+        self.onRequestEnableRecommendation = onRequestEnableRecommendation
         _activeTab = State(initialValue: initialTab)
     }
 
@@ -154,6 +162,10 @@ public struct PrivacyAuditSheetView: View {
         return VStack(alignment: .leading, spacing: 20) {
             zeroBytesHeroStage(report: report, hasPendingRequest: hasPendingRequest)
 
+            if let recController = recommendationController {
+                photoLibraryRecommendationPrivacyCard(controller: recController)
+            }
+
             if let prompt = pendingRemotePrompt {
                 pendingRemoteApprovalCard(prompt: prompt, report: report)
             }
@@ -209,12 +221,12 @@ public struct PrivacyAuditSheetView: View {
                 }
             }
 
-            // Honest scope & permission status statement
+            // Honest dynamic scope & permission status statement
             VStack(alignment: .leading, spacing: 6) {
-                Text("相册读取权限：未开启 · FolioZero 只看你手动选的照片")
+                Text(dynamicPermissionHeadline)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(palette.primaryText)
-                Text("原图始终留在你的手机里，不上传、不修改、不删除。若你主动连远端排版服务，也只会发文字描述（场景、配色、主体位置），不包含原图。")
+                Text("默认 0 相册读取权限；开启可选本地推荐后，仅在前台本机分析元数据与缩略图，0 字节原图或图库标识离开设备。若主动连远端排版，也只会发文字摘要，不包含原图。")
                     .font(.system(size: 12.5))
                     .foregroundStyle(palette.secondaryText)
                     .lineSpacing(3)
@@ -237,6 +249,34 @@ public struct PrivacyAuditSheetView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(palette.border, lineWidth: hairline)
+        )
+    }
+
+    private var dynamicPermissionHeadline: String {
+        guard let controller = recommendationController else {
+            return PhotoRecommendationAccessStatus.notDetermined.shortPrivacyHeadline
+        }
+        if controller.accessStatus.canReadLibrary && !controller.isFeatureEnabled {
+            return "相册读取权限：已暂停自动推荐 · 当前仅看你手动选的照片"
+        }
+        return controller.accessStatus.shortPrivacyHeadline
+    }
+
+    private func photoLibraryRecommendationPrivacyCard(controller: PhotoLibraryRecommendationController) -> some View {
+        RecommendationPrivacyStatusCardView(
+            controller: controller,
+            palette: palette,
+            hairline: hairline,
+            actionBanner: $recommendationActionBanner,
+            onRequestEnableRecommendation: {
+                dismiss()
+                onRequestEnableRecommendation?()
+            },
+            onOpenSettings: {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    openURL(url)
+                }
+            }
         )
     }
 
@@ -271,6 +311,14 @@ public struct PrivacyAuditSheetView: View {
     }
 
     private func resolveStatusPresentation(report: PrivacyAuditReport, hasPendingRequest: Bool) -> StatusPresentation {
+        if store.snapshot.frames.isEmpty {
+            return StatusPresentation(
+                heading: "本机运行 · 尚未联网",
+                detail: "尚未选择照片，0 字节外发",
+                icon: "checkmark.shield",
+                tint: palette.emeraldText
+            )
+        }
         if report.hasPrivacyViolation {
             return StatusPresentation(
                 heading: "已拦下发送",

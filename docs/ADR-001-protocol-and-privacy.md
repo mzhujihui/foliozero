@@ -44,6 +44,7 @@ Defined in [`spec/a2ui-catalog.v1.json`](../spec/a2ui-catalog.v1.json) and enfor
 
 ### Decision D: Zero-Raw-Image & Zero-Raw-GPS Outbound Semantic Contract
 Enforced by [`spec/privacy-payload.schema.json`](../spec/privacy-payload.schema.json) on both client pre-flight and server ingress:
+- **Zero library read permission by default**: cold launch never prompts for photo library read access; if a user explicitly opts in to local album recommendations, metadata and thumbnail clustering execute strictly on-device in the foreground only (ephemeral location distances are discarded immediately in memory), with 0 bytes of raw pixels or `PHAsset.localIdentifier` ever leaving the device.
 - Photos are referenced solely via opaque `asset://<tripId>/<frameId>` tokens; local filesystem paths and `PHAsset.localIdentifier` values never leave the device.
 - `additionalProperties: false` blocks undeclared fields. Recursive scanners reject image binary signatures (`data:image/`, `;base64,`, JPEG/PNG magic prefixes), image keys (`rawImage`, `imageBytes`, `imageBase64`, `base64`, `pixelBuffer`), raw GPS keys (`lat`, `lng`, `latitude`, `longitude`, `gps`, `coordinates`, `exactLocation`), and PII/raw OCR keys (`phone`, `email`, `idNumber`, `rawOcrText`).
 - Spatial and temporal context is coarsened on device to human-readable `relativeStopLabel` (e.g., `Stop 01 · Morning Stone Alley`) and `capturedTimeBucket` (e.g., `07:30-08:00`).

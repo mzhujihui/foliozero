@@ -22,7 +22,8 @@ On-device vision and color pipelines extract compact semantic summaries (opaque 
 +-----------------------------------------------------------------------------------+
 |                        iOS Device / Local Client (Local-First)                    |
 |                                                                                   |
-|  PhotosPicker (Explicit Selection)                                                |
+|  PhotosPicker (0-Permission Default) / Optional Foreground On-Device Album Feed    |
+|   - 0 library read permission by default; opt-in local feed runs foreground-only  |
 |        |                                                                          |
 |        v                                                                          |
 |  On-Device Vision & CoreImage Pipeline                                            |

@@ -1034,16 +1034,45 @@ public final class SurfaceStore: ObservableObject {
         }
     }
 
-    /// Deletes a user project directory and updates the index (read-only demo cannot be deleted).
+    /// Deletes a user project directory, cleans up orphaned working-copy assets not referenced by other projects,
+    /// and updates the index (read-only demo cannot be deleted).
     @discardableResult
     public func deleteProject(projectId: String) -> Bool {
         guard !BuiltInFixtures.isBuiltInDemoTripId(projectId) else { return false }
+
+        // Collect tokens owned by the deleted project before removing its directory
+        var candidateTokensToClean: Set<String> = []
+        if snapshot.tripId == projectId {
+            candidateTokensToClean.formUnion(snapshot.frames.map(\.assetToken))
+        } else if let snapURL = snapshotFileURL(forProjectId: projectId),
+                  let loaded = Self.loadFromDisk(url: snapURL)
+        {
+            candidateTokensToClean.formUnion(loaded.frames.map(\.assetToken))
+        }
+
         projectSummaries.removeAll { $0.projectId == projectId }
         if projectIdBeforeDemo == projectId {
             projectIdBeforeDemo = nil
         }
+        RecommendationLocalPreferenceStore.shared.removeProjectMapping(projectId: projectId)
+
         if let dir = snapshotFileURL(forProjectId: projectId)?.deletingLastPathComponent() {
             try? FileManager.default.removeItem(at: dir)
+        }
+
+        // Remove only working copies not referenced by any surviving project
+        if !candidateTokensToClean.isEmpty {
+            var survivingTokens: Set<String> = []
+            for summary in projectSummaries {
+                if let snapURL = snapshotFileURL(forProjectId: summary.projectId),
+                   let other = Self.loadFromDisk(url: snapURL)
+                {
+                    survivingTokens.formUnion(other.frames.map(\.assetToken))
+                }
+            }
+            for token in candidateTokensToClean where !survivingTokens.contains(token) && !token.hasPrefix("asset://\(LocalAssetStore.builtInTripId)/") {
+                assetStore.removeRegisteredAsset(for: token)
+            }
         }
         let nextActiveId: String? = (snapshot.tripId == projectId) ? projectSummaries.first?.projectId : (isViewingEmptyLanding || isReadOnlyDemoSession ? projectSummaries.first?.projectId : snapshot.tripId)
         let index = ProjectsIndex(version: 1, activeProjectId: nextActiveId, projects: projectSummaries)
@@ -2328,11 +2357,20 @@ public final class SurfaceStore: ObservableObject {
 
         let existingTokenSet = shouldStartFreshProject ? Set<String>() : Set(snapshot.frames.map(\.assetToken))
         var newTokens: [String] = []
+        var newlyCreatedTokens: [String] = []
         var deduplicatedCount = 0
         var failedCount = externalFailedCount
 
+        let rollbackNewlyCreatedAssets: () -> Void = { [assetStore] in
+            for token in newlyCreatedTokens {
+                assetStore.removeRegisteredAsset(for: token)
+            }
+            newlyCreatedTokens.removeAll()
+        }
+
         for (index, item) in cappedItems.enumerated() {
             if Task.isCancelled || myEpoch != importEpoch {
+                rollbackNewlyCreatedAssets()
                 return
             }
             busyMessage = "正在读取 \(index + 1)/\(cappedItems.count)…"
@@ -2346,6 +2384,9 @@ public final class SurfaceStore: ObservableObject {
                     deduplicatedCount += 1
                 } else if !newTokens.contains(reg.token) && !existingTokenSet.contains(reg.token) {
                     newTokens.append(reg.token)
+                    if !reg.deduplicated {
+                        newlyCreatedTokens.append(reg.token)
+                    }
                 } else {
                     deduplicatedCount += 1
                 }
@@ -2354,12 +2395,16 @@ public final class SurfaceStore: ObservableObject {
             }
         }
 
-        guard !Task.isCancelled, myEpoch == importEpoch else { return }
+        guard !Task.isCancelled, myEpoch == importEpoch else {
+            rollbackNewlyCreatedAssets()
+            return
+        }
 
         if !newTokens.isEmpty {
             do {
                 try assetStore.commitRegistry()
             } catch {
+                rollbackNewlyCreatedAssets()
                 statusBanner = "保存本机照片索引失败，当前作品保持不变"
                 return
             }
@@ -2383,7 +2428,10 @@ public final class SurfaceStore: ObservableObject {
             existingFrames: existingNonBuiltIn
         )
 
-        guard !Task.isCancelled, myEpoch == importEpoch else { return }
+        guard !Task.isCancelled, myEpoch == importEpoch else {
+            rollbackNewlyCreatedAssets()
+            return
+        }
 
         // Remove any registered files that unexpectedly failed downstream decoding
         let decodedTokens = Set(analysis.frames.map(\.assetToken))
@@ -2394,6 +2442,7 @@ public final class SurfaceStore: ObservableObject {
 
         // Critical invariant: if ALL imports fail to decode, keep the original work 100% intact
         guard !analysis.frames.isEmpty else {
+            rollbackNewlyCreatedAssets()
             statusBanner = "所选的 \(cappedItems.count + externalFailedCount) 张照片都无法读取，原作品保持不变"
             return
         }

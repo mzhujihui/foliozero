@@ -203,6 +203,9 @@ public struct ProjectsLibrarySheetView: View {
     public let palette: DarkroomPalette
     public let onCreateNewProject: () -> Void
     public let onAppendToCurrentProject: () -> Void
+    public let recommendationController: PhotoLibraryRecommendationController?
+    public let onSelectRecommendation: ((RecommendedAlbumCard) -> Void)?
+    public let onRequestEnableRecommendation: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
 
@@ -210,12 +213,18 @@ public struct ProjectsLibrarySheetView: View {
         store: SurfaceStore,
         palette: DarkroomPalette,
         onCreateNewProject: @escaping () -> Void,
-        onAppendToCurrentProject: @escaping () -> Void
+        onAppendToCurrentProject: @escaping () -> Void,
+        recommendationController: PhotoLibraryRecommendationController? = nil,
+        onSelectRecommendation: ((RecommendedAlbumCard) -> Void)? = nil,
+        onRequestEnableRecommendation: (() -> Void)? = nil
     ) {
         self.store = store
         self.palette = palette
         self.onCreateNewProject = onCreateNewProject
         self.onAppendToCurrentProject = onAppendToCurrentProject
+        self.recommendationController = recommendationController
+        self.onSelectRecommendation = onSelectRecommendation
+        self.onRequestEnableRecommendation = onRequestEnableRecommendation
     }
 
     private var hairline: CGFloat {
@@ -274,6 +283,11 @@ public struct ProjectsLibrarySheetView: View {
                                 }
                                 .buttonStyle(.plain)
                             }
+                        }
+
+                        // Top row recommendation strip for returning users inside "我的作品"
+                        if let recController = recommendationController {
+                            projectsRecommendationTopRow(controller: recController)
                         }
 
                         // User projects list
@@ -459,6 +473,60 @@ public struct ProjectsLibrarySheetView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(isCurrent ? palette.copperAccent : palette.border, lineWidth: isCurrent ? 1.2 : hairline)
         )
+    }
+
+    @ViewBuilder
+    private func projectsRecommendationTopRow(controller: PhotoLibraryRecommendationController) -> some View {
+        ProjectsRecommendationStripContainer(
+            controller: controller,
+            palette: palette,
+            hairline: hairline,
+            onSelectCard: { card in
+                dismiss()
+                onSelectRecommendation?(card)
+            },
+            onRequestEnable: {
+                dismiss()
+                onRequestEnableRecommendation?()
+            },
+            onManualPick: {
+                dismiss()
+                onCreateNewProject()
+            }
+        )
+    }
+}
+
+private struct ProjectsRecommendationStripContainer: View {
+    @ObservedObject var controller: PhotoLibraryRecommendationController
+    let palette: DarkroomPalette
+    let hairline: CGFloat
+    let onSelectCard: (RecommendedAlbumCard) -> Void
+    let onRequestEnable: () -> Void
+    let onManualPick: () -> Void
+
+    var body: some View {
+        if controller.accessStatus.canReadLibrary && controller.isFeatureEnabled {
+            RecommendedAlbumCarouselSection(
+                controller: controller,
+                palette: palette,
+                containerWidth: 360,
+                horizontalMargin: 0,
+                hairline: hairline,
+                compact: true,
+                onSelectCard: onSelectCard,
+                onManualPickFallback: onManualPick
+            )
+        } else if controller.accessStatus == .notDetermined {
+            RecommendationOptInBannerCard(
+                palette: palette,
+                title: "让我从最近照片里帮你挑一组",
+                subtitle: "纯前台本机整理近期图集，原图 0 字节上传",
+                buttonTitle: "开启",
+                hairline: hairline,
+                onTapAction: onRequestEnable
+            )
+        }
     }
 }
 
