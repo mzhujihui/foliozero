@@ -445,6 +445,8 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
     public var activeCarouselOrder: [String]
     /// Optional user-selected adaptive presentation archetype ("换个感觉 ↻"); nil means automatic DNA choice.
     public var preferredAdaptiveArchetype: AdaptivePresentationArchetype?
+    /// Optional real-photo freeform artboard draft state (backward-compatible; nil in legacy snapshots).
+    public var artboardDraft: RealPhotoArtboardDraft?
     /// Last user edit timestamp for multi-project sorting.
     public var updatedAt: Date
 
@@ -454,7 +456,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         case lastAssistantSummary, lastReasoning, userConfirmedAudit, themePreference
         case serverBaseURL, activeRunId, monochromeAssets
         case userLockedCoverToken, frameLocalMetadata
-        case projectRevision, activeMomentsOrder, activeCarouselOrder, preferredAdaptiveArchetype, updatedAt
+        case projectRevision, activeMomentsOrder, activeCarouselOrder, preferredAdaptiveArchetype, artboardDraft, updatedAt
     }
 
     public init(
@@ -486,6 +488,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         activeMomentsOrder: [String] = [],
         activeCarouselOrder: [String] = [],
         preferredAdaptiveArchetype: AdaptivePresentationArchetype? = nil,
+        artboardDraft: RealPhotoArtboardDraft? = nil,
         updatedAt: Date = Date()
     ) {
         self.tripId = tripId
@@ -516,6 +519,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         self.activeMomentsOrder = activeMomentsOrder
         self.activeCarouselOrder = activeCarouselOrder
         self.preferredAdaptiveArchetype = preferredAdaptiveArchetype
+        self.artboardDraft = artboardDraft
         self.updatedAt = updatedAt
     }
 
@@ -549,7 +553,23 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         activeMomentsOrder = try c.decodeIfPresent([String].self, forKey: .activeMomentsOrder) ?? []
         activeCarouselOrder = try c.decodeIfPresent([String].self, forKey: .activeCarouselOrder) ?? []
         preferredAdaptiveArchetype = try c.decodeIfPresent(AdaptivePresentationArchetype.self, forKey: .preferredAdaptiveArchetype)
+        artboardDraft = try c.decodeIfPresent(RealPhotoArtboardDraft.self, forKey: .artboardDraft)
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+
+    public func resolvedArtboardDraft() -> RealPhotoArtboardDraft {
+        if let draft = artboardDraft {
+            return draft
+        }
+        return RealPhotoArtboardDraft(
+            layoutKind: .thisMoment,
+            selectedTokens: [],
+            notesByAssetToken: [:],
+            customTitle: nil,
+            customFootNote: nil,
+            useAsCarouselCover: eligibleFrames.count > 4,
+            toneVariantIndex: 0
+        )
     }
 
     public var isBuiltInDemo: Bool {
@@ -1474,12 +1494,22 @@ public final class SurfaceStore: ObservableObject {
 
     public var currentExportBindingKey: ExportBindingKey {
         let dna = snapshot.computedStyleDNA()
+        let draft = snapshot.resolvedArtboardDraft()
+        let effectiveHash: String = {
+            if snapshot.publishMode == .artboardPoster {
+                return "\(dna.paperTheme.themeHash)|artboard:\(draft.draftSignature)"
+            }
+            if snapshot.publishMode == .xiaohongshuCarousel && draft.useAsCarouselCover {
+                return "\(dna.paperTheme.themeHash)|cover_artboard:\(draft.draftSignature)"
+            }
+            return dna.paperTheme.themeHash
+        }()
         return ExportBindingKey(
             projectId: snapshot.tripId,
             projectRevision: snapshot.projectRevision,
             publishMode: snapshot.publishMode,
             adaptiveArchetype: dna.archetype,
-            paperThemeHash: dna.paperTheme.themeHash
+            paperThemeHash: effectiveHash
         )
     }
 
@@ -1565,11 +1595,21 @@ public final class SurfaceStore: ObservableObject {
         let targetMode = mode ?? snapshot.publishMode
         guard let record = lastSavedExport else { return false }
         let dna = snapshot.computedStyleDNA()
+        let draft = snapshot.resolvedArtboardDraft()
+        let effectiveHash: String = {
+            if targetMode == .artboardPoster {
+                return "\(dna.paperTheme.themeHash)|artboard:\(draft.draftSignature)"
+            }
+            if targetMode == .xiaohongshuCarousel && draft.useAsCarouselCover {
+                return "\(dna.paperTheme.themeHash)|cover_artboard:\(draft.draftSignature)"
+            }
+            return dna.paperTheme.themeHash
+        }()
         return record.projectId == snapshot.tripId
             && record.projectRevision == snapshot.projectRevision
             && record.publishMode == targetMode
             && record.adaptiveArchetype == dna.archetype
-            && record.paperThemeHash == dna.paperTheme.themeHash
+            && record.paperThemeHash == effectiveHash
     }
 
     public func markExportSavedToPhotos(
@@ -2969,12 +3009,7 @@ public final class SurfaceStore: ObservableObject {
 
             if shouldStartFreshProject {
                 let initialPalette = OnDevicePhotoAnalyzer.aggregateDominantPalette(from: analysis.frames.filter { !$0.isCulled })
-                let initialDNA = CollectionAtmosphereEngine.analyze(
-                    frames: analysis.frames,
-                    localMetadata: analysis.localMetadataByToken,
-                    paletteHexes: initialPalette,
-                    isBuiltInDemo: false
-                )
+                let eligibleCount = analysis.frames.filter { !$0.isCulled }.count
                 let newSnap = FolioSnapshot(
                     tripId: targetTripId,
                     threadId: "thread_\(targetTripId)",
@@ -2982,14 +3017,18 @@ public final class SurfaceStore: ObservableObject {
                     title: "这组照片",
                     narrativeAnchor: nil,
                     narrativeStyle: .editorialClassic,
-                    publishMode: initialDNA.recommendedPublishMode,
+                    publishMode: .artboardPoster,
                     frames: analysis.frames,
                     palette: initialPalette,
                     themePreference: self.snapshot.themePreference,
                     serverBaseURL: self.snapshot.serverBaseURL,
                     userLockedCoverToken: nil,
                     frameLocalMetadata: analysis.localMetadataByToken,
-                    projectRevision: 1
+                    projectRevision: 1,
+                    artboardDraft: RealPhotoArtboardDraft(
+                        layoutKind: .thisMoment,
+                        useAsCarouselCover: eligibleCount > 4
+                    )
                 )
                 self.snapshot = newSnap
                 self.isViewingEmptyLanding = false
@@ -3518,6 +3557,180 @@ public final class SurfaceStore: ObservableObject {
     public func setPublishMode(_ mode: PublishMode) {
         guard snapshot.publishMode != mode else { return }
         snapshot.publishMode = mode
+        invalidateTransientExportState()
+        persistToDisk()
+    }
+
+    // MARK: - Real-Photo Artboard Cooperative Light Editing (Persisted, Revision-Tracked & Undoable)
+
+    public func setArtboardLayoutKind(_ kind: RealPhotoArtboardLayoutKind) {
+        var draft = snapshot.resolvedArtboardDraft()
+        guard draft.layoutKind != kind else { return }
+        pushUndoSnapshot(kind: .relayout, label: "撤回换讲法")
+        draft.layoutKind = kind
+        snapshot.artboardDraft = draft
+        snapshot.projectRevision &+= 1
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        persistToDisk()
+    }
+
+    @discardableResult
+    public func cycleArtboardLayoutKind() -> RealPhotoArtboardLayoutKind {
+        let next = snapshot.resolvedArtboardDraft().layoutKind.next
+        setArtboardLayoutKind(next)
+        return next
+    }
+
+    public func cycleArtboardToneVariant() {
+        var draft = snapshot.resolvedArtboardDraft()
+        pushUndoSnapshot(kind: .relayout, label: "撤回换纸感")
+        draft.toneVariantIndex = (draft.toneVariantIndex + 1) % 3
+        snapshot.artboardDraft = draft
+        snapshot.projectRevision &+= 1
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        persistToDisk()
+    }
+
+    /// Binds or clears a photo-specific note keyed strictly by assetToken (empty removes the note cleanly).
+    public func setArtboardNote(_ text: String?, forAssetToken token: String) {
+        guard snapshot.frames.contains(where: { $0.assetToken == token }) else { return }
+        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var draft = snapshot.resolvedArtboardDraft()
+        let prev = draft.notesByAssetToken[token] ?? ""
+        guard prev != trimmed else { return }
+        pushUndoSnapshot(kind: .relayout, label: "撤回改旁注")
+        if trimmed.isEmpty {
+            draft.notesByAssetToken.removeValue(forKey: token)
+        } else {
+            draft.notesByAssetToken[token] = String(trimmed.prefix(48))
+        }
+        snapshot.artboardDraft = draft
+        snapshot.projectRevision &+= 1
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        persistToDisk()
+    }
+
+    public func setArtboardCustomTitle(_ text: String?) {
+        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var draft = snapshot.resolvedArtboardDraft()
+        let prev = draft.customTitle ?? ""
+        guard prev != trimmed else { return }
+        pushUndoSnapshot(kind: .relayout, label: "撤回改标题")
+        draft.customTitle = trimmed.isEmpty ? nil : String(trimmed.prefix(32))
+        snapshot.artboardDraft = draft
+        snapshot.projectRevision &+= 1
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        persistToDisk()
+    }
+
+    public func setArtboardCustomFootNote(_ text: String?) {
+        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var draft = snapshot.resolvedArtboardDraft()
+        let prev = draft.customFootNote ?? ""
+        guard prev != trimmed else { return }
+        pushUndoSnapshot(kind: .relayout, label: "撤回改落款")
+        draft.customFootNote = trimmed.isEmpty ? nil : String(trimmed.prefix(36))
+        snapshot.artboardDraft = draft
+        snapshot.projectRevision &+= 1
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        persistToDisk()
+    }
+
+    /// Pins a photo as the artboard Hero (preserving its manual grade and bound notes across all layout switches).
+    public func pinArtboardHero(assetToken: String) {
+        guard snapshot.frames.contains(where: { $0.assetToken == assetToken && !$0.isCulled }) else { return }
+        var draft = snapshot.resolvedArtboardDraft()
+        if !draft.selectedTokens.isEmpty && !draft.selectedTokens.contains(assetToken) {
+            if draft.selectedTokens.count >= 4 {
+                draft.selectedTokens[draft.selectedTokens.count - 1] = assetToken
+            } else {
+                draft.selectedTokens.insert(assetToken, at: 0)
+            }
+            snapshot.artboardDraft = draft
+        }
+        setCoverAsset(assetToken: assetToken)
+        statusBanner = "已钉住主角 · 怎么换讲法都稳坐主角位"
+    }
+
+    /// Releases the pinned hero lock so automatic hero selection can resume if desired.
+    public func unpinArtboardHero() {
+        guard let pinned = snapshot.userLockedCoverToken else { return }
+        pushUndoSnapshot(kind: .relayout, label: "撤回松开主角钉")
+        var updated = snapshot
+        updated.userLockedCoverToken = nil
+        if let idx = updated.frames.firstIndex(where: { $0.assetToken == pinned }) {
+            updated.frames[idx].locked = false
+        }
+        updated.lockedAssets.removeValue(forKey: pinned)
+        updated.projectRevision &+= 1
+        snapshot = updated
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        persistToDisk()
+        statusBanner = "已松开主角小钉"
+    }
+
+    /// Replaces a photo slot inside the real-photo artboard, optionally migrating its photo-bound note.
+    public func replaceArtboardPhoto(oldToken: String, with newToken: String, keepNote: Bool) {
+        guard oldToken != newToken,
+              snapshot.frames.contains(where: { $0.assetToken == newToken })
+        else { return }
+        pushUndoSnapshot(kind: .swap, label: "撤回换图")
+        var updated = snapshot
+
+        // Ensure replacement frame is eligible (un-cull if chosen from unselected pool)
+        if let newIdx = updated.frames.firstIndex(where: { $0.assetToken == newToken }), updated.frames[newIdx].isCulled {
+            updated.frames[newIdx].isCulled = false
+            updated.frames[newIdx].cullReason = nil
+            updated.frameLocalMetadata[newToken]?.cullReasonTag = nil
+        }
+
+        var draft = updated.resolvedArtboardDraft()
+        if draft.selectedTokens.isEmpty {
+            let current = RealPhotoArtboardEngine.selectPosterFrames(from: updated, draft: draft).frames.map(\.assetToken)
+            draft.selectedTokens = current
+        }
+        if let pos = draft.selectedTokens.firstIndex(of: oldToken) {
+            draft.selectedTokens[pos] = newToken
+        } else if draft.selectedTokens.count < 4 {
+            draft.selectedTokens.append(newToken)
+        }
+
+        if let oldNote = draft.notesByAssetToken.removeValue(forKey: oldToken), keepNote {
+            draft.notesByAssetToken[newToken] = oldNote
+        }
+
+        // If replacing the currently pinned hero, release the old lock first and transfer hero cleanly
+        if updated.userLockedCoverToken == oldToken {
+            if let oldIdx = updated.frames.firstIndex(where: { $0.assetToken == oldToken }) {
+                updated.frames[oldIdx].locked = false
+            }
+            updated.lockedAssets.removeValue(forKey: oldToken)
+            updated.userLockedCoverToken = newToken
+            Self.synchronizeCoverTransaction(to: newToken, on: &updated)
+        }
+
+        updated.artboardDraft = draft
+        updated.projectRevision &+= 1
+        snapshot = updated
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        persistToDisk()
+        statusBanner = "已换好照片"
+    }
+
+    public func setUseArtboardAsCarouselCover(_ enabled: Bool) {
+        var draft = snapshot.resolvedArtboardDraft()
+        guard draft.useAsCarouselCover != enabled else { return }
+        draft.useAsCarouselCover = enabled
+        snapshot.artboardDraft = draft
+        snapshot.projectRevision &+= 1
+        mutationGeneration += 1
         invalidateTransientExportState()
         persistToDisk()
     }

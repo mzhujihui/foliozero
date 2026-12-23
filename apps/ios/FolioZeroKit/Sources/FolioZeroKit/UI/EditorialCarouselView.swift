@@ -226,6 +226,8 @@ public struct EditorialCarouselView: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var activeSlideIndex: Int? = 0
+    @State private var artboardCoverImage: UIImage?
+    @State private var artboardCoverKey: String?
 
     public init(
         store: SurfaceStore,
@@ -275,6 +277,32 @@ public struct EditorialCarouselView: View {
         return store.snapshot.isBuiltInDemo ? BuiltInFixtures.defaultDemoTitle : "这组画刊"
     }
 
+    private var usesArtboardCover: Bool {
+        store.snapshot.resolvedArtboardDraft().useAsCarouselCover && !store.snapshot.eligibleFrames.isEmpty
+    }
+
+    private var artboardCoverSignature: String {
+        "\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|\(store.snapshot.resolvedArtboardDraft().draftSignature)|\(store.snapshot.userLockedCoverToken ?? "")"
+    }
+
+    private func refreshArtboardCoverIfNeeded() {
+        guard usesArtboardCover else { return }
+        let sig = artboardCoverSignature
+        guard sig != artboardCoverKey || artboardCoverImage == nil else { return }
+        let snap = store.snapshot
+        Task.detached(priority: .userInitiated) {
+            guard let output = RealPhotoArtboardEngine.buildArtboard(from: snap) else { return }
+            let (cg, _) = RealPhotoArtboardEngine.render(output: output, scale: 0.65, strict: true)
+            let ui = cg.map { UIImage(cgImage: $0) }
+            await MainActor.run {
+                if let ui {
+                    self.artboardCoverImage = ui
+                    self.artboardCoverKey = sig
+                }
+            }
+        }
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             if let alert = store.fallbackAlert {
@@ -292,6 +320,34 @@ public struct EditorialCarouselView: View {
                     .padding(.horizontal, metrics.horizontalMargin)
 
                 carouselDeck
+
+                // Quiet unified linkage toggle: reuse the current freeform artboard as Slide 1 cover!
+                if slides.count >= 2 && (activeSlideIndex ?? 0) == 0 {
+                    HStack(spacing: 8) {
+                        Image(systemName: usesArtboardCover ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(usesArtboardCover ? palette.copperAccent : palette.secondaryText)
+                        Text("封面复用当前「画报」")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(palette.primaryText)
+                        Spacer()
+                        Button(usesArtboardCover ? "已开启" : "开启") {
+                            FolioHaptics.selection()
+                            store.setUseArtboardAsCarouselCover(!usesArtboardCover)
+                        }
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(usesArtboardCover ? palette.copperAccent : palette.secondaryText)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(palette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(usesArtboardCover ? palette.copperStroke : palette.border, lineWidth: 1.0 / max(1.0, displayScale))
+                    )
+                    .padding(.horizontal, metrics.horizontalMargin)
+                }
 
                 if slides.count > 1 {
                     pageIndicatorRow
@@ -337,6 +393,12 @@ public struct EditorialCarouselView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear {
+            refreshArtboardCoverIfNeeded()
+        }
+        .onChange(of: artboardCoverSignature) { _, _ in
+            refreshArtboardCoverIfNeeded()
+        }
         .onChange(of: slides.count) { _, newCount in
             if let idx = activeSlideIndex, idx >= newCount {
                 activeSlideIndex = 0
@@ -420,22 +482,40 @@ public struct EditorialCarouselView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 14) {
                         ForEach(Array(slides.enumerated()), id: \.element.id) { idx, slide in
-                            let spec = EditorialPageSpec.build(for: slide, dna: currentDNA)
-                            EditorialPageSpecCardView(
-                                spec: spec,
-                                cardWidth: cardWidth,
-                                monochromeAssets: store.snapshot.monochromeAssets,
-                                selectedAssetToken: selectedAssetToken,
-                                isComparingOriginal: isComparingOriginal,
-                                tier: .display,
-                                isInteractive: true,
-                                onTapFrame: { frame in
-                                    FolioHaptics.selection()
-                                    withAnimation(.easeOut(duration: 0.2)) {
-                                        selectedAssetToken = (selectedAssetToken == frame.assetToken) ? nil : frame.assetToken
-                                    }
+                            Group {
+                                if idx == 0, usesArtboardCover, let coverUI = artboardCoverImage {
+                                    let cardH = (cardWidth * (4.0 / 3.0)).rounded()
+                                    Image(uiImage: coverUI)
+                                        .resizable()
+                                        .interpolation(.high)
+                                        .scaledToFill()
+                                        .frame(width: cardWidth, height: cardH)
+                                        .clipped()
+                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                .stroke(palette.copperStroke, lineWidth: 1.0 / max(1.0, displayScale))
+                                        )
+                                        .shadow(color: Color.black.opacity(currentDNA.paperTheme.isDark ? 0.42 : 0.10), radius: 14, y: 6)
+                                } else {
+                                    let spec = EditorialPageSpec.build(for: slide, dna: currentDNA)
+                                    EditorialPageSpecCardView(
+                                        spec: spec,
+                                        cardWidth: cardWidth,
+                                        monochromeAssets: store.snapshot.monochromeAssets,
+                                        selectedAssetToken: selectedAssetToken,
+                                        isComparingOriginal: isComparingOriginal,
+                                        tier: .display,
+                                        isInteractive: true,
+                                        onTapFrame: { frame in
+                                            FolioHaptics.selection()
+                                            withAnimation(.easeOut(duration: 0.2)) {
+                                                selectedAssetToken = (selectedAssetToken == frame.assetToken) ? nil : frame.assetToken
+                                            }
+                                        }
+                                    )
                                 }
-                            )
+                            }
                             .scrollTransition(.interactive, axis: .horizontal) { content, phase in
                                 content
                                     .scaleEffect((reduceMotion || phase.isIdentity) ? 1.0 : 0.94)

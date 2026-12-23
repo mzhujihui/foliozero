@@ -69,36 +69,125 @@ public enum NarrativeStyle: String, Codable, Sendable, CaseIterable {
     }
 }
 
-/// Three high-frequency social publishing formats supported by FolioZero.
+/// Four unified social publishing formats supported by FolioZero.
 public enum PublishMode: String, Codable, Sendable, CaseIterable, Identifiable {
-    case momentsGrid = "moments_grid"
+    case artboardPoster = "artboard_poster"
     case xiaohongshuCarousel = "xiaohongshu_carousel"
+    case momentsGrid = "moments_grid"
     case longFormZine = "long_form_zine"
 
     public var id: String { rawValue }
 
     public var shortTitle: String {
         switch self {
+        case .artboardPoster: return "画报"
+        case .xiaohongshuCarousel: return "多页刊"
         case .momentsGrid: return "九宫格"
-        case .xiaohongshuCarousel: return "3:4 轮播"
         case .longFormZine: return "长图"
         }
     }
 
     public var fullTitle: String {
         switch self {
+        case .artboardPoster: return "画报"
+        case .xiaohongshuCarousel: return "多页刊"
         case .momentsGrid: return "九宫格"
-        case .xiaohongshuCarousel: return "3:4 轮播"
         case .longFormZine: return "长图"
         }
     }
 
     public var systemIcon: String {
         switch self {
-        case .momentsGrid: return "square.grid.3x3"
+        case .artboardPoster: return "rectangle.portrait.inset.filled"
         case .xiaohongshuCarousel: return "rectangle.portrait.on.rectangle.portrait"
+        case .momentsGrid: return "square.grid.3x3"
         case .longFormZine: return "doc.richtext"
         }
+    }
+}
+
+/// Three structurally distinct offline narrative layouts for the real-photo freeform artboard.
+public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable, Identifiable {
+    case thisMoment = "this_moment"
+    case fromStart = "from_start"
+    case magazinePage = "magazine_page"
+
+    public var id: String { rawValue }
+
+    public var displayTitle: String {
+        switch self {
+        case .thisMoment: return "这一刻"
+        case .fromStart: return "从头看"
+        case .magazinePage: return "画刊页"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .thisMoment: return "主角大画面 · 前后片段 · 票根收尾"
+        case .fromStart: return "按先后顺序展开 · 主角格放大停顿"
+        case .magazinePage: return "按画面气质自动配画刊与留白"
+        }
+    }
+
+    public var next: RealPhotoArtboardLayoutKind {
+        switch self {
+        case .thisMoment: return .fromStart
+        case .fromStart: return .magazinePage
+        case .magazinePage: return .thisMoment
+        }
+    }
+}
+
+/// Persisted personal real-photo artboard draft inside FolioSnapshot (revision-tracked & undoable).
+public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
+    public var layoutKind: RealPhotoArtboardLayoutKind
+    /// Explicit included photo tokens (1...4). Empty falls back to deterministic selection from eligibleFrames.
+    public var selectedTokens: [String]
+    /// Photo-bound notes keyed strictly by assetToken so notes always travel with their photo across hero/layout switches.
+    public var notesByAssetToken: [String: String]
+    /// Optional user-written title; nil/empty means cleanly omitted (never fake copy).
+    public var customTitle: String?
+    /// Optional user-written bottom ticket note; nil/empty means cleanly omitted.
+    public var customFootNote: String?
+    /// Whether 「多页刊」 Slide 1 reuses the current rendered artboard poster as its cover.
+    public var useAsCarouselCover: Bool
+    /// Subtle paper/ink tone variant index (0, 1, 2).
+    public var toneVariantIndex: Int
+
+    public init(
+        layoutKind: RealPhotoArtboardLayoutKind = .thisMoment,
+        selectedTokens: [String] = [],
+        notesByAssetToken: [String: String] = [:],
+        customTitle: String? = nil,
+        customFootNote: String? = nil,
+        useAsCarouselCover: Bool = true,
+        toneVariantIndex: Int = 0
+    ) {
+        self.layoutKind = layoutKind
+        self.selectedTokens = selectedTokens
+        self.notesByAssetToken = notesByAssetToken
+        self.customTitle = customTitle
+        self.customFootNote = customFootNote
+        self.useAsCarouselCover = useAsCarouselCover
+        self.toneVariantIndex = toneVariantIndex
+    }
+
+    /// Deterministic compact signature for cache isolation & export identity verification.
+    public var draftSignature: String {
+        let sortedNotes = notesByAssetToken
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key)=\($0.value)" }
+            .joined(separator: ";")
+        return [
+            layoutKind.rawValue,
+            selectedTokens.joined(separator: ","),
+            sortedNotes,
+            customTitle ?? "",
+            customFootNote ?? "",
+            useAsCarouselCover ? "1" : "0",
+            "\(toneVariantIndex)",
+        ].joined(separator: "|")
     }
 }
 
@@ -795,6 +884,9 @@ public struct FrameLocalMetadata: Codable, Sendable, Equatable {
     public var detectedFaceCount: Int?
     public var peopleCountBucket: PeopleCountBucket?
     public var sceneBrief: FrameSceneBrief?
+    /// Local-only cached Vision face & pet boxes (top-left normalized 0...1) reused by the real-photo artboard solver.
+    /// Never serialized into OutboundPrivacyPayload.
+    public var detectedFaceBoxes: [ArtboardFaceBox]?
 
     public init(
         capturedTimestamp: TimeInterval? = nil,
@@ -808,7 +900,8 @@ public struct FrameLocalMetadata: Codable, Sendable, Equatable {
         classifiedTags: [ClassifiedSceneTag]? = nil,
         detectedFaceCount: Int? = nil,
         peopleCountBucket: PeopleCountBucket? = nil,
-        sceneBrief: FrameSceneBrief? = nil
+        sceneBrief: FrameSceneBrief? = nil,
+        detectedFaceBoxes: [ArtboardFaceBox]? = nil
     ) {
         self.capturedTimestamp = capturedTimestamp
         self.hasReliableCaptureTime = hasReliableCaptureTime
@@ -822,6 +915,7 @@ public struct FrameLocalMetadata: Codable, Sendable, Equatable {
         self.detectedFaceCount = detectedFaceCount
         self.peopleCountBucket = peopleCountBucket
         self.sceneBrief = sceneBrief
+        self.detectedFaceBoxes = detectedFaceBoxes
     }
 
     public var capturedDate: Date? {

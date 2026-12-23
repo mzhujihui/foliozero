@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreImage
 import CoreText
+import CryptoKit
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -9,6 +10,33 @@ import Vision
 #if canImport(UIKit)
 import UIKit
 #endif
+
+/// Whole-page render cache key binding project identity, revision, document, scale, and asset/parameter signature.
+public struct ArtboardRenderCacheKey: Hashable, Sendable {
+    public let projectId: String
+    public let projectRevision: UInt64
+    public let documentId: String
+    public let scaleBucket: Int
+    public let contentSignature: String
+
+    public init(
+        projectId: String,
+        projectRevision: UInt64,
+        documentId: String,
+        scale: Double,
+        contentSignature: String
+    ) {
+        self.projectId = projectId
+        self.projectRevision = projectRevision
+        self.documentId = documentId
+        self.scaleBucket = Int((scale * 1000).rounded())
+        self.contentSignature = contentSignature
+    }
+
+    public var namespaceString: String {
+        "\(projectId)#r\(projectRevision)#\(documentId)#s\(scaleBucket)#\(contentSignature)"
+    }
+}
 
 /// Pure native Core Graphics + Core Text + Core Image Display P3 renderer for FolioZero Scheme C ArtboardDocument.
 public final class ArtboardNativeRenderer: @unchecked Sendable {
@@ -42,20 +70,28 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
     // MARK: - Public Rendering Entry Points
 
     /// Runs R1-R4 solver first and renders the solved ArtboardDocument into a Display P3 CGImage.
+    /// Set `allowPlaceholderFallback = false` for personal real-photo renders & exports so missing or undecodable photos
+    /// NEVER silently degrade to placeholder graphics or bundled samples.
     public func solveAndRender(
         document: ArtboardDocument,
         assets: [String: ArtboardAssetMeta],
         imageProvider: ((String) -> CGImage?)? = nil,
         bindContext: ArtboardBindContext = .empty,
-        scale: Double = 1.0
+        scale: Double = 1.0,
+        allowPlaceholderFallback: Bool = true,
+        cacheNamespace: String? = nil
     ) -> (image: CGImage?, report: ArtboardSolverResult) {
         let report = ArtboardConstraintSolver.solve(
             document: document,
             assets: assets,
             imageProvider: imageProvider,
             bindContext: bindContext,
-            initialExportScale: max(0.9, scale)
+            initialExportScale: max(0.9, scale),
+            allowPlaceholderFallback: allowPlaceholderFallback
         )
+        if !allowPlaceholderFallback && report.unresolvedViolations.contains(where: { $0.rule == .R1 }) {
+            return (nil, report)
+        }
         let effectiveScale = scale < 0.9 ? scale : report.exportScale
         let image = render(
             document: report.document,
@@ -63,23 +99,47 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
             photoCrops: report.photoCrops,
             imageProvider: imageProvider,
             bindContext: bindContext,
-            scale: effectiveScale
+            scale: effectiveScale,
+            allowPlaceholderFallback: allowPlaceholderFallback,
+            cacheNamespace: cacheNamespace
         )
         return (image, report)
     }
 
     /// Renders an ArtboardDocument directly to a Display P3 CGImage (1200x1600 at scale=1.0).
+    /// In strict mode (`allowPlaceholderFallback == false`), aborts and returns `nil` if any referenced photo
+    /// is missing or fails to decode instead of drawing placeholder boxes.
     public func render(
         document doc: ArtboardDocument,
         assets: [String: ArtboardAssetMeta],
         photoCrops: [String: CGRect] = [:],
         imageProvider: ((String) -> CGImage?)? = nil,
         bindContext: ArtboardBindContext = .empty,
-        scale: Double = 1.0
+        scale: Double = 1.0,
+        allowPlaceholderFallback: Bool = true,
+        cacheNamespace: String? = nil
     ) -> CGImage? {
         let safeScale = max(0.15, min(2.0, scale))
         let pixelW = max(1, Int((doc.canvas.width * safeScale).rounded()))
         let pixelH = max(1, Int((doc.canvas.height * safeScale).rounded()))
+
+        let state = RenderContext(
+            doc: doc,
+            assets: assets,
+            photoCrops: photoCrops,
+            imageProvider: imageProvider,
+            bindContext: bindContext,
+            scale: CGFloat(safeScale),
+            allowPlaceholderFallback: allowPlaceholderFallback,
+            cacheNamespace: cacheNamespace ?? doc.id
+        )
+
+        // Strict pre-flight: verify every photo node has real decoded pixels before allocating or returning output.
+        if !allowPlaceholderFallback {
+            if !verifyAllPhotoNodesDecodable(nodes: doc.nodes, state: state) {
+                return nil
+            }
+        }
 
         guard let ctx = CGContext(
             data: nil,
@@ -103,14 +163,6 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         ctx.scaleBy(x: CGFloat(safeScale), y: -CGFloat(safeScale))
 
         let canvasRect = CGRect(x: 0, y: 0, width: doc.canvas.width, height: doc.canvas.height)
-        let state = RenderContext(
-            doc: doc,
-            assets: assets,
-            photoCrops: photoCrops,
-            imageProvider: imageProvider,
-            bindContext: bindContext,
-            scale: CGFloat(safeScale)
-        )
 
         // 1. Canvas background
         fillPath(
@@ -133,6 +185,10 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
 
         // 4. Canvas over-textures (automatically punching out all photo windows per R1)
         renderCanvasTextures(layer: .over, in: ctx, canvasRect: canvasRect, state: state)
+
+        if !allowPlaceholderFallback && state.tracker.missingAssetEncountered {
+            return nil
+        }
 
         return ctx.makeImage()
     }
@@ -196,6 +252,10 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
 
     // MARK: - Internal Render Context
 
+    private final class RenderFailureTracker {
+        var missingAssetEncountered = false
+    }
+
     private struct RenderContext {
         let doc: ArtboardDocument
         let assets: [String: ArtboardAssetMeta]
@@ -203,6 +263,106 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         let imageProvider: ((String) -> CGImage?)?
         let bindContext: ArtboardBindContext
         let scale: CGFloat
+        let allowPlaceholderFallback: Bool
+        let cacheNamespace: String
+        let tracker = RenderFailureTracker()
+    }
+
+    private func verifyAllPhotoNodesDecodable(nodes: [ArtboardNode], state: RenderContext) -> Bool {
+        for node in nodes {
+            switch node {
+            case .group(let g):
+                if !verifyAllPhotoNodesDecodable(nodes: g.children, state: state) {
+                    return false
+                }
+            case .photo(let p):
+                guard let asset = state.assets[p.asset],
+                      let img = resolvePhotoImage(for: asset, state: state),
+                      img.width > 0, img.height > 0
+                else {
+                    return false
+                }
+            default:
+                break
+            }
+        }
+        return true
+    }
+
+    private func resolvePhotoImage(for asset: ArtboardAssetMeta, state: RenderContext) -> CGImage? {
+        if let provider = state.imageProvider {
+            if let provided = provider(asset.file) {
+                return provided
+            }
+            if !state.allowPlaceholderFallback {
+                return nil
+            }
+        }
+        return ArtboardBuiltInLibrary.loadCGImage(for: asset.file)
+    }
+
+    /// Computes a fast deterministic pixel-content + dimension fingerprint for a CGImage
+    /// so reusing the same asset file/slot identifier with different image pixels NEVER hits stale cache entries.
+    public static func imageContentFingerprint(for image: CGImage) -> String {
+        var hasher = SHA256()
+        let header: [UInt64] = [
+            UInt64(image.width),
+            UInt64(image.height),
+            UInt64(image.bitsPerComponent),
+            UInt64(image.bitsPerPixel),
+            UInt64(image.bytesPerRow),
+            UInt64(image.bitmapInfo.rawValue),
+        ]
+        header.withUnsafeBytes { hasher.update(bufferPointer: $0) }
+        if let csName = image.colorSpace?.name as String? {
+            hasher.update(data: Data(csName.utf8))
+        }
+
+        if let cfData = image.dataProvider?.data {
+            let totalBytes = CFDataGetLength(cfData)
+            if let basePtr = CFDataGetBytePtr(cfData), totalBytes > 0 {
+                if totalBytes <= 65_536 {
+                    hasher.update(bufferPointer: UnsafeRawBufferPointer(start: basePtr, count: totalBytes))
+                } else {
+                    // Hash 64 evenly strided 1024-byte slices across the whole buffer + exact center row
+                    let sampleSize = 1024
+                    let sampleCount = 64
+                    let maxStart = max(0, totalBytes - sampleSize)
+                    for i in 0..<sampleCount {
+                        let offset = (maxStart * i) / max(1, sampleCount - 1)
+                        let len = min(sampleSize, totalBytes - offset)
+                        hasher.update(bufferPointer: UnsafeRawBufferPointer(start: basePtr.advanced(by: offset), count: len))
+                    }
+                    let centerRowOffset = (image.height / 2) * image.bytesPerRow
+                    if centerRowOffset < totalBytes {
+                        let len = min(image.bytesPerRow, totalBytes - centerRowOffset)
+                        hasher.update(bufferPointer: UnsafeRawBufferPointer(start: basePtr.advanced(by: centerRowOffset), count: len))
+                    }
+                }
+            }
+        } else {
+            // Fallback for synthetic/lazy CGImages without accessible dataProvider bytes
+            let thumbSide = 16
+            var buf = [UInt8](repeating: 0, count: thumbSide * thumbSide * 4)
+            let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            if let ctx = CGContext(
+                data: &buf,
+                width: thumbSide,
+                height: thumbSide,
+                bitsPerComponent: 8,
+                bytesPerRow: thumbSide * 4,
+                space: srgb,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) {
+                ctx.interpolationQuality = .low
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: thumbSide, height: thumbSide))
+                buf.withUnsafeBytes { hasher.update(bufferPointer: $0) }
+            }
+        }
+
+        let digest = hasher.finalize()
+        let hex = digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+        return "\(hex)_\(image.width)x\(image.height)"
     }
 
     // MARK: - Node Dispatch
@@ -931,13 +1091,16 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         ctx.clip()
 
         if let asset = state.assets[node.asset],
-           let rawImage = state.imageProvider?(asset.file) ?? ArtboardBuiltInLibrary.loadCGImage(for: asset.file)
+           let rawImage = resolvePhotoImage(for: asset, state: state)
         {
-            let graded = applyGrade(node.grade, to: rawImage, cacheKeyPrefix: asset.file)
             let pathKey = path.map(String.init).joined(separator: ".")
             let crop = state.photoCrops[pathKey]
                 ?? (node.id.flatMap { state.photoCrops[$0] })
                 ?? ArtboardConstraintSolver.computeCropRect(photo: node, asset: asset).crop
+            let cropSig = "\(Int(crop.minX.rounded())),\(Int(crop.minY.rounded())),\(Int(crop.width.rounded())),\(Int(crop.height.rounded()))"
+            let contentFP = Self.imageContentFingerprint(for: rawImage)
+            let cachePrefix = "\(state.cacheNamespace)|\(asset.file)|\(contentFP)|\(cropSig)"
+            let graded = applyGrade(node.grade, to: rawImage, cacheKeyPrefix: cachePrefix)
 
             let PW = asset.cgPixelSize.width
             let PH = asset.cgPixelSize.height
@@ -949,8 +1112,12 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
                 height: PH * s
             )
             drawImageFlipped(graded, in: drawRect, context: ctx)
+        } else if !state.allowPlaceholderFallback {
+            state.tracker.missingAssetEncountered = true
+            ctx.restoreGState()
+            return
         } else {
-            // Safe degraded placeholder for missing asset
+            // Safe degraded placeholder for built-in showcase missing asset
             ctx.setFillColor(ArtboardColor(space: .displayP3, r: 0.88, g: 0.86, b: 0.82).cgColor)
             ctx.fill(win)
             ctx.setStrokeColor(ArtboardColor(space: .displayP3, r: 0.65, g: 0.62, b: 0.58).cgColor)
@@ -989,14 +1156,21 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         state: RenderContext
     ) {
         guard let asset = state.assets[node.asset],
-              let rawImage = state.imageProvider?(asset.file) ?? ArtboardBuiltInLibrary.loadCGImage(for: asset.file)
-        else { return }
-
-        guard let maskCG = personSegmentationMask(for: rawImage, key: asset.file) else {
+              let rawImage = resolvePhotoImage(for: asset, state: state)
+        else {
+            if !state.allowPlaceholderFallback {
+                state.tracker.missingAssetEncountered = true
+            }
             return
         }
 
-        let graded = applyGrade(node.grade, to: rawImage, cacheKeyPrefix: asset.file)
+        let contentFP = Self.imageContentFingerprint(for: rawImage)
+        let matteKey = "\(state.cacheNamespace)|\(asset.file)|\(contentFP)"
+        guard let maskCG = personSegmentationMask(for: rawImage, key: matteKey) else {
+            return
+        }
+
+        let graded = applyGrade(node.grade, to: rawImage, cacheKeyPrefix: matteKey)
         let ciPhoto = CIImage(cgImage: graded)
         var ciMask = CIImage(cgImage: maskCG)
         let sx = ciPhoto.extent.width / max(1, ciMask.extent.width)
@@ -1051,6 +1225,7 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
             let ciMask = CIImage(cvPixelBuffer: pixelBuffer)
             guard let cgMask = ciContext.createCGImage(ciMask, from: ciMask.extent) else { return nil }
             cacheLock.lock()
+            if matteMaskCache.count >= 24 { matteMaskCache.removeAll() }
             matteMaskCache[key] = cgMask
             cacheLock.unlock()
             return cgMask
@@ -1128,6 +1303,7 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
 
         if let outCG = ciContext.createCGImage(ci, from: extent, format: .RGBA8, colorSpace: p3ColorSpace) {
             cacheLock.lock()
+            if gradedImageCache.count >= 64 { gradedImageCache.removeAll() }
             gradedImageCache[key] = outCG
             cacheLock.unlock()
             return outCG

@@ -22,7 +22,7 @@ public final class ArtboardShowcaseStore: ObservableObject {
     }
 
     public func ensureThumbnail(pack: ArtboardPack, doc: ArtboardDocument) {
-        let key = "thumb|\(doc.id)"
+        let key = "thumb|\(pack.id)|\(doc.id)"
         guard thumbnails[doc.id] == nil, !inFlightKeys.contains(key) else { return }
         inFlightKeys.insert(key)
 
@@ -31,7 +31,9 @@ public final class ArtboardShowcaseStore: ObservableObject {
             let result = ArtboardNativeRenderer.shared.solveAndRender(
                 document: doc,
                 assets: assets,
-                scale: 0.42
+                scale: 0.48,
+                allowPlaceholderFallback: true,
+                cacheNamespace: "showcase|\(pack.id)|\(doc.id)|thumb"
             )
             let uiImg = result.image.map { UIImage(cgImage: $0) }
             await MainActor.run { [weak self] in
@@ -46,7 +48,7 @@ public final class ArtboardShowcaseStore: ObservableObject {
     }
 
     public func ensureStageImage(pack: ArtboardPack, doc: ArtboardDocument) {
-        let key = "stage|\(doc.id)"
+        let key = "stage|\(pack.id)|\(doc.id)"
         guard stageImages[doc.id] == nil, !inFlightKeys.contains(key) else { return }
         inFlightKeys.insert(key)
 
@@ -55,7 +57,9 @@ public final class ArtboardShowcaseStore: ObservableObject {
             let result = ArtboardNativeRenderer.shared.solveAndRender(
                 document: doc,
                 assets: assets,
-                scale: 0.85
+                scale: 0.85,
+                allowPlaceholderFallback: true,
+                cacheNamespace: "showcase|\(pack.id)|\(doc.id)|stage"
             )
             let uiImg = result.image.map { UIImage(cgImage: $0) }
             await MainActor.run { [weak self] in
@@ -70,6 +74,21 @@ public final class ArtboardShowcaseStore: ObservableObject {
                 self.reports[doc.id] = result.report
             }
         }
+    }
+
+    /// Loads the authentic raw source thumbnails of a built-in scene pack for the Home Raw Input Tray.
+    public func rawSourceThumbnails(for pack: ArtboardPack) -> [UIImage] {
+        let sortedMeta = pack.assets
+            .sorted { $0.key < $1.key }
+            .map(\.value)
+        var seenFiles = Set<String>()
+        var images: [UIImage] = []
+        for meta in sortedMeta where seenFiles.insert(meta.file).inserted {
+            if let cg = ArtboardBuiltInLibrary.loadCGImage(for: meta.file) {
+                images.append(UIImage(cgImage: cg))
+            }
+        }
+        return Array(images.prefix(3))
     }
 
     /// Exports a full-resolution 1200x1600 Display P3 JPEG for saving to Photos or sharing.
@@ -147,7 +166,282 @@ private enum ArtboardWarmCopy {
     }
 }
 
-// MARK: - Home Gallery Section (Inspiration Zines · 4 Everyday Life Scenes)
+// MARK: - Home Sole Centerpiece: Live Raw-Input → Morphing Artboard Stage
+
+public struct ArtboardLiveRawInputStageView: View {
+    @ObservedObject private var showcaseStore = ArtboardShowcaseStore.shared
+    public let palette: DarkroomPalette
+    public let containerWidth: CGFloat
+    public let horizontalMargin: CGFloat
+    public let hairline: CGFloat
+    public let onInspectPack: (ArtboardPack) -> Void
+    public let onUseMyPhotos: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var activeSceneIndex: Int = 0
+    @State private var directionIndexByPack: [String: Int] = [:]
+    @State private var rawGlowPulse: Bool = false
+    @State private var rawThumbsCache: [String: [UIImage]] = [:]
+
+    public init(
+        palette: DarkroomPalette,
+        containerWidth: CGFloat,
+        horizontalMargin: CGFloat,
+        hairline: CGFloat,
+        onInspectPack: @escaping (ArtboardPack) -> Void,
+        onUseMyPhotos: @escaping () -> Void
+    ) {
+        self.palette = palette
+        self.containerWidth = containerWidth
+        self.horizontalMargin = horizontalMargin
+        self.hairline = hairline
+        self.onInspectPack = onInspectPack
+        self.onUseMyPhotos = onUseMyPhotos
+    }
+
+    private var packs: [ArtboardPack] {
+        showcaseStore.packs
+    }
+
+    private var activePack: ArtboardPack? {
+        guard !packs.isEmpty else { return nil }
+        return packs[min(max(0, activeSceneIndex), packs.count - 1)]
+    }
+
+    private func selectedDoc(for pack: ArtboardPack) -> ArtboardDocument {
+        let idx = directionIndexByPack[pack.id] ?? 0
+        guard !pack.documents.isEmpty else { return pack.documents[0] }
+        return pack.documents[idx % pack.documents.count]
+    }
+
+    public var body: some View {
+        if let pack = activePack {
+            let contentW = max(240, containerWidth - horizontalMargin * 2)
+            let posterW = min(contentW - 24, 304)
+            let posterH = (posterW * (4.0 / 3.0)).rounded()
+            let currentDoc = selectedDoc(for: pack)
+            let rawThumbs = rawThumbsCache[pack.id] ?? showcaseStore.rawSourceThumbnails(for: pack)
+
+            VStack(spacing: 10) {
+                // 1. Swipeable 3:4 Focal Artboard Stage across 4 everyday life scenes
+                TabView(selection: $activeSceneIndex) {
+                    ForEach(Array(packs.enumerated()), id: \.element.id) { idx, scenePack in
+                        let doc = selectedDoc(for: scenePack)
+                        Button {
+                            FolioHaptics.selection()
+                            onInspectPack(scenePack)
+                        } label: {
+                            ZStack(alignment: .bottomTrailing) {
+                                Group {
+                                    if let img = showcaseStore.stageImages[doc.id] ?? showcaseStore.thumbnails[doc.id] {
+                                        Image(uiImage: img)
+                                            .resizable()
+                                            .interpolation(.high)
+                                            .scaledToFill()
+                                            .frame(width: posterW, height: posterH)
+                                            .clipped()
+                                            .id(doc.id)
+                                            .transition(
+                                                reduceMotion
+                                                    ? .opacity
+                                                    : .asymmetric(
+                                                        insertion: .opacity.combined(with: .scale(scale: 0.975)),
+                                                        removal: .opacity
+                                                    )
+                                            )
+                                    } else {
+                                        ZStack {
+                                            Rectangle().fill(palette.surface)
+                                            ProgressView().tint(palette.copperAccent)
+                                        }
+                                        .frame(width: posterW, height: posterH)
+                                    }
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .stroke(palette.border, lineWidth: hairline)
+                                )
+                                .shadow(color: Color.black.opacity(palette.isDark ? 0.42 : 0.12), radius: 14, x: 0, y: 7)
+                                .animation(
+                                    reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.34, dampingFraction: 0.85),
+                                    value: doc.id
+                                )
+
+                                // Discreet scene tag at bottom-right
+                                Text(ArtboardWarmCopy.sceneShortName(for: scenePack.scene))
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(Color.white.opacity(0.92))
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(Color.black.opacity(0.52))
+                                    .clipShape(Capsule())
+                                    .padding(10)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .tag(idx)
+                        .onAppear {
+                            preloadPack(scenePack)
+                        }
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .frame(height: posterH + 14)
+
+                // 2. Raw Input Tray hugging the bottom edge: tilted real raw snapshots -> morphing mood capsules
+                VStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        // Tilted real raw source thumbnails (stay stationary & softly glow when mood morphs)
+                        HStack(spacing: -8) {
+                            ForEach(Array(rawThumbs.enumerated()), id: \.offset) { idx, thumb in
+                                let tilt: Double = idx == 0 ? -6.0 : (idx == 1 ? 5.0 : -3.0)
+                                Image(uiImage: thumb)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 34, height: 42)
+                                    .clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                            .stroke(
+                                                rawGlowPulse ? palette.copperAccent : Color.white.opacity(0.85),
+                                                lineWidth: rawGlowPulse ? 1.8 : 1.2
+                                            )
+                                    )
+                                    .shadow(color: Color.black.opacity(palette.isDark ? 0.38 : 0.14), radius: 4, y: 2)
+                                    .rotationEffect(.degrees(tilt))
+                                    .scaleEffect(rawGlowPulse && !reduceMotion ? 1.05 : 1.0)
+                                    .animation(.easeOut(duration: 0.24), value: rawGlowPulse)
+                            }
+                        }
+                        .padding(.leading, 2)
+
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundStyle(palette.copperAccent)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("就这 \(max(1, rawThumbs.count)) 张随手拍")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(palette.primaryText)
+                                .lineLimit(1)
+                            Text("原图不动，点下面变身")
+                                .font(.system(size: 11))
+                                .foregroundStyle(palette.secondaryText)
+                                .lineLimit(1)
+                        }
+                        .layoutPriority(1)
+
+                        Spacer(minLength: 4)
+
+                        Button {
+                            FolioHaptics.selection()
+                            onUseMyPhotos()
+                        } label: {
+                            Text("用我的照片做一张")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(palette.copperAccent)
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 30)
+                                .background(palette.copperFill)
+                                .clipShape(Capsule())
+                                .overlay(Capsule().stroke(palette.copperStroke, lineWidth: hairline))
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    // Directly tappable mood morphology capsules right on the Home screen!
+                    HStack(spacing: 7) {
+                        ForEach(Array(pack.documents.enumerated()), id: \.element.id) { idx, doc in
+                            let isSelected = (doc.id == currentDoc.id)
+                            Button {
+                                guard !isSelected else { return }
+                                FolioHaptics.selection()
+                                withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.32, dampingFraction: 0.85)) {
+                                    directionIndexByPack[pack.id] = idx
+                                }
+                                showcaseStore.ensureStageImage(pack: pack, doc: doc)
+                                triggerRawInputPulse()
+                            } label: {
+                                Text(ArtboardWarmCopy.directionShortName(for: doc))
+                                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                                    .foregroundStyle(isSelected ? palette.primaryButtonFg : palette.primaryText)
+                                    .frame(maxWidth: .infinity, minHeight: 34)
+                                    .background(isSelected ? palette.primaryButtonBg : palette.ghostButtonBg)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("home_mood_\(doc.id)")
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 11)
+                .background(palette.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(palette.border, lineWidth: hairline)
+                )
+                .padding(.horizontal, horizontalMargin)
+
+                // 3. Compact 4-scene indicator dots + quick tap to switch scenes
+                HStack(spacing: 6) {
+                    ForEach(Array(packs.enumerated()), id: \.element.id) { idx, scenePack in
+                        let isCurrent = (idx == activeSceneIndex)
+                        Button {
+                            guard idx != activeSceneIndex else { return }
+                            FolioHaptics.selection()
+                            withAnimation(reduceMotion ? .none : .easeOut(duration: 0.22)) {
+                                activeSceneIndex = idx
+                            }
+                            preloadPack(scenePack)
+                        } label: {
+                            Capsule()
+                                .fill(isCurrent ? palette.copperAccent : palette.border)
+                                .frame(width: isCurrent ? 18 : 6, height: 4)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("切换到示例场景：\(ArtboardWarmCopy.sceneShortName(for: scenePack.scene))")
+                    }
+                }
+                .padding(.top, 1)
+            }
+            .onAppear {
+                preloadPack(pack)
+                if packs.count > 1 {
+                    preloadPack(packs[1])
+                }
+            }
+            .onChange(of: activeSceneIndex) { _, newIdx in
+                if packs.indices.contains(newIdx) {
+                    preloadPack(packs[newIdx])
+                }
+            }
+        }
+    }
+
+    private func preloadPack(_ pack: ArtboardPack) {
+        if rawThumbsCache[pack.id] == nil {
+            rawThumbsCache[pack.id] = showcaseStore.rawSourceThumbnails(for: pack)
+        }
+        for doc in pack.documents {
+            showcaseStore.ensureStageImage(pack: pack, doc: doc)
+        }
+    }
+
+    private func triggerRawInputPulse() {
+        rawGlowPulse = true
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 340_000_000)
+            rawGlowPulse = false
+        }
+    }
+}
+
+// MARK: - Home Gallery Section (Retained for Secondary / Reference Callers)
 
 public struct ArtboardHomeGallerySection: View {
     @ObservedObject private var showcaseStore = ArtboardShowcaseStore.shared
@@ -273,6 +567,7 @@ public struct ArtboardShowcaseView: View {
 
     public let initialPack: ArtboardPack
     public let palette: DarkroomPalette
+    public let onUseMyPhotos: (() -> Void)?
 
     @State private var currentPack: ArtboardPack
     @State private var directionIndex: Int = 0
@@ -283,9 +578,14 @@ public struct ArtboardShowcaseView: View {
     @State private var toastText: String?
     @State private var toastTask: Task<Void, Never>?
 
-    public init(pack: ArtboardPack, palette: DarkroomPalette) {
+    public init(
+        pack: ArtboardPack,
+        palette: DarkroomPalette,
+        onUseMyPhotos: (() -> Void)? = nil
+    ) {
         self.initialPack = pack
         self.palette = palette
+        self.onUseMyPhotos = onUseMyPhotos
         _currentPack = State(initialValue: pack)
     }
 
@@ -612,53 +912,95 @@ public struct ArtboardShowcaseView: View {
                 .buttonStyle(.plain)
             }
 
-            // Simple, warm primary actions: 存到相册 + 发给朋友
+            // Primary action: jump straight into user's own photos when available, plus save/share sample
             HStack(spacing: 10) {
-                Button {
-                    saveFullResolutionToPhotos()
-                } label: {
-                    HStack(spacing: 7) {
-                        if isExporting {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(palette.primaryButtonFg)
-                        } else {
-                            Image(systemName: "arrow.down.to.line")
+                if let onUseMyPhotos {
+                    Button {
+                        FolioHaptics.selection()
+                        dismiss()
+                        onUseMyPhotos()
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "photo.on.rectangle.angled")
                                 .font(.system(size: 14, weight: .semibold))
+                            Text("用我的照片做一张")
+                                .font(.system(size: 15.5, weight: .semibold))
                         }
-                        Text(isExporting ? "正在存进相册…" : "存到相册")
-                            .font(.system(size: 15.5, weight: .semibold))
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .background(palette.primaryButtonBg)
+                        .foregroundStyle(palette.primaryButtonFg)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
-                    .frame(maxWidth: .infinity, minHeight: 50)
-                    .background(palette.primaryButtonBg)
-                    .foregroundStyle(palette.primaryButtonFg)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .disabled(isExporting)
+                    .buttonStyle(.plain)
 
-                Button {
-                    shareFullResolutionJPEG()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "paperplane")
-                            .font(.system(size: 14, weight: .semibold))
-                        Text("发给朋友")
-                            .font(.system(size: 15, weight: .semibold))
+                    Button {
+                        shareFullResolutionJPEG()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "paperplane")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Text("发示例")
+                                .font(.system(size: 14.5, weight: .semibold))
+                        }
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 50)
+                        .background(palette.surface)
+                        .foregroundStyle(palette.primaryText)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(palette.border, lineWidth: hairline)
+                        )
                     }
-                    .padding(.horizontal, 18)
-                    .frame(minHeight: 50)
-                    .background(palette.surface)
-                    .foregroundStyle(palette.primaryText)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(palette.border, lineWidth: hairline)
-                    )
+                    .buttonStyle(.plain)
+                    .disabled(isExporting)
+                } else {
+                    Button {
+                        saveFullResolutionToPhotos()
+                    } label: {
+                        HStack(spacing: 7) {
+                            if isExporting {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(palette.primaryButtonFg)
+                            } else {
+                                Image(systemName: "arrow.down.to.line")
+                                    .font(.system(size: 14, weight: .semibold))
+                            }
+                            Text(isExporting ? "正在存进相册…" : "存到相册")
+                                .font(.system(size: 15.5, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .background(palette.primaryButtonBg)
+                        .foregroundStyle(palette.primaryButtonFg)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isExporting)
+
+                    Button {
+                        shareFullResolutionJPEG()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "paperplane")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text("发给朋友")
+                                .font(.system(size: 15, weight: .semibold))
+                        }
+                        .padding(.horizontal, 18)
+                        .frame(minHeight: 50)
+                        .background(palette.surface)
+                        .foregroundStyle(palette.primaryText)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(palette.border, lineWidth: hairline)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isExporting)
+                    .accessibilityLabel("把这张样刊发给朋友")
                 }
-                .buttonStyle(.plain)
-                .disabled(isExporting)
-                .accessibilityLabel("把这张样刊发给朋友")
             }
         }
     }
@@ -698,36 +1040,10 @@ public struct ArtboardShowcaseView: View {
                 }
 
                 Section("画面守护详情") {
-                    let violations = currentReport?.unresolvedViolations.count ?? 0
                     let faceCount = currentReport?.protectedFaceCount ?? 0
-                    LabeledContent("画面完整性检查", value: violations == 0 ? "全部通过" : "发现 \(violations) 处待微调")
-                    LabeledContent("人物与宠物避让", value: faceCount > 0 ? "已守护 \(faceCount) 处" : "原图完整保留")
-                    LabeledContent("成片画质", value: "\(Int(currentDoc.canvas.width))×\(Int(currentDoc.canvas.height)) · Display P3 广色域")
-                    LabeledContent("自动排版微调", value: "\(currentReport?.changes.count ?? 0) 处")
-                }
-
-                if let fallbacks = currentReport?.fontFallbacks, !fallbacks.isEmpty {
-                    Section("字体回退记录") {
-                        ForEach(fallbacks, id: \.self) { fb in
-                            Text(fb)
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-
-                if let changes = currentReport?.changes, !changes.isEmpty {
-                    Section("排版守护明细") {
-                        ForEach(Array(changes.enumerated()), id: \.offset) { _, ch in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("[\(ch.rule.rawValue)] \(ch.nodeId) · \(ch.action)")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                Text(ch.detail)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
+                    LabeledContent("笑脸与宠物避让", value: faceCount > 0 ? "已悄悄让开 \(faceCount) 处" : "原图完整保留")
+                    LabeledContent("原图零重绘", value: "仅做留白、取景与排版")
+                    LabeledContent("成片画质", value: "\(Int(currentDoc.canvas.width))×\(Int(currentDoc.canvas.height)) 高清广色域")
                 }
             }
             .navigationTitle("设计说明与画面守护")

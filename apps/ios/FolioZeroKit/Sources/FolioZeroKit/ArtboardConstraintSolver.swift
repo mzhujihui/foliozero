@@ -56,6 +56,28 @@ public struct ArtboardSolverViolation: Codable, Sendable, Equatable {
     }
 }
 
+public struct ArtboardProtectedFaceZone: Sendable, Equatable {
+    public let canvasRect: CGRect
+    public let photoLabel: String
+    public let asset: String
+    public let kind: ArtboardFaceKind
+    public let isMinor: Bool
+
+    public init(
+        canvasRect: CGRect,
+        photoLabel: String,
+        asset: String,
+        kind: ArtboardFaceKind,
+        isMinor: Bool
+    ) {
+        self.canvasRect = canvasRect
+        self.photoLabel = photoLabel
+        self.asset = asset
+        self.kind = kind
+        self.isMinor = isMinor
+    }
+}
+
 public struct ArtboardSolverResult: Sendable {
     public let document: ArtboardDocument
     public let exportScale: Double
@@ -63,6 +85,7 @@ public struct ArtboardSolverResult: Sendable {
     public let unresolvedViolations: [ArtboardSolverViolation]
     public let fontFallbacks: [String]
     public let protectedFaceCount: Int
+    public let protectedFaceZones: [ArtboardProtectedFaceZone]
     public let redrawRecommended: Bool
     /// Keyed by flattened node path key (e.g. "0" or "2.3") or photo.id -> crop rect in source pixelSize space.
     public let photoCrops: [String: CGRect]
@@ -117,7 +140,8 @@ public enum ArtboardConstraintSolver {
         assets: [String: ArtboardAssetMeta],
         imageProvider: ((String) -> CGImage?)? = nil,
         bindContext: ArtboardBindContext = .empty,
-        initialExportScale: Double = 1.0
+        initialExportScale: Double = 1.0,
+        allowPlaceholderFallback: Bool = true
     ) -> ArtboardSolverResult {
         var doc = inputDoc
         var exportScale = max(0.9, initialExportScale)
@@ -126,7 +150,7 @@ public enum ArtboardConstraintSolver {
         var fontFallbacksSet = Set<String>()
         var redrawRecommended = false
         var latestPhotoCrops: [String: CGRect] = [:]
-        var latestProtectedCount = 0
+        var latestProtectedZones: [ProtectedFaceZone] = []
 
         for _ in 0..<3 {
             let changeCountBefore = allChanges.count
@@ -140,12 +164,14 @@ public enum ArtboardConstraintSolver {
                 doc: &doc,
                 flat: flat,
                 assets: assets,
+                imageProvider: imageProvider,
+                allowPlaceholderFallback: allowPlaceholderFallback,
                 exportScale: &exportScale,
                 changes: &allChanges,
                 violations: &unresolved
             )
             latestPhotoCrops = r1.crops
-            latestProtectedCount = r1.protectedZones.count
+            latestProtectedZones = r1.protectedZones
 
             // Re-flatten after any R1 mutation
             let flatAfterR1 = flattenDocument(doc)
@@ -194,13 +220,27 @@ public enum ArtboardConstraintSolver {
             }
         }
 
+        let publicProtectedZones: [ArtboardProtectedFaceZone] = latestProtectedZones.compactMap { zone in
+            guard let bbox = polygonBoundingBox(zone.polygon), bbox.width > 1, bbox.height > 1 else {
+                return nil
+            }
+            return ArtboardProtectedFaceZone(
+                canvasRect: bbox,
+                photoLabel: zone.photoLabel,
+                asset: zone.asset,
+                kind: zone.kind,
+                isMinor: zone.isMinor
+            )
+        }
+
         return ArtboardSolverResult(
             document: doc,
             exportScale: exportScale,
             changes: allChanges,
             unresolvedViolations: unresolved,
             fontFallbacks: Array(fontFallbacksSet).sorted(),
-            protectedFaceCount: latestProtectedCount,
+            protectedFaceCount: latestProtectedZones.count,
+            protectedFaceZones: publicProtectedZones,
             redrawRecommended: redrawRecommended,
             photoCrops: latestPhotoCrops
         )
@@ -497,6 +537,8 @@ public enum ArtboardConstraintSolver {
         doc: inout ArtboardDocument,
         flat: [FlattenedItem],
         assets: [String: ArtboardAssetMeta],
+        imageProvider: ((String) -> CGImage?)?,
+        allowPlaceholderFallback: Bool,
         exportScale: inout Double,
         changes: inout [ArtboardSolverChange],
         violations: inout [ArtboardSolverViolation]
@@ -509,14 +551,38 @@ public enum ArtboardConstraintSolver {
             let label = photo.id ?? photo.asset
 
             guard let asset = assets[photo.asset] else {
-                // Missing asset: safe fallback recorded, renderer draws subtle placeholder without crashing
-                changes.append(ArtboardSolverChange(
-                    rule: .R1,
-                    nodeId: label,
-                    action: "missingAssetFallback",
-                    detail: "Asset '\(photo.asset)' not found; safe placeholder fallback enabled"
-                ))
+                if allowPlaceholderFallback {
+                    // Built-in showcase fallback: safe placeholder without crashing
+                    changes.append(ArtboardSolverChange(
+                        rule: .R1,
+                        nodeId: label,
+                        action: "missingAssetFallback",
+                        detail: "Asset '\(photo.asset)' not found; safe placeholder fallback enabled"
+                    ))
+                } else {
+                    violations.append(ArtboardSolverViolation(
+                        rule: .R1,
+                        nodeId: label,
+                        message: "Missing photo asset '\(photo.asset)' in strict personal render mode"
+                    ))
+                }
                 continue
+            }
+
+            if !allowPlaceholderFallback {
+                let resolvedImage: CGImage? = if let provider = imageProvider {
+                    provider(asset.file)
+                } else {
+                    ArtboardBuiltInLibrary.loadCGImage(for: asset.file)
+                }
+                guard let resolvedImage, resolvedImage.width > 0, resolvedImage.height > 0 else {
+                    violations.append(ArtboardSolverViolation(
+                        rule: .R1,
+                        nodeId: label,
+                        message: "Photo asset '\(photo.asset)' failed to decode pixel data in strict mode"
+                    ))
+                    continue
+                }
             }
 
             var (crop, facesOverflowed) = computeCropRect(photo: photo, asset: asset)
@@ -689,6 +755,86 @@ public enum ArtboardConstraintSolver {
                 }
             }
 
+            // Final per-face coverage audit inside the active mask (blocks circle/special masks from silently clipping faces!)
+            let nonMinorFaces = asset.faces.filter { !$0.isMinor }
+            if !nonMinorFaces.isEmpty {
+                let requiresAllFaces = (photo.cropIntent == .keepAllFaces)
+                func minimumFaceCoverage(win: CGRect, mask: ArtboardMaskGeometry.ResolvedMask, crop: CGRect) -> Double {
+                    let s = Double(win.width) / max(1, Double(crop.width))
+                    let maskPoly = maskInteriorPolygon(for: mask, in: win)
+                    var minCov = 1.0
+                    for f in nonMinorFaces {
+                        let r = f.normalizedRect
+                        let fx = Double(r.minX) * PW
+                        let fy = Double(r.minY) * PH
+                        let fw = Double(r.width) * PW
+                        let fh = Double(r.height) * PH
+                        let lx = Double(win.minX) + (fx - Double(crop.minX)) * s
+                        let ly = Double(win.minY) + (fy - Double(crop.minY)) * s
+                        let lw = fw * s
+                        let lh = fh * s
+                        let faceArea = max(1e-6, lw * lh)
+                        let rawFacePoly = rectCorners(CGRect(x: lx, y: ly, width: lw, height: lh))
+                        let inWinPoly = clipConvexPolygon(subject: rawFacePoly, clipper: rectCorners(win))
+                        let inWinArea = polygonArea(inWinPoly)
+
+                        // For non-keepAllFaces detail crops (e.g. salientCenter with explicit focus), only audit faces
+                        // that actually enter the crop window, comparing mask survival against the in-window area.
+                        if !requiresAllFaces && inWinArea < faceArea * 0.05 {
+                            continue
+                        }
+                        let denominator = requiresAllFaces ? faceArea : max(1e-6, inWinArea)
+
+                        var clippedPoly = inWinPoly
+                        if let maskPoly {
+                            clippedPoly = clipConvexPolygon(subject: clippedPoly, clipper: maskPoly)
+                        }
+                        if !item.clips.isEmpty, clippedPoly.count >= 3 {
+                            let canvasFace = clippedPoly.map { $0.applying(item.transform) }
+                            let inv = item.transform.inverted()
+                            var bestClipArea = 0.0
+                            for cpolys in item.clips {
+                                for cpoly in cpolys {
+                                    let inter = clipConvexPolygon(subject: canvasFace, clipper: cpoly)
+                                    let localInter = inter.map { $0.applying(inv) }
+                                    bestClipArea = max(bestClipArea, polygonArea(localInter))
+                                }
+                            }
+                            minCov = min(minCov, bestClipArea / denominator)
+                        } else {
+                            minCov = min(minCov, polygonArea(clippedPoly) / denominator)
+                        }
+                    }
+                    return minCov
+                }
+
+                var minCoverage = minimumFaceCoverage(win: win, mask: mask, crop: crop)
+                if minCoverage < 0.95 && mask.shape != .rect {
+                    let oldShape = mask.shape
+                    photo.mask = ArtboardPhotoMask(shape: .rect)
+                    mutateNode(in: &doc.nodes, at: item.path) { $0 = .photo(photo) }
+                    (win, mask) = ArtboardMaskGeometry.photoWindow(for: photo)
+                    (crop, _) = computeCropRect(photo: photo, asset: asset)
+                    changes.append(ArtboardSolverChange(
+                        rule: .R1,
+                        nodeId: label,
+                        action: "maskDowngradedToSafeRect",
+                        detail: "Mask '\(oldShape.rawValue)' clipped protected face/pet (coverage \(Int((minCoverage * 100).rounded()))%); downgraded to full safe rectangle",
+                        fromValue: oldShape.rawValue,
+                        toValue: ArtboardMaskShape.rect.rawValue
+                    ))
+                    minCoverage = minimumFaceCoverage(win: win, mask: mask, crop: crop)
+                }
+
+                if minCoverage < 0.90 {
+                    violations.append(ArtboardSolverViolation(
+                        rule: .R1,
+                        nodeId: label,
+                        message: "Protected face/pet box coverage dropped to \(Int((minCoverage * 100).rounded()))% inside final mask"
+                    ))
+                }
+            }
+
             // Record final crop keyed by pathKey AND photo.id (if present)
             crops[pathKey(item.path)] = crop
             if let pid = photo.id {
@@ -752,6 +898,71 @@ public enum ArtboardConstraintSolver {
         }
 
         return (crops, protectedZones)
+    }
+
+    private static func maskInteriorPolygon(for mask: ArtboardMaskGeometry.ResolvedMask, in win: CGRect) -> [CGPoint]? {
+        switch mask.shape {
+        case .rect, .polaroid:
+            return nil
+        case .circle:
+            return (0..<48).map { k in
+                let angle = Double(k) * .pi / 24.0
+                return CGPoint(
+                    x: Double(win.midX) + Double(win.width) * 0.5 * cos(angle),
+                    y: Double(win.midY) + Double(win.height) * 0.5 * sin(angle)
+                )
+            }
+        case .roundedRect:
+            let r = min(CGFloat(mask.radius), min(win.width, win.height) * 0.5)
+            guard r > 0.5 else { return nil }
+            // Convex polygon approximating rounded rect corners (8 steps per corner)
+            var pts: [CGPoint] = []
+            let corners: [(cx: CGFloat, cy: CGFloat, start: Double, end: Double)] = [
+                (win.maxX - r, win.minY + r, -.pi * 0.5, 0),
+                (win.maxX - r, win.maxY - r, 0, .pi * 0.5),
+                (win.minX + r, win.maxY - r, .pi * 0.5, .pi),
+                (win.minX + r, win.minY + r, .pi, .pi * 1.5),
+            ]
+            for c in corners {
+                for step in 0...6 {
+                    let t = Double(step) / 6.0
+                    let ang = c.start + (c.end - c.start) * t
+                    pts.append(CGPoint(x: c.cx + r * CGFloat(cos(ang)), y: c.cy + r * CGFloat(sin(ang))))
+                }
+            }
+            return pts
+        case .stampNotch, .tornEdge:
+            let inset = CGFloat(ArtboardMaskGeometry.safeInset(for: mask))
+            let inner = win.insetBy(dx: inset, dy: inset)
+            guard inner.width > 1, inner.height > 1 else { return nil }
+            return rectCorners(inner)
+        }
+    }
+
+    private static func polygonArea(_ poly: [CGPoint]) -> Double {
+        guard poly.count >= 3 else { return 0 }
+        var sum = 0.0
+        for i in 0..<poly.count {
+            let a = poly[i]
+            let b = poly[(i + 1) % poly.count]
+            sum += Double(a.x * b.y - b.x * a.y)
+        }
+        return abs(sum) * 0.5
+    }
+
+    private static func polygonBoundingBox(_ poly: [CGPoint]) -> CGRect? {
+        guard let first = poly.first else { return nil }
+        var minX = first.x
+        var maxX = first.x
+        var minY = first.y
+        var maxY = first.y
+        for pt in poly.dropFirst() {
+            minX = min(minX, pt.x)
+            maxX = max(maxX, pt.x)
+            minY = min(minY, pt.y)
+            maxY = max(maxY, pt.y)
+        }
+        return CGRect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY))
     }
 
     // MARK: - R3 Pass: Core Text Measurement, Glyph Check & Non-Overflow Repair

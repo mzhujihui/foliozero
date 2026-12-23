@@ -230,6 +230,11 @@ public struct InPlaceTileActionDockView: View {
     /// (so a photo displayed on slide 10 of Carousel is never wrongly offered as an unselected replacement).
     private var replacementCandidates: [SemanticFrame] {
         let activeTokens: Set<String> = switch store.snapshot.publishMode {
+        case .artboardPoster:
+            Set(RealPhotoArtboardEngine.selectPosterFrames(
+                from: store.snapshot,
+                draft: store.snapshot.resolvedArtboardDraft()
+            ).frames.map(\.assetToken))
         case .momentsGrid:
             Set(store.snapshot.plannedMomentsCells().map(\.frame.assetToken))
         case .xiaohongshuCarousel:

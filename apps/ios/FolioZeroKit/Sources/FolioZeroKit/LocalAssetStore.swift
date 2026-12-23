@@ -316,6 +316,32 @@ public final class LocalAssetStore: @unchecked Sendable {
         fileURL(for: assetToken) != nil
     }
 
+    /// Returns the registered SHA-256 content hash for an imported token when available (for render cache isolation).
+    public func contentHash(for assetToken: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        for (dedupKey, token) in sha256ToToken where token == assetToken {
+            if let sep = dedupKey.lastIndex(of: "|") {
+                return String(dedupKey[dedupKey.index(after: sep)...])
+            }
+        }
+        return nil
+    }
+
+    /// Returns an authentic EXIF DateTimeOriginal timestamp only (never falls back to file modification time).
+    public func authenticCaptureDate(for assetToken: String) -> Date? {
+        guard let url = fileURL(for: assetToken),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any],
+              let raw = exif[kCGImagePropertyExifDateTimeOriginal] as? String
+        else {
+            return nil
+        }
+        let offset = exif[kCGImagePropertyExifOffsetTimeOriginal] as? String
+        return Self.parseExifDateString(raw, offset: offset)
+    }
+
     public func removeRegisteredAsset(for assetToken: String) {
         removeRegisteredAssets(for: [assetToken], commitRegistry: true)
     }

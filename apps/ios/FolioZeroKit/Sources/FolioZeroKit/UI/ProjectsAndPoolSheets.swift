@@ -28,6 +28,11 @@ public struct UnselectedPoolSheetView: View {
 
     private var activeGridTokens: Set<String> {
         switch store.snapshot.publishMode {
+        case .artboardPoster:
+            return Set(RealPhotoArtboardEngine.selectPosterFrames(
+                from: store.snapshot,
+                draft: store.snapshot.resolvedArtboardDraft()
+            ).frames.map(\.assetToken))
         case .momentsGrid:
             return Set(store.snapshot.plannedMomentsCells().map(\.frame.assetToken))
         case .xiaohongshuCarousel:

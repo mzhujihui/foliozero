@@ -1619,6 +1619,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
         monochromeAssets: Set<String> = [],
         isDarkTheme: Bool = false,
         styleDNA: CollectionStyleDNA? = nil,
+        coverOverrideCGImage: CGImage? = nil,
         assetStore: LocalAssetStore = .shared
     ) throws -> CarouselExportResult {
         exportLock.lock()
@@ -1671,7 +1672,27 @@ public final class DarkroomRenderer: @unchecked Sendable {
 
         // Render each 3:4 slide from the SAME EditorialPageSpec shared with SwiftUI preview,
         // flush Display P3 JPEG immediately, and release bitmap inside autoreleasepool.
-        for slide in slides {
+        for (slideIdx, slide) in slides.enumerated() {
+            // Optional unified cover linkage: reuse the strictly rendered 1200x1600 Display P3 Artboard Poster as Slide 1!
+            if slideIdx == 0, let overrideCG = coverOverrideCGImage {
+                let fileName = String(format: "FolioZero-Carousel-3x4-%02d.jpg", slide.pageIndex)
+                let fileURL = exportDir.appendingPathComponent(fileName)
+                guard let jpegData = ArtboardNativeRenderer.shared.exportDisplayP3JPEGData(from: overrideCG, quality: 0.92) else {
+                    throw ExportError.contextAllocationFailed
+                }
+                try jpegData.write(to: fileURL, options: [.atomic])
+                renderedSlides.append(BatchRenderedTile(
+                    id: slide.id,
+                    index: slide.pageIndex,
+                    assetToken: slide.frames.first?.assetToken ?? slide.id,
+                    fileURL: fileURL,
+                    fileByteCount: jpegData.count,
+                    pixelWidth: overrideCG.width,
+                    pixelHeight: overrideCG.height,
+                    title: String(format: "%02d / %02d · %@", slide.pageIndex, slide.totalPages, slide.title)
+                ))
+                continue
+            }
             let spec = EditorialPageSpec.build(for: slide, dna: resolvedDNA)
             var writtenURL: URL?
             var writtenBytes = 0

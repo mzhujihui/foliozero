@@ -436,7 +436,8 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             classifiedTags: visionOutput.classifiedTags,
             detectedFaceCount: visionOutput.detectedFaceCount,
             peopleCountBucket: peopleBucket,
-            sceneBrief: sceneBrief
+            sceneBrief: sceneBrief,
+            detectedFaceBoxes: visionOutput.detectedFaceBoxes.isEmpty ? nil : visionOutput.detectedFaceBoxes
         )
 
         return (frame, metadata, visionOutput.featurePrint)
@@ -719,6 +720,7 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         var tags: [String]
         var classifiedTags: [ClassifiedSceneTag]
         var detectedFaceCount: Int
+        var detectedFaceBoxes: [ArtboardFaceBox]
         var featurePrint: VNFeaturePrintObservation?
         var containsPrimaryPortrait: Bool
         var primaryFaceAreaRatio: Double?
@@ -733,18 +735,20 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         let classifyReq = VNClassifyImageRequest()
         let featureReq = VNGenerateImageFeaturePrintRequest()
         let faceQualityReq = VNDetectFaceCaptureQualityRequest()
+        let animalReq = VNRecognizeAnimalsRequest()
         let textReq = VNRecognizeTextRequest()
         textReq.recognitionLevel = .fast
         textReq.usesLanguageCorrection = false
 
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         do {
-            try handler.perform([saliencyReq, classifyReq, featureReq, faceQualityReq, textReq])
+            try handler.perform([saliencyReq, classifyReq, featureReq, faceQualityReq, animalReq, textReq])
         } catch {
             try? handler.perform([saliencyReq])
             try? handler.perform([classifyReq])
             try? handler.perform([featureReq])
             try? handler.perform([faceQualityReq])
+            try? handler.perform([animalReq])
             try? handler.perform([textReq])
         }
 
@@ -839,11 +843,46 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             }
         let ambientKeywords = PrivacyFirewall.sanitizeAmbientKeywords(rawSignageStrings, maxCount: 4)
 
+        // Build reusable local-only top-left normalized face/pet boxes for the real-photo artboard solver
+        var detectedFaceBoxes: [ArtboardFaceBox] = []
+        for face in faceObservations {
+            let bb = face.boundingBox
+            let topY = max(0.0, min(1.0, Double(1.0 - bb.origin.y - bb.size.height)))
+            let isMinor = bb.width < 0.06 && bb.height < 0.06
+            detectedFaceBoxes.append(ArtboardFaceBox(
+                box: [
+                    GradingEngine.roundTo(Double(bb.origin.x), decimals: 4),
+                    GradingEngine.roundTo(topY, decimals: 4),
+                    GradingEngine.roundTo(Double(bb.width), decimals: 4),
+                    GradingEngine.roundTo(Double(bb.height), decimals: 4),
+                ],
+                kind: .human,
+                minor: isMinor ? true : nil,
+                note: "Vision face"
+            ))
+        }
+        for animal in (animalReq.results ?? []) {
+            let bb = animal.boundingBox
+            let topY = max(0.0, min(1.0, Double(1.0 - bb.origin.y - bb.size.height)))
+            detectedFaceBoxes.append(ArtboardFaceBox(
+                box: [
+                    GradingEngine.roundTo(Double(bb.origin.x), decimals: 4),
+                    GradingEngine.roundTo(topY, decimals: 4),
+                    GradingEngine.roundTo(Double(bb.width), decimals: 4),
+                    GradingEngine.roundTo(Double(bb.height), decimals: 4),
+                ],
+                kind: .pet,
+                minor: nil,
+                note: "Vision pet"
+            ))
+        }
+
         return VisionAnalysisOutput(
             saliencyBox: saliencyBox,
             tags: tags,
             classifiedTags: classifiedTags,
             detectedFaceCount: faceObservations.count,
+            detectedFaceBoxes: detectedFaceBoxes,
             featurePrint: featurePrint,
             containsPrimaryPortrait: containsPrimaryPortrait,
             primaryFaceAreaRatio: maxAreaRatio > 0 ? GradingEngine.roundTo(maxAreaRatio, decimals: 3) : nil,

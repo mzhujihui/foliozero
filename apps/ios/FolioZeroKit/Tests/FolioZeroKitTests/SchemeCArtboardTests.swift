@@ -354,4 +354,269 @@ final class SchemeCArtboardTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Codex Counterexample Regressions (3 Underlying Hard Bugs)
+
+    // Bug 1: Circle mask cutting off a non-minor corner face must NOT silently pass with 0 violations;
+    // solver must auto-downgrade mask to full safe rectangle and preserve the protected face pixels.
+    func testBug1CircleMaskClippingCornerFaceDowngradesToSafeRectAndPreservesFace() throws {
+        // Synthesize 1000x1000 white image with a bright red 100x100 block at top-left [0.02, 0.02, 0.10, 0.10]
+        let width = 1000
+        let height = 1000
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: srgb,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            XCTFail("Failed to allocate synthetic image context")
+            return
+        }
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        // Core Graphics y-up: top-left [20..120, 20..120] in top-left coords is y=[880..980] in y-up coords
+        ctx.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        ctx.fill(CGRect(x: 20, y: height - 120, width: 100, height: 100))
+        let testCG = try XCTUnwrap(ctx.makeImage())
+
+        let assetMeta = ArtboardAssetMeta(
+            file: "synthetic-corner-face.jpg",
+            pixelSize: [width, height],
+            originalPixelSize: [width, height],
+            faces: [
+                ArtboardFaceBox(box: [0.02, 0.02, 0.10, 0.10], kind: .human, minor: false, note: "corner face"),
+            ]
+        )
+        let ds = ArtboardDesignSystem(
+            palette: ["paper": "#F5F2EA", "ink": "#222222"],
+            fonts: ["body": ArtboardFontStyle(family: .PingFangSC, weight: .regular, size: 28, fill: "ink")]
+        )
+        let doc = ArtboardDocument(
+            id: "bug1-circle-face-test",
+            direction: ArtboardDirection(
+                title: "圆框切脸反例",
+                concept: "验证圆框切脸降级",
+                voice: "客观",
+                why: "反例测试",
+                axes: ArtboardDirectionAxes(layout: "单图", palette: "白", type: "苹方", material: "纸", density: .airy, voice: "测试")
+            ),
+            canvas: ArtboardCanvas(width: 1200, height: 1600, publishMode: .carousel34, background: "paper"),
+            designSystem: ds,
+            nodes: [
+                .photo(ArtboardPhotoNode(
+                    id: "circle-hero",
+                    x: 100,
+                    y: 300,
+                    w: 1000,
+                    h: 1000,
+                    asset: "asset://user/corner_face",
+                    mask: ArtboardPhotoMask(shape: .circle),
+                    cropIntent: .keepAllFaces,
+                    zoom: 1.0
+                )),
+            ]
+        )
+
+        let renderer = ArtboardNativeRenderer()
+        let (renderedOpt, report) = renderer.solveAndRender(
+            document: doc,
+            assets: ["asset://user/corner_face": assetMeta],
+            imageProvider: { _ in testCG },
+            scale: 1.0,
+            allowPlaceholderFallback: false
+        )
+
+        XCTAssertTrue(
+            report.changes.contains { $0.rule == .R1 && $0.nodeId == "circle-hero" && $0.action == "maskDowngradedToSafeRect" },
+            "Solver must detect circle mask cutting off protected face and downgrade to safe rect"
+        )
+        XCTAssertEqual(report.protectedFaceCount, 1, "Protected face zone must survive after safe-rect downgrade")
+        XCTAssertEqual(report.protectedFaceZones.count, 1)
+        XCTAssertTrue(report.unresolvedViolations.isEmpty, "Downgraded safe rect should resolve cleanly")
+
+        if case .photo(let solvedPhoto) = report.document.nodes.first {
+            XCTAssertEqual(solvedPhoto.mask?.shape, .rect, "Mask must be downgraded to .rect")
+        } else {
+            XCTFail("Expected solved photo node")
+        }
+
+        // Verify red face pixels at canvas (170, 370) are actually preserved in rendered pixels!
+        let rendered = try XCTUnwrap(renderedOpt)
+        let (r, g, b) = try sampleRGB(from: rendered, atTopLeftX: 170, y: 370)
+        XCTAssertGreaterThan(r, 200, "Red face block must be visible in final render (got r=\(r), g=\(g), b=\(b))")
+        XCTAssertLessThan(g, 50)
+        XCTAssertLessThan(b, 50)
+    }
+
+    // Bug 2: Personal real-photo render/export with missing or undecodable image MUST reject placeholder fallback
+    func testBug2StrictPersonalRenderRejectsMissingOrUndecodablePhotoWithoutPlaceholder() throws {
+        let ds = ArtboardDesignSystem(
+            palette: ["paper": "#F5F2EA", "ink": "#222222"],
+            fonts: ["body": ArtboardFontStyle(family: .PingFangSC, weight: .regular, size: 28, fill: "ink")]
+        )
+        // Even if `file` matches a bundled sample filename, strict mode with nil imageProvider must NOT silently fall back
+        let meta = ArtboardAssetMeta(
+            file: "scene-pet-park.jpg",
+            pixelSize: [1200, 1600],
+            originalPixelSize: [1200, 1600]
+        )
+        let doc = ArtboardDocument(
+            id: "bug2-strict-missing-photo",
+            direction: ArtboardDirection(
+                title: "缺图拦截测试",
+                concept: "严禁个人作品导出占位图",
+                voice: "客观",
+                why: "反例测试",
+                axes: ArtboardDirectionAxes(layout: "单图", palette: "白", type: "苹方", material: "纸", density: .airy, voice: "测试")
+            ),
+            canvas: ArtboardCanvas(width: 1200, height: 1600, publishMode: .carousel34, background: "paper"),
+            designSystem: ds,
+            nodes: [
+                .photo(ArtboardPhotoNode(
+                    id: "personal-hero",
+                    x: 100,
+                    y: 200,
+                    w: 1000,
+                    h: 1000,
+                    asset: "asset://personal/missing_pixels",
+                    cropIntent: .fill
+                )),
+            ]
+        )
+
+        let renderer = ArtboardNativeRenderer()
+        let (strictImg, strictReport) = renderer.solveAndRender(
+            document: doc,
+            assets: ["asset://personal/missing_pixels": meta],
+            imageProvider: { _ in nil },
+            scale: 1.0,
+            allowPlaceholderFallback: false
+        )
+        XCTAssertNil(strictImg, "Strict personal render MUST return nil when photo pixels are missing/undecodable")
+        XCTAssertFalse(strictReport.unresolvedViolations.isEmpty, "Strict mode must report R1 violation instead of silent fallback")
+        XCTAssertTrue(strictReport.unresolvedViolations.contains { $0.rule == .R1 && $0.nodeId == "personal-hero" })
+
+        // Direct render(...) in strict mode must also abort and return nil
+        let directStrictImg = renderer.render(
+            document: doc,
+            assets: ["asset://personal/missing_pixels": meta],
+            imageProvider: { _ in nil },
+            scale: 1.0,
+            allowPlaceholderFallback: false
+        )
+        XCTAssertNil(directStrictImg, "Direct render in strict mode must refuse to draw placeholder")
+    }
+
+    // Bug 3: Swapping image pixels under the same asset file identifier must NEVER serve stale cached graded pixels
+    func testBug3SwappingPhotoUnderSameFileIdentifierNeverServesStaleCache() throws {
+        func makeSolidImage(r: CGFloat, g: CGFloat, b: CGFloat) throws -> CGImage {
+            let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            guard let ctx = CGContext(
+                data: nil,
+                width: 400,
+                height: 400,
+                bitsPerComponent: 8,
+                bytesPerRow: 400 * 4,
+                space: srgb,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else {
+                throw NSError(domain: "Test", code: 1)
+            }
+            ctx.setFillColor(CGColor(red: r, green: g, blue: b, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: 400, height: 400))
+            return try XCTUnwrap(ctx.makeImage())
+        }
+
+        let blackCG = try makeSolidImage(r: 0, g: 0, b: 0)
+        let whiteCG = try makeSolidImage(r: 1, g: 1, b: 1)
+
+        let ds = ArtboardDesignSystem(
+            palette: ["paper": "#808080", "ink": "#111111"],
+            fonts: ["body": ArtboardFontStyle(family: .PingFangSC, weight: .regular, size: 28, fill: "ink")]
+        )
+        let sharedMeta = ArtboardAssetMeta(
+            file: "reused-slot-id.jpg",
+            pixelSize: [400, 400],
+            originalPixelSize: [400, 400]
+        )
+        func makeDoc(id: String) -> ArtboardDocument {
+            ArtboardDocument(
+                id: id,
+                direction: ArtboardDirection(
+                    title: "缓存隔离测试",
+                    concept: "防换图串旧图",
+                    voice: "客观",
+                    why: "反例测试",
+                    axes: ArtboardDirectionAxes(layout: "单图", palette: "灰", type: "苹方", material: "无", density: .airy, voice: "测试")
+                ),
+                canvas: ArtboardCanvas(width: 1200, height: 1600, publishMode: .carousel34, background: "paper"),
+                designSystem: ds,
+                nodes: [
+                    .photo(ArtboardPhotoNode(
+                        id: "slot-0",
+                        x: 400,
+                        y: 600,
+                        w: 400,
+                        h: 400,
+                        asset: "asset://user/slot",
+                        cropIntent: .fill,
+                        grade: ArtboardPhotoGrade(saturation: 0)
+                    )),
+                ]
+            )
+        }
+
+        let renderer = ArtboardNativeRenderer()
+        let (firstOpt, _) = renderer.solveAndRender(
+            document: makeDoc(id: "doc-a"),
+            assets: ["asset://user/slot": sharedMeta],
+            imageProvider: { _ in blackCG },
+            scale: 1.0,
+            allowPlaceholderFallback: false
+        )
+        let first = try XCTUnwrap(firstOpt)
+        let (r1, g1, b1) = try sampleRGB(from: first, atTopLeftX: 600, y: 800)
+        XCTAssertLessThan(r1, 20, "First render center must be black")
+        XCTAssertLessThan(g1, 20)
+        XCTAssertLessThan(b1, 20)
+
+        let (secondOpt, _) = renderer.solveAndRender(
+            document: makeDoc(id: "doc-b"),
+            assets: ["asset://user/slot": sharedMeta],
+            imageProvider: { _ in whiteCG },
+            scale: 1.0,
+            allowPlaceholderFallback: false
+        )
+        let second = try XCTUnwrap(secondOpt)
+        let (r2, g2, b2) = try sampleRGB(from: second, atTopLeftX: 600, y: 800)
+        XCTAssertGreaterThan(r2, 235, "Second render with white image under same file ID MUST be white, not stale black (got \(r2),\(g2),\(b2))")
+        XCTAssertGreaterThan(g2, 235)
+        XCTAssertGreaterThan(b2, 235)
+    }
+
+    private func sampleRGB(from cgImage: CGImage, atTopLeftX x: Int, y: Int) throws -> (UInt8, UInt8, UInt8) {
+        let w = cgImage.width
+        let h = cgImage.height
+        var buf = [UInt8](repeating: 0, count: 4)
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &buf,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: srgb,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            throw NSError(domain: "SampleRGB", code: 1)
+        }
+        // Shift image so top-left pixel (x, y) lands at (0, 0) in 1x1 y-up context
+        let yUp = h - 1 - y
+        ctx.draw(cgImage, in: CGRect(x: -x, y: -yUp, width: w, height: h))
+        return (buf[0], buf[1], buf[2])
+    }
 }
