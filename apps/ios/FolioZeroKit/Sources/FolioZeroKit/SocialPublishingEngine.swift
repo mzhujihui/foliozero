@@ -57,6 +57,58 @@ public enum MomentsGridLayoutSpec {
     public static func displayFormatName(for count: Int) -> String {
         count >= 9 ? "九宫格" : "\(max(1, count)) 张单图"
     }
+
+    /// Exact geometry for the Moments grid plate so Polaroid inner frame padding never pushes
+    /// rows beyond `plateWidth` or causes edge clipping.
+    public struct PlateMetrics: Equatable, Sendable {
+        public let matPadding: Double
+        public let gap: Double
+        public let plateWidth: Double
+        public let maxColumns: Int
+        public let outerTileSide: Double
+        public let tileInset: Double
+        public let photoSide: Double
+
+        public var totalRowWidth: Double {
+            guard maxColumns > 0 else { return 0 }
+            return Double(maxColumns) * outerTileSide + gap * Double(maxColumns - 1)
+        }
+    }
+
+    public static func plateMetrics(
+        contentWidth: Double,
+        photoCount: Int,
+        frameStyle: EditorialFrameStyle
+    ) -> PlateMetrics {
+        let rows = rowDistribution(for: photoCount)
+        let matPadding: Double = switch frameStyle {
+        case .galleryMat, .celadonJournal: 14
+        case .polaroidCard: 12
+        case .newsprintRule, .cinemaLetterbox, .walnutDarkroom: 11
+        case .clean: 8
+        }
+        let gap: Double = switch frameStyle {
+        case .galleryMat, .celadonJournal: 8
+        case .polaroidCard: 9
+        case .newsprintRule: 4
+        case .cinemaLetterbox, .walnutDarkroom: 6
+        case .clean: 5
+        }
+        let plateWidth = max(220, contentWidth - matPadding * 2)
+        let maxColumns = max(1, rows.map(\.count).max() ?? 1)
+        let outerTileSide = floor((plateWidth - gap * Double(maxColumns - 1)) / Double(maxColumns))
+        let tileInset: Double = (frameStyle == .polaroidCard) ? 2.5 : 0
+        let photoSide = max(1, outerTileSide - tileInset * 2)
+        return PlateMetrics(
+            matPadding: matPadding,
+            gap: gap,
+            plateWidth: plateWidth,
+            maxColumns: maxColumns,
+            outerTileSide: outerTileSide,
+            tileInset: tileInset,
+            photoSide: photoSide
+        )
+    }
 }
 
 public enum MomentsGridPlanner {

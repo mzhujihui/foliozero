@@ -167,7 +167,7 @@ public struct MomentsGridView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: - Quiet Compact Header (Reflects Active Visual Mood Typography & Ink)
+    // MARK: - Quiet Compact Header (Follows Workspace Chrome Palette for High Contrast in Light & Dark Modes)
 
     private var compactHeaderRow: some View {
         let style = dna.archetype.frameStyle
@@ -178,12 +178,12 @@ public struct MomentsGridView: View {
                         ? .system(size: 18, weight: .semibold, design: .monospaced)
                         : FolioFonts.chapterTitle()
                 )
-                .foregroundStyle(Color(hex: paper.primaryInkHex))
+                .foregroundStyle(palette.primaryText)
                 .lineLimit(1)
 
             Text("· \(cells.count) 张")
                 .font(FolioFonts.secondary())
-                .foregroundStyle(Color(hex: paper.secondaryInkHex))
+                .foregroundStyle(palette.secondaryText)
                 .lineLimit(1)
 
             Spacer(minLength: 4)
@@ -193,8 +193,8 @@ public struct MomentsGridView: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Color(hex: paper.accentHex).opacity(0.16))
-                    .foregroundStyle(Color(hex: paper.accentHex))
+                    .background(palette.copperAccent.opacity(0.16))
+                    .foregroundStyle(palette.copperAccent)
                     .clipShape(Capsule())
             }
         }
@@ -205,22 +205,18 @@ public struct MomentsGridView: View {
     private var adaptiveGridPlate: some View {
         let style = dna.archetype.frameStyle
         let rows = MomentsGridLayoutSpec.rowDistribution(for: cells.count)
-        let matPadding: CGFloat = switch style {
-        case .galleryMat, .celadonJournal: 14
-        case .polaroidCard: 12
-        case .newsprintRule, .cinemaLetterbox, .walnutDarkroom: 11
-        case .clean: 8
-        }
-        let gap: CGFloat = switch style {
-        case .galleryMat, .celadonJournal: 8
-        case .polaroidCard: 9
-        case .newsprintRule: 4
-        case .cinemaLetterbox, .walnutDarkroom: 6
-        case .clean: 5
-        }
-        let plateWidth = max(220, metrics.contentWidth - matPadding * 2)
-        let maxCols = max(1, rows.map(\.count).max() ?? 1)
-        let tileSide = floor((plateWidth - gap * CGFloat(maxCols - 1)) / CGFloat(maxCols))
+        let plateMetrics = MomentsGridLayoutSpec.plateMetrics(
+            contentWidth: Double(metrics.contentWidth),
+            photoCount: cells.count,
+            frameStyle: style
+        )
+        let matPadding = CGFloat(plateMetrics.matPadding)
+        let gap = CGFloat(plateMetrics.gap)
+        let plateWidth = CGFloat(plateMetrics.plateWidth)
+        let maxCols = plateMetrics.maxColumns
+        let outerTileSide = CGFloat(plateMetrics.outerTileSide)
+        let tileInset = CGFloat(plateMetrics.tileInset)
+        let photoSide = CGFloat(plateMetrics.photoSide)
         let outerCornerRadius: CGFloat = (style == .newsprintRule || style == .galleryMat) ? 2 : 10
 
         return VStack(alignment: .leading, spacing: style == .newsprintRule ? 8 : 10) {
@@ -240,7 +236,12 @@ public struct MomentsGridView: View {
                             HStack(spacing: gap) {
                                 ForEach(rowIndices, id: \.self) { slotIdx in
                                     if slotIdx < cells.count {
-                                        gridTile(cell: cells[slotIdx], side: tileSide)
+                                        gridTile(
+                                            cell: cells[slotIdx],
+                                            outerSide: outerTileSide,
+                                            photoSide: photoSide,
+                                            tileInset: tileInset
+                                        )
                                     }
                                 }
                                 if rowIndices.count < maxCols {
@@ -319,7 +320,12 @@ public struct MomentsGridView: View {
         .accessibilityLabel(tileAccessibilityLabel(cell: cell, isSelected: isSelected))
     }
 
-    private func gridTile(cell: MomentsGridCell, side: CGFloat) -> some View {
+    private func gridTile(
+        cell: MomentsGridCell,
+        outerSide: CGFloat,
+        photoSide: CGFloat,
+        tileInset: CGFloat
+    ) -> some View {
         let frame = cell.frame
         let isMono = store.isMonochrome(assetToken: frame.assetToken)
         let isSelected = (selectedAssetToken == frame.assetToken)
@@ -350,7 +356,7 @@ public struct MomentsGridView: View {
                     saliencyBox: frame.saliencyBox,
                     placeholderHex: frame.dominantPalette.first
                 )
-                .frame(width: side, height: side)
+                .frame(width: photoSide, height: photoSide)
                 .clipped()
 
                 // Quiet pin indicator ONLY when selected or explicitly user-pinned
@@ -362,8 +368,9 @@ public struct MomentsGridView: View {
                         .padding(6)
                 }
             }
-            .frame(width: side, height: side)
-            .padding(style == .polaroidCard ? 2.5 : 0)
+            .frame(width: photoSide, height: photoSide)
+            .padding(tileInset)
+            .frame(width: outerSide, height: outerSide)
             .background(style == .polaroidCard ? Color(hex: paper.surfaceHex) : Color.clear)
             .clipShape(RoundedRectangle(cornerRadius: tileRadius, style: .continuous))
             .overlay(

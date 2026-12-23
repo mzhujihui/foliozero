@@ -500,4 +500,138 @@ final class Wave1FastImportAndCreativeTests: XCTestCase {
             XCTAssertFalse(wireJSON.contains(localOnlyKey), "Local-only L1 key \(localOnlyKey) must NEVER leak into outbound wire JSON")
         }
     }
+
+    // MARK: - 5. Regression: Cancel Then Immediate Re-Import Same Photo Must Not Delete Reused File
+
+    func testCancelThenImmediateReimportSamePhotoPreservesReusedFile() async throws {
+        let dir = makeTempDir("CancelReimportSamePhoto")
+        let storageURL = dir.appendingPathComponent("folio-snapshot.json")
+        let assetDir = dir.appendingPathComponent("Assets", isDirectory: true)
+        let assetStore = LocalAssetStore(baseDirectory: assetDir)
+        let samples = try loadBundledSampleDatas()
+
+        let store = SurfaceStore(
+            storageURL: storageURL,
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false,
+            startWithEmptyLandingWhenNoUserProject: true
+        )
+
+        // Create Project A with 1 initial photo
+        await store.importStreamingPhotoBatch(
+            items: [(data: makeUniqueJPEG(base: samples[0], salt: 500), fileExtension: "jpg")],
+            createNewProject: true
+        )
+        XCTAssertEqual(store.snapshot.frames.count, 1)
+
+        // Run 3 deterministic iterations: append [P, slow] -> wait P registered -> cancel -> immediately re-append [P]
+        for round in 0..<3 {
+            let expectedFramesAfterRound = 2 + round
+            let reusedPhoto = makeUniqueJPEG(base: samples[(round + 1) % samples.count], salt: 510 + round)
+            let slowPhoto = makeUniqueJPEG(base: samples[(round + 2) % samples.count], salt: 610 + round)
+
+            let firstBatchSources: [StreamingImportItemSource] = [
+                StreamingImportItemSource(originalIndex: 0, loadData: { reusedPhoto }),
+                StreamingImportItemSource(originalIndex: 1, loadData: {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    return slowPhoto
+                }),
+            ]
+
+            let firstTask = store.startStreamingImport(sources: firstBatchSources, createNewProject: false)
+
+            // Wait until photo P is registered to disk by the first batch while the slow photo is still in-flight
+            for _ in 0..<80 {
+                if store.streamingImportPreview?.loadedCount ?? 0 >= 1 {
+                    break
+                }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTAssertGreaterThanOrEqual(
+                store.streamingImportPreview?.loadedCount ?? 0,
+                1,
+                "Round \(round): first photo P must finish registering before cancel"
+            )
+
+            // Cancel mid-flight and IMMEDIATELY re-select the exact same photo P to append to Project A
+            if round % 2 == 0 {
+                store.cancelOngoingImport()
+            }
+            let reimportTask = store.startStreamingImport(
+                sources: [StreamingImportItemSource(originalIndex: 0, loadData: { reusedPhoto })],
+                createNewProject: false
+            )
+
+            await reimportTask.value
+            await firstTask.value
+            await store.waitForPendingImportCleanup()
+
+            XCTAssertEqual(
+                store.snapshot.frames.count,
+                expectedFramesAfterRound,
+                "Round \(round): immediately re-selected photo must append cleanly (banner=\(store.statusBanner ?? "nil"))"
+            )
+            XCTAssertFalse(
+                (store.statusBanner ?? "").contains("无法读取"),
+                "Round \(round): must never fail with unreadable banner due to stale rollback deletion"
+            )
+            for frame in store.snapshot.frames {
+                XCTAssertTrue(
+                    assetStore.hasAsset(for: frame.assetToken),
+                    "Round \(round): working copy file for \(frame.assetToken) must still exist on disk"
+                )
+            }
+            let diskFiles = ((try? FileManager.default.contentsOfDirectory(atPath: assetDir.path)) ?? [])
+                .filter { $0.hasSuffix(".jpg") }
+            XCTAssertEqual(
+                diskFiles.count,
+                expectedFramesAfterRound,
+                "Round \(round): disk files must match live snapshot frames with zero leaks and zero accidental deletions"
+            )
+        }
+    }
+
+    // MARK: - 6. Regression: Moments Grid Plate Metrics Never Overflow Width (Including Polaroid 3-Col)
+
+    func testMomentsGridPlateMetricsNeverOverflowWidthAcrossAllStyles() {
+        let allStyles: [EditorialFrameStyle] = [
+            .clean,
+            .galleryMat,
+            .celadonJournal,
+            .cinemaLetterbox,
+            .walnutDarkroom,
+            .polaroidCard,
+            .newsprintRule,
+        ]
+        let widths: [Double] = [280, 320, 343, 358, 390, 414]
+
+        for style in allStyles {
+            for width in widths {
+                for count in 1...9 {
+                    let metrics = MomentsGridLayoutSpec.plateMetrics(
+                        contentWidth: width,
+                        photoCount: count,
+                        frameStyle: style
+                    )
+                    XCTAssertLessThanOrEqual(
+                        metrics.totalRowWidth,
+                        metrics.plateWidth,
+                        "Row width overflow for style=\(style), width=\(width), count=\(count)"
+                    )
+                    XCTAssertEqual(
+                        metrics.photoSide + metrics.tileInset * 2,
+                        metrics.outerTileSide,
+                        accuracy: 0.001,
+                        "Tile inset must fit strictly inside outerTileSide for style=\(style)"
+                    )
+                    if style == .polaroidCard {
+                        XCTAssertEqual(metrics.tileInset, 2.5, accuracy: 0.001)
+                        XCTAssertEqual(metrics.photoSide, metrics.outerTileSide - 5.0, accuracy: 0.001)
+                    } else {
+                        XCTAssertEqual(metrics.tileInset, 0, accuracy: 0.001)
+                    }
+                }
+            }
+        }
+    }
 }

@@ -735,7 +735,10 @@ public final class SurfaceStore: ObservableObject {
     private var gradeUndoStack: [GradeSyncRecord] = []
     private var importEpoch: UInt64 = 0
     private var activeImportTask: Task<Void, Never>?
+    private var lastImportTask: Task<Void, Never>?
+    private var lastImportTaskEpoch: UInt64 = 0
     private var pendingImportCleanupTask: Task<Void, Never>?
+    private var activeImportReferencedTokensByEpoch: [UInt64: Set<String>] = [:]
     private let baseDirectory: URL
     private let storageURL: URL
     private let projectsIndexURL: URL
@@ -2563,8 +2566,9 @@ public final class SurfaceStore: ObservableObject {
         // Advance epoch and bind activeImportTask BEFORE reading the very first photo!
         importEpoch &+= 1
         let myEpoch = importEpoch
-        let previousTask = activeImportTask
-        previousTask?.cancel()
+        let previousImportTask = lastImportTask ?? activeImportTask
+        activeImportTask?.cancel()
+        previousImportTask?.cancel()
 
         let shouldStartFreshProject = createNewProject
             || isViewingEmptyLanding
@@ -2586,9 +2590,6 @@ public final class SurfaceStore: ObservableObject {
             targetTripId = snapshot.tripId
         }
 
-        let existingTokenSet = shouldStartFreshProject ? Set<String>() : Set(snapshot.frames.map(\.assetToken))
-        let existingNonBuiltIn = shouldStartFreshProject ? [] : snapshot.frames
-
         let initialSlots = cappedSources.map { StreamingPreviewSlot(index: $0.originalIndex) }
         streamingImportPreview = StreamingImportPreviewState(
             epoch: myEpoch,
@@ -2603,20 +2604,37 @@ public final class SurfaceStore: ObservableObject {
 
         let writer = self.registrationWriter
         let analyzerRef = self.analyzer
-        let priorCleanup = self.pendingImportCleanupTask
 
         let task = Task { [weak self] in
-            // Wait for any previous cancelled import to finish its single in-flight registration & batch rollback
-            // so writes to the same target project are strictly serialized.
-            if let priorCleanup {
+            // Strictly serialize against any previous import task AND its rollback cleanup
+            // before starting a single registration, preventing dedup-then-delete races on re-selected photos.
+            if let previousImportTask {
+                await previousImportTask.value
+            }
+            if let self, let priorCleanup = self.pendingImportCleanupTask {
                 await priorCleanup.value
             }
 
             guard let self else { return }
+            defer {
+                self.activeImportReferencedTokensByEpoch.removeValue(forKey: myEpoch)
+                if self.lastImportTaskEpoch == myEpoch {
+                    self.lastImportTask = nil
+                }
+            }
+
             guard !Task.isCancelled, self.importEpoch == myEpoch else {
                 self.finishImportSessionIfCurrent(epoch: myEpoch)
                 return
             }
+
+            if !shouldStartFreshProject && self.snapshot.tripId != targetTripId {
+                self.finishImportSessionIfCurrent(epoch: myEpoch)
+                return
+            }
+
+            let existingNonBuiltIn = shouldStartFreshProject ? [] : self.snapshot.frames
+            let existingTokenSet = Set(existingNonBuiltIn.map(\.assetToken))
 
             struct SlotOutcome: Sendable {
                 let originalIndex: Int
@@ -2629,14 +2647,6 @@ public final class SurfaceStore: ObservableObject {
             var newlyCreatedSet = Set<String>()
             var loadedSoFar = 0
             var failedCount = externalFailedCount
-
-            let scheduleBatchRollback: ([String]) -> Void = { tokensToClean in
-                guard !tokensToClean.isEmpty else { return }
-                let cleanupTask = Task {
-                    await writer.removeRegisteredAssets(tokensToClean, commitRegistry: true)
-                }
-                self.pendingImportCleanupTask = cleanupTask
-            }
 
             // Sliding window of AT MOST 2 in-flight items (data transfer + serial background registration).
             // Large Data buffers are released immediately as each item finishes registering.
@@ -2725,8 +2735,9 @@ public final class SurfaceStore: ObservableObject {
                     outcomesByIndex[outcome.originalIndex] = outcome
                     if outcome.failed {
                         failedCount += 1
-                    } else if outcome.result != nil {
+                    } else if let reg = outcome.result {
                         loadedSoFar += 1
+                        self.activeImportReferencedTokensByEpoch[myEpoch, default: []].insert(reg.token)
                     }
 
                     self.recordSlotRegistrationProgress(
@@ -2743,7 +2754,7 @@ public final class SurfaceStore: ObservableObject {
             }
 
             guard !Task.isCancelled, self.importEpoch == myEpoch else {
-                scheduleBatchRollback(newlyCreatedTokens)
+                await self.rollbackUnreferencedAssets(newlyCreatedTokens, epoch: myEpoch)
                 self.finishImportSessionIfCurrent(epoch: myEpoch)
                 return
             }
@@ -2770,7 +2781,7 @@ public final class SurfaceStore: ObservableObject {
                 do {
                     try await writer.commitRegistry()
                 } catch {
-                    scheduleBatchRollback(newlyCreatedTokens)
+                    await self.rollbackUnreferencedAssets(newlyCreatedTokens, epoch: myEpoch)
                     if self.importEpoch == myEpoch {
                         self.statusBanner = "保存本机照片索引失败，当前作品保持不变"
                     }
@@ -2780,7 +2791,7 @@ public final class SurfaceStore: ObservableObject {
             }
 
             guard !Task.isCancelled, self.importEpoch == myEpoch else {
-                scheduleBatchRollback(newlyCreatedTokens)
+                await self.rollbackUnreferencedAssets(newlyCreatedTokens, epoch: myEpoch)
                 self.finishImportSessionIfCurrent(epoch: myEpoch)
                 return
             }
@@ -2812,14 +2823,14 @@ public final class SurfaceStore: ObservableObject {
             )
 
             guard !Task.isCancelled, self.importEpoch == myEpoch else {
-                scheduleBatchRollback(newlyCreatedTokens)
+                await self.rollbackUnreferencedAssets(newlyCreatedTokens, epoch: myEpoch)
                 self.finishImportSessionIfCurrent(epoch: myEpoch)
                 return
             }
 
             // Target-project consistency check for append mode (never commit into a switched/deleted project)
             if !shouldStartFreshProject && self.snapshot.tripId != targetTripId {
-                scheduleBatchRollback(newlyCreatedTokens)
+                await self.rollbackUnreferencedAssets(newlyCreatedTokens, epoch: myEpoch)
                 self.finishImportSessionIfCurrent(epoch: myEpoch)
                 return
             }
@@ -2830,13 +2841,13 @@ public final class SurfaceStore: ObservableObject {
             failedCount += failedDownstreamTokens.count
             let failedNewTokensToDelete = failedDownstreamTokens.filter { newlyCreatedSet.contains($0) }
             if !failedNewTokensToDelete.isEmpty {
-                await writer.removeRegisteredAssets(failedNewTokensToDelete, commitRegistry: true)
+                await self.rollbackUnreferencedAssets(failedNewTokensToDelete, epoch: myEpoch)
             }
 
             // Critical invariant: if ALL imports fail to decode, keep the original work 100% intact
             guard !analysis.frames.isEmpty else {
                 let remainingNew = newlyCreatedTokens.filter { !failedNewTokensToDelete.contains($0) }
-                scheduleBatchRollback(remainingNew)
+                await self.rollbackUnreferencedAssets(remainingNew, epoch: myEpoch)
                 if self.importEpoch == myEpoch {
                     self.statusBanner = "所选的 \(cappedSources.count + externalFailedCount) 张照片都无法读取，原作品保持不变"
                 }
@@ -2850,13 +2861,13 @@ public final class SurfaceStore: ObservableObject {
             }
 
             guard !Task.isCancelled, self.importEpoch == myEpoch else {
-                scheduleBatchRollback(newlyCreatedTokens)
+                await self.rollbackUnreferencedAssets(newlyCreatedTokens, epoch: myEpoch)
                 self.finishImportSessionIfCurrent(epoch: myEpoch)
                 return
             }
 
             if !shouldStartFreshProject && self.snapshot.tripId != targetTripId {
-                scheduleBatchRollback(newlyCreatedTokens)
+                await self.rollbackUnreferencedAssets(newlyCreatedTokens, epoch: myEpoch)
                 self.finishImportSessionIfCurrent(epoch: myEpoch)
                 return
             }
@@ -2931,12 +2942,69 @@ public final class SurfaceStore: ObservableObject {
         }
 
         activeImportTask = task
+        lastImportTask = task
+        lastImportTaskEpoch = myEpoch
         return task
     }
 
-    /// Waits for any pending rollback cleanup from a cancelled import (helpful in deterministic tests).
+    /// Collects every asset token still referenced by the current snapshot, persisted project snapshots,
+    /// or any other active import epoch so rollback cleanup can never delete live working copies.
+    private func collectProtectedAssetTokens(excludingEpoch excludedEpoch: UInt64) -> Set<String> {
+        var protected = Set(snapshot.frames.map(\.assetToken))
+
+        if let preview = streamingImportPreview, preview.epoch != excludedEpoch {
+            for slot in preview.slots {
+                if let token = slot.registeredToken {
+                    protected.insert(token)
+                }
+            }
+        }
+
+        for (epoch, tokens) in activeImportReferencedTokensByEpoch where epoch != excludedEpoch {
+            protected.formUnion(tokens)
+        }
+
+        for summary in projectSummaries where summary.projectId != snapshot.tripId {
+            if let snapURL = snapshotFileURL(forProjectId: summary.projectId),
+               let persisted = Self.loadFromDisk(url: snapURL)
+            {
+                protected.formUnion(persisted.frames.map(\.assetToken))
+            }
+        }
+
+        return protected
+    }
+
+    /// Filters out any token still referenced by active imports or project snapshots, then removes
+    /// only genuine orphan working copies in one atomic registry commit while awaiting completion.
+    private func rollbackUnreferencedAssets(_ tokens: [String], epoch: UInt64) async {
+        guard !tokens.isEmpty else { return }
+        let protected = collectProtectedAssetTokens(excludingEpoch: epoch)
+        let safeTokensToDelete = tokens.filter { token in
+            !protected.contains(token) && !token.hasPrefix("asset://\(LocalAssetStore.builtInTripId)/")
+        }
+        guard !safeTokensToDelete.isEmpty else { return }
+
+        let priorCleanup = pendingImportCleanupTask
+        let writer = registrationWriter
+        let cleanupTask = Task {
+            if let priorCleanup {
+                await priorCleanup.value
+            }
+            await writer.removeRegisteredAssets(safeTokensToDelete, commitRegistry: true)
+        }
+        pendingImportCleanupTask = cleanupTask
+        await cleanupTask.value
+    }
+
+    /// Waits for any in-flight cancelled import and its rollback cleanup (helpful in deterministic tests).
     public func waitForPendingImportCleanup() async {
-        await pendingImportCleanupTask?.value
+        if let task = lastImportTask {
+            await task.value
+        }
+        if let cleanup = pendingImportCleanupTask {
+            await cleanup.value
+        }
     }
 
     private func applyPreviewImage(
