@@ -91,7 +91,63 @@ public final class ArtboardShowcaseStore: ObservableObject {
     }
 }
 
-// MARK: - Home Gallery Section (4 Living Scenes × 3 Contrasting Directions)
+// MARK: - Human-Warmth Display Mapping (Keeps Underlying Schema & IDs Untouched)
+
+private enum ArtboardWarmCopy {
+    static func cardTitle(for scene: ArtboardSceneMeta) -> String {
+        switch scene.id {
+        case "dinner": return "今晚的小票 · 朋友聚餐"
+        case "park": return "游乐园一日券"
+        case "checkin": return "午后拱窗咖啡馆"
+        case "pet": return "周末公园的小狗"
+        default:
+            return scene.title.replacingOccurrences(of: "（主动拓展）", with: "")
+        }
+    }
+
+    static func sceneShortName(for scene: ArtboardSceneMeta) -> String {
+        switch scene.id {
+        case "dinner": return "朋友聚餐"
+        case "park": return "游乐园一日"
+        case "checkin": return "午后咖啡馆"
+        case "pet": return "周末公园的小狗"
+        default:
+            return scene.title.replacingOccurrences(of: "（主动拓展）", with: "")
+        }
+    }
+
+    static func cardMoodSummary(for pack: ArtboardPack) -> String {
+        switch pack.scene.id {
+        case "dinner": return "小票 · 招牌 · 拍立得"
+        case "park": return "票根 · 漫画 · 明信片"
+        case "checkin": return "攻略 · 封面 · 建筑手记"
+        case "pet": return "旧报 · 电影 · 狗狗日记"
+        default:
+            return pack.documents.map { directionShortName(for: $0) }.joined(separator: " · ")
+        }
+    }
+
+    static func directionShortName(for doc: ArtboardDocument) -> String {
+        switch doc.id {
+        case "dinner-receipt": return "今晚的小票"
+        case "dinner-menu": return "本店招牌"
+        case "dinner-fridge": return "冰箱拍立得"
+        case "park-ticket": return "入场票根"
+        case "park-comic": return "童年漫画"
+        case "park-postcard": return "当一天小孩"
+        case "checkin-guide": return "漫游攻略"
+        case "checkin-cover": return "杂志封面"
+        case "checkin-blueprint": return "建筑手记"
+        case "pet-wanted": return "旧报寻狗"
+        case "pet-cinema": return "黄金时刻"
+        case "pet-journal": return "狗狗日记"
+        default:
+            return doc.direction.title
+        }
+    }
+}
+
+// MARK: - Home Gallery Section (Inspiration Zines · 4 Everyday Life Scenes)
 
 public struct ArtboardHomeGallerySection: View {
     @ObservedObject private var showcaseStore = ArtboardShowcaseStore.shared
@@ -118,21 +174,12 @@ public struct ArtboardHomeGallerySection: View {
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text("大模型自由画布")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(palette.primaryText)
-                            Text("4 组生活场景实渲染")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2.5)
-                                .background(palette.copperFill)
-                                .foregroundStyle(palette.copperAccent)
-                                .clipShape(Capsule())
-                        }
-                        Text("每组 3 种完全不同的视觉表达 · 原生 Core Graphics / Display P3")
-                            .font(.system(size: 11.5))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("灵感样刊")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(palette.primaryText)
+                        Text("看看日常照片可以变成什么样")
+                            .font(.system(size: 12))
                             .foregroundStyle(palette.secondaryText)
                             .lineLimit(1)
                     }
@@ -161,55 +208,45 @@ public struct ArtboardHomeGallerySection: View {
     private func sceneCard(pack: ArtboardPack, firstDoc: ArtboardDocument) -> some View {
         let cardW: CGFloat = 176
         let previewH: CGFloat = cardW * (4.0 / 3.0)
-        let cleanTitle = pack.scene.title.replacingOccurrences(of: "（主动拓展）", with: "")
+        let cardTitle = ArtboardWarmCopy.cardTitle(for: pack.scene)
+        let moodSummary = ArtboardWarmCopy.cardMoodSummary(for: pack)
 
         return Button {
             FolioHaptics.selection()
             onSelectPack(pack)
         } label: {
             VStack(alignment: .leading, spacing: 8) {
-                ZStack(alignment: .topTrailing) {
-                    Group {
-                        if let img = showcaseStore.thumbnails[firstDoc.id] {
-                            Image(uiImage: img)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: cardW, height: previewH)
-                                .clipped()
-                        } else {
-                            ZStack {
-                                Rectangle()
-                                    .fill(palette.surface)
-                                ProgressView()
-                                    .tint(palette.copperAccent)
-                            }
+                Group {
+                    if let img = showcaseStore.thumbnails[firstDoc.id] {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFill()
                             .frame(width: cardW, height: previewH)
+                            .clipped()
+                    } else {
+                        ZStack {
+                            Rectangle()
+                                .fill(palette.surface)
+                            ProgressView()
+                                .tint(palette.copperAccent)
                         }
+                        .frame(width: cardW, height: previewH)
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(palette.border, lineWidth: hairline)
-                    )
-                    .shadow(color: Color.black.opacity(palette.isDark ? 0.32 : 0.10), radius: 8, x: 0, y: 4)
-
-                    Text("\(pack.documents.count) 种感觉")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Color.white)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3.5)
-                        .background(Color.black.opacity(0.62))
-                        .clipShape(Capsule())
-                        .padding(8)
                 }
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(palette.border, lineWidth: hairline)
+                )
+                .shadow(color: Color.black.opacity(palette.isDark ? 0.30 : 0.08), radius: 8, x: 0, y: 4)
 
-                VStack(alignment: .leading, spacing: 2.5) {
-                    Text(cleanTitle)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(cardTitle)
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(palette.primaryText)
                         .lineLimit(1)
-                    Text(pack.documents.map(\.direction.title).joined(separator: " / "))
-                        .font(.system(size: 10.5))
+                    Text("\(pack.documents.count) 种感觉 · \(moodSummary)")
+                        .font(.system(size: 11))
                         .foregroundStyle(palette.secondaryText)
                         .lineLimit(1)
                 }
@@ -217,11 +254,11 @@ public struct ArtboardHomeGallerySection: View {
             }
         }
         .buttonStyle(FolioPhotoPressStyle())
-        .accessibilityLabel("打开自由画布场景：\(cleanTitle)，包含 \(pack.documents.count) 种视觉方向")
+        .accessibilityLabel("翻看灵感样刊：\(cardTitle)，共有 \(pack.documents.count) 种感觉")
     }
 }
 
-// MARK: - Immersive Freeform Artboard Stage View
+// MARK: - Immersive Inspiration Zine Stage View (Canvas First · Human Warmth)
 
 private struct ArtboardShareFileItem: Identifiable {
     let id = UUID()
@@ -232,14 +269,14 @@ public struct ArtboardShowcaseView: View {
     @ObservedObject private var showcaseStore = ArtboardShowcaseStore.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
 
     public let initialPack: ArtboardPack
     public let palette: DarkroomPalette
 
     @State private var currentPack: ArtboardPack
     @State private var directionIndex: Int = 0
-    @State private var showWhyDetails: Bool = false
-    @State private var showPhysicsSheet: Bool = false
+    @State private var showInfoDrawer: Bool = false
     @State private var isFullScreenInspect: Bool = false
     @State private var isExporting: Bool = false
     @State private var shareItem: ArtboardShareFileItem?
@@ -250,6 +287,10 @@ public struct ArtboardShowcaseView: View {
         self.initialPack = pack
         self.palette = palette
         _currentPack = State(initialValue: pack)
+    }
+
+    private var hairline: CGFloat {
+        1.0 / max(1.0, displayScale)
     }
 
     private var currentDoc: ArtboardDocument {
@@ -264,32 +305,41 @@ public struct ArtboardShowcaseView: View {
         showcaseStore.reports[currentDoc.id]
     }
 
-    private var cleanSceneTitle: String {
-        currentPack.scene.title.replacingOccurrences(of: "（主动拓展）", with: "")
+    private var sceneShortTitle: String {
+        ArtboardWarmCopy.sceneShortName(for: currentPack.scene)
+    }
+
+    private var currentDirectionTitle: String {
+        ArtboardWarmCopy.directionShortName(for: currentDoc)
+    }
+
+    private var stageBg: Color {
+        isFullScreenInspect ? Color(hex: "#0D0D0F") : palette.canvas
     }
 
     public var body: some View {
         ZStack(alignment: .bottom) {
-            Color(hex: "#0D0D0F")
+            stageBg
                 .ignoresSafeArea()
+                .animation(reduceMotion ? .none : .easeInOut(duration: 0.22), value: isFullScreenInspect)
 
             VStack(spacing: 0) {
                 if !isFullScreenInspect {
                     topHeaderBar
                         .padding(.horizontal, 16)
-                        .padding(.top, 6)
-                        .padding(.bottom, 8)
+                        .padding(.top, 8)
+                        .padding(.bottom, 10)
                 }
 
-                // Main rendered Display P3 canvas stage
+                // Main canvas stage — absolute focal point with generous breathing room
                 stageCanvasArea
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 if !isFullScreenInspect {
                     bottomControlDeck
                         .padding(.horizontal, 16)
-                        .padding(.top, 10)
-                        .padding(.bottom, 14)
+                        .padding(.top, 12)
+                        .padding(.bottom, 16)
                 }
             }
 
@@ -308,29 +358,40 @@ public struct ArtboardShowcaseView: View {
                                 .padding(18)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("退出全屏查看")
                     }
                     Spacer()
-                    Text("点击画面退出全屏预览")
+                    Text("轻点画面返回")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.65))
-                        .padding(.bottom, 22)
+                        .foregroundStyle(Color.white.opacity(0.68))
+                        .padding(.bottom, 24)
                 }
             }
 
             if let toastText {
                 Text(toastText)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.white)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(palette.isDark || isFullScreenInspect ? Color.white : palette.primaryText)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(Color.black.opacity(0.84))
+                    .background(
+                        (palette.isDark || isFullScreenInspect)
+                            ? Color.black.opacity(0.84)
+                            : palette.dockSurface
+                    )
                     .clipShape(Capsule())
-                    .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 0.75))
-                    .padding(.bottom, isFullScreenInspect ? 44 : 152)
+                    .overlay(
+                        Capsule().stroke(
+                            (palette.isDark || isFullScreenInspect) ? Color.white.opacity(0.14) : palette.border,
+                            lineWidth: hairline
+                        )
+                    )
+                    .shadow(color: Color.black.opacity(palette.isDark ? 0.28 : 0.10), radius: 10, y: 4)
+                    .padding(.bottom, isFullScreenInspect ? 48 : 154)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(palette.isDark ? .dark : .light)
         .onAppear {
             preloadCurrentPack()
         }
@@ -341,9 +402,10 @@ public struct ArtboardShowcaseView: View {
             directionIndex = 0
             preloadCurrentPack()
         }
-        .sheet(isPresented: $showPhysicsSheet) {
-            physicsReportSheet
-                .presentationDetents([.medium])
+        .sheet(isPresented: $showInfoDrawer) {
+            storyAndGuardDetailsSheet
+                .preferredColorScheme(palette.isDark ? .dark : .light)
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
         .sheet(item: $shareItem) { item in
@@ -352,146 +414,79 @@ public struct ArtboardShowcaseView: View {
         }
     }
 
-    // MARK: - Top Header (Scene + Direction + Why + Physics Guard Badge)
+    // MARK: - Quiet Minimal Top Bar (Zero Engineering Metrics · Discreet Info Icon)
 
     private var topHeaderBar: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Button {
-                    FolioHaptics.selection()
-                    dismiss()
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Color.white)
-                        .frame(width: 36, height: 36)
-                        .background(Color.white.opacity(0.10))
-                        .clipShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("关闭自由画布展台")
+        HStack(spacing: 10) {
+            Button {
+                FolioHaptics.selection()
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(palette.primaryText)
+                    .frame(width: 38, height: 38)
+                    .background(palette.ghostButtonBg)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("返回首页")
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(cleanSceneTitle)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Color(hex: "#F6C383"))
-                        Text("·")
-                            .foregroundStyle(Color.white.opacity(0.35))
-                        Text(currentDoc.direction.voice)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Color.white.opacity(0.68))
-                    }
-                    Text(currentDoc.direction.title)
-                        .font(.system(size: 16.5, weight: .bold))
-                        .foregroundStyle(Color.white)
-                        .lineLimit(1)
-                }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(sceneShortTitle)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.secondaryText)
+                    .lineLimit(1)
+                Text(currentDirectionTitle)
+                    .font(.system(size: 16.5, weight: .semibold))
+                    .foregroundStyle(palette.primaryText)
+                    .lineLimit(1)
+            }
 
-                Spacer(minLength: 4)
+            Spacer(minLength: 4)
 
-                // Scene quick-switcher menu
-                if showcaseStore.packs.count > 1 {
-                    Menu {
-                        ForEach(showcaseStore.packs) { pack in
-                            Button {
-                                FolioHaptics.selection()
-                                currentPack = pack
-                            } label: {
-                                let name = pack.scene.title.replacingOccurrences(of: "（主动拓展）", with: "")
-                                if pack.id == currentPack.id {
-                                    Label(name, systemImage: "checkmark")
-                                } else {
-                                    Text(name)
-                                }
+            if showcaseStore.packs.count > 1 {
+                Menu {
+                    ForEach(showcaseStore.packs) { pack in
+                        Button {
+                            FolioHaptics.selection()
+                            currentPack = pack
+                        } label: {
+                            let name = ArtboardWarmCopy.cardTitle(for: pack.scene)
+                            if pack.id == currentPack.id {
+                                Label(name, systemImage: "checkmark")
+                            } else {
+                                Text(name)
                             }
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("切场景")
-                                .font(.system(size: 12, weight: .medium))
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 10, weight: .semibold))
-                        }
-                        .foregroundStyle(Color.white.opacity(0.86))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(Color.white.opacity(0.10))
-                        .clipShape(Capsule())
-                    }
-                }
-            }
-
-            // Physics Guard Badge + Design Rationale Toggle
-            HStack(spacing: 8) {
-                Button {
-                    FolioHaptics.selection()
-                    showPhysicsSheet = true
-                } label: {
-                    HStack(spacing: 5) {
-                        let violations = currentReport?.unresolvedViolations.count ?? 0
-                        let faceCount = currentReport?.protectedFaceCount ?? 0
-                        Image(systemName: violations == 0 ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(
-                            violations == 0
-                                ? (faceCount > 0
-                                    ? "物理法则 0 违规 · 避脸保护(\(faceCount)) · Display P3"
-                                    : "物理法则 0 违规 · 原图保护 · Display P3")
-                                : "检测到 \(violations) 项待调优 · Display P3"
-                        )
-                        .font(.system(size: 11, weight: .semibold))
-                        .lineLimit(1)
-                    }
-                    .foregroundStyle(Color(hex: "#6EE7B7"))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Color(hex: "#6EE7B7").opacity(0.13))
-                    .clipShape(Capsule())
-                    .overlay(Capsule().stroke(Color(hex: "#6EE7B7").opacity(0.32), lineWidth: 0.75))
-                }
-                .buttonStyle(.plain)
-
-                Spacer(minLength: 4)
-
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        showWhyDetails.toggle()
                     }
                 } label: {
-                    HStack(spacing: 3) {
-                        Text(showWhyDetails ? "收起理由" : "设计理由")
-                            .font(.system(size: 11.5, weight: .medium))
-                        Image(systemName: showWhyDetails ? "chevron.up" : "chevron.down")
+                    HStack(spacing: 4) {
+                        Text("换一组")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Image(systemName: "chevron.up.chevron.down")
                             .font(.system(size: 9.5, weight: .semibold))
                     }
-                    .foregroundStyle(Color.white.opacity(0.76))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(Color.white.opacity(0.08))
+                    .foregroundStyle(palette.primaryText)
+                    .padding(.horizontal, 11)
+                    .frame(minHeight: 34)
+                    .background(palette.ghostButtonBg)
                     .clipShape(Capsule())
                 }
-                .buttonStyle(.plain)
             }
 
-            if showWhyDetails {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(currentDoc.direction.why)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(Color.white.opacity(0.86))
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    let axes = currentDoc.direction.axes
-                    Text("版式：\(axes.layout)  ·  材质：\(axes.material)  ·  字体：\(axes.type)")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color(hex: "#F6C383").opacity(0.9))
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.white.opacity(0.07))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .transition(.opacity.combined(with: .move(edge: .top)))
+            Button {
+                FolioHaptics.selection()
+                showInfoDrawer = true
+            } label: {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 16, weight: .regular))
+                    .foregroundStyle(palette.secondaryText)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Circle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("查看设计说明与画面守护详情")
         }
     }
 
@@ -499,8 +494,8 @@ public struct ArtboardShowcaseView: View {
 
     private var stageCanvasArea: some View {
         GeometryReader { geo in
-            let availW = max(160, geo.size.width - (isFullScreenInspect ? 12 : 32))
-            let availH = max(200, geo.size.height - 8)
+            let availW = max(160, geo.size.width - (isFullScreenInspect ? 12 : 36))
+            let availH = max(200, geo.size.height - 12)
             let aspect = CGFloat(currentDoc.canvas.width / max(1, currentDoc.canvas.height))
             let fitW = min(availW, availH * aspect)
             let fitH = fitW / aspect
@@ -513,13 +508,22 @@ public struct ArtboardShowcaseView: View {
                         .aspectRatio(contentMode: .fit)
                         .frame(width: fitW, height: fitH)
                         .clipShape(RoundedRectangle(cornerRadius: isFullScreenInspect ? 6 : 14, style: .continuous))
-                        .shadow(color: Color.black.opacity(0.55), radius: 22, x: 0, y: 12)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: isFullScreenInspect ? 6 : 14, style: .continuous)
+                                .stroke(palette.border.opacity(isFullScreenInspect ? 0 : 0.7), lineWidth: hairline)
+                        )
+                        .shadow(
+                            color: Color.black.opacity(palette.isDark || isFullScreenInspect ? 0.50 : 0.14),
+                            radius: isFullScreenInspect ? 24 : 18,
+                            x: 0,
+                            y: 10
+                        )
                         .id(currentDoc.id)
                         .transition(
                             reduceMotion
                                 ? .opacity
                                 : .asymmetric(
-                                    insertion: .opacity.combined(with: .scale(scale: 0.965)),
+                                    insertion: .opacity.combined(with: .scale(scale: 0.97)),
                                     removal: .opacity
                                 )
                         )
@@ -531,15 +535,15 @@ public struct ArtboardShowcaseView: View {
                         }
                 } else {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color.white.opacity(0.06))
+                        .fill(palette.surface)
                         .frame(width: fitW, height: fitH)
                         .overlay(
                             VStack(spacing: 10) {
                                 ProgressView()
-                                    .tint(Color(hex: "#F6C383"))
-                                Text("原生渲染中…")
+                                    .tint(palette.copperAccent)
+                                Text("正在铺开画面…")
                                     .font(.system(size: 12.5))
-                                    .foregroundStyle(Color.white.opacity(0.7))
+                                    .foregroundStyle(palette.secondaryText)
                             }
                         )
                 }
@@ -549,29 +553,36 @@ public struct ArtboardShowcaseView: View {
         }
     }
 
-    // MARK: - Bottom Deck (3-Direction Pills + Shuffle + Save 1200x1600 P3 + Share)
+    // MARK: - Bottom Deck (3 Warm Mood Pills + Shuffle + Simple Save & Share)
 
     private var bottomControlDeck: some View {
-        VStack(spacing: 10) {
-            // 3 contrasting direction capsules + one-tap "换个感觉 ↻"
+        VStack(spacing: 12) {
+            // 3 contrasting mood pills + gentle "换个感觉"
             HStack(spacing: 8) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
                         ForEach(Array(currentPack.documents.enumerated()), id: \.element.id) { idx, doc in
                             let selected = idx == (directionIndex % currentPack.documents.count)
                             Button {
+                                guard !selected else { return }
                                 FolioHaptics.selection()
                                 withAnimation(reduceMotion ? .none : .spring(response: 0.32, dampingFraction: 0.85)) {
                                     directionIndex = idx
                                 }
                             } label: {
-                                Text(doc.direction.title)
-                                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
-                                    .foregroundStyle(selected ? Color(hex: "#0D0D0F") : Color.white.opacity(0.84))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                    .background(selected ? Color(hex: "#F4F2ED") : Color.white.opacity(0.10))
+                                Text(ArtboardWarmCopy.directionShortName(for: doc))
+                                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                                    .foregroundStyle(selected ? palette.primaryButtonFg : palette.primaryText)
+                                    .padding(.horizontal, 13)
+                                    .frame(minHeight: 36)
+                                    .background(selected ? palette.primaryButtonBg : palette.surface)
                                     .clipShape(Capsule())
+                                    .overlay(
+                                        Capsule().stroke(
+                                            selected ? Color.clear : palette.border,
+                                            lineWidth: hairline
+                                        )
+                                    )
                             }
                             .buttonStyle(.plain)
                         }
@@ -583,24 +594,25 @@ public struct ArtboardShowcaseView: View {
                     withAnimation(reduceMotion ? .none : .spring(response: 0.32, dampingFraction: 0.85)) {
                         directionIndex = (directionIndex + 1) % max(1, currentPack.documents.count)
                     }
+                    showToast("换了一种感觉")
                 } label: {
                     HStack(spacing: 4) {
                         Text("换个感觉")
                             .font(.system(size: 12.5, weight: .semibold))
                         Image(systemName: "arrow.triangle.2.circlepath")
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold))
                     }
-                    .foregroundStyle(Color(hex: "#F6C383"))
+                    .foregroundStyle(palette.copperAccent)
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color(hex: "#F6C383").opacity(0.16))
+                    .frame(minHeight: 36)
+                    .background(palette.copperFill)
                     .clipShape(Capsule())
-                    .overlay(Capsule().stroke(Color(hex: "#F6C383").opacity(0.42), lineWidth: 0.8))
+                    .overlay(Capsule().stroke(palette.copperStroke, lineWidth: hairline))
                 }
                 .buttonStyle(.plain)
             }
 
-            // Primary Save (1200x1600 Display P3) + System Share
+            // Simple, warm primary actions: 存到相册 + 发给朋友
             HStack(spacing: 10) {
                 Button {
                     saveFullResolutionToPhotos()
@@ -608,17 +620,18 @@ public struct ArtboardShowcaseView: View {
                     HStack(spacing: 7) {
                         if isExporting {
                             ProgressView()
-                                .tint(Color(hex: "#0D0D0F"))
+                                .controlSize(.small)
+                                .tint(palette.primaryButtonFg)
                         } else {
                             Image(systemName: "arrow.down.to.line")
                                 .font(.system(size: 14, weight: .semibold))
                         }
-                        Text(isExporting ? "正在渲染 1200×1600 P3…" : "保存到相册（1200×1600 P3）")
-                            .font(.system(size: 15, weight: .semibold))
+                        Text(isExporting ? "正在存进相册…" : "存到相册")
+                            .font(.system(size: 15.5, weight: .semibold))
                     }
                     .frame(maxWidth: .infinity, minHeight: 50)
-                    .background(Color(hex: "#F4F2ED"))
-                    .foregroundStyle(Color(hex: "#0D0D0F"))
+                    .background(palette.primaryButtonBg)
+                    .foregroundStyle(palette.primaryButtonFg)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(.plain)
@@ -627,57 +640,53 @@ public struct ArtboardShowcaseView: View {
                 Button {
                     shareFullResolutionJPEG()
                 } label: {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(Color.white)
-                        .frame(width: 52, height: 50)
-                        .background(Color.white.opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    HStack(spacing: 6) {
+                        Image(systemName: "paperplane")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("发给朋友")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                    .padding(.horizontal, 18)
+                    .frame(minHeight: 50)
+                    .background(palette.surface)
+                    .foregroundStyle(palette.primaryText)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(palette.border, lineWidth: hairline)
+                    )
                 }
                 .buttonStyle(.plain)
                 .disabled(isExporting)
-                .accessibilityLabel("分享 1200×1600 Display P3 成片")
+                .accessibilityLabel("把这张样刊发给朋友")
             }
         }
     }
 
-    // MARK: - Physics Guard Report Sheet
+    // MARK: - Secondary Info Drawer (Design Rationale + Complete Guard Details)
 
-    private var physicsReportSheet: some View {
+    private var storyAndGuardDetailsSheet: some View {
         NavigationStack {
             List {
-                Section("物理法则 R1–R4 实测结果") {
-                    LabeledContent("未修复违规", value: "\(currentReport?.unresolvedViolations.count ?? 0) 项")
-                    LabeledContent("人脸/宠物安全区", value: "\(currentReport?.protectedFaceCount ?? 0) 处受保护")
-                    LabeledContent("色彩空间与分辨率", value: "Display P3 · \(Int(currentDoc.canvas.width))×\(Int(currentDoc.canvas.height))")
-                    LabeledContent("自动修正记录", value: "\(currentReport?.changes.count ?? 0) 条")
-                }
-
-                if let fallbacks = currentReport?.fontFallbacks, !fallbacks.isEmpty {
-                    Section("字体安全回退") {
-                        ForEach(fallbacks, id: \.self) { fb in
-                            Text(fb)
-                                .font(.system(size: 13))
-                        }
+                Section("为什么这样排") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(currentDoc.direction.title)
+                            .font(.system(size: 15, weight: .semibold))
+                        Text(currentDoc.direction.why)
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                }
+                    .padding(.vertical, 2)
 
-                if let changes = currentReport?.changes, !changes.isEmpty {
-                    Section("自动修正明细") {
-                        ForEach(Array(changes.enumerated()), id: \.offset) { _, ch in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("[\(ch.rule.rawValue)] \(ch.nodeId) · \(ch.action)")
-                                    .font(.system(size: 13, weight: .semibold))
-                                Text(ch.detail)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
+                    let axes = currentDoc.direction.axes
+                    LabeledContent("版式节奏", value: axes.layout)
+                    LabeledContent("纸感气质", value: axes.material)
+                    LabeledContent("字体搭配", value: axes.type)
                 }
 
                 if let post = currentDoc.post {
-                    Section("配文建议") {
+                    Section("顺手配一句话") {
                         Text(post.caption)
                             .font(.system(size: 13.5))
                         if let tags = post.hashtags, !tags.isEmpty {
@@ -687,9 +696,47 @@ public struct ArtboardShowcaseView: View {
                         }
                     }
                 }
+
+                Section("画面守护详情") {
+                    let violations = currentReport?.unresolvedViolations.count ?? 0
+                    let faceCount = currentReport?.protectedFaceCount ?? 0
+                    LabeledContent("画面完整性检查", value: violations == 0 ? "全部通过" : "发现 \(violations) 处待微调")
+                    LabeledContent("人物与宠物避让", value: faceCount > 0 ? "已守护 \(faceCount) 处" : "原图完整保留")
+                    LabeledContent("成片画质", value: "\(Int(currentDoc.canvas.width))×\(Int(currentDoc.canvas.height)) · Display P3 广色域")
+                    LabeledContent("自动排版微调", value: "\(currentReport?.changes.count ?? 0) 处")
+                }
+
+                if let fallbacks = currentReport?.fontFallbacks, !fallbacks.isEmpty {
+                    Section("字体回退记录") {
+                        ForEach(fallbacks, id: \.self) { fb in
+                            Text(fb)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                if let changes = currentReport?.changes, !changes.isEmpty {
+                    Section("排版守护明细") {
+                        ForEach(Array(changes.enumerated()), id: \.offset) { _, ch in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("[\(ch.rule.rawValue)] \(ch.nodeId) · \(ch.action)")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                Text(ch.detail)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
             }
-            .navigationTitle("物理法则守卫报告")
+            .navigationTitle("设计说明与画面守护")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { showInfoDrawer = false }
+                }
+            }
         }
     }
 
@@ -714,7 +761,7 @@ public struct ArtboardShowcaseView: View {
                 await MainActor.run {
                     isExporting = false
                     FolioHaptics.notifyError()
-                    showToast("请先在系统设置中允许添加到相册")
+                    showToast("请先在系统设置里打开相册保存权限")
                 }
                 return
             }
@@ -722,7 +769,7 @@ public struct ArtboardShowcaseView: View {
                 await MainActor.run {
                     isExporting = false
                     FolioHaptics.notifyError()
-                    showToast("渲染成片失败，请重试")
+                    showToast("这次没能存好，再试一次看看")
                 }
                 return
             }
@@ -735,13 +782,13 @@ public struct ArtboardShowcaseView: View {
                 await MainActor.run {
                     isExporting = false
                     FolioHaptics.notifySuccess()
-                    showToast("已保存 \(Int(exported.size.width))×\(Int(exported.size.height)) Display P3 成片到相册")
+                    showToast("已存进相册，可以直接去发啦")
                 }
             } catch {
                 await MainActor.run {
                     isExporting = false
                     FolioHaptics.notifyError()
-                    showToast("保存失败：\(error.localizedDescription)")
+                    showToast("保存没成功，请稍后再试")
                 }
             }
         }
@@ -759,12 +806,12 @@ public struct ArtboardShowcaseView: View {
                 await MainActor.run {
                     isExporting = false
                     FolioHaptics.notifyError()
-                    showToast("生成分享文件失败")
+                    showToast("图片还没准备好，请稍后再试")
                 }
                 return
             }
             let tmpURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("FolioZero-\(doc.id)-1200x1600-P3.jpg")
+                .appendingPathComponent("FolioZero-\(doc.id).jpg")
             do {
                 try exported.data.write(to: tmpURL, options: [.atomic])
                 await MainActor.run {
@@ -775,7 +822,7 @@ public struct ArtboardShowcaseView: View {
                 await MainActor.run {
                     isExporting = false
                     FolioHaptics.notifyError()
-                    showToast("写入分享文件失败")
+                    showToast("暂时无法分享，请再试一次")
                 }
             }
         }

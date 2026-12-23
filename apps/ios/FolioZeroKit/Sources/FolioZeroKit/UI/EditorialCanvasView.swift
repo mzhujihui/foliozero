@@ -470,7 +470,7 @@ public struct EditorialCanvasView: View {
                             .font(FolioFonts.secondary())
                             .foregroundStyle(palette.secondaryText)
                     } else {
-                        Text("· 分析原片色样")
+                        Text("· 画面主色")
                             .font(FolioFonts.secondary())
                             .foregroundStyle(palette.secondaryText)
                     }
@@ -1028,7 +1028,7 @@ public struct EditorialCanvasView: View {
                         .font(FolioFonts.action())
                         .foregroundStyle(palette.primaryText)
                     Spacer()
-                    Text("本机自动匹配")
+                    Text("自动照看肤色与夜景")
                         .font(FolioFonts.secondary())
                         .foregroundStyle(palette.secondaryText)
                 }

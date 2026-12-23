@@ -196,10 +196,10 @@ struct RecommendationConsentExplainerSheet: View {
                                 .foregroundStyle(palette.copperAccent)
                         }
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("让 FolioZero 帮你从近期照片里挑组")
+                            Text("要不要从最近的照片里帮你挑几组？")
                                 .font(.system(size: 17, weight: .semibold))
                                 .foregroundStyle(palette.primaryText)
-                            Text("你可以选「允许访问所有照片」或仅「选择部分照片」")
+                            Text("可以选「允许访问所有照片」，也可以只挑几张给我看")
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(palette.secondaryText)
                         }
@@ -208,18 +208,18 @@ struct RecommendationConsentExplainerSheet: View {
                     VStack(alignment: .leading, spacing: 12) {
                         explainerRow(
                             icon: "iphone",
-                            title: "只在你打开 App 时、纯本机整理",
-                            detail: "仅快速读取近期拍摄时间与缩略图，自动避开截图与票据，不跑后台扫描。"
+                            title: "只在打开时安静整理",
+                            detail: "看看最近一起拍的照片，自动跳过截图和票据，不会在后台乱扫。"
                         )
                         explainerRow(
                             icon: "checkmark.shield",
-                            title: "原图与相册标识 0 字节离开手机",
-                            detail: "点开某组后只把这一组生成本机工作副本，绝不修改或删除你的原照片。"
+                            title: "照片一直留在你手机里",
+                            detail: "绝不上传任何原图，也不会改动或删除你相册里的照片。"
                         )
                         explainerRow(
                             icon: "hand.raised",
-                            title: "随时可以停止并清除缓存",
-                            detail: "随时在「隐私与权限」一键关闭自动推荐，你已经导入的作品不会受影响。"
+                            title: "随时可以关掉",
+                            detail: "在「隐私与安心」里点一下就能停用，已经做好的作品不会丢。"
                         )
                     }
                     .padding(14)
@@ -238,7 +238,7 @@ struct RecommendationConsentExplainerSheet: View {
                             dismiss()
                             onConfirmAuthorize()
                         } label: {
-                            Text("继续，去选可见范围")
+                            Text("去选允许查看的照片")
                                 .font(.system(size: 15.5, weight: .semibold))
                                 .frame(maxWidth: .infinity, minHeight: 50)
                                 .background(palette.primaryButtonBg)
@@ -252,7 +252,7 @@ struct RecommendationConsentExplainerSheet: View {
                             dismiss()
                             onChooseManuallyInstead()
                         } label: {
-                            Text("暂不授权，直接页内手动挑图")
+                            Text("不用了，我自己挑")
                                 .font(.system(size: 14, weight: .medium))
                                 .frame(maxWidth: .infinity, minHeight: 44)
                                 .foregroundStyle(palette.secondaryText)
@@ -262,7 +262,7 @@ struct RecommendationConsentExplainerSheet: View {
                 }
                 .padding(20)
             }
-            .navigationTitle("开启本机自动推荐")
+            .navigationTitle("帮你整理最近的照片")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -318,7 +318,7 @@ struct RecommendedAlbumCarouselSection: View {
                         .font(.system(size: compact ? 13.5 : 15, weight: .semibold))
                         .foregroundStyle(palette.primaryText)
                     if !compact {
-                        Text("纯本机筛选近期成组照片 · 点一下直接成片")
+                        Text("自动跳过截图和拍糊的 · 点一下就能看效果")
                             .font(.system(size: 11.5))
                             .foregroundStyle(palette.secondaryText)
                     }
@@ -385,7 +385,7 @@ struct RecommendedAlbumCarouselSection: View {
                     ProgressView()
                         .controlSize(.small)
                         .tint(palette.copperAccent)
-                    Text("正在本机挑出近期适合成组的照片…")
+                    Text("正在翻看最近拍的照片…")
                         .font(.system(size: 13))
                         .foregroundStyle(palette.secondaryText)
                     Spacer()
@@ -630,7 +630,7 @@ struct InlineZeroPermissionPickerSheet: View {
                         Image(systemName: "checkmark.shield")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.emeraldText)
-                        Text("系统页内选图 · 无需相册读取权限，已自动过滤截图")
+                        Text("只看你亲手挑出的照片，已自动帮你跳过截图")
                             .font(.system(size: 12))
                             .foregroundStyle(palette.secondaryText)
                             .lineLimit(1)
@@ -664,7 +664,7 @@ struct InlineZeroPermissionPickerSheet: View {
                             Text(selection.isEmpty ? "点选 2–36 张照片" : "已选 \(selection.count) 张")
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(palette.primaryText)
-                            Text("原图不离开本机，选好立刻自动排版")
+                            Text("原图稳稳留在你手机里，选好马上帮你排")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(palette.secondaryText)
                         }
@@ -676,7 +676,7 @@ struct InlineZeroPermissionPickerSheet: View {
                             dismiss()
                             onConfirmItems(chosen)
                         } label: {
-                            Text(selection.isEmpty ? "请先点选" : "生成成片（\(selection.count)）")
+                            Text(selection.isEmpty ? "请先点选" : "开始整理（\(selection.count)）")
                                 .font(.system(size: 14.5, weight: .semibold))
                                 .padding(.horizontal, 18)
                                 .frame(minHeight: 44)
@@ -692,7 +692,7 @@ struct InlineZeroPermissionPickerSheet: View {
                     .background(palette.dockSurface)
                 }
             }
-            .navigationTitle(createNewProject ? "页内直接挑图" : "添加照片到这组")
+            .navigationTitle(createNewProject ? "挑几张照片" : "再加几张照片")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -820,21 +820,21 @@ struct RecommendationPrivacyStatusCardView: View {
     private var statusDetailText: String {
         switch controller.accessStatus {
         case .notDetermined:
-            return "当前未向系统申请任何相册读取权限。开启后仅在前台本机扫描近期拍摄时间与缩略图，不注册后台任务。"
+            return "目前没有申请相册读取权限。开启后只在打开 App 时在手机里翻看近期照片，绝不会后台扫描。"
         case .limited:
             if controller.isFeatureEnabled {
-                return "当前仅在你明确放行的照片范围内做本机推荐，随时可增减可见照片，无需开放全部相册。"
+                return "目前只在你允许的这几张照片里帮你整理，随时可以增减范围，不用开放整个相册。"
             }
-            return "系统为有限范围授权，但应用内自动推荐已停止，推荐缩略图缓存已清空。"
+            return "目前是部分照片授权，自动推荐已关掉，临时预览缓存也已清空。"
         case .authorized:
             if controller.isFeatureEnabled {
-                return "当前已开启前台本机自动推荐：仅在内存计算时间与距离切簇、用完即焚；原图与相册标识绝不上传。"
+                return "正在手机里帮你整理最近一起拍的好照片，原图和相册记录都不会上传。"
             }
-            return "应用内自动推荐已停止，内存缩略图与推荐缓存已清空；你已导入编辑的作品不受影响。"
+            return "自动推荐已关掉，临时预览缓存已清空；你已经做好的作品不会受影响。"
         case .denied:
-            return "当前未开启相册读取权限。你可以随时免权限使用页内选图器或系统选图器，也可以前往系统设置手动开启。"
+            return "目前没有开启相册读取权限。你随时可以直接手动挑图，也可以去系统设置里打开。"
         case .restricted:
-            return "系统策略限制读取相册，但你仍可随时免权限手动选图并完成本地排版与导出。"
+            return "系统限制读取相册，不过你随时可以直接手动挑图，正常整理和保存。"
         }
     }
 
@@ -844,7 +844,7 @@ struct RecommendationPrivacyStatusCardView: View {
                 Image(systemName: "photo.on.rectangle.angled")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(palette.copperAccent)
-                Text("本机自动推荐与相册读取范围")
+                Text("最近照片推荐与相册权限")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(palette.primaryText)
                 Spacer(minLength: 4)
@@ -881,7 +881,7 @@ struct RecommendationPrivacyStatusCardView: View {
                         FolioHaptics.selection()
                         onRequestEnableRecommendation()
                     } label: {
-                        Text("开启本机自动推荐")
+                        Text("开启最近照片推荐")
                             .font(.system(size: 13.5, weight: .semibold))
                             .frame(maxWidth: .infinity, minHeight: 42)
                             .background(palette.primaryButtonBg)
@@ -922,7 +922,7 @@ struct RecommendationPrivacyStatusCardView: View {
                         Button {
                             FolioHaptics.lightImpact()
                             controller.stopRecommendationsAndClearCache()
-                            actionBanner = "已停止自动推荐并清空本机推荐缓存，你已导入的作品不受影响。"
+                            actionBanner = "已停用自动推荐并清空临时缓存，你已经做好的作品不受影响。"
                         } label: {
                             Text("停止推荐并清除缓存")
                                 .font(.system(size: 13.5, weight: .semibold))
@@ -942,7 +942,7 @@ struct RecommendationPrivacyStatusCardView: View {
                             actionBanner = nil
                             controller.enableRecommendationsIfAuthorized()
                         } label: {
-                            Text("重新开启本机自动推荐")
+                            Text("重新开启最近照片推荐")
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .frame(maxWidth: .infinity, minHeight: 42)
                                 .background(palette.primaryButtonBg)

@@ -104,7 +104,7 @@ public struct PrivacyAuditSheetView: View {
                     .padding(.bottom, 32)
                 }
             }
-            .navigationTitle("隐私与权限")
+            .navigationTitle("隐私与安心")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -173,7 +173,7 @@ public struct PrivacyAuditSheetView: View {
             if !store.snapshot.frames.isEmpty {
                 localVsStructuredSection(report: report, encodedData: inspection.data)
             } else {
-                Text("还没有分析中的照片。")
+                Text("当前还没有打开任何照片组。")
                     .font(FolioFonts.secondary())
                     .foregroundStyle(palette.secondaryText)
             }
@@ -192,7 +192,7 @@ public struct PrivacyAuditSheetView: View {
                     Text("高级与开发者选项")
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(palette.secondaryText)
-                    Text("仅用于本机安全自测或连接自建排版服务，普通使用无需开启")
+                    Text("仅用于安全自检或连接自建排版服务，日常使用不用管")
                         .font(.system(size: 11.5))
                         .foregroundStyle(palette.secondaryText.opacity(0.85))
                 }
@@ -226,7 +226,7 @@ public struct PrivacyAuditSheetView: View {
                 Text(dynamicPermissionHeadline)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(palette.primaryText)
-                Text("默认 0 相册读取权限；开启可选本地推荐后，仅在前台本机分析元数据与缩略图，0 字节原图或图库标识离开设备。若主动连远端排版，也只会发文字摘要，不包含原图。")
+                Text("默认不申请相册读取权限；开启近期推荐后，也只在打开 App 时于手机内整理照片，绝不上传原图或相册记录。若你主动连外部排版服务，也只会发文字说明，不包含原图。")
                     .font(.system(size: 12.5))
                     .foregroundStyle(palette.secondaryText)
                     .lineSpacing(3)
@@ -295,7 +295,7 @@ public struct PrivacyAuditSheetView: View {
                     .foregroundStyle(statusColor)
                     .padding(.leading, 2)
             }
-            Text("原图不离手机")
+            Text("原图稳稳留在你手机里")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(palette.secondaryText)
         }
@@ -443,7 +443,7 @@ public struct PrivacyAuditSheetView: View {
                         .font(.system(size: 11.5, design: .monospaced))
                 }
                 if eligibleCount > 60 {
-                    Text("当前有效照片超过 60 张远端上限，已自动走本机离线排版。")
+                    Text("当前照片超过 60 张，已直接在你手机里完成排版。")
                         .foregroundStyle(palette.copperAccent)
                 }
             }
@@ -498,7 +498,7 @@ public struct PrivacyAuditSheetView: View {
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("留在手机的原图  /  本机分析出的信息")
+                Text("留在手机里的原图  /  提取出的画面摘要")
                     .font(FolioFonts.action())
                     .foregroundStyle(palette.primaryText)
                 Spacer()
@@ -1121,7 +1121,7 @@ public struct PrivacyAuditSheetView: View {
                     .foregroundStyle(store.serverConnected ? palette.emeraldText : palette.secondaryText)
             }
 
-            Text("不填也能用，选照片、调颜色和导出全部在手机里离线完成。")
+            Text("不填也能用，选照片、调颜色和保存全部都在手机里安静完成。")
                 .font(FolioFonts.secondary())
                 .foregroundStyle(palette.secondaryText)
 

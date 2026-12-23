@@ -88,7 +88,7 @@ public struct UnselectedPoolSheetView: View {
                             }
                         }
 
-                        Text("所有原图都安静留在你的系统相册里，FolioZero 不会修改或删除任何照片。")
+                        Text("所有原图都安安静静留在你的相册里，不会修改或删除任何一张。")
                             .font(.system(size: 12))
                             .foregroundStyle(palette.secondaryText)
                             .frame(maxWidth: .infinity, alignment: .center)
@@ -298,10 +298,10 @@ public struct ProjectsLibrarySheetView: View {
 
                             if store.projectSummaries.isEmpty {
                                 VStack(spacing: 8) {
-                                    Text("还没有你自己的作品")
+                                    Text("还没有保存的作品")
                                         .font(.system(size: 14, weight: .medium))
                                         .foregroundStyle(palette.primaryText)
-                                    Text("点上方「新建一组」选几张最近拍的照片，30 秒就能排好。")
+                                    Text("点上面的「新建一组」，挑几张最近喜欢的照片就行。")
                                         .font(.system(size: 12.5))
                                         .foregroundStyle(palette.secondaryText)
                                         .multilineTextAlignment(.center)
@@ -324,9 +324,9 @@ public struct ProjectsLibrarySheetView: View {
 
                         Rectangle().fill(palette.border).frame(height: hairline)
 
-                        // Independent read-only Kyoto sample always separated at bottom
+                        // Independent read-only sample always separated at bottom
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("只读示例")
+                            Text("翻翻小样")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(palette.secondaryText)
 
@@ -346,10 +346,10 @@ public struct ProjectsLibrarySheetView: View {
 
                                     VStack(alignment: .leading, spacing: 3) {
                                         HStack(spacing: 6) {
-                                            Text("京都散步示例")
+                                            Text("京都散步小样")
                                                 .font(.system(size: 15, weight: .semibold))
                                                 .foregroundStyle(palette.primaryText)
-                                            Text("示例 · 只读")
+                                            Text("样刊")
                                                 .font(.system(size: 10.5, weight: .semibold))
                                                 .padding(.horizontal, 7)
                                                 .padding(.vertical, 2)
@@ -357,7 +357,7 @@ public struct ProjectsLibrarySheetView: View {
                                                 .foregroundStyle(palette.copperAccent)
                                                 .clipShape(Capsule())
                                         }
-                                        Text("12 张样片 · 可随意试效果，不影响你的作品")
+                                        Text("12 张样片 · 随便试试效果，不会动你的照片")
                                             .font(.system(size: 12))
                                             .foregroundStyle(palette.secondaryText)
                                     }
@@ -520,9 +520,9 @@ private struct ProjectsRecommendationStripContainer: View {
         } else if controller.accessStatus == .notDetermined {
             RecommendationOptInBannerCard(
                 palette: palette,
-                title: "让我从最近照片里帮你挑一组",
-                subtitle: "纯前台本机整理近期图集，原图 0 字节上传",
-                buttonTitle: "开启",
+                title: "帮你从最近的照片里理一理",
+                subtitle: "自动跳过截图和拍糊的，原图稳稳留在相册里",
+                buttonTitle: "试试看",
                 hairline: hairline,
                 onTapAction: onRequestEnable
             )

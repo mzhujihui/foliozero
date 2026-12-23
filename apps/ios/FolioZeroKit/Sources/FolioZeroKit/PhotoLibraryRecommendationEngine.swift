@@ -30,24 +30,24 @@ public enum PhotoRecommendationAccessStatus: String, Sendable, Equatable, CaseIt
     public var shortPrivacyHeadline: String {
         switch self {
         case .notDetermined:
-            return "相册读取权限：未开启 · 默认只看你手动选的照片"
+            return "相册权限：未开启 · 只看你亲手挑的照片"
         case .limited:
-            return "相册读取权限：有限范围 · 只在本机整理你允许的照片"
+            return "相册权限：仅看你允许的那几张 · 全部在手机里整理"
         case .authorized:
-            return "相册读取权限：已开启本机推荐 · 纯前台本机分析，0 字节上传"
+            return "相册权限：已开启近期推荐 · 照片稳稳留在你手机里"
         case .denied:
-            return "相册读取权限：未开启 · 随时可手动选图（无需读取权限）"
+            return "相册权限：未开启 · 随时可以手动挑照片"
         case .restricted:
-            return "相册读取权限：系统受限 · 随时可手动选图（无需读取权限）"
+            return "相册权限：系统受限 · 随时可以手动挑照片"
         }
     }
 
     public var shortBadgeText: String {
         switch self {
         case .notDetermined: return "未开启"
-        case .limited: return "有限范围"
-        case .authorized: return "已开启本地推荐"
-        case .denied: return "未授权"
+        case .limited: return "部分可见"
+        case .authorized: return "已开启推荐"
+        case .denied: return "未开启"
         case .restricted: return "系统受限"
         }
     }

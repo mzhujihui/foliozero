@@ -462,4 +462,88 @@ final class Wave2RegressionTests: XCTestCase {
         _ = store.applyOneTapStylePreset(.kyotoGold)
         XCTAssertFalse(store.hasAlreadySavedCurrentExport(for: .momentsGrid))
     }
+
+    // MARK: - 8. Delete All Projects Must Persist 0-Project State & Never Resurrect After Cold Relaunch
+
+    func testDeleteAllProjectsPersistsEmptyStateAndNeverResurrectsAfterColdRestart() async throws {
+        let dir = makeTempDir("DeleteAllColdRestart")
+        let storageURL = dir.appendingPathComponent("folio-snapshot.json")
+        let projectsIndexURL = dir.appendingPathComponent("projects-index.json")
+        let assetStore = LocalAssetStore(baseDirectory: dir.appendingPathComponent("Assets", isDirectory: true))
+        let samples = try loadBundledSampleDatas()
+
+        let store = SurfaceStore(
+            storageURL: storageURL,
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false,
+            startWithEmptyLandingWhenNoUserProject: true
+        )
+        XCTAssertTrue(store.projectSummaries.isEmpty)
+        XCTAssertTrue(store.isViewingEmptyLanding)
+
+        // Import Project A and Project B so both multi-project Folios/* and legacy folio-snapshot.json exist on disk
+        await store.importStreamingPhotoBatch(items: [
+            (data: makeUniqueJPEG(base: samples[0], salt: 701), fileExtension: "jpg"),
+            (data: makeUniqueJPEG(base: samples[1], salt: 702), fileExtension: "jpg"),
+        ], createNewProject: true)
+        let projectAId = store.snapshot.tripId
+        let projectATokens = store.snapshot.frames.map(\.assetToken)
+
+        await store.importStreamingPhotoBatch(items: [
+            (data: makeUniqueJPEG(base: samples[2], salt: 703), fileExtension: "jpg"),
+            (data: makeUniqueJPEG(base: samples[3], salt: 704), fileExtension: "jpg"),
+        ], createNewProject: true)
+        let projectBId = store.snapshot.tripId
+        let projectBTokens = store.snapshot.frames.map(\.assetToken)
+
+        XCTAssertEqual(store.projectSummaries.count, 2)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: projectsIndexURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: storageURL.path))
+
+        // Delete every user project
+        XCTAssertTrue(store.deleteProject(projectId: projectBId))
+        XCTAssertEqual(store.projectSummaries.count, 1)
+        XCTAssertTrue(store.deleteProject(projectId: projectAId))
+
+        // Immediately after deleting all projects: 0 projects, empty landing, no legacy snapshot residue, orphan assets cleaned
+        XCTAssertTrue(store.projectSummaries.isEmpty)
+        XCTAssertTrue(store.isViewingEmptyLanding)
+        XCTAssertFalse(store.isReadOnlyDemoSession)
+        XCTAssertTrue(store.snapshot.frames.isEmpty)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: storageURL.path),
+            "Legacy folio-snapshot.json must be removed when the last user project is deleted"
+        )
+        for token in projectATokens + projectBTokens {
+            XCTAssertFalse(assetStore.hasAsset(for: token), "Orphan working copy \(token) should be removed")
+        }
+
+        let persistedIndexData = try Data(contentsOf: projectsIndexURL)
+        let persistedIndex = try JSONDecoder().decode(ProjectsIndex.self, from: persistedIndexData)
+        XCTAssertTrue(persistedIndex.projects.isEmpty)
+        XCTAssertNil(persistedIndex.activeProjectId)
+
+        // Simulate cold App relaunch with the exact same storage directory (both App-launch and autoLoad=true configs)
+        let relaunchedApp = SurfaceStore(
+            storageURL: storageURL,
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false,
+            startWithEmptyLandingWhenNoUserProject: true
+        )
+        XCTAssertTrue(relaunchedApp.projectSummaries.isEmpty, "Cold relaunch must NOT resurrect deleted projects")
+        XCTAssertTrue(relaunchedApp.isViewingEmptyLanding)
+        XCTAssertFalse(relaunchedApp.isReadOnlyDemoSession)
+        XCTAssertTrue(relaunchedApp.snapshot.frames.isEmpty)
+        XCTAssertFalse(relaunchedApp.snapshot.isBuiltInDemo)
+
+        let relaunchedWithAutoSeed = SurfaceStore(
+            storageURL: storageURL,
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: true,
+            startWithEmptyLandingWhenNoUserProject: true
+        )
+        XCTAssertTrue(relaunchedWithAutoSeed.projectSummaries.isEmpty, "Even with autoLoadBuiltInIfEmpty=true, 0-project index must stay empty")
+        XCTAssertTrue(relaunchedWithAutoSeed.isViewingEmptyLanding)
+        XCTAssertFalse(relaunchedWithAutoSeed.snapshot.isBuiltInDemo)
+    }
 }

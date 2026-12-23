@@ -79,10 +79,13 @@ public struct StreamingImportPreviewState: Sendable {
         self.phase = phase
     }
 
-    /// Plain-language live counter ("已读 x/N · 已分析 y/M").
+    /// Plain-language live counter.
     public var progressCounterText: String {
         let m = analyzableTotal > 0 ? analyzableTotal : totalCount
-        return "已读 \(loadedCount)/\(totalCount) · 已分析 \(analyzedCount)/\(m)"
+        if analyzedCount > 0 {
+            return "已读好 \(loadedCount)/\(totalCount) 张 · 挑选中 \(analyzedCount)/\(m)"
+        }
+        return "正在读取照片 \(loadedCount)/\(totalCount)"
     }
 
     public var hasAnyPreviewImage: Bool {
@@ -827,18 +830,41 @@ public final class SurfaceStore: ObservableObject {
     ) {
         let fm = FileManager.default
 
-        // 1. Check multi-project index first
+        // 1. Check multi-project index first.
+        // Once `projects-index.json` exists and decodes cleanly, it is the sole authoritative
+        // source of truth for user projects — NEVER fall through to legacy `folio-snapshot.json`
+        // or auto-seed built-in demo when the user explicitly deleted all projects (0 projects).
         if fm.fileExists(atPath: projectsIndexURL.path) {
             do {
                 let indexData = try Data(contentsOf: projectsIndexURL)
                 let index = try JSONDecoder().decode(ProjectsIndex.self, from: indexData)
                 projectSummaries = index.projects.filter { !$0.isBuiltInDemo }.sorted { $0.updatedAt > $1.updatedAt }
 
+                if projectSummaries.isEmpty {
+                    isViewingEmptyLanding = true
+                    isReadOnlyDemoSession = false
+                    snapshot = FolioSnapshot(tripId: "empty_landing", title: "选照片开始")
+                    lastAuditReport = Self.buildAuditReport(for: snapshot)
+                    return
+                }
+
+                var candidateIds: [String] = []
                 if let activeId = index.activeProjectId,
-                   let activeSnapURL = snapshotFileURL(forProjectId: activeId),
-                   fm.fileExists(atPath: activeSnapURL.path)
+                   projectSummaries.contains(where: { $0.projectId == activeId })
                 {
-                    switch Self.loadFromDiskDetailed(url: activeSnapURL) {
+                    candidateIds.append(activeId)
+                }
+                for summary in projectSummaries where !candidateIds.contains(summary.projectId) {
+                    candidateIds.append(summary.projectId)
+                }
+
+                for candidateId in candidateIds {
+                    guard let snapURL = snapshotFileURL(forProjectId: candidateId),
+                          fm.fileExists(atPath: snapURL.path)
+                    else {
+                        continue
+                    }
+                    switch Self.loadFromDiskDetailed(url: snapURL) {
                     case .loaded(let loaded):
                         snapshot = loaded
                         isViewingEmptyLanding = false
@@ -849,15 +875,23 @@ public final class SurfaceStore: ObservableObject {
                         // CRITICAL: Preserve corrupt file untouched on disk; never overwrite with demo!
                         corruptedArchiveURL = fileURL
                         corruptedArchiveError = "上次的作品存档读取失败（\(detail)），原文件已原样保留，可点重试或新建一组照片。"
-                        snapshot = FolioSnapshot(tripId: activeId, title: "未恢复的草稿")
+                        snapshot = FolioSnapshot(tripId: candidateId, title: "未恢复的草稿")
                         isViewingEmptyLanding = false
                         isReadOnlyDemoSession = false
                         lastAuditReport = Self.buildAuditReport(for: snapshot)
                         return
                     case .notFound:
-                        break
+                        continue
                     }
                 }
+
+                // All indexed project files are missing on disk; stay cleanly empty rather than resurrecting legacy files.
+                projectSummaries = []
+                isViewingEmptyLanding = true
+                isReadOnlyDemoSession = false
+                snapshot = FolioSnapshot(tripId: "empty_landing", title: "选照片开始")
+                lastAuditReport = Self.buildAuditReport(for: snapshot)
+                return
             } catch {
                 corruptedArchiveURL = projectsIndexURL
                 corruptedArchiveError = "作品列表文件暂时无法读取，原文件已保留，未覆盖任何数据。"
@@ -1268,17 +1302,68 @@ public final class SurfaceStore: ObservableObject {
         }
         let nextActiveId: String? = (snapshot.tripId == projectId) ? projectSummaries.first?.projectId : (isViewingEmptyLanding || isReadOnlyDemoSession ? projectSummaries.first?.projectId : snapshot.tripId)
         let index = ProjectsIndex(version: 1, activeProjectId: nextActiveId, projects: projectSummaries)
-        if let data = try? JSONEncoder().encode(index) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(index) {
             try? Self.writeAtomically(data, to: projectsIndexURL)
         }
+
+        let fm = FileManager.default
+        if projectSummaries.isEmpty {
+            // All user projects deleted: remove legacy compatibility snapshot & backup so cold relaunch
+            // stays cleanly at 0 projects and can NEVER resurrect a deleted project.
+            if fm.fileExists(atPath: storageURL.path) {
+                try? fm.removeItem(at: storageURL)
+            }
+            let backupURL = baseDirectory.appendingPathComponent("folio-snapshot.backup.json")
+            if fm.fileExists(atPath: backupURL.path) {
+                try? fm.removeItem(at: backupURL)
+            }
+            undoStack.removeAll()
+            gradeUndoStack.removeAll()
+            invalidateRemoteSession()
+            invalidateTransientExportState()
+            isViewingEmptyLanding = true
+            isReadOnlyDemoSession = false
+            snapshot = FolioSnapshot(
+                tripId: "empty_landing",
+                title: "选照片开始",
+                themePreference: snapshot.themePreference,
+                serverBaseURL: snapshot.serverBaseURL
+            )
+            mutationGeneration += 1
+            refreshAuditReport()
+            statusBanner = nil
+            return true
+        }
+
+        // If the deleted project was mirrored in legacy `storageURL`, clear or refresh it immediately.
+        if fm.fileExists(atPath: storageURL.path),
+           case .loaded(let legacySnap) = Self.loadFromDiskDetailed(url: storageURL),
+           legacySnap.tripId == projectId
+        {
+            try? fm.removeItem(at: storageURL)
+        }
+
         if snapshot.tripId == projectId {
             invalidateTransientExportState()
             if let nextId = nextActiveId {
                 _ = switchToProject(projectId: nextId)
+                if !isViewingEmptyLanding, !isReadOnlyDemoSession,
+                   let data = try? encoder.encode(snapshot)
+                {
+                    try? Self.writeAtomically(data, to: storageURL)
+                }
             } else {
                 isViewingEmptyLanding = true
                 isReadOnlyDemoSession = false
-                snapshot = FolioSnapshot(tripId: "empty_landing", title: "选照片开始", themePreference: snapshot.themePreference)
+                snapshot = FolioSnapshot(
+                    tripId: "empty_landing",
+                    title: "选照片开始",
+                    themePreference: snapshot.themePreference,
+                    serverBaseURL: snapshot.serverBaseURL
+                )
+                mutationGeneration += 1
                 refreshAuditReport()
             }
         }
@@ -1998,7 +2083,7 @@ public final class SurfaceStore: ObservableObject {
             invalidateSessionConsent()
             refreshAuditReport()
             persistToDisk()
-            statusBanner = "已还原为原图"
+            statusBanner = "已恢复原本的色彩"
             return clearedCount
         }
 
@@ -2065,9 +2150,9 @@ public final class SurfaceStore: ObservableObject {
         if protectedPortraitCount > 0 { protectedNotes.append("人像保持自然肤色") }
         if protectedNightCount > 0 { protectedNotes.append("夜景保留原本暖光") }
         if protectedNotes.isEmpty {
-            statusBanner = "已换成「\(preset.displayName)」"
+            statusBanner = "换成了「\(preset.displayName)」"
         } else {
-            statusBanner = "已换成「\(preset.displayName)」· \(protectedNotes.joined(separator: "、"))"
+            statusBanner = "换成了「\(preset.displayName)」· \(protectedNotes.joined(separator: "、"))"
         }
         return appliedCount
     }
@@ -2264,7 +2349,7 @@ public final class SurfaceStore: ObservableObject {
         invalidateSessionConsent()
         refreshAuditReport()
         persistToDisk()
-        statusBanner = "已撤销 \(record.undoSnapshot.affectedTokens.count) 张照片的批量调色，当前这张保留"
+        statusBanner = "已撤回整组调色，这一张还留着"
         return true
     }
 
@@ -2302,7 +2387,7 @@ public final class SurfaceStore: ObservableObject {
         invalidateSessionConsent()
         rebuildEditorialSurfaceFromFrames(narrativeStyle: snapshot.narrativeStyle)
         persistToDisk()
-        statusBanner = "已先收起，原图还在你的相册里"
+        statusBanner = "先收起来啦，原图还稳稳在相册里"
     }
 
     @discardableResult
@@ -2336,7 +2421,7 @@ public final class SurfaceStore: ObservableObject {
         invalidateSessionConsent()
         rebuildEditorialSurfaceFromFrames(narrativeStyle: snapshot.narrativeStyle)
         persistToDisk()
-        statusBanner = "已找回这张照片"
+        statusBanner = "这张又放回来啦"
         return true
     }
 
@@ -2416,7 +2501,7 @@ public final class SurfaceStore: ObservableObject {
         invalidateSessionConsent()
         rebuildEditorialSurfaceFromFrames(narrativeStyle: snapshot.narrativeStyle)
         persistToDisk()
-        statusBanner = wasCover ? "已更换主图" : "已原地换好这张"
+        statusBanner = wasCover ? "换好主图啦" : "这张换好啦"
         return true
     }
 
@@ -2450,7 +2535,7 @@ public final class SurfaceStore: ObservableObject {
         invalidateSessionConsent()
         refreshAuditReport()
         persistToDisk()
-        statusBanner = "已互换位置"
+        statusBanner = "顺序调好啦"
         return true
     }
 
@@ -2472,7 +2557,7 @@ public final class SurfaceStore: ObservableObject {
         invalidateSessionConsent()
         refreshAuditReport()
         persistToDisk()
-        statusBanner = "已调整轮播页序"
+        statusBanner = "页序调好啦"
     }
 
     // MARK: - Streaming Photo Import Pipeline (Up to 100 Photos, SHA-256 Dedup, Atomic Batch Registry, Cancellable)
@@ -2491,7 +2576,7 @@ public final class SurfaceStore: ObservableObject {
         streamingImportPreview = nil
         isBusy = false
         busyMessage = nil
-        statusBanner = "已取消导入，当前作品未改动"
+        statusBanner = "已取消导入，当前作品保持原样"
     }
 
     /// Loads an evicted preview slot on demand from its registered working copy (for large batches > 9 items).
@@ -2600,7 +2685,7 @@ public final class SurfaceStore: ObservableObject {
             phase: .loading
         )
         isBusy = true
-        busyMessage = "已读 0/\(cappedSources.count) · 已分析 0/\(cappedSources.count)"
+        busyMessage = "正在读取照片 0/\(cappedSources.count)"
 
         let writer = self.registrationWriter
         let analyzerRef = self.analyzer
@@ -2783,7 +2868,7 @@ public final class SurfaceStore: ObservableObject {
                 } catch {
                     await self.rollbackUnreferencedAssets(newlyCreatedTokens, epoch: myEpoch)
                     if self.importEpoch == myEpoch {
-                        self.statusBanner = "保存本机照片索引失败，当前作品保持不变"
+                        self.statusBanner = "暂时没存上照片记录，当前作品保持不变"
                     }
                     self.finishImportSessionIfCurrent(epoch: myEpoch)
                     return
@@ -2933,9 +3018,12 @@ public final class SurfaceStore: ObservableObject {
             let decodedCount = analysis.frames.count
             let folded = analysis.duplicateCount + analysis.blurryCount + analysis.utilityCount
             var parts: [String] = ["已读好 \(decodedCount) 张"]
-            if folded > 0 { parts.append("\(folded) 张放入备选") }
-            if deduplicatedCount > 0 { parts.append("\(deduplicatedCount) 张重复已跳过") }
+            if folded > 0 { parts.append("\(folded) 张收进备选") }
+            if deduplicatedCount > 0 { parts.append("\(deduplicatedCount) 张已在组里") }
             if failedCount > 0 { parts.append("\(failedCount) 张无法读取") }
+            if folded == 0 && deduplicatedCount == 0 && failedCount == 0 {
+                parts.append("挑好啦，看看顺不顺眼")
+            }
             self.statusBanner = parts.joined(separator: " · ")
 
             self.finishImportSessionIfCurrent(epoch: myEpoch)

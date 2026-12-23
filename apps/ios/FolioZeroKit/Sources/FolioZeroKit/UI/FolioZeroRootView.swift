@@ -106,7 +106,7 @@ public struct FolioZeroRootView: View {
 
     // Direct Save / Completion UI state (authoritative binding lives on SurfaceStore!)
     @State private var isSavingExport: Bool = false
-    @State private var exportProgressMessage: String = "正在生成成片…"
+    @State private var exportProgressMessage: String = "正在帮你整理图片…"
     @State private var showCompletionCard: Bool = false
     @State private var sharePayload: SharePayloadItem?
     @State private var copyStyleIndex: Int = 0
@@ -440,7 +440,7 @@ public struct FolioZeroRootView: View {
                     Task {
                         let status = await recommendationController.requestAuthorizationAndEnable()
                         if status == .denied {
-                            presentToast("未开启读取权限，可随时直接手动选图")
+                            presentToast("没关系，随时直接挑照片一样好用")
                         }
                     }
                 },
@@ -524,20 +524,36 @@ public struct FolioZeroRootView: View {
         .sheet(item: $sharePayload) { payload in
             SystemShareSheetView(activityItems: payload.fileURLs) { completed in
                 if completed {
-                    presentToast("已完成分享")
+                    presentToast("发出去啦")
                 }
             }
             .ignoresSafeArea()
         }
     }
 
-    // MARK: - State ①: Live Real-Engine Showcase Gallery Home (Zero Empty Gray Boxes!)
+    // MARK: - State ①: Warm Personal Album Home (Quiet Greeting + Inspiration Zines)
+
+    private var timeBasedGreetingTitle: String {
+        let hour = Calendar.current.component(.hour, from: Date())
+        switch hour {
+        case 5..<11:
+            return "早上好，想整理哪几张照片？"
+        case 11..<14:
+            return "中午好，挑几张照片整理一下？"
+        case 14..<18:
+            return "午后好，挑几张照片整理一下？"
+        case 18..<23:
+            return "今晚拍了什么好玩的？"
+        default:
+            return "夜深了，慢慢挑几张留下来"
+        }
+    }
 
     private func emptyLandingView(metrics: FolioMetrics, viewportHeight: CGFloat) -> some View {
         let showingRecommendations = recommendationController.accessStatus.canReadLibrary && recommendationController.isFeatureEnabled
         let cardW = min(
-            max(206, metrics.containerWidth * (showingRecommendations ? 0.56 : 0.64)),
-            min(showingRecommendations ? 236 : 268, (viewportHeight * (showingRecommendations ? 0.34 : 0.39)) * 0.75)
+            max(206, metrics.containerWidth * (showingRecommendations ? 0.56 : 0.62)),
+            min(showingRecommendations ? 236 : 256, (viewportHeight * (showingRecommendations ? 0.34 : 0.37)) * 0.75)
         )
         let sidePad = max(metrics.horizontalMargin, (metrics.containerWidth - cardW) * 0.5)
 
@@ -568,8 +584,8 @@ public struct FolioZeroRootView: View {
             .padding(.horizontal, metrics.horizontalMargin)
 
             ScrollView(showsIndicators: false) {
-                VStack(spacing: 16) {
-                    // Surface any import failure cleanly on empty landing too!
+                VStack(spacing: 20) {
+                    // Surface any import notice cleanly on empty landing too
                     if let banner = store.statusBanner {
                         HStack(spacing: 8) {
                             Text(banner)
@@ -594,11 +610,20 @@ public struct FolioZeroRootView: View {
                         .padding(.horizontal, metrics.horizontalMargin)
                     }
 
-                    // Three-tier progressive recommendation strip:
-                    // 1) .authorized / .limited + enabled -> Auto-Recommended Album Feed (1-3 cards)
-                    // 2) .notDetermined -> Gentle Opt-In Card (Zero cold-launch alert!)
-                    // 3) .denied / .restricted -> Zero nag; jump seamlessly to Showcase Gallery + Zero-Permission Picker
+                    // Quiet time-of-day greeting with breathing room
                     if showingRecommendations {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(timeBasedGreetingTitle)
+                                .font(FolioFonts.chapterTitle())
+                                .foregroundStyle(palette.primaryText)
+                            Text("挑了几组最近一起拍的照片，点开就能看看效果")
+                                .font(FolioFonts.secondary())
+                                .foregroundStyle(palette.secondaryText)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, metrics.horizontalMargin)
+                        .padding(.top, 4)
+
                         RecommendedAlbumCarouselSection(
                             controller: recommendationController,
                             palette: palette,
@@ -614,26 +639,25 @@ public struct FolioZeroRootView: View {
                             }
                         )
                     } else if recommendationController.accessStatus == .notDetermined {
-                        VStack(spacing: 6) {
-                            Text("好照片，该有自己的排法")
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(timeBasedGreetingTitle)
                                 .font(FolioFonts.chapterTitle())
                                 .foregroundStyle(palette.primaryText)
-                                .multilineTextAlignment(.center)
 
-                            Text("自动挑出最清楚的几张，按光线与画幅配好纸色与版式")
+                            Text("不用费心挑图排版，把喜欢的瞬间安安静静收好")
                                 .font(FolioFonts.secondary())
                                 .foregroundStyle(palette.secondaryText)
-                                .multilineTextAlignment(.center)
                                 .lineLimit(2)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, metrics.horizontalMargin)
-                        .padding(.top, 2)
+                        .padding(.top, 6)
 
                         RecommendationOptInBannerCard(
                             palette: palette,
-                            title: "让我从最近照片里帮你挑一组",
-                            subtitle: "纯前台本机整理近期成组照片，原图 0 字节上传",
-                            buttonTitle: "开启",
+                            title: "帮你从最近的照片里理一理",
+                            subtitle: "自动跳过截图和模糊图，原图稳稳留在相册",
+                            buttonTitle: "试试看",
                             hairline: hairline,
                             onTapAction: {
                                 showRecommendationExplainerSheet = true
@@ -641,23 +665,22 @@ public struct FolioZeroRootView: View {
                         )
                         .padding(.horizontal, metrics.horizontalMargin)
                     } else {
-                        VStack(spacing: 6) {
-                            Text("好照片，该有自己的排法")
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(timeBasedGreetingTitle)
                                 .font(FolioFonts.chapterTitle())
                                 .foregroundStyle(palette.primaryText)
-                                .multilineTextAlignment(.center)
 
-                            Text("无需相册读取权限，随时手动挑几张直接出成片")
+                            Text("挑几张喜欢的照片进来，剩下的留白和配色交给我")
                                 .font(FolioFonts.secondary())
                                 .foregroundStyle(palette.secondaryText)
-                                .multilineTextAlignment(.center)
                                 .lineLimit(2)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, metrics.horizontalMargin)
-                        .padding(.top, 2)
+                        .padding(.top, 6)
                     }
 
-                    // Scheme C Freeform Artboard Gallery: 4 living scenes × 3 contrasting directions (Native Core Graphics / Display P3)
+                    // Inspiration Zines: 4 everyday life scenes × 3 contrasting moods
                     ArtboardHomeGallerySection(
                         palette: palette,
                         horizontalMargin: metrics.horizontalMargin,
@@ -667,20 +690,17 @@ public struct FolioZeroRootView: View {
                         }
                     )
 
-                    // Live Real-Engine Showcase Gallery (3 contrasting collections rendered via EditorialPageSpec)
-                    VStack(alignment: .leading, spacing: 8) {
-                        if showingRecommendations {
-                            HStack {
-                                Text("3 组示范画廊")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(palette.primaryText)
-                                Spacer()
-                                Text("点任意一张试玩版式变化")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(palette.secondaryText)
-                            }
-                            .padding(.horizontal, metrics.horizontalMargin)
+                    // Quiet Editorial Sample Sets (3 contrasting collections)
+                    VStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("更多翻阅小样")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(palette.primaryText)
+                            Text("点开任意一组，试试不同的排版和纸感")
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.secondaryText)
                         }
+                        .padding(.horizontal, metrics.horizontalMargin)
 
                         ScrollView(.horizontal, showsIndicators: false) {
                             LazyHStack(spacing: 14) {
@@ -710,8 +730,8 @@ public struct FolioZeroRootView: View {
                                                         .lineLimit(1)
                                                 }
                                                 Spacer(minLength: 4)
-                                                Text("示例")
-                                                    .font(.system(size: 10, weight: .semibold))
+                                                Text("小样")
+                                                    .font(.system(size: 10, weight: .medium))
                                                     .padding(.horizontal, 7)
                                                     .padding(.vertical, 3)
                                                     .background(palette.ghostButtonBg)
@@ -728,7 +748,7 @@ public struct FolioZeroRootView: View {
                                             .opacity((reduceMotion || phase.isIdentity) ? 1.0 : 0.85)
                                     }
                                     .id(idx)
-                                    .accessibilityLabel("查看示例：\(card.kind.fullTitle)，\(card.kind.gallerySubtitle)")
+                                    .accessibilityLabel("翻看小样：\(card.kind.fullTitle)，\(card.kind.gallerySubtitle)")
                                 }
                             }
                             .scrollTargetLayout()
@@ -738,7 +758,7 @@ public struct FolioZeroRootView: View {
                         .scrollTargetBehavior(.viewAligned)
                         .scrollPosition(id: $activeHomeGalleryIndex)
 
-                        // Subtle 3-dot gallery indicator
+                        // Subtle 3-dot indicator
                         HStack(spacing: 6) {
                             ForEach(0..<homeShowcaseCards.count, id: \.self) { idx in
                                 let isCurrent = idx == (activeHomeGalleryIndex ?? 0)
@@ -752,17 +772,17 @@ public struct FolioZeroRootView: View {
                     }
                 }
                 .padding(.top, 4)
-                .padding(.bottom, 16)
+                .padding(.bottom, 18)
             }
 
-            // Thumb-zone 52pt CTA + Zero-Permission Embedded Picker Entry + Privacy Reassurance
+            // Thumb-zone 52pt CTA + Quick Picker Entry + Discreet Privacy Reassurance
             VStack(spacing: 8) {
                 HStack(spacing: 10) {
                     Button {
                         FolioHaptics.selection()
                         openPhotoPicker(createNewProject: true)
                     } label: {
-                        Text("选照片")
+                        Text("选照片，开始整理")
                             .font(.system(size: 16, weight: .semibold))
                             .frame(maxWidth: .infinity, minHeight: 52)
                             .background(palette.primaryButtonBg)
@@ -770,7 +790,7 @@ public struct FolioZeroRootView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("选照片开始，单次最多选 100 张")
+                    .accessibilityLabel("选照片，开始整理，单次最多可选 100 张")
 
                     Button {
                         FolioHaptics.selection()
@@ -779,7 +799,7 @@ public struct FolioZeroRootView: View {
                         HStack(spacing: 5) {
                             Image(systemName: "square.grid.2x2")
                                 .font(.system(size: 13.5, weight: .semibold))
-                            Text("页内直选")
+                            Text("快选")
                                 .font(.system(size: 14, weight: .semibold))
                         }
                         .padding(.horizontal, 14)
@@ -793,7 +813,7 @@ public struct FolioZeroRootView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("零权限页内嵌入式选图器，直接点选照片")
+                    .accessibilityLabel("在当前页面直接点选照片")
                 }
 
                 HStack(spacing: 14) {
@@ -805,7 +825,7 @@ public struct FolioZeroRootView: View {
                             : .concreteAndSun
                         store.openReadOnlyDemoShowcase(kind: kind)
                     } label: {
-                        Text("进入当前示例")
+                        Text("翻翻小样")
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(palette.copperAccent)
                             .frame(minHeight: 32)
@@ -819,7 +839,7 @@ public struct FolioZeroRootView: View {
                         FolioHaptics.selection()
                         showPrivacySheet = true
                     } label: {
-                        Text("照片只在你手机里 ›")
+                        Text("照片稳稳留在你手机里 ›")
                             .font(.system(size: 12.5, weight: .regular))
                             .foregroundStyle(palette.secondaryText)
                             .frame(minHeight: 32)
@@ -1147,27 +1167,27 @@ public struct FolioZeroRootView: View {
                     Button {
                         store.clearSavedStylePreferences()
                     } label: {
-                        Label("清空常用风格记忆", systemImage: "arrow.counterclockwise")
+                        Label("重置常用风格", systemImage: "arrow.counterclockwise")
                     }
                 }
 
                 Button {
                     showPrivacySheet = true
                 } label: {
-                    Label("隐私与权限", systemImage: "checkmark.shield")
+                    Label("隐私与安心", systemImage: "checkmark.shield")
                 }
 
                 if !store.isReadOnlyDemoSession {
                     Button {
                         store.openReadOnlyDemoShowcase(kind: .concreteAndSun)
                     } label: {
-                        Label("看看 3 组示例", systemImage: "sparkles.rectangle.stack")
+                        Label("翻翻 3 组小样", systemImage: "sparkles.rectangle.stack")
                     }
                 } else {
                     Button {
                         store.exitReadOnlyDemo()
                     } label: {
-                        Label("退出示例", systemImage: "xmark.circle")
+                        Label("退出小样", systemImage: "xmark.circle")
                     }
                 }
             } label: {
@@ -1277,7 +1297,7 @@ public struct FolioZeroRootView: View {
                 FolioHaptics.selection()
                 withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.36)) {
                     let next = store.cycleAdaptiveArchetype()
-                    presentToast("已切换为「\(next.archetype.displayName)」")
+                    presentToast("换了一种感觉 · \(next.archetype.displayName)")
                 }
             } label: {
                 HStack(spacing: 4) {
@@ -1308,10 +1328,10 @@ public struct FolioZeroRootView: View {
                 .font(.system(size: 14))
                 .foregroundStyle(chromePalette.copperAccent)
             VStack(alignment: .leading, spacing: 2) {
-                Text("照片较多，长图预估超出安全高度上限")
+                Text("照片比较多，做成长图可能会有点糊")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(chromePalette.primaryText)
-                Text("建议改存 \(preflight.recommendedSlideCount) 页故事画刊，清晰不压缩")
+                Text("改存 \(preflight.recommendedSlideCount) 页画刊会更清楚")
                     .font(.system(size: 11.5))
                     .foregroundStyle(chromePalette.secondaryText)
             }
@@ -1437,7 +1457,7 @@ public struct FolioZeroRootView: View {
                         FolioHaptics.selection()
                         showPrivacySheet = true
                     } label: {
-                        Text("照片只在你手机里 ›")
+                        Text("照片稳稳留在你手机里 ›")
                             .font(.system(size: 12, weight: .regular))
                             .foregroundStyle(chromePalette.secondaryText)
                             .frame(minHeight: 32)
@@ -1556,7 +1576,7 @@ public struct FolioZeroRootView: View {
         {
             FolioHaptics.selection()
             store.setPublishMode(.xiaohongshuCarousel)
-            presentToast("已切换为 \(preflight.recommendedSlideCount) 页故事画刊")
+            presentToast("改成了 \(preflight.recommendedSlideCount) 页画刊，会更清楚")
             return
         }
         if store.hasAlreadySavedCurrentExport(), store.validatedShareableFileURLs() != nil {
@@ -1578,7 +1598,7 @@ public struct FolioZeroRootView: View {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(chromePalette.emeraldText)
-                    Text("已存到系统相册 · \(bundle.itemCount) \(bundle.unitLabel)（尚未发布）")
+                    Text("已存进相册 · \(bundle.itemCount) \(bundle.unitLabel)，可以直接去发啦")
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(chromePalette.primaryText)
                         .lineLimit(1)
@@ -1655,7 +1675,7 @@ public struct FolioZeroRootView: View {
                         UIPasteboard.general.string = currentPreparedCaption
                         FolioHaptics.lightImpact()
                         copiedCaptionRecently = true
-                        presentToast("配文已复制")
+                        presentToast("配文复制好啦")
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: copiedCaptionRecently ? "checkmark" : "doc.on.doc")
@@ -1732,7 +1752,7 @@ public struct FolioZeroRootView: View {
             Text(
                 store.exportPermissionRestrictedMessage
                     ?? store.exportFailureMessage
-                    ?? "尚未开启「仅添加照片」权限，成片已在本机生成，可以直接分享发出去，或去设置开启权限。"
+                    ?? "还没打开「存到相册」权限，图片已经做好了，可以直接发给朋友，或去设置开启权限。"
             )
             .font(.system(size: 12))
             .foregroundStyle(chromePalette.secondaryText)
@@ -2399,6 +2419,12 @@ public struct FolioZeroRootView: View {
                 showUnselectedPoolSheet = true
             } else if arg == "--folio-sheet=privacy" {
                 showPrivacySheet = true
+            } else if arg.hasPrefix("--folio-artboard=") {
+                let targetId = String(arg.dropFirst("--folio-artboard=".count))
+                let packs = ArtboardShowcaseStore.shared.packs
+                if let matched = packs.first(where: { $0.id == targetId }) ?? packs.first {
+                    activeArtboardPack = matched
+                }
             } else if arg == "--folio-open-darkroom=1" {
                 if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
                 if let token = store.snapshot.coverAssetToken ?? store.snapshot.eligibleFrames.first?.assetToken {
