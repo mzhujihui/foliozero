@@ -1,0 +1,286 @@
+{
+  "description": "FolioZero Artboard v1.0 Chaos & Security Anti-Examples. Every case MUST be deterministically rejected by scripts/checks/validate-spec.mjs and iOS ArtboardValidator.",
+  "artboardViolations": [
+    {
+      "name": "reject_artboard_unknown_html_node",
+      "expectedError": "UNKNOWN_ARTBOARD_NODE_TYPE",
+      "document": {
+        "schema": "foliozero.artboard/1.0",
+        "id": "evil-html-node",
+        "direction": {
+          "title": "Injected HTML",
+          "concept": "Attempt to smuggle raw HTML/iframe node into vector artboard",
+          "voice": "attacker",
+          "why": "security check",
+          "axes": {
+            "layout": "single",
+            "palette": "paper",
+            "type": "sans",
+            "material": "matte",
+            "density": "airy",
+            "voice": "calm"
+          }
+        },
+        "canvas": {
+          "width": 1200,
+          "height": 1600,
+          "publishMode": "carousel34",
+          "background": "paper"
+        },
+        "designSystem": {
+          "palette": { "paper": "#FAF7F1", "ink": "#23211E" },
+          "fonts": {
+            "body": { "family": "PingFangSC", "weight": "regular", "size": 28, "fill": "ink" }
+          }
+        },
+        "nodes": [
+          {
+            "type": "iframe",
+            "html": "<script>alert(1)</script>",
+            "x": 0,
+            "y": 0,
+            "w": 1200,
+            "h": 1600
+          }
+        ]
+      }
+    },
+    {
+      "name": "reject_artboard_unregistered_font_or_weight",
+      "expectedError": "UNAVAILABLE_ARTBOARD_FONT",
+      "document": {
+        "schema": "foliozero.artboard/1.0",
+        "id": "bad-font-weight",
+        "direction": {
+          "title": "Unavailable Font Weight",
+          "concept": "Didot has no heavy weight on iOS Core Text",
+          "voice": "calm",
+          "why": "font matrix gate",
+          "axes": {
+            "layout": "single",
+            "palette": "paper",
+            "type": "serif",
+            "material": "matte",
+            "density": "balanced",
+            "voice": "calm"
+          }
+        },
+        "canvas": {
+          "width": 1200,
+          "height": 1600,
+          "publishMode": "carousel34",
+          "background": "paper"
+        },
+        "designSystem": {
+          "palette": { "paper": "#FAF7F1", "ink": "#23211E" },
+          "fonts": {
+            "display": { "family": "Didot", "weight": "heavy", "size": 64, "fill": "ink" }
+          }
+        },
+        "nodes": [
+          {
+            "type": "text",
+            "x": 80,
+            "y": 120,
+            "w": 800,
+            "h": 90,
+            "text": "不应通过校验的字重",
+            "style": "display"
+          }
+        ]
+      }
+    },
+    {
+      "name": "reject_artboard_non_opaque_photo_asset",
+      "expectedError": "INVALID_ASSET_TOKEN",
+      "document": {
+        "schema": "foliozero.artboard/1.0",
+        "id": "local-file-path-leak",
+        "direction": {
+          "title": "File Path Leak",
+          "concept": "Photo node attempts to reference raw filesystem path instead of opaque asset:// token",
+          "voice": "calm",
+          "why": "zero-pixel privacy gate",
+          "axes": {
+            "layout": "single",
+            "palette": "paper",
+            "type": "sans",
+            "material": "matte",
+            "density": "airy",
+            "voice": "calm"
+          }
+        },
+        "canvas": {
+          "width": 1200,
+          "height": 1600,
+          "publishMode": "carousel34",
+          "background": "paper"
+        },
+        "designSystem": {
+          "palette": { "paper": "#FAF7F1", "ink": "#23211E" },
+          "fonts": {
+            "body": { "family": "PingFangSC", "weight": "regular", "size": 28, "fill": "ink" }
+          }
+        },
+        "nodes": [
+          {
+            "type": "photo",
+            "id": "hero",
+            "role": "hero",
+            "asset": "file:///Users/demo/DCIM/IMG_0042.JPG",
+            "x": 80,
+            "y": 120,
+            "w": 1040,
+            "h": 960,
+            "cropIntent": "keepAllFaces"
+          }
+        ]
+      }
+    },
+    {
+      "name": "reject_artboard_unlisted_bind_key",
+      "expectedError": "UNKNOWN_ARTBOARD_BIND_KEY",
+      "document": {
+        "schema": "foliozero.artboard/1.0",
+        "id": "gps-bind-leak",
+        "direction": {
+          "title": "Forbidden GPS Bind",
+          "concept": "Text node attempts to bind raw exif.gpsLatitude not in honest 6-key whitelist",
+          "voice": "calm",
+          "why": "honest bind whitelist gate",
+          "axes": {
+            "layout": "single",
+            "palette": "paper",
+            "type": "mono",
+            "material": "matte",
+            "density": "airy",
+            "voice": "calm"
+          }
+        },
+        "canvas": {
+          "width": 1200,
+          "height": 1600,
+          "publishMode": "carousel34",
+          "background": "paper"
+        },
+        "designSystem": {
+          "palette": { "paper": "#FAF7F1", "ink": "#23211E" },
+          "fonts": {
+            "meta": { "family": "Menlo", "weight": "regular", "size": 22, "fill": "ink" }
+          }
+        },
+        "nodes": [
+          {
+            "type": "text",
+            "x": 80,
+            "y": 1440,
+            "w": 600,
+            "h": 40,
+            "text": "00.0000",
+            "style": "meta",
+            "bind": {
+              "key": "exif.gpsLatitude"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "artboardStreamViolations": [
+    {
+      "name": "reject_artboard_stream_overwriting_locked_hero",
+      "expectedError": "LOCKED_FRAME_OVERWRITE_FORBIDDEN",
+      "events": [
+        {
+          "type": "RUN_STARTED",
+          "seq": 1,
+          "threadId": "th_artboard_1",
+          "runId": "run_artboard_1",
+          "timestamp": 1766390400000
+        },
+        {
+          "type": "STATE_SNAPSHOT",
+          "seq": 2,
+          "timestamp": 1766390400020,
+          "snapshot": {
+            "surfaceId": "folio_main",
+            "lockedAssets": {
+              "asset://trip_01/f1": {
+                "locked": true,
+                "role": "cover"
+              }
+            }
+          }
+        },
+        {
+          "type": "CUSTOM",
+          "seq": 3,
+          "timestamp": 1766390400050,
+          "name": "foliozero.artboard.v1",
+          "value": {
+            "updateArtboard": {
+              "surfaceId": "folio_main",
+              "document": {
+                "schema": "foliozero.artboard/1.0",
+                "id": "hijacked-hero",
+                "direction": {
+                  "title": "Hijacked Hero",
+                  "concept": "Replaces user-pinned hero with f2",
+                  "voice": "calm",
+                  "why": "locked hero test",
+                  "axes": {
+                    "layout": "single",
+                    "palette": "paper",
+                    "type": "sans",
+                    "material": "matte",
+                    "density": "balanced",
+                    "voice": "calm"
+                  }
+                },
+                "canvas": {
+                  "width": 1200,
+                  "height": 1600,
+                  "publishMode": "carousel34",
+                  "background": "paper"
+                },
+                "designSystem": {
+                  "palette": { "paper": "#FAF7F1", "ink": "#23211E" },
+                  "fonts": {
+                    "title": { "family": "PingFangSC", "weight": "semibold", "size": 52, "fill": "ink" }
+                  }
+                },
+                "nodes": [
+                  {
+                    "type": "photo",
+                    "id": "hero",
+                    "role": "hero",
+                    "asset": "asset://trip_01/f2",
+                    "x": 76,
+                    "y": 112,
+                    "w": 1048,
+                    "h": 1040,
+                    "cropIntent": "keepAllFaces"
+                  },
+                  {
+                    "type": "text",
+                    "x": 76,
+                    "y": 1200,
+                    "w": 900,
+                    "h": 80,
+                    "text": "这一刻",
+                    "style": "title"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "type": "RUN_FINISHED",
+          "seq": 4,
+          "timestamp": 1766390400100
+        }
+      ]
+    }
+  ]
+}

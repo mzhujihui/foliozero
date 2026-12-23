@@ -10,12 +10,26 @@ import {
   computeGroupGradePlan,
   undoGradePlan,
 } from "../../../scripts/checks/grading-engine.mjs";
-import { A2UI_NAMESPACE, CATALOG_ID, REASONING_NAMESPACE } from "./catalog.js";
+import {
+  projectArtboardDocument,
+  projectArtboardRelayoutPatches,
+} from "./artboard-projector.js";
+import {
+  A2UI_NAMESPACE,
+  ARTBOARD_NAMESPACE,
+  ARTBOARD_SCHEMA_ID,
+  CATALOG_ID,
+  REASONING_NAMESPACE,
+} from "./catalog.js";
 import { registerMcpRoutes } from "./mcp.js";
 import { inspectPrivacyPayload, ManualGradeSchema } from "./privacy-firewall.js";
 import { projectEditorialSurface, projectRelayoutPatch } from "./projector.js";
 import { RunStore, UserActionRequestSchema, type AgUiEvent } from "./protocol.js";
-import { createCuratorFromEnv, type FolioCurator } from "./provider.js";
+import {
+  createCuratorFromEnv,
+  DeterministicFakeCurator,
+  type FolioCurator,
+} from "./provider.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../../..");
@@ -37,8 +51,12 @@ export function createApp(deps: ServerDeps = {}) {
   const app = new Hono();
   const store = deps.store ?? new RunStore();
   const curator = deps.curator ?? createCuratorFromEnv();
+  const fallbackArtboardCurator = new DeterministicFakeCurator();
   const catalogSpec = JSON.parse(
     fs.readFileSync(path.join(REPO_ROOT, "spec/a2ui-catalog.v1.json"), "utf8"),
+  );
+  const artboardSpec = JSON.parse(
+    fs.readFileSync(path.join(REPO_ROOT, "spec/artboard.v1.schema.json"), "utf8"),
   );
 
   app.get("/health", (c) => {
@@ -49,6 +67,7 @@ export function createApp(deps: ServerDeps = {}) {
         agUi: "1.0",
         a2ui: "1.0",
         catalogId: CATALOG_ID,
+        artboardSchemaId: ARTBOARD_SCHEMA_ID,
       },
       rawImageUploadAllowed: false,
     });
@@ -58,10 +77,14 @@ export function createApp(deps: ServerDeps = {}) {
     return c.json(catalogSpec);
   });
 
+  app.get("/v1/artboard-schema", (c) => {
+    return c.json(artboardSpec);
+  });
+
   /**
    * Downstream SSE endpoint carrying official AG-UI 1.0 events + A2UI v1.0 CUSTOM envelopes.
-   * Phased streaming: reasoning deltas -> text deltas -> STATE_SNAPSHOT -> createSurface ->
-   * updateDataModel -> updateComponents -> STATE_DELTA -> RUN_FINISHED.
+   * Streams reasoning & assistant deltas live as tokens arrive via `curateStream` (`streamObject`),
+   * followed by STATE_SNAPSHOT -> createSurface -> updateDataModel -> updateComponents -> STATE_DELTA -> RUN_FINISHED.
    */
   app.post("/v1/runs/stream", async (c) => {
     const rawText = await c.req.text();
@@ -103,8 +126,9 @@ export function createApp(deps: ServerDeps = {}) {
       };
       c.req.raw.signal.addEventListener("abort", onClientAbort, { once: true });
 
+      const isStopped = () => rec.stopRequested || rec.abortController.signal.aborted;
       const finishIfStopped = async (): Promise<boolean> => {
-        if (!rec.stopRequested && !rec.abortController.signal.aborted) {
+        if (!isStopped()) {
           return false;
         }
         rec.status = "stopped";
@@ -115,30 +139,67 @@ export function createApp(deps: ServerDeps = {}) {
       try {
         await emit({ type: "RUN_STARTED" });
 
-        // Phase 1: Invoke upstream curator with real per-run AbortSignal
-        const plan = await curator.curate(fw.payload, rec.abortController.signal);
+        const messageId = `msg_${runId}`;
+        let textStreamOpened = false;
+        const bufferedAssistantChunks: string[] = [];
+
+        const plan = curator.curateStream
+          ? await curator.curateStream(
+              fw.payload,
+              {
+                onReasoningChunk: async (chunk) => {
+                  if (isStopped()) return;
+                  // Keep reasoning strictly before TEXT_MESSAGE_START
+                  if (!textStreamOpened) {
+                    await emit({
+                      type: "CUSTOM",
+                      name: REASONING_NAMESPACE,
+                      value: { delta: chunk },
+                    });
+                  }
+                },
+                onAssistantChunk: async (chunk) => {
+                  if (isStopped()) return;
+                  if (!textStreamOpened) {
+                    textStreamOpened = true;
+                    await emit({ type: "TEXT_MESSAGE_START", messageId, role: "assistant" });
+                  }
+                  await emit({
+                    type: "TEXT_MESSAGE_CONTENT",
+                    messageId,
+                    delta: chunk,
+                  });
+                },
+              },
+              rec.abortController.signal,
+            )
+          : await curator.curate(fw.payload, rec.abortController.signal);
+
         if (await finishIfStopped()) return;
 
-        // Phase 2: Stream reasoning deltas
-        for (const chunk of plan.reasoningChunks) {
-          if (await finishIfStopped()) return;
-          await emit({
-            type: "CUSTOM",
-            name: REASONING_NAMESPACE,
-            value: { delta: chunk },
-          });
+        if (!curator.curateStream) {
+          for (const chunk of plan.reasoningChunks) {
+            if (await finishIfStopped()) return;
+            await emit({
+              type: "CUSTOM",
+              name: REASONING_NAMESPACE,
+              value: { delta: chunk },
+            });
+          }
+          bufferedAssistantChunks.push(...plan.assistantChunks);
         }
 
-        // Phase 3: Stream assistant text deltas
-        const messageId = `msg_${runId}`;
-        await emit({ type: "TEXT_MESSAGE_START", messageId, role: "assistant" });
-        for (const chunk of plan.assistantChunks) {
-          if (await finishIfStopped()) return;
-          await emit({
-            type: "TEXT_MESSAGE_CONTENT",
-            messageId,
-            delta: chunk,
-          });
+        if (!textStreamOpened) {
+          await emit({ type: "TEXT_MESSAGE_START", messageId, role: "assistant" });
+          textStreamOpened = true;
+          for (const chunk of bufferedAssistantChunks) {
+            if (await finishIfStopped()) return;
+            await emit({
+              type: "TEXT_MESSAGE_CONTENT",
+              messageId,
+              delta: chunk,
+            });
+          }
         }
         await emit({ type: "TEXT_MESSAGE_END", messageId });
         if (await finishIfStopped()) return;
@@ -204,7 +265,170 @@ export function createApp(deps: ServerDeps = {}) {
         rec.status = "finished";
         await emit({ type: "RUN_FINISHED" });
       } catch (err) {
-        if (rec.stopRequested || rec.abortController.signal.aborted) {
+        if (isStopped()) {
+          rec.status = "stopped";
+          await emit({ type: "RUN_FINISHED" });
+          return;
+        }
+        rec.status = "error";
+        const msg = err instanceof Error ? err.message : "UNKNOWN_SERVER_ERROR";
+        await emit({ type: "RUN_ERROR", code: "RUN_EXECUTION_FAILED", message: msg });
+      } finally {
+        c.req.raw.signal.removeEventListener("abort", onClientAbort);
+      }
+    });
+  });
+
+  /**
+   * Downstream SSE endpoint carrying official AG-UI 1.0 events + `foliozero.artboard.v1` envelopes.
+   * Zero-raw-image Artboard Art Director: streams incremental reasoning & assistant commentary,
+   * then emits a machine-validated `foliozero.artboard/1.0` document with honest `bind` placeholders.
+   */
+  app.post("/v1/artboards/stream", async (c) => {
+    const rawText = await c.req.text();
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(rawText);
+    } catch {
+      return c.json({ ok: false, code: "INVALID_JSON_BODY" }, 400);
+    }
+
+    const fw = inspectPrivacyPayload(parsedJson, Buffer.byteLength(rawText, "utf8"));
+    if (!fw.ok) {
+      return c.json({ ok: false, code: fw.code, details: fw.details }, 400);
+    }
+
+    const runId = `run_${crypto.randomBytes(6).toString("hex")}`;
+    const threadId = `thread_${fw.payload.tripId}`;
+    const surfaceId = `surf_${fw.payload.tripId}`;
+    const rec = store.create(runId, threadId, surfaceId, fw.audit, fw.payload);
+
+    c.header("X-FolioZero-Run-Id", runId);
+    c.header("X-FolioZero-Raw-Image-Bytes", "0");
+    c.header("X-FolioZero-Payload-Bytes", String(fw.audit.structuredPayloadBytes));
+
+    return streamSSE(c, async (stream) => {
+      const emit = async (partial: Parameters<RunStore["appendEvent"]>[1]) => {
+        const ev = store.appendEvent(rec, partial);
+        await stream.writeSSE({
+          id: String(ev.seq),
+          event: ev.type,
+          data: JSON.stringify(ev),
+        });
+      };
+
+      const onClientAbort = () => {
+        if (!rec.abortController.signal.aborted) {
+          rec.abortController.abort(new Error("CLIENT_DISCONNECTED"));
+        }
+      };
+      c.req.raw.signal.addEventListener("abort", onClientAbort, { once: true });
+
+      const isStopped = () => rec.stopRequested || rec.abortController.signal.aborted;
+      const finishIfStopped = async (): Promise<boolean> => {
+        if (!isStopped()) return false;
+        rec.status = "stopped";
+        await emit({ type: "RUN_FINISHED" });
+        return true;
+      };
+
+      try {
+        await emit({ type: "RUN_STARTED" });
+
+        const messageId = `msg_${runId}`;
+        let textStreamOpened = false;
+
+        const artboardStreamFn =
+          curator.curateArtboardStream?.bind(curator) ??
+          fallbackArtboardCurator.curateArtboardStream.bind(fallbackArtboardCurator);
+
+        const plan = await artboardStreamFn(
+          fw.payload,
+          {
+            onReasoningChunk: async (chunk) => {
+              if (isStopped() || textStreamOpened) return;
+              await emit({
+                type: "CUSTOM",
+                name: REASONING_NAMESPACE,
+                value: { delta: chunk },
+              });
+            },
+            onAssistantChunk: async (chunk) => {
+              if (isStopped()) return;
+              if (!textStreamOpened) {
+                textStreamOpened = true;
+                await emit({ type: "TEXT_MESSAGE_START", messageId, role: "assistant" });
+              }
+              await emit({
+                type: "TEXT_MESSAGE_CONTENT",
+                messageId,
+                delta: chunk,
+              });
+            },
+          },
+          rec.abortController.signal,
+        );
+
+        if (await finishIfStopped()) return;
+
+        if (!textStreamOpened) {
+          await emit({ type: "TEXT_MESSAGE_START", messageId, role: "assistant" });
+        }
+        await emit({ type: "TEXT_MESSAGE_END", messageId });
+        if (await finishIfStopped()) return;
+
+        const firstLockedEntry = [...rec.lockedAssets.entries()].find(
+          ([, info]) => info.role === "cover",
+        );
+        const projected = projectArtboardDocument(
+          rec.payload,
+          plan,
+          firstLockedEntry ? { assetToken: firstLockedEntry[0], record: firstLockedEntry[1] } : null,
+        );
+
+        rec.coverAssetToken = projected.coverAssetToken;
+        rec.artboardArchetype = projected.archetype;
+        rec.artboardPaperTheme = projected.paperTheme;
+        rec.artboardDocument = projected.document;
+
+        await emit({
+          type: "STATE_SNAPSHOT",
+          snapshot: {
+            tripId: rec.payload.tripId,
+            surfaceId,
+            status: "projecting",
+            artboardArchetype: projected.archetype,
+            artboardPaperTheme: projected.paperTheme,
+            emptyState: projected.emptyState,
+            eligibleCount: fw.audit.eligibleFrameCount,
+            culledCount: fw.audit.culledFrameCount,
+            coverAssetToken: projected.coverAssetToken,
+            lockedAssets: serializeLockedAssets(rec),
+          },
+        });
+
+        if (projected.document) {
+          await emit({
+            type: "CUSTOM",
+            name: ARTBOARD_NAMESPACE,
+            value: {
+              updateArtboard: {
+                surfaceId,
+                document: projected.document,
+              },
+            },
+          });
+        }
+
+        await emit({
+          type: "STATE_DELTA",
+          delta: [{ op: "replace", path: "/status", value: projected.emptyState ? "empty" : "ready" }],
+        });
+
+        rec.status = "finished";
+        await emit({ type: "RUN_FINISHED" });
+      } catch (err) {
+        if (isStopped()) {
           rec.status = "stopped";
           await emit({ type: "RUN_FINISHED" });
           return;
@@ -474,6 +698,121 @@ export function createApp(deps: ServerDeps = {}) {
       });
     }
 
+    // 4b. RFC 6902 Patch-in-Place Artboard relayout (`foliozero.artboard.v1`) with 100% locked hero & manualGrade protection
+    if (action.actionId === "relayout_artboard") {
+      const prompt = typeof action.payload.prompt === "string" ? action.payload.prompt.trim() : "";
+      if (!prompt) {
+        return c.json({ ok: false, code: "MISSING_RELAYOUT_PROMPT" }, 400);
+      }
+
+      const eligible = rec.payload.frames.filter((f) => !f.isCulled);
+      if (eligible.length === 0 || !rec.coverAssetToken) {
+        return c.json({ ok: false, code: "NO_ELIGIBLE_FRAMES" }, 409);
+      }
+
+      const lockedCover = rec.lockedAssets.get(rec.coverAssetToken);
+      const requestedOverrideCover =
+        typeof action.payload.overrideCoverAssetToken === "string"
+          ? action.payload.overrideCoverAssetToken
+          : null;
+      const requestedResetGrade = action.payload.resetManualGrade === true;
+
+      if (
+        lockedCover &&
+        ((requestedOverrideCover && requestedOverrideCover !== rec.coverAssetToken) ||
+          requestedResetGrade)
+      ) {
+        return c.json(
+          {
+            ok: false,
+            code: "LOCKED_FRAME_OVERWRITE_FORBIDDEN",
+            details: [
+              `Locked hero ${rec.coverAssetToken} and its manualGrade cannot be overwritten during artboard relayout.`,
+            ],
+          },
+          400,
+        );
+      }
+
+      const relayoutFn =
+        curator.relayoutArtboard?.bind(curator) ??
+        fallbackArtboardCurator.relayoutArtboard.bind(fallbackArtboardCurator);
+
+      const relayoutPlan = await relayoutFn({
+        tripId: rec.payload.tripId,
+        prompt,
+        currentArchetype: rec.artboardArchetype ?? "thisMoment",
+        currentPaperTheme: rec.artboardPaperTheme ?? "warmWashi",
+        narrativeAnchor: rec.payload.narrativeAnchor,
+        lockedCoverToken: lockedCover ? rec.coverAssetToken : null,
+        lockedManualGrade: lockedCover?.manualGrade,
+        eligibleFrames: eligible,
+      });
+
+      const projectedPatch = projectArtboardRelayoutPatches(
+        rec.payload,
+        rec.coverAssetToken,
+        lockedCover,
+        relayoutPlan,
+      );
+
+      const hadExistingArtboard = Boolean(rec.artboardDocument);
+      rec.artboardArchetype = projectedPatch.archetype;
+      rec.artboardPaperTheme = projectedPatch.paperTheme;
+      rec.artboardDocument = projectedPatch.document;
+
+      const emitted: AgUiEvent[] = [];
+      emitted.push(
+        store.appendEvent(rec, {
+          type: "CUSTOM",
+          name: REASONING_NAMESPACE,
+          value: { delta: relayoutPlan.reasoningSummary },
+        }),
+      );
+      emitted.push(
+        store.appendEvent(rec, {
+          type: "STATE_DELTA",
+          delta: [
+            { op: "replace", path: "/artboardArchetype", value: projectedPatch.archetype },
+            { op: "replace", path: "/artboardPaperTheme", value: projectedPatch.paperTheme },
+          ],
+        }),
+      );
+      emitted.push(
+        store.appendEvent(rec, {
+          type: "CUSTOM",
+          name: ARTBOARD_NAMESPACE,
+          value: hadExistingArtboard
+            ? {
+                patchArtboard: {
+                  surfaceId: rec.surfaceId,
+                  patches: projectedPatch.patches,
+                },
+              }
+            : {
+                updateArtboard: {
+                  surfaceId: rec.surfaceId,
+                  document: projectedPatch.document,
+                },
+              },
+        }),
+      );
+
+      return c.json({
+        ok: true,
+        runId,
+        surfaceId: rec.surfaceId,
+        archetype: projectedPatch.archetype,
+        paperTheme: projectedPatch.paperTheme,
+        preservedCoverToken: projectedPatch.preservedCoverToken,
+        preservedManualGrade: projectedPatch.preservedManualGrade,
+        assistantSummary: relayoutPlan.assistantSummary,
+        document: projectedPatch.document,
+        patches: projectedPatch.patches,
+        events: emitted,
+      });
+    }
+
     // 5. Deterministic group grading strategy (auto-excludes night_scene & portrait)
     if (action.actionId === "grade_strategy") {
       const refToken =
@@ -602,7 +941,7 @@ export function createApp(deps: ServerDeps = {}) {
   });
 
   /**
-   * Export recorded AG-UI 1.0 / A2UI v1.0 JSONL replay for offline demos & Inspector timeline.
+   * Export recorded AG-UI 1.0 / A2UI v1.0 / Artboard v1.0 JSONL replay for offline demos & Inspector timeline.
    */
   app.get("/v1/runs/:runId/replay.jsonl", (c) => {
     const runId = c.req.param("runId");

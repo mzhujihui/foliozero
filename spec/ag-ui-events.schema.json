@@ -68,7 +68,7 @@
     },
     "name": {
       "type": "string",
-      "enum": ["foliozero.a2ui.v1", "foliozero.reasoning.v1"]
+      "enum": ["foliozero.a2ui.v1", "foliozero.artboard.v1", "foliozero.reasoning.v1"]
     },
     "value": {
       "type": "object",
@@ -231,6 +231,7 @@
             "unlock_cover",
             "apply_manual_grade",
             "relayout_narrative",
+            "relayout_artboard",
             "grade_strategy",
             "cull_frame",
             "restore_frame",

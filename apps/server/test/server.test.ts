@@ -4,12 +4,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp } from "../src/app.js";
+import { RunStore } from "../src/protocol.js";
 import {
   DeterministicFakeCurator,
   OpenAICompatibleCurator,
   type FolioCurator,
 } from "../src/provider.js";
-import { validateStreamEvents } from "../../../scripts/checks/validate-spec.mjs";
+import {
+  validateArtboardDocument,
+  validateStreamEvents,
+} from "../../../scripts/checks/validate-spec.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../../..");
@@ -538,4 +542,197 @@ test("Provider and projector consume narrativeAnchor, toneProfile.keyMood, and a
   });
   assert.equal(badAnchorRes.status, 400);
   assert.equal((await badAnchorRes.json()).code, "FORBIDDEN_PII_OR_RAW_OCR");
+});
+
+test("POST /v1/artboards/stream curates scene-adaptive foliozero.artboard/1.0 SSE and relayout_artboard emits RFC 6902 patchArtboard with locked hero protection", async () => {
+  const { app } = createApp({ curator: new DeterministicFakeCurator() });
+  const kyoto = readFixture("fixtures/golden/kyoto-citywalk-input.json");
+
+  // 1. Dining payload routes to diningReceipt artboard
+  const diningInput = structuredClone(kyoto);
+  diningInput.tripId = "friends_hotpot_01";
+  diningInput.narrativeAnchor = "今晚火锅聚餐";
+  diningInput.frames[0].assetToken = "asset://friends_hotpot_01/f1";
+  diningInput.frames[0].semanticTags = ["hotpot", "dinner", "tableware"];
+  diningInput.frames[0].ambientKeywords = ["肥牛", "鸳鸯锅"];
+  diningInput.frames[1].assetToken = "asset://friends_hotpot_01/f2";
+  diningInput.frames[1].semanticTags = ["friends", "drink"];
+  diningInput.frames = diningInput.frames.slice(0, 2);
+
+  const streamRes = await app.request("/v1/artboards/stream", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(diningInput),
+  });
+  assert.equal(streamRes.status, 200);
+  assert.equal(streamRes.headers.get("X-FolioZero-Raw-Image-Bytes"), "0");
+  const runId = streamRes.headers.get("X-FolioZero-Run-Id")!;
+  assert.ok(runId);
+
+  const events = parseSseData(await streamRes.text());
+  assert.deepEqual(validateStreamEvents(events), []);
+
+  const artboardEv = events.find((e) => e.name === "foliozero.artboard.v1");
+  assert.ok(artboardEv);
+  const updateMsg = (artboardEv.value as { updateArtboard: { surfaceId: string; document: Record<string, unknown> } }).updateArtboard;
+  assert.equal(updateMsg.surfaceId, "surf_friends_hotpot_01");
+  assert.equal(updateMsg.document.schema, "foliozero.artboard/1.0");
+  assert.equal((updateMsg.document.direction as { axes: { layout: string } }).axes.layout, "diningReceipt");
+  assert.deepEqual(validateArtboardDocument(updateMsg.document), []);
+
+  // 2. Lock hero & apply manual grade (-520K), then verify locked hero hijack is rejected
+  const lockRes = await app.request(`/v1/runs/${runId}/actions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      threadId: "thread_friends_hotpot_01",
+      surfaceId: "surf_friends_hotpot_01",
+      actionId: "lock_cover",
+      payload: { assetToken: "asset://friends_hotpot_01/f1" },
+    }),
+  });
+  assert.equal(lockRes.status, 200);
+
+  const gradeRes = await app.request(`/v1/runs/${runId}/actions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      threadId: "thread_friends_hotpot_01",
+      surfaceId: "surf_friends_hotpot_01",
+      actionId: "apply_manual_grade",
+      payload: {
+        assetToken: "asset://friends_hotpot_01/f1",
+        manualGrade: { tempDeltaK: -520, contrast: 0.12, fade: 0.06, grain: 0.1 },
+      },
+    }),
+  });
+  assert.equal(gradeRes.status, 200);
+
+  const hijackRes = await app.request(`/v1/runs/${runId}/actions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      threadId: "thread_friends_hotpot_01",
+      surfaceId: "surf_friends_hotpot_01",
+      actionId: "relayout_artboard",
+      payload: {
+        prompt: "换成打卡券并替换主图",
+        overrideCoverAssetToken: "asset://friends_hotpot_01/f2",
+      },
+    }),
+  });
+  assert.equal(hijackRes.status, 400);
+  assert.equal((await hijackRes.json()).code, "LOCKED_FRAME_OVERWRITE_FORBIDDEN");
+
+  // 3. Valid relayout_artboard emits RFC 6902 patchArtboard while preserving locked hero & grade
+  const relayoutRes = await app.request(`/v1/runs/${runId}/actions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      threadId: "thread_friends_hotpot_01",
+      surfaceId: "surf_friends_hotpot_01",
+      actionId: "relayout_artboard",
+      payload: { prompt: "换成打卡券风格，暗调夜墨纸感" },
+    }),
+  });
+  assert.equal(relayoutRes.status, 200);
+  const relayoutBody = await relayoutRes.json();
+  assert.equal(relayoutBody.archetype, "outingTicket");
+  assert.equal(relayoutBody.paperTheme, "nightInk");
+  assert.equal(relayoutBody.preservedCoverToken, "asset://friends_hotpot_01/f1");
+  assert.equal(relayoutBody.preservedManualGrade.tempDeltaK, -520);
+  assert.deepEqual(validateArtboardDocument(relayoutBody.document), []);
+
+  // Full replay including updateArtboard + patchArtboard passes spec validation
+  const replayRes = await app.request(`/v1/runs/${runId}/replay.jsonl`);
+  const replayEvents = (await replayRes.text())
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l));
+  assert.deepEqual(validateStreamEvents(replayEvents), []);
+});
+
+test("curateStream streams reasoning chunks incrementally while generation is still in flight", async () => {
+  let releaseSecondStage!: () => void;
+  const secondStageGate = new Promise<void>((resolve) => {
+    releaseSecondStage = resolve;
+  });
+  let chunkEmittedBeforeCompletion = false;
+  let curateResolved = false;
+
+  const baseFake = new DeterministicFakeCurator();
+  const incrementalCurator: FolioCurator = {
+    curate: (p, s) => baseFake.curate(p, s),
+    relayout: (i, s) => baseFake.relayout(i, s),
+    async curateStream(payload, callbacks, signal) {
+      const plan = await baseFake.curate(payload, signal);
+      await callbacks.onReasoningChunk?.(plan.reasoningChunks[0]!);
+      chunkEmittedBeforeCompletion = !curateResolved;
+      await secondStageGate;
+      for (const c of plan.reasoningChunks.slice(1)) {
+        await callbacks.onReasoningChunk?.(c);
+      }
+      for (const a of plan.assistantChunks) {
+        await callbacks.onAssistantChunk?.(a);
+      }
+      curateResolved = true;
+      return plan;
+    },
+  };
+
+  const { app } = createApp({ curator: incrementalCurator });
+  const input = readFixture("fixtures/golden/kyoto-citywalk-input.json");
+  const resPromise = app.request("/v1/runs/stream", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+
+  releaseSecondStage();
+  const res = await resPromise;
+  const events = parseSseData(await res.text());
+  assert.equal(chunkEmittedBeforeCompletion, true);
+  assert.deepEqual(validateStreamEvents(events), []);
+});
+
+test("RunStore enforces maxRuns LRU eviction (promoting on get) and ttlMs expiration sweeping", () => {
+  let clock = 1_000_000;
+  const store = new RunStore({
+    maxRuns: 2,
+    ttlMs: 60_000,
+    now: () => clock,
+  });
+  const kyoto = readFixture("fixtures/golden/kyoto-citywalk-input.json");
+  const dummyAudit = {
+    rawImageBytes: 0 as const,
+    structuredPayloadBytes: 512,
+    frameCount: 2,
+    eligibleFrameCount: 2,
+    culledFrameCount: 0,
+  };
+
+  const r1 = store.create("run_1", "th_1", "surf_1", dummyAudit, kyoto);
+  r1.status = "finished";
+  clock += 1_000;
+  const r2 = store.create("run_2", "th_2", "surf_2", dummyAudit, kyoto);
+  r2.status = "finished";
+  assert.equal(store.size, 2);
+
+  // Touch run_1 so run_2 becomes the LRU victim when run_3 is created
+  clock += 1_000;
+  assert.ok(store.get("run_1"));
+  clock += 1_000;
+  const r3 = store.create("run_3", "th_3", "surf_3", dummyAudit, kyoto);
+  r3.status = "finished";
+
+  assert.equal(store.size, 2);
+  assert.ok(store.get("run_1"), "MRU run_1 must survive capacity eviction");
+  assert.equal(store.get("run_2"), undefined, "LRU run_2 must be evicted");
+  assert.ok(store.get("run_3"));
+
+  // Advance clock past TTL (60s) and verify both remaining runs expire cleanly
+  clock += 65_000;
+  assert.equal(store.size, 0);
+  assert.equal(store.get("run_1"), undefined);
+  assert.equal(store.get("run_3"), undefined);
 });

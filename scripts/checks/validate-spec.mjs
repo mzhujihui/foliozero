@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * FolioZero Zero-Dependency Spec, Privacy Firewall, Patch-in-Place & Cross-Platform Registry Gate
+ * FolioZero Zero-Dependency Spec, Artboard DSL, Privacy Firewall, Patch-in-Place & Cross-Platform Registry Gate
  */
 
 import fs from "node:fs";
@@ -21,6 +21,7 @@ function readJson(relPath) {
 
 const agUiSchema = readJson("spec/ag-ui-events.schema.json");
 const a2uiCatalog = readJson("spec/a2ui-catalog.v1.json");
+const artboardSchema = readJson("spec/artboard.v1.schema.json");
 const privacySchema = readJson("spec/privacy-payload.schema.json");
 const gradingSchema = readJson("spec/grading-math.schema.json");
 
@@ -32,8 +33,22 @@ const ALLOWED_JSON_PATCH_OPS = new Set(["add", "replace", "remove", "move", "cop
 const HOST_CHROME_SET = new Set(a2uiCatalog.hostChromeExcludedFromCatalog.map((x) => x.name));
 const CATALOG_COMPONENTS = { ...a2uiCatalog.editorialComponents };
 
+const ALLOWED_ARTBOARD_ENVELOPES = new Set(artboardSchema.envelopeMessages);
+const ALLOWED_ARTBOARD_NODE_TYPES = new Set(artboardSchema.nodeTypes);
+const ARTBOARD_FONT_WEIGHTS = Object.fromEntries(
+  Object.entries(artboardSchema.fontFamilies).map(([family, weights]) => [family, new Set(weights)]),
+);
+const ALLOWED_ARTBOARD_MASK_SHAPES = new Set(artboardSchema.maskShapes);
+const ALLOWED_ARTBOARD_CROP_INTENTS = new Set(artboardSchema.cropIntents);
+const ALLOWED_ARTBOARD_TEXTURE_KINDS = new Set(artboardSchema.textureKinds);
+const ALLOWED_ARTBOARD_BIND_KEYS = new Set(artboardSchema.bindKeys);
+const ALLOWED_ARTBOARD_PUBLISH_MODES = new Set(artboardSchema.publishModes);
+const ALLOWED_ARTBOARD_DENSITIES = new Set(artboardSchema.densities);
+const ARTBOARD_BUDGETS = artboardSchema.budgets;
+
 const ALLOWED_ASSET_TOKEN = /^asset:\/\/[a-z0-9_-]+\/[a-z0-9_-]+$/;
 const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
+const ARTBOARD_HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$/;
 const ALLOWED_ORIENTATIONS = new Set(["portrait", "landscape", "square"]);
 const ALLOWED_SCENE_CATEGORIES = new Set(["daylight", "golden_hour", "night_scene", "indoor", "portrait"]);
 const ALLOWED_TONE_KEY_MOODS = new Set(["high_key", "balanced", "low_key", "high_contrast"]);
@@ -158,6 +173,573 @@ function scanForbiddenRecursive(value, errors) {
     }
     scanForbiddenRecursive(val, errors);
   }
+}
+
+export function isValidArtboardColorLiteral(literal) {
+  if (typeof literal !== "string") return false;
+  const s = literal.trim();
+  if (ARTBOARD_HEX_COLOR_RE.test(s)) return true;
+  if (s.startsWith("color(display-p3 ") && s.endsWith(")")) {
+    const inner = s.slice("color(display-p3 ".length, -1);
+    const slashParts = inner.split("/");
+    if (slashParts.length > 2) return false;
+    const rgbTokens = slashParts[0].trim().split(/\s+/);
+    if (rgbTokens.length !== 3 || !rgbTokens.every((t) => Number.isFinite(Number(t)))) {
+      return false;
+    }
+    if (slashParts.length === 2) {
+      const a = Number(slashParts[1].trim());
+      if (!Number.isFinite(a)) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+const SVG_CMD_SET = new Set("MmLlHhVvQqCcSsTtAaZz".split(""));
+
+function tokenizeSvgPath(d) {
+  const tokens = [];
+  let i = 0;
+  while (i < d.length) {
+    const c = d[i];
+    if (c === " " || c === "," || c === "\t" || c === "\n" || c === "\r") {
+      i += 1;
+      continue;
+    }
+    if (SVG_CMD_SET.has(c)) {
+      tokens.push(c);
+      i += 1;
+      continue;
+    }
+    if (c === "-" || c === "+" || c === "." || (c >= "0" && c <= "9")) {
+      let num = "";
+      if (c === "-" || c === "+") {
+        num += c;
+        i += 1;
+      }
+      let hasDot = false;
+      let hasExp = false;
+      while (i < d.length) {
+        const ch = d[i];
+        if (ch >= "0" && ch <= "9") {
+          num += ch;
+          i += 1;
+        } else if (ch === "." && !hasDot && !hasExp) {
+          hasDot = true;
+          num += ch;
+          i += 1;
+        } else if ((ch === "e" || ch === "E") && !hasExp) {
+          hasExp = true;
+          num += ch;
+          i += 1;
+          if (i < d.length && (d[i] === "+" || d[i] === "-")) {
+            num += d[i];
+            i += 1;
+          }
+        } else {
+          break;
+        }
+      }
+      if (num.length > 0) tokens.push(num);
+      continue;
+    }
+    return null;
+  }
+  return tokens;
+}
+
+function parseSvgPathBudget(d) {
+  if (typeof d !== "string" || d.trim().length === 0) {
+    return { valid: false, pointCount: 0, reason: "EMPTY_PATH" };
+  }
+  const tokens = tokenizeSvgPath(d);
+  if (!tokens || tokens.length === 0) {
+    return { valid: false, pointCount: 0, reason: "INVALID_PATH_TOKENS" };
+  }
+  let idx = 0;
+  let cmd = null;
+  let hasStarted = false;
+  let pointCount = 0;
+
+  const consumeArgs = (n) => {
+    for (let k = 0; k < n; k += 1) {
+      if (idx >= tokens.length) return false;
+      const val = Number(tokens[idx]);
+      if (!Number.isFinite(val)) return false;
+      idx += 1;
+    }
+    return true;
+  };
+
+  while (idx < tokens.length) {
+    const tok = tokens[idx];
+    if (tok.length === 1 && SVG_CMD_SET.has(tok)) {
+      cmd = tok;
+      idx += 1;
+    } else if (!cmd) {
+      return { valid: false, pointCount: 0, reason: "MUST_START_WITH_MOVETO" };
+    }
+    if (!hasStarted && cmd !== "M" && cmd !== "m") {
+      return { valid: false, pointCount: 0, reason: "MUST_START_WITH_MOVETO" };
+    }
+    switch (cmd) {
+      case "M":
+      case "m":
+        if (!consumeArgs(2)) return { valid: false, pointCount: 0, reason: "INSUFFICIENT_ARGS:M" };
+        hasStarted = true;
+        pointCount += 1;
+        cmd = cmd === "M" ? "L" : "l";
+        break;
+      case "L":
+      case "l":
+        if (!consumeArgs(2)) return { valid: false, pointCount: 0, reason: "INSUFFICIENT_ARGS:L" };
+        pointCount += 1;
+        break;
+      case "H":
+      case "h":
+      case "V":
+      case "v":
+        if (!consumeArgs(1)) return { valid: false, pointCount: 0, reason: "INSUFFICIENT_ARGS:HV" };
+        pointCount += 1;
+        break;
+      case "Q":
+      case "q":
+        if (!consumeArgs(4)) return { valid: false, pointCount: 0, reason: "INSUFFICIENT_ARGS:Q" };
+        pointCount += 2;
+        break;
+      case "T":
+      case "t":
+        if (!consumeArgs(2)) return { valid: false, pointCount: 0, reason: "INSUFFICIENT_ARGS:T" };
+        pointCount += 2;
+        break;
+      case "C":
+      case "c":
+        if (!consumeArgs(6)) return { valid: false, pointCount: 0, reason: "INSUFFICIENT_ARGS:C" };
+        pointCount += 3;
+        break;
+      case "S":
+      case "s":
+        if (!consumeArgs(4)) return { valid: false, pointCount: 0, reason: "INSUFFICIENT_ARGS:S" };
+        pointCount += 3;
+        break;
+      case "A":
+      case "a":
+        if (!consumeArgs(7)) return { valid: false, pointCount: 0, reason: "INSUFFICIENT_ARGS:A" };
+        pointCount += 2;
+        break;
+      case "Z":
+      case "z":
+        cmd = null;
+        break;
+      default:
+        return { valid: false, pointCount: 0, reason: `UNKNOWN_CMD:${cmd}` };
+    }
+  }
+  return { valid: true, pointCount };
+}
+
+export function validateArtboardDocument(doc, options = {}) {
+  const errors = [];
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
+    return ["INVALID_ARTBOARD_OBJECT"];
+  }
+
+  scanForbiddenRecursive(doc, errors);
+
+  if (doc.schema !== artboardSchema.schemaId) {
+    errors.push(`INVALID_ARTBOARD_SCHEMA:${doc.schema}`);
+  }
+  if (typeof doc.id !== "string" || doc.id.trim().length === 0 || doc.id.length > 80) {
+    errors.push(`INVALID_ARTBOARD_ID:${doc.id}`);
+  }
+
+  const dir = doc.direction;
+  if (!dir || typeof dir !== "object" || Array.isArray(dir)) {
+    errors.push("INVALID_ARTBOARD_DIRECTION");
+  } else {
+    for (const field of ["title", "concept", "voice", "why"]) {
+      if (typeof dir[field] !== "string" || dir[field].trim().length === 0) {
+        errors.push(`MISSING_ARTBOARD_DIRECTION_FIELD:${field}`);
+      }
+    }
+    const axes = dir.axes;
+    if (!axes || typeof axes !== "object" || Array.isArray(axes)) {
+      errors.push("INVALID_ARTBOARD_AXES");
+    } else {
+      for (const axis of ["layout", "palette", "type", "material", "voice"]) {
+        if (typeof axes[axis] !== "string" || axes[axis].trim().length === 0) {
+          errors.push(`MISSING_ARTBOARD_AXIS:${axis}`);
+        }
+      }
+      if (!ALLOWED_ARTBOARD_DENSITIES.has(axes.density)) {
+        errors.push(`INVALID_ARTBOARD_DENSITY:${axes.density}`);
+      }
+    }
+  }
+
+  const canvas = doc.canvas;
+  if (!canvas || typeof canvas !== "object" || Array.isArray(canvas)) {
+    errors.push("INVALID_ARTBOARD_CANVAS");
+  } else {
+    if (canvas.width !== ARTBOARD_BUDGETS.canvasWidth) {
+      errors.push(`INVALID_ARTBOARD_CANVAS_WIDTH:${canvas.width}`);
+    }
+    if (
+      typeof canvas.height !== "number" ||
+      !Number.isFinite(canvas.height) ||
+      canvas.height < ARTBOARD_BUDGETS.minCanvasHeight ||
+      canvas.height > ARTBOARD_BUDGETS.maxCanvasHeight
+    ) {
+      errors.push(`INVALID_ARTBOARD_CANVAS_HEIGHT:${canvas.height}`);
+    }
+    if (!ALLOWED_ARTBOARD_PUBLISH_MODES.has(canvas.publishMode)) {
+      errors.push(`INVALID_ARTBOARD_PUBLISH_MODE:${canvas.publishMode}`);
+    }
+  }
+
+  const ds = doc.designSystem;
+  if (!ds || typeof ds !== "object" || Array.isArray(ds)) {
+    errors.push("INVALID_ARTBOARD_DESIGN_SYSTEM");
+    return Array.from(new Set(errors));
+  }
+
+  const palette = ds.palette && typeof ds.palette === "object" && !Array.isArray(ds.palette) ? ds.palette : null;
+  const gradients = ds.gradients && typeof ds.gradients === "object" && !Array.isArray(ds.gradients) ? ds.gradients : {};
+  const fonts = ds.fonts && typeof ds.fonts === "object" && !Array.isArray(ds.fonts) ? ds.fonts : null;
+  const symbols = ds.symbols && typeof ds.symbols === "object" && !Array.isArray(ds.symbols) ? ds.symbols : {};
+
+  if (!palette || Object.keys(palette).length === 0) {
+    errors.push("INVALID_ARTBOARD_PALETTE");
+  } else {
+    for (const [pKey, pVal] of Object.entries(palette)) {
+      if (!isValidArtboardColorLiteral(pVal)) {
+        errors.push(`INVALID_ARTBOARD_COLOR_LITERAL:palette.${pKey}`);
+      }
+    }
+  }
+
+  const checkPaint = (paint, location, inSymbol = false) => {
+    if (paint === undefined || paint === null || paint === "" || paint === "none") return;
+    if (typeof paint !== "string") {
+      errors.push(`INVALID_ARTBOARD_PAINT:${location}`);
+      return;
+    }
+    if (paint === "currentColor" && inSymbol) return;
+    if (isValidArtboardColorLiteral(paint)) return;
+    if ((palette && Object.prototype.hasOwnProperty.call(palette, paint)) || Object.prototype.hasOwnProperty.call(gradients, paint)) {
+      return;
+    }
+    errors.push(`UNKNOWN_ARTBOARD_PAINT:${paint}@${location}`);
+  };
+
+  if (canvas && typeof canvas.background === "string") {
+    checkPaint(canvas.background, "canvas.background");
+  }
+
+  for (const [gKey, grad] of Object.entries(gradients)) {
+    if (!grad || typeof grad !== "object" || grad.type !== "linearGradient" || !Array.isArray(grad.stops) || grad.stops.length < 2) {
+      errors.push(`INVALID_ARTBOARD_GRADIENT:${gKey}`);
+      continue;
+    }
+    for (const stop of grad.stops) {
+      checkPaint(stop?.color, `gradient.${gKey}`);
+    }
+  }
+
+  if (!fonts || Object.keys(fonts).length === 0) {
+    errors.push("INVALID_ARTBOARD_FONTS");
+  } else {
+    for (const [fKey, fSpec] of Object.entries(fonts)) {
+      if (!fSpec || typeof fSpec !== "object") {
+        errors.push(`INVALID_ARTBOARD_FONT_SPEC:${fKey}`);
+        continue;
+      }
+      const allowedWeights = ARTBOARD_FONT_WEIGHTS[fSpec.family];
+      const weight = fSpec.weight ?? "regular";
+      if (!allowedWeights) {
+        errors.push(`UNAVAILABLE_ARTBOARD_FONT:${fSpec.family}`);
+      } else if (!allowedWeights.has(weight)) {
+        errors.push(`UNAVAILABLE_ARTBOARD_FONT:${fSpec.family}.${weight}`);
+      }
+      if (typeof fSpec.size !== "number" || !Number.isFinite(fSpec.size) || fSpec.size <= 0) {
+        errors.push(`INVALID_ARTBOARD_FONT_SIZE:${fKey}`);
+      }
+      checkPaint(fSpec.fill, `font.${fKey}`);
+    }
+  }
+
+  if (ds.textures !== undefined) {
+    if (!Array.isArray(ds.textures)) {
+      errors.push("INVALID_ARTBOARD_TEXTURES");
+    } else {
+      for (const tx of ds.textures) {
+        if (!tx || !ALLOWED_ARTBOARD_TEXTURE_KINDS.has(tx.kind)) {
+          errors.push(`UNKNOWN_ARTBOARD_TEXTURE:${tx?.kind}`);
+        }
+        checkPaint(tx?.color, "designSystem.textures");
+      }
+    }
+  }
+
+  if (!Array.isArray(doc.nodes) || doc.nodes.length === 0) {
+    errors.push("EMPTY_ARTBOARD_NODES");
+    return Array.from(new Set(errors));
+  }
+
+  const requireOpaque = options.requireOpaqueAssetTokens !== false;
+  const knownAssets = options.assets && typeof options.assets === "object" ? options.assets : null;
+
+  let totalNodes = 0;
+  let totalPathPoints = 0;
+
+  const walkNodes = (nodes, location, inSymbol) => {
+    for (const node of nodes) {
+      if (!node || typeof node !== "object" || Array.isArray(node)) {
+        errors.push(`INVALID_ARTBOARD_NODE:${location}`);
+        continue;
+      }
+      totalNodes += 1;
+      if (!ALLOWED_ARTBOARD_NODE_TYPES.has(node.type)) {
+        errors.push(`UNKNOWN_ARTBOARD_NODE_TYPE:${node.type}`);
+        continue;
+      }
+
+      switch (node.type) {
+        case "rect":
+          checkPaint(node.fill, location, inSymbol);
+          checkPaint(node.stroke, location, inSymbol);
+          checkPaint(node.shadow?.color, location, inSymbol);
+          checkPaint(node.texture?.color, location, inSymbol);
+          if (node.texture && !ALLOWED_ARTBOARD_TEXTURE_KINDS.has(node.texture.kind)) {
+            errors.push(`UNKNOWN_ARTBOARD_TEXTURE:${node.texture.kind}`);
+          }
+          break;
+        case "ellipse":
+          checkPaint(node.fill, location, inSymbol);
+          checkPaint(node.stroke, location, inSymbol);
+          checkPaint(node.shadow?.color, location, inSymbol);
+          break;
+        case "line":
+          checkPaint(node.stroke, location, inSymbol);
+          break;
+        case "path": {
+          checkPaint(node.fill, location, inSymbol);
+          checkPaint(node.stroke, location, inSymbol);
+          checkPaint(node.shadow?.color, location, inSymbol);
+          checkPaint(node.texture?.color, location, inSymbol);
+          if (node.texture && !ALLOWED_ARTBOARD_TEXTURE_KINDS.has(node.texture.kind)) {
+            errors.push(`UNKNOWN_ARTBOARD_TEXTURE:${node.texture.kind}`);
+          }
+          const parsed = parseSvgPathBudget(node.d);
+          if (!parsed.valid) {
+            errors.push(`INVALID_ARTBOARD_SVG_PATH:${parsed.reason}`);
+          } else {
+            totalPathPoints += parsed.pointCount;
+          }
+          break;
+        }
+        case "text": {
+          if (typeof node.text !== "string") {
+            errors.push(`MISSING_ARTBOARD_TEXT:${location}`);
+          }
+          const baseStyle = fonts ? fonts[node.style] : null;
+          if (!baseStyle) {
+            errors.push(`UNKNOWN_ARTBOARD_FONT_STYLE:${node.style}`);
+          } else if (node.weight !== undefined) {
+            const allowedWeights = ARTBOARD_FONT_WEIGHTS[baseStyle.family];
+            if (!allowedWeights || !allowedWeights.has(node.weight)) {
+              errors.push(`UNAVAILABLE_ARTBOARD_FONT:${baseStyle.family}.${node.weight}`);
+            }
+          }
+          if (node.bind !== undefined) {
+            if (!node.bind || typeof node.bind !== "object" || !ALLOWED_ARTBOARD_BIND_KEYS.has(node.bind.key)) {
+              errors.push(`UNKNOWN_ARTBOARD_BIND_KEY:${node.bind?.key}`);
+            }
+          }
+          checkPaint(node.fill, location, inSymbol);
+          checkPaint(node.stroke?.color, location, inSymbol);
+          checkPaint(node.badge?.fill, location, inSymbol);
+          checkPaint(node.badge?.stroke, location, inSymbol);
+          checkPaint(node.shadow?.color, location, inSymbol);
+          break;
+        }
+        case "photo": {
+          if (inSymbol) {
+            errors.push("ARTBOARD_PHOTO_IN_SYMBOL_FORBIDDEN");
+          }
+          if (typeof node.asset !== "string" || (requireOpaque && !ALLOWED_ASSET_TOKEN.test(node.asset))) {
+            errors.push(`INVALID_ASSET_TOKEN:${node.asset}`);
+          } else if (knownAssets && !Object.prototype.hasOwnProperty.call(knownAssets, node.asset)) {
+            errors.push(`UNKNOWN_ARTBOARD_ASSET:${node.asset}`);
+          }
+          if (!ALLOWED_ARTBOARD_CROP_INTENTS.has(node.cropIntent)) {
+            errors.push(`UNKNOWN_ARTBOARD_CROP_INTENT:${node.cropIntent}`);
+          }
+          if (node.mask !== undefined) {
+            if (!node.mask || typeof node.mask !== "object" || !ALLOWED_ARTBOARD_MASK_SHAPES.has(node.mask.shape)) {
+              errors.push(`UNKNOWN_ARTBOARD_MASK_SHAPE:${node.mask?.shape}`);
+            }
+            checkPaint(node.mask?.frameFill, location, inSymbol);
+          }
+          checkPaint(node.stroke, location, inSymbol);
+          checkPaint(node.shadow?.color, location, inSymbol);
+          break;
+        }
+        case "group": {
+          checkPaint(node.shadow?.color, location, inSymbol);
+          if (node.clip !== undefined) {
+            const clipParsed = parseSvgPathBudget(node.clip);
+            if (!clipParsed.valid) {
+              errors.push(`INVALID_ARTBOARD_GROUP_CLIP:${clipParsed.reason}`);
+            }
+          }
+          if (!Array.isArray(node.children)) {
+            errors.push(`INVALID_ARTBOARD_GROUP_CHILDREN:${location}`);
+          } else {
+            walkNodes(node.children, `${location}.group`, inSymbol);
+          }
+          break;
+        }
+        case "use": {
+          if (typeof node.symbol !== "string" || !Object.prototype.hasOwnProperty.call(symbols, node.symbol)) {
+            errors.push(`UNKNOWN_ARTBOARD_SYMBOL:${node.symbol}`);
+          }
+          checkPaint(node.color, location, inSymbol);
+          break;
+        }
+        default:
+          break;
+      }
+    }
+  };
+
+  walkNodes(doc.nodes, "nodes", false);
+  for (const [sKey, symNode] of Object.entries(symbols)) {
+    walkNodes([symNode], `symbol.${sKey}`, true);
+  }
+
+  if (doc.nodes.length > ARTBOARD_BUDGETS.maxTopLevelNodes) {
+    errors.push(`ARTBOARD_TOP_NODE_BUDGET_EXCEEDED:${doc.nodes.length}`);
+  }
+  if (totalNodes > ARTBOARD_BUDGETS.maxTotalNodes) {
+    errors.push(`ARTBOARD_TOTAL_NODE_BUDGET_EXCEEDED:${totalNodes}`);
+  }
+  if (totalPathPoints > ARTBOARD_BUDGETS.maxPathPoints) {
+    errors.push(`ARTBOARD_PATH_POINT_BUDGET_EXCEEDED:${totalPathPoints}`);
+  }
+
+  return Array.from(new Set(errors));
+}
+
+export function validateArtboardPack(pack) {
+  const errors = [];
+  if (!pack || typeof pack !== "object" || Array.isArray(pack)) {
+    return ["INVALID_ARTBOARD_PACK_OBJECT"];
+  }
+  if (pack.schema !== artboardSchema.packSchemaId) {
+    errors.push(`INVALID_ARTBOARD_PACK_SCHEMA:${pack.schema}`);
+  }
+  if (!pack.assets || typeof pack.assets !== "object" || Array.isArray(pack.assets)) {
+    errors.push("INVALID_ARTBOARD_PACK_ASSETS");
+    return errors;
+  }
+  for (const assetKey of Object.keys(pack.assets)) {
+    if (!ALLOWED_ASSET_TOKEN.test(assetKey)) {
+      errors.push(`INVALID_ASSET_TOKEN:${assetKey}`);
+    }
+  }
+  if (!Array.isArray(pack.documents) || pack.documents.length === 0) {
+    errors.push("EMPTY_ARTBOARD_PACK_DOCUMENTS");
+    return errors;
+  }
+  const seenIds = new Set();
+  for (const doc of pack.documents) {
+    if (doc?.id && seenIds.has(doc.id)) {
+      errors.push(`DUPLICATE_ARTBOARD_ID:${doc.id}`);
+    }
+    if (doc?.id) seenIds.add(doc.id);
+    errors.push(...validateArtboardDocument(doc, { assets: pack.assets, requireOpaqueAssetTokens: true }));
+  }
+  return Array.from(new Set(errors));
+}
+
+function collectArtboardPhotos(nodes, out = []) {
+  if (!Array.isArray(nodes)) return out;
+  for (const node of nodes) {
+    if (!node || typeof node !== "object") continue;
+    if (node.type === "photo") {
+      out.push(node);
+    } else if (node.type === "group" && Array.isArray(node.children)) {
+      collectArtboardPhotos(node.children, out);
+    }
+  }
+  return out;
+}
+
+function applyRfc6902JsonPatch(targetDoc, patches, errors) {
+  const clone = JSON.parse(JSON.stringify(targetDoc));
+  for (const op of patches) {
+    if (!op || typeof op !== "object" || !ALLOWED_JSON_PATCH_OPS.has(op.op) || typeof op.path !== "string" || !op.path.startsWith("/")) {
+      errors.push("INVALID_RFC6902_PATCH_OP");
+      return null;
+    }
+    const parts = op.path
+      .slice(1)
+      .split("/")
+      .map((s) => s.replace(/~1/g, "/").replace(/~0/g, "~"));
+    let cur = clone;
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      const seg = parts[i];
+      const key = Array.isArray(cur) ? Number(seg) : seg;
+      if (cur == null || !(key in cur)) {
+        errors.push(`PATCH_TARGET_NOT_FOUND:${op.path}`);
+        return null;
+      }
+      cur = cur[key];
+    }
+    const lastSeg = parts[parts.length - 1];
+    if (Array.isArray(cur)) {
+      const idx = lastSeg === "-" ? cur.length : Number(lastSeg);
+      if (!Number.isInteger(idx) || idx < 0) {
+        errors.push(`PATCH_INVALID_ARRAY_INDEX:${op.path}`);
+        return null;
+      }
+      if (op.op === "add") {
+        if (idx > cur.length) {
+          errors.push(`PATCH_ARRAY_OUT_OF_BOUNDS:${op.path}`);
+          return null;
+        }
+        cur.splice(idx, 0, op.value);
+      } else if (op.op === "replace") {
+        if (idx >= cur.length) {
+          errors.push(`PATCH_ARRAY_OUT_OF_BOUNDS:${op.path}`);
+          return null;
+        }
+        cur[idx] = op.value;
+      } else if (op.op === "remove") {
+        if (idx >= cur.length) {
+          errors.push(`PATCH_ARRAY_OUT_OF_BOUNDS:${op.path}`);
+          return null;
+        }
+        cur.splice(idx, 1);
+      }
+    } else if (cur && typeof cur === "object") {
+      if (op.op === "add" || op.op === "replace") {
+        if (op.op === "replace" && !Object.prototype.hasOwnProperty.call(cur, lastSeg)) {
+          errors.push(`PATCH_TARGET_NOT_FOUND:${op.path}`);
+          return null;
+        }
+        cur[lastSeg] = op.value;
+      } else if (op.op === "remove") {
+        delete cur[lastSeg];
+      }
+    } else {
+      errors.push(`PATCH_TARGET_NOT_CONTAINER:${op.path}`);
+      return null;
+    }
+  }
+  return clone;
 }
 
 export function validatePrivacyPayload(payload) {
@@ -379,6 +961,20 @@ function gradesEqual(a, b) {
   );
 }
 
+function checkLockedArtboardHero(doc, lockedCover, errors) {
+  if (!lockedCover || !doc) return;
+  const photos = collectArtboardPhotos(doc.nodes);
+  if (photos.length === 0) {
+    errors.push(`LOCKED_FRAME_OVERWRITE_FORBIDDEN:${lockedCover.assetToken}`);
+    return;
+  }
+  const heroPhotos = photos.filter((p) => p.role === "hero");
+  const primaryHero = heroPhotos.length > 0 ? heroPhotos[0] : photos[0];
+  if (primaryHero.asset !== lockedCover.assetToken) {
+    errors.push(`LOCKED_FRAME_OVERWRITE_FORBIDDEN:${lockedCover.assetToken}`);
+  }
+}
+
 export function validateStreamEvents(events) {
   const errors = [];
   if (!Array.isArray(events) || events.length === 0) {
@@ -388,6 +984,7 @@ export function validateStreamEvents(events) {
   let expectedSeq = 1;
   const createdSurfaces = new Map(); // surfaceId -> { rootComponentId, deleted }
   const surfaceComponents = new Map(); // surfaceId -> Map<id, { compName, props }>
+  const surfaceArtboards = new Map(); // surfaceId -> ArtboardDocument
   const lockedCovers = new Map(); // surfaceId | "*" -> { assetToken, manualGrade? }
   const lockedAssets = new Map(); // assetToken -> { role?, manualGrade? }
 
@@ -459,6 +1056,61 @@ export function validateStreamEvents(events) {
     if (ev.type === "CUSTOM") {
       if (!ALLOWED_CUSTOM_NAMES.has(ev.name)) {
         errors.push(`UNKNOWN_CUSTOM_NAMESPACE:${ev.name}`);
+        continue;
+      }
+
+      if (ev.name === "foliozero.artboard.v1") {
+        const msg = ev.value || {};
+        const keys = Object.keys(msg);
+        if (keys.length !== 1) {
+          errors.push("ARTBOARD_ENVELOPE_MUST_HAVE_SINGLE_KEY");
+          continue;
+        }
+        const kind = keys[0];
+        if (!ALLOWED_ARTBOARD_ENVELOPES.has(kind)) {
+          errors.push(`UNKNOWN_ARTBOARD_ENVELOPE:${kind}`);
+          continue;
+        }
+
+        if (kind === "updateArtboard") {
+          const { surfaceId, document } = msg.updateArtboard || {};
+          if (!surfaceId || typeof surfaceId !== "string") {
+            errors.push("MISSING_SURFACE_ID");
+            continue;
+          }
+          const docErrs = validateArtboardDocument(document, { requireOpaqueAssetTokens: true });
+          errors.push(...docErrs);
+          const lockedCover = lockedCovers.get(surfaceId) ?? lockedCovers.get("*");
+          checkLockedArtboardHero(document, lockedCover, errors);
+          if (docErrs.length === 0) {
+            surfaceArtboards.set(surfaceId, JSON.parse(JSON.stringify(document)));
+          }
+        } else if (kind === "patchArtboard") {
+          const { surfaceId, patches } = msg.patchArtboard || {};
+          if (!surfaceId || typeof surfaceId !== "string") {
+            errors.push("MISSING_SURFACE_ID");
+            continue;
+          }
+          if (!Array.isArray(patches) || patches.length === 0) {
+            errors.push("INVALID_ARTBOARD_PATCH_ARRAY");
+            continue;
+          }
+          const existing = surfaceArtboards.get(surfaceId);
+          if (!existing) {
+            errors.push(`MISSING_ARTBOARD_FOR_PATCH:${surfaceId}`);
+            continue;
+          }
+          const patched = applyRfc6902JsonPatch(existing, patches, errors);
+          if (patched) {
+            const docErrs = validateArtboardDocument(patched, { requireOpaqueAssetTokens: true });
+            errors.push(...docErrs);
+            const lockedCover = lockedCovers.get(surfaceId) ?? lockedCovers.get("*");
+            checkLockedArtboardHero(patched, lockedCover, errors);
+            if (docErrs.length === 0) {
+              surfaceArtboards.set(surfaceId, patched);
+            }
+          }
+        }
         continue;
       }
 
@@ -657,9 +1309,9 @@ function diffRegistrySets(targetLabel, constLabel, specNames, codeNames) {
   return errors;
 }
 
-export function validateSwiftCatalogRegistry(swiftSource, catalog = a2uiCatalog) {
+export function validateSwiftCatalogRegistry(swiftSource, catalog = a2uiCatalog, artboardSpec = artboardSchema) {
   const hostChromeNames = catalog.hostChromeExcludedFromCatalog.map((x) => x.name);
-  return [
+  const errors = [
     ...diffRegistrySets(
       "iOS CatalogRegistry",
       "a2uiEditorialComponents",
@@ -673,12 +1325,49 @@ export function validateSwiftCatalogRegistry(swiftSource, catalog = a2uiCatalog)
       extractSwiftStringCollection(swiftSource, "hostChromeExcluded"),
     ),
   ];
+
+  if (artboardSpec) {
+    errors.push(
+      ...diffRegistrySets(
+        "iOS CatalogRegistry",
+        "artboardEnvelopeMessages",
+        artboardSpec.envelopeMessages,
+        extractSwiftStringCollection(swiftSource, "artboardEnvelopeMessages"),
+      ),
+      ...diffRegistrySets(
+        "iOS CatalogRegistry",
+        "artboardNodeTypes",
+        artboardSpec.nodeTypes,
+        extractSwiftStringCollection(swiftSource, "artboardNodeTypes"),
+      ),
+      ...diffRegistrySets(
+        "iOS CatalogRegistry",
+        "artboardFontFamilies",
+        Object.keys(artboardSpec.fontFamilies),
+        extractSwiftStringCollection(swiftSource, "artboardFontFamilies"),
+      ),
+      ...diffRegistrySets(
+        "iOS CatalogRegistry",
+        "artboardMaskShapes",
+        artboardSpec.maskShapes,
+        extractSwiftStringCollection(swiftSource, "artboardMaskShapes"),
+      ),
+      ...diffRegistrySets(
+        "iOS CatalogRegistry",
+        "artboardBindKeys",
+        artboardSpec.bindKeys,
+        extractSwiftStringCollection(swiftSource, "artboardBindKeys"),
+      ),
+    );
+  }
+
+  return errors;
 }
 
 function main() {
   const failures = [];
 
-  // 1. Verify all 4 schemas & Host Chrome / Editorial Catalog disjointness
+  // 1. Verify all 5 schemas & Host Chrome / Editorial Catalog / Artboard DSL invariants
   for (const hc of HOST_CHROME_SET) {
     if (CATALOG_COMPONENTS[hc]) {
       failures.push(`Host chrome component leaked into model catalog: ${hc}`);
@@ -689,6 +1378,19 @@ function main() {
   }
   if (Object.keys(CATALOG_COMPONENTS).length !== 7 || HOST_CHROME_SET.size !== 5) {
     failures.push("Expected 7 editorial components and 5 excluded host chrome components");
+  }
+  if (
+    artboardSchema.schemaId !== "foliozero.artboard/1.0" ||
+    artboardSchema.agUiNamespace !== "foliozero.artboard.v1" ||
+    ALLOWED_ARTBOARD_NODE_TYPES.size !== 8 ||
+    Object.keys(ARTBOARD_FONT_WEIGHTS).length !== 18 ||
+    ALLOWED_ARTBOARD_MASK_SHAPES.size !== 6 ||
+    ALLOWED_ARTBOARD_BIND_KEYS.size !== 6
+  ) {
+    failures.push("spec/artboard.v1.schema.json core whitelist invariants missing");
+  }
+  if (!ALLOWED_CUSTOM_NAMES.has("foliozero.artboard.v1")) {
+    failures.push("ag-ui-events.schema.json must register 'foliozero.artboard.v1' in CUSTOM.name");
   }
   if (agUiSchema.properties.timestamp?.type !== "integer" || agUiSchema.required.includes("timestamp")) {
     failures.push("ag-ui-events.schema.json timestamp must be optional integer epoch ms");
@@ -703,7 +1405,7 @@ function main() {
     failures.push("grading-math.schema.json core invariants missing");
   }
   console.log(
-    `[OK] 4 Schemas verified: ${Object.keys(CATALOG_COMPONENTS).length} editorial components, ${HOST_CHROME_SET.size} host-chrome excluded (${a2uiCatalog.catalogId}).`,
+    `[OK] 5 Schemas verified: ${Object.keys(CATALOG_COMPONENTS).length} editorial components, ${HOST_CHROME_SET.size} host-chrome excluded, ${ALLOWED_ARTBOARD_NODE_TYPES.size} artboard node types, ${Object.keys(ARTBOARD_FONT_WEIGHTS).length} font families.`,
   );
 
   // 2. Validate Kyoto golden outbound privacy payload & grading math consistency
@@ -743,8 +1445,30 @@ function main() {
     }
   }
 
-  // 4. Verify all 10+ chaos / security violations are deterministically blocked
+  // 3b. Validate all 4 bundled iOS Scheme C Artboard packs (12 artboards) against spec/artboard.v1.schema.json
+  const artboardPackFiles = [
+    "apps/ios/FolioZeroKit/Sources/FolioZeroKit/Resources/Artboards/scene-1-dinner.json",
+    "apps/ios/FolioZeroKit/Sources/FolioZeroKit/Resources/Artboards/scene-2-park.json",
+    "apps/ios/FolioZeroKit/Sources/FolioZeroKit/Resources/Artboards/scene-3-checkin.json",
+    "apps/ios/FolioZeroKit/Sources/FolioZeroKit/Resources/Artboards/scene-4-pet.json",
+  ];
+  let verifiedArtboardDocs = 0;
+  for (const relPack of artboardPackFiles) {
+    const pack = readJson(relPack);
+    const packErrs = validateArtboardPack(pack);
+    if (packErrs.length > 0) {
+      failures.push(`${relPack}: ${packErrs.join(", ")}`);
+    } else {
+      verifiedArtboardDocs += pack.documents.length;
+    }
+  }
+  console.log(
+    `[OK] Bundled Artboard packs verified against spec/artboard.v1.schema.json (${artboardPackFiles.length} packs, ${verifiedArtboardDocs} artboard documents).`,
+  );
+
+  // 4. Verify all chaos / security violations (A2UI + Artboard) are deterministically blocked
   const chaos = readJson("fixtures/chaos/violations.json");
+  const artboardChaos = readJson("fixtures/chaos/artboard-violations.json");
   let totalChaosCases = 0;
 
   for (const c of chaos.privacyViolations ?? []) {
@@ -777,11 +1501,31 @@ function main() {
     }
   }
 
-  if (totalChaosCases < 10) {
-    failures.push(`Expected at least 10 chaos violation cases, found ${totalChaosCases}`);
+  for (const c of artboardChaos.artboardViolations ?? []) {
+    totalChaosCases += 1;
+    const errs = validateArtboardDocument(c.document, { requireOpaqueAssetTokens: true });
+    if (!errs.some((e) => e.startsWith(c.expectedError))) {
+      failures.push(`Chaos artboard case '${c.name}' missed '${c.expectedError}', got: ${errs.join(", ")}`);
+    } else {
+      console.log(`[OK] Chaos blocked: ${c.name} -> ${c.expectedError}`);
+    }
   }
 
-  // 5. Cross-layer registry diff check: spec/a2ui-catalog.v1.json <-> apps/server/src/catalog.ts
+  for (const c of artboardChaos.artboardStreamViolations ?? []) {
+    totalChaosCases += 1;
+    const errs = validateStreamEvents(c.events);
+    if (!errs.some((e) => e.startsWith(c.expectedError))) {
+      failures.push(`Chaos artboard stream case '${c.name}' missed '${c.expectedError}', got: ${errs.join(", ")}`);
+    } else {
+      console.log(`[OK] Chaos blocked: ${c.name} -> ${c.expectedError}`);
+    }
+  }
+
+  if (totalChaosCases < 15) {
+    failures.push(`Expected at least 15 chaos violation cases, found ${totalChaosCases}`);
+  }
+
+  // 5. Cross-layer registry diff check: spec/{a2ui-catalog.v1,artboard.v1.schema}.json <-> apps/server/src/catalog.ts
   const serverCatalogPath = path.join(ROOT, "apps/server/src/catalog.ts");
   if (fs.existsSync(serverCatalogPath)) {
     const src = stripCodeComments(fs.readFileSync(serverCatalogPath, "utf8"));
@@ -803,26 +1547,56 @@ function main() {
         Array.from(HOST_CHROME_SET),
         extractArray("HOST_CHROME_EXCLUDED"),
       ),
+      ...diffRegistrySets(
+        "Server",
+        "ARTBOARD_ENVELOPE_MESSAGES",
+        artboardSchema.envelopeMessages,
+        extractArray("ARTBOARD_ENVELOPE_MESSAGES"),
+      ),
+      ...diffRegistrySets(
+        "Server",
+        "ARTBOARD_NODE_TYPES",
+        artboardSchema.nodeTypes,
+        extractArray("ARTBOARD_NODE_TYPES"),
+      ),
+      ...diffRegistrySets(
+        "Server",
+        "ARTBOARD_FONT_FAMILIES",
+        Object.keys(artboardSchema.fontFamilies),
+        extractArray("ARTBOARD_FONT_FAMILIES"),
+      ),
+      ...diffRegistrySets(
+        "Server",
+        "ARTBOARD_MASK_SHAPES",
+        artboardSchema.maskShapes,
+        extractArray("ARTBOARD_MASK_SHAPES"),
+      ),
+      ...diffRegistrySets(
+        "Server",
+        "ARTBOARD_BIND_KEYS",
+        artboardSchema.bindKeys,
+        extractArray("ARTBOARD_BIND_KEYS"),
+      ),
     ];
     if (serverDiffs.length > 0) {
       failures.push(...serverDiffs);
     } else {
-      console.log("[OK] Cross-layer registry diff clean: spec/a2ui-catalog.v1.json <-> apps/server/src/catalog.ts");
+      console.log("[OK] Cross-layer registry diff clean: spec/{a2ui-catalog.v1,artboard.v1.schema}.json <-> apps/server/src/catalog.ts");
     }
   } else {
     failures.push("Missing apps/server/src/catalog.ts");
   }
 
-  // 6. Cross-layer registry diff check: spec/a2ui-catalog.v1.json <-> apps/ios/FolioZeroKit/Sources/FolioZeroKit/CatalogRegistry.swift
+  // 6. Cross-layer registry diff check: spec/{a2ui-catalog.v1,artboard.v1.schema}.json <-> CatalogRegistry.swift
   const iosCatalogRelPath = "apps/ios/FolioZeroKit/Sources/FolioZeroKit/CatalogRegistry.swift";
   const iosCatalogPath = path.join(ROOT, iosCatalogRelPath);
   if (fs.existsSync(iosCatalogPath)) {
     const swiftSource = fs.readFileSync(iosCatalogPath, "utf8");
-    const iosDiffs = validateSwiftCatalogRegistry(swiftSource, a2uiCatalog);
+    const iosDiffs = validateSwiftCatalogRegistry(swiftSource, a2uiCatalog, artboardSchema);
     if (iosDiffs.length > 0) {
       failures.push(...iosDiffs);
     } else {
-      console.log(`[OK] Cross-layer registry diff clean: spec/a2ui-catalog.v1.json <-> ${iosCatalogRelPath}`);
+      console.log(`[OK] Cross-layer registry diff clean: spec/{a2ui-catalog.v1,artboard.v1.schema}.json <-> ${iosCatalogRelPath}`);
     }
   } else {
     console.log(

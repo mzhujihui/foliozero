@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  validateArtboardDocument,
   validatePrivacyPayload,
   validateStreamEvents,
   validateSwiftCatalogRegistry,
@@ -27,22 +28,237 @@ public enum CatalogRegistry {
     "LocalCullBasket",
     "FallbackErrorCard"
   ])
+
+  public static let artboardEnvelopeMessages: Set<String> = [
+    "updateArtboard",
+    "patchArtboard"
+  ]
+
+  public static let artboardNodeTypes: Set<String> = [
+    "rect",
+    "ellipse",
+    "line",
+    "path",
+    "text",
+    "photo",
+    "group",
+    "use"
+  ]
+
+  public static let artboardFontFamilies: Set<String> = [
+    "PingFangSC",
+    "SongtiSC",
+    "KaitiSC",
+    "HelveticaNeue",
+    "AvenirNext",
+    "AvenirNextCondensed",
+    "Georgia",
+    "Didot",
+    "Baskerville",
+    "Futura",
+    "AmericanTypewriter",
+    "Copperplate",
+    "Menlo",
+    "CourierNew",
+    "SnellRoundhand",
+    "Noteworthy",
+    "MarkerFelt",
+    "ChalkboardSE"
+  ]
+
+  public static let artboardMaskShapes: Set<String> = [
+    "rect",
+    "roundedRect",
+    "circle",
+    "stampNotch",
+    "polaroid",
+    "tornEdge"
+  ]
+
+  public static let artboardBindKeys: Set<String> = [
+    "exif.date",
+    "exif.time",
+    "exif.weekday",
+    "user.place",
+    "user.title",
+    "people.count"
+  ]
 }
 `;
 
-test("Swift CatalogRegistry matching FolioZero spec produces zero diff errors", () => {
+test("Swift CatalogRegistry matching FolioZero A2UI & Artboard specs produces zero diff errors", () => {
   const errors = validateSwiftCatalogRegistry(VALID_SWIFT_REGISTRY);
   assert.deepEqual(errors, []);
 });
 
-test("Swift CatalogRegistry flags missing and extra components symmetrically", () => {
+test("Swift CatalogRegistry flags missing and extra components and artboard primitives symmetrically", () => {
   const drifted = VALID_SWIFT_REGISTRY
     .replace('"SectionDivider"', '"LegacyCard"')
-    .replace('"FallbackErrorCard"', "");
+    .replace('"FallbackErrorCard"', "")
+    .replace('"tornEdge"', '"hexagonalClip"');
   const errors = validateSwiftCatalogRegistry(drifted);
   assert.ok(errors.some((e) => e.includes("a2uiEditorialComponents missing spec item: SectionDivider")));
   assert.ok(errors.some((e) => e.includes("a2uiEditorialComponents has undeclared extra item: LegacyCard")));
   assert.ok(errors.some((e) => e.includes("hostChromeExcluded missing spec item: FallbackErrorCard")));
+  assert.ok(errors.some((e) => e.includes("artboardMaskShapes missing spec item: tornEdge")));
+  assert.ok(errors.some((e) => e.includes("artboardMaskShapes has undeclared extra item: hexagonalClip")));
+});
+
+test("validateArtboardDocument and validateStreamEvents validate updateArtboard + patchArtboard and block locked hero hijack", () => {
+  const validDoc = {
+    schema: "foliozero.artboard/1.0",
+    id: "this-moment-01",
+    direction: {
+      title: "这一刻",
+      concept: "留白画报",
+      voice: "克制",
+      why: "人像主体突出",
+      axes: {
+        layout: "单图留白",
+        palette: "米白纸感",
+        type: "宋体 + 苹方",
+        material: "特种纸纤维",
+        density: "airy",
+        voice: "平静",
+      },
+    },
+    canvas: {
+      width: 1200,
+      height: 1600,
+      publishMode: "carousel34",
+      background: "paper",
+    },
+    designSystem: {
+      palette: {
+        paper: "#FAF7F1",
+        ink: "#23211E",
+        accent: "color(display-p3 0.82 0.24 0.18)",
+      },
+      fonts: {
+        title: { family: "SongtiSC", weight: "bold", size: 58, fill: "ink" },
+        meta: { family: "Menlo", weight: "regular", size: 22, fill: "ink" },
+      },
+    },
+    nodes: [
+      {
+        type: "photo",
+        id: "hero",
+        role: "hero",
+        asset: "asset://trip_01/f1",
+        x: 76,
+        y: 112,
+        w: 1048,
+        h: 1040,
+        cropIntent: "keepAllFaces",
+        mask: { shape: "roundedRect", radius: 18 },
+      },
+      {
+        type: "text",
+        id: "headline",
+        role: "headline",
+        x: 76,
+        y: 1210,
+        w: 920,
+        h: 84,
+        text: "这一刻",
+        style: "title",
+        bind: { key: "user.title" },
+      },
+      {
+        type: "text",
+        id: "date",
+        role: "label",
+        x: 76,
+        y: 1320,
+        w: 420,
+        h: 36,
+        text: "2026.12.23",
+        style: "meta",
+        bind: { key: "exif.date" },
+      },
+    ],
+  };
+
+  assert.deepEqual(validateArtboardDocument(validDoc), []);
+
+  const streamOk = validateStreamEvents([
+    { type: "RUN_STARTED", seq: 1, timestamp: 1766390400000 },
+    {
+      type: "STATE_SNAPSHOT",
+      seq: 2,
+      timestamp: 1766390400010,
+      snapshot: {
+        surfaceId: "folio_main",
+        lockedAssets: {
+          "asset://trip_01/f1": { locked: true, role: "cover" },
+        },
+      },
+    },
+    {
+      type: "CUSTOM",
+      seq: 3,
+      timestamp: 1766390400020,
+      name: "foliozero.artboard.v1",
+      value: {
+        updateArtboard: {
+          surfaceId: "folio_main",
+          document: validDoc,
+        },
+      },
+    },
+    {
+      type: "CUSTOM",
+      seq: 4,
+      timestamp: 1766390400030,
+      name: "foliozero.artboard.v1",
+      value: {
+        patchArtboard: {
+          surfaceId: "folio_main",
+          patches: [{ op: "replace", path: "/nodes/1/text", value: "把这一刻留住" }],
+        },
+      },
+    },
+    { type: "RUN_FINISHED", seq: 5, timestamp: 1766390400040 },
+  ]);
+  assert.deepEqual(streamOk, []);
+
+  const streamHijack = validateStreamEvents([
+    { type: "RUN_STARTED", seq: 1 },
+    {
+      type: "STATE_SNAPSHOT",
+      seq: 2,
+      snapshot: {
+        surfaceId: "folio_main",
+        lockedAssets: {
+          "asset://trip_01/f1": { locked: true, role: "cover" },
+        },
+      },
+    },
+    {
+      type: "CUSTOM",
+      seq: 3,
+      name: "foliozero.artboard.v1",
+      value: {
+        updateArtboard: {
+          surfaceId: "folio_main",
+          document: validDoc,
+        },
+      },
+    },
+    {
+      type: "CUSTOM",
+      seq: 4,
+      name: "foliozero.artboard.v1",
+      value: {
+        patchArtboard: {
+          surfaceId: "folio_main",
+          patches: [{ op: "replace", path: "/nodes/0/asset", value: "asset://trip_01/f2" }],
+        },
+      },
+    },
+    { type: "RUN_FINISHED", seq: 5 },
+  ]);
+  assert.ok(streamHijack.some((e) => e.startsWith("LOCKED_FRAME_OVERWRITE_FORBIDDEN")));
 });
 
 test("validateStreamEvents catches seq gap when frame 2 is removed, ISO timestamp, and legacy patches", () => {
@@ -91,7 +307,7 @@ test("validatePrivacyPayload rejects PII fields and raw GPS coordinates", () => 
   assert.ok(errs.some((e) => e.startsWith("FORBIDDEN_PII_OR_RAW_OCR")));
 });
 
-test("validateUpstreamAction blocks full sendDataModel round-trip", () => {
+test("validateUpstreamAction blocks full sendDataModel round-trip and accepts relayout_artboard", () => {
   const errs = validateUpstreamAction({
     threadId: "t1",
     surfaceId: "s1",
@@ -99,6 +315,14 @@ test("validateUpstreamAction blocks full sendDataModel round-trip", () => {
     sendDataModel: { frames: [] },
   });
   assert.ok(errs.includes("FULL_DATA_MODEL_ROUNDTRIP_FORBIDDEN"));
+
+  const artboardActionErrs = validateUpstreamAction({
+    threadId: "t1",
+    surfaceId: "s1",
+    actionId: "relayout_artboard",
+    payload: { prompt: "换成小票单风格" },
+  });
+  assert.deepEqual(artboardActionErrs, []);
 });
 
 test("validatePrivacyPayload accepts valid visual feature fields and blocks PII/URL/GPS in ambientKeywords and narrativeAnchor", () => {
@@ -157,7 +381,7 @@ test("validatePrivacyPayload accepts valid visual feature fields and blocks PII/
         relativeStopLabel: "Stop 01",
         capturedTimeBucket: "09:00-09:30",
         locked: false,
-        ambientKeywords: ["Coffee", "https://secret.example.com"],
+        ambientKeywords: ["Coffee", "www.secret-domain.io"],
       },
     ],
   });

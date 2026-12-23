@@ -1,11 +1,14 @@
 import Foundation
 
-/// iOS-side A2UI v1.0 Editorial Component Catalog Registry.
-/// Must stay 100% synchronized with spec/a2ui-catalog.v1.json (enforced by scripts/checks/validate-spec.mjs).
+/// iOS-side A2UI v1.0 Editorial Component & Artboard v1.0 Catalog Registry.
+/// Must stay 100% synchronized with spec/a2ui-catalog.v1.json and spec/artboard.v1.schema.json
+/// (enforced by scripts/checks/validate-spec.mjs).
 public enum CatalogRegistry {
     public static let catalogId = "foliozero.editorial.v1"
     public static let a2uiVersion = "1.0"
     public static let a2uiNamespace = "foliozero.a2ui.v1"
+    public static let artboardSchemaId = "foliozero.artboard/1.0"
+    public static let artboardNamespace = "foliozero.artboard.v1"
     public static let reasoningNamespace = "foliozero.reasoning.v1"
 
     public static let a2uiEditorialComponents: Set<String> = [
@@ -37,6 +40,61 @@ public enum CatalogRegistry {
         "beginRendering",
         "surfaceUpdate",
         "dataModelUpdate",
+    ]
+
+    public static let artboardEnvelopeMessages: Set<String> = [
+        "updateArtboard",
+        "patchArtboard",
+    ]
+
+    public static let artboardNodeTypes: Set<String> = [
+        "rect",
+        "ellipse",
+        "line",
+        "path",
+        "text",
+        "photo",
+        "group",
+        "use",
+    ]
+
+    public static let artboardFontFamilies: Set<String> = [
+        "PingFangSC",
+        "SongtiSC",
+        "KaitiSC",
+        "HelveticaNeue",
+        "AvenirNext",
+        "AvenirNextCondensed",
+        "Georgia",
+        "Didot",
+        "Baskerville",
+        "Futura",
+        "AmericanTypewriter",
+        "Copperplate",
+        "Menlo",
+        "CourierNew",
+        "SnellRoundhand",
+        "Noteworthy",
+        "MarkerFelt",
+        "ChalkboardSE",
+    ]
+
+    public static let artboardMaskShapes: Set<String> = [
+        "rect",
+        "roundedRect",
+        "circle",
+        "stampNotch",
+        "polaroid",
+        "tornEdge",
+    ]
+
+    public static let artboardBindKeys: Set<String> = [
+        "exif.date",
+        "exif.time",
+        "exif.weekday",
+        "user.place",
+        "user.title",
+        "people.count",
     ]
 
     public static let requiredPropsByComponent: [String: [String]] = [
