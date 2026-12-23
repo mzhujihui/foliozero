@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>FolioZero · 看得懂内容 · 摸不到像素</title>
+    <title>零印 · FolioZero — 看得懂内容 · 摸不到像素</title>
     <meta
       name="description"
-      content="Understands Content, Never Touches Pixels — Local-first darkroom editorial photo curation with zero raw image upload and verifiable AG-UI 1.0 + A2UI v1.0 protocol inspector."
+      content="Understands Content, Never Touches Pixels — Zero-pixel AI artboard art director & on-device R1–R4 physical layout solver on AG-UI 1.0, A2UI v1.0, and foliozero.artboard/1.0."
     />
     <script>
       (function () {
@@ -25,9 +25,11 @@
           var qView = params.get("view");
           var qMode = params.get("mode");
           var view =
-            qView === "inspector" || qMode === "relayout" || qMode === "chaos" || qMode === "initial"
-              ? "inspector"
-              : "experience";
+            qView === "physics" || qMode === "physics"
+              ? "physics"
+              : qView === "inspector" || qMode === "relayout" || qMode === "chaos" || qMode === "initial"
+                ? "inspector"
+                : "experience";
           document.documentElement.setAttribute("data-view", view);
         } catch (_e) {
           document.documentElement.setAttribute("data-theme", "dark");
@@ -51,12 +53,22 @@
             </svg>
           </div>
           <div class="brand-copy">
-            <span class="brand-wordmark">FOLIOZERO</span>
+            <span class="brand-wordmark">零印 · FOLIOZERO</span>
             <span class="brand-subtitle">看得懂内容 · 摸不到像素</span>
           </div>
         </div>
 
         <div class="topbar-actions">
+          <button
+            type="button"
+            class="nav-pill-btn"
+            id="toggle-physics-btn"
+            aria-pressed="false"
+            title="拖拽标题撞击人脸与宠物安全框，实时演示 R1–R4 端侧物理避让与 OKLCH 像素采样"
+          >
+            <span class="nav-pill-dot" aria-hidden="true"></span>
+            <span id="physics-toggle-label">物理避让透视<span class="nav-pill-suffix">（R1–R4）</span></span>
+          </button>
           <button
             type="button"
             class="nav-pill-btn"
@@ -86,7 +98,7 @@
         <!-- Mobile-only concise claim above device so narrow screens see claim + phone immediately -->
         <div class="mobile-claim-bar">
           <p class="mobile-claim-title">照片留在本机，像素不离相册</p>
-          <p class="mobile-claim-sub">试着把白天调冷，看看夜里的灯还暖不暖。</p>
+          <p class="mobile-claim-sub">试着把白天调冷，或进物理透视台拖标题压向小狗脸部。</p>
         </div>
 
         <div class="experience-grid">
@@ -400,7 +412,7 @@
                 <span class="exp-headline-accent">Never Touches Pixels.</span>
               </h1>
               <p class="exp-lead">
-                照片留在本机。试着把白天调冷，看看夜里的灯还暖不暖。
+                照片留在本机。试着把白天调冷，看看夜里的灯还暖不暖；再进物理避让台把标题拖向小狗的脸。
               </p>
             </div>
 
@@ -481,6 +493,9 @@
                   </button>
                   <button type="button" class="receipt-link-btn" id="exp-open-audit-drawer-btn">
                     机内审计视图
+                  </button>
+                  <button type="button" class="receipt-link-btn accent-amber-btn" id="open-physics-from-evidence">
+                    <span>R1–R4 物理避让透视</span>
                   </button>
                 </div>
 
@@ -667,6 +682,284 @@
                 <button type="button" class="mini-btn" id="clear-action-log-btn">清空</button>
               </div>
               <pre class="code-block compact-json" id="action-log-json"></pre>
+            </div>
+          </section>
+        </main>
+      </section>
+
+      <!-- ================================================================
+           MODE 3 (P2.1): Artboard R1–R4 Physical Solver X-Ray Lab
+           ================================================================ -->
+      <section class="physics-view" id="physics-view" hidden aria-label="R1–R4 画报物理排版避让透视台">
+        <div class="inspector-subbar">
+          <nav class="scenario-switcher" id="phys-scene-switcher" aria-label="物理避让样片切换"></nav>
+          <div class="inspector-subbar-actions">
+            <button
+              type="button"
+              class="icon-pill-btn phys-demo-pill"
+              id="phys-auto-demo-btn"
+              aria-pressed="false"
+              title="一键播放 15 秒核心物理避让与 OKLCH 采样巡航动画，适合直接录屏制作 X 传播动图"
+            >
+              <span id="phys-demo-icon" aria-hidden="true">▶</span>
+              <span id="phys-demo-label">15s 自动巡航演示</span>
+            </button>
+            <button
+              type="button"
+              class="icon-pill-btn"
+              id="phys-snap-face-btn"
+              title="把标题直接压到面部安全框正中央，观察 R2 分离轴瞬时弹开"
+            >
+              <span>压向脸部测试</span>
+            </button>
+            <button
+              type="button"
+              class="icon-pill-btn"
+              id="phys-snap-safe-btn"
+              title="把标题移回底部无碰撞黄金区"
+            >
+              <span>回到底部留白</span>
+            </button>
+            <button
+              type="button"
+              class="icon-pill-btn"
+              id="phys-back-exp-btn"
+              title="返回默认体验模式"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M19 12H5M11 6l-6 6 6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span>返回体验模式</span>
+            </button>
+          </div>
+        </div>
+
+        <main class="physics-grid">
+          <!-- Left Column: Interactive 3:4 (1200x1600) Artboard X-Ray Stage -->
+          <section class="pane phys-stage-pane" aria-label="1200×1600 画报物理避让交互画布">
+            <div class="phys-stage-card">
+              <div class="phys-stage-topbar">
+                <div class="phys-stage-badges">
+                  <span class="zero-kb-pill">
+                    <span class="pulse-dot" aria-hidden="true"></span>
+                    <span class="mono">0 B Raw Image · 0 Face Coords on Wire</span>
+                  </span>
+                  <span class="mono-pill" id="phys-schema-pill">foliozero.artboard/1.0 · 1200×1600</span>
+                </div>
+                <span class="mono-pill success" id="phys-fps-pill">端侧求解 0.12 ms</span>
+              </div>
+
+              <div class="phys-canvas-frame" id="phys-canvas-frame">
+                <div class="phys-photo-mask-wrap" id="phys-photo-mask-wrap">
+                  <img
+                    id="phys-photo-img"
+                    src="./samples/scene-pet-park.jpg"
+                    alt="画报物理避让实时真图底片"
+                    draggable="false"
+                  />
+                </div>
+
+                <!-- Safe Inset Guide Frame -->
+                <div class="phys-safe-inset-guide" aria-hidden="true"></div>
+
+                <!-- Protected Face / Pet Safe Zones Overlay -->
+                <div class="phys-zones-layer" id="phys-zones-layer" aria-hidden="true"></div>
+
+                <!-- R2 Ghost Pointer Drop Box + Displacement Vector Arrow -->
+                <div class="phys-ghost-box" id="phys-ghost-box" hidden aria-hidden="true">
+                  <span class="phys-ghost-tag">拖拽落点（AI 盲排压脸区）</span>
+                </div>
+
+                <svg
+                  class="phys-vector-svg"
+                  id="phys-vector-svg"
+                  viewBox="0 0 1200 1600"
+                  preserveAspectRatio="none"
+                  aria-hidden="true"
+                >
+                  <defs>
+                    <marker
+                      id="phys-arrow-head"
+                      markerWidth="10"
+                      markerHeight="10"
+                      refX="7"
+                      refY="5"
+                      orient="auto"
+                    >
+                      <path d="M0,1 L8,5 L0,9 Z" fill="#FBBF24" />
+                    </marker>
+                  </defs>
+                  <line
+                    id="phys-vector-line"
+                    x1="0"
+                    y1="0"
+                    x2="0"
+                    y2="0"
+                    stroke="#FBBF24"
+                    stroke-width="6"
+                    stroke-dasharray="14 8"
+                    marker-end="url(#phys-arrow-head)"
+                    visibility="hidden"
+                  />
+                </svg>
+
+                <!-- Draggable Solved Headline Node -->
+                <div
+                  class="phys-headline-node"
+                  id="phys-headline-node"
+                  role="slider"
+                  tabindex="0"
+                  aria-label="可拖拽画报主标题，拖动压向人物或宠物面部可实时观察 R2 弹开与 R4 对比度修正"
+                  aria-valuemin="0"
+                  aria-valuemax="1600"
+                  aria-valuenow="420"
+                >
+                  <span class="phys-headline-chip" id="phys-headline-chip">R2 避让就绪 · 按住任意拖动</span>
+                  <div class="phys-headline-plate" id="phys-headline-plate">
+                    <div class="phys-headline-text" id="phys-headline-text">向你冲过来的那一秒</div>
+                    <div class="phys-subline-text mono" id="phys-subline-text">GOLDEN HOUR · 草坪 · 2026.12.23</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="phys-stage-footer">
+                <span class="phys-drag-hint" id="phys-live-banner">
+                  按住画布上的大标题直接拖向小狗或人物脸部：观察暖琥珀安全框呼吸光晕、R2 分离轴最小位移弹开与 R4 16×16 实时像素采样变色。
+                </span>
+              </div>
+            </div>
+          </section>
+
+          <!-- Right Column: Live R1–R4 Rule Controls, 16x16 Pixel Loupe & 0 B Wire Payload -->
+          <section class="pane phys-telemetry-pane" aria-label="R1–R4 实时求解遥测与脱敏载荷">
+            <!-- Control Deck: Toggle R1/R2/R4 + Ink Presets + Mask Torture Tests -->
+            <div class="panel-card phys-controls-card">
+              <div class="panel-head">
+                <div class="panel-title-group">
+                  <h2>端侧物理约束开关与压力测试</h2>
+                  <span class="mono-pill">关闭开关可对比 AI 盲排压脸翻车现场</span>
+                </div>
+              </div>
+
+              <div class="phys-control-group">
+                <span class="phys-control-label">核心规则实时开关</span>
+                <div class="phys-chip-row" id="phys-rule-toggles">
+                  <button type="button" class="phys-toggle-chip active" data-rule-toggle="R1" aria-pressed="true">
+                    <span class="chip-dot"></span>
+                    <span>R1 防裁脸降级</span>
+                  </button>
+                  <button type="button" class="phys-toggle-chip active" data-rule-toggle="R2" aria-pressed="true">
+                    <span class="chip-dot"></span>
+                    <span>R2 分离轴避脸</span>
+                  </button>
+                  <button type="button" class="phys-toggle-chip active" data-rule-toggle="R4" aria-pressed="true">
+                    <span class="chip-dot"></span>
+                    <span>R4 OKLCH 对比度</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="phys-control-group">
+                <span class="phys-control-label">R4 挑战字色（拖入亮草地/米墙/杂乱背景观察自动提亮或加纸托）</span>
+                <div class="phys-chip-row" id="phys-ink-presets"></div>
+              </div>
+
+              <div class="phys-control-group">
+                <span class="phys-control-label">R1 异形遮罩与越界放大压力测试（主体覆盖率 &lt; 95% 自动降级安全矩形）</span>
+                <div class="phys-chip-row" id="phys-mask-presets">
+                  <button type="button" class="phys-preset-btn active" data-mask="rect" data-zoom="1.0">
+                    标准满幅 (1.0x)
+                  </button>
+                  <button type="button" class="phys-preset-btn" data-mask="circle" data-zoom="1.35">
+                    圆形特写压脸测试 (circle 1.35x)
+                  </button>
+                  <button type="button" class="phys-preset-btn" data-mask="rect" data-zoom="4.1">
+                    过度放大裁脸测试 (4.1x)
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Live R1 + R2 Readout Cards -->
+            <div class="phys-rules-two-col">
+              <div class="panel-card phys-rule-card" id="phys-r1-card">
+                <div class="phys-rule-head">
+                  <span class="mono-pill success" id="phys-r1-badge">R1 · SAFE CROP</span>
+                  <strong class="mono" id="phys-r1-coverage">主体完整度 100%</strong>
+                </div>
+                <p class="phys-rule-detail" id="phys-r1-detail">
+                  原始分辨率充足（0% 插值放大），全部受保护面部完整落入安全窗口。
+                </p>
+              </div>
+
+              <div class="panel-card phys-rule-card" id="phys-r2-card">
+                <div class="phys-rule-head">
+                  <span class="mono-pill" id="phys-r2-badge">R2 · SAT 8-DIR</span>
+                  <strong class="mono" id="phys-r2-vector">Δ(0, 0) px</strong>
+                </div>
+                <p class="phys-rule-detail" id="phys-r2-detail">
+                  当前文字未侵入任何人物或宠物面部安全区。
+                </p>
+              </div>
+            </div>
+
+            <!-- Live R4 16x16 Pixel Sampling Loupe & OKLCH Contrast Card -->
+            <div class="panel-card phys-r4-card" id="phys-r4-card">
+              <div class="panel-head">
+                <div class="panel-title-group">
+                  <h2>R4 · 16×16 真实像素亮度采样 &amp; OKLCH 对比度兜底</h2>
+                  <span class="mono-pill success" id="phys-r4-badge">WCAG PASS</span>
+                </div>
+              </div>
+
+              <div class="phys-r4-body">
+                <div class="phys-loupe-box">
+                  <canvas
+                    id="phys-loupe-canvas"
+                    width="16"
+                    height="16"
+                    aria-label="文字落点下方 16×16 实时像素亮度采样网格"
+                  ></canvas>
+                  <span class="phys-loupe-caption mono">16×16 落点采样</span>
+                </div>
+
+                <div class="phys-r4-metrics">
+                  <div class="phys-metric-grid">
+                    <div class="phys-metric-cell">
+                      <span class="phys-m-label">局部亮度均值 / 方差</span>
+                      <strong class="mono" id="phys-r4-lum">L=0.35 · σ=0.12</strong>
+                    </div>
+                    <div class="phys-metric-cell">
+                      <span class="phys-m-label">对比度（前 → 后）</span>
+                      <strong class="mono" id="phys-r4-contrast">1.62:1 → 4.85:1</strong>
+                    </div>
+                    <div class="phys-metric-cell">
+                      <span class="phys-m-label">OKLCH 等色相锁定</span>
+                      <strong class="mono" id="phys-r4-oklch">H=78° · ΔL=-0.34</strong>
+                    </div>
+                    <div class="phys-metric-cell">
+                      <span class="phys-m-label">字色 / 纸感底托</span>
+                      <strong class="mono" id="phys-r4-swatch-readout">#B99958 → #2A2118</strong>
+                    </div>
+                  </div>
+                  <p class="phys-rule-detail" id="phys-r4-detail"></p>
+                </div>
+              </div>
+            </div>
+
+            <!-- 0 B Raw Image Outbound Wire Payload Card -->
+            <div class="panel-card phys-wire-card">
+              <div class="panel-head">
+                <div class="panel-title-group">
+                  <h2>同屏外发脱敏载荷（0 B 原图 · 0 人脸坐标离机）</h2>
+                  <span class="mono-pill success" id="phys-wire-bytes-pill">0 B Raw Image</span>
+                </div>
+                <button type="button" class="mini-btn" id="phys-copy-wire-btn">复制 JSON</button>
+              </div>
+              <p class="phys-wire-note">
+                AI 艺术总监仅凭下方不透明 <code>asset://</code> 句柄、5 色主色卡与诚实 <code>bind</code> 键编排画报；上方所有人脸/宠物安全框与 <code>16×16</code> 像素采样均 100% 留在本机完成。
+              </p>
+              <pre class="code-block compact-json" id="phys-wire-json"></pre>
             </div>
           </section>
         </main>

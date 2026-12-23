@@ -3960,6 +3960,557 @@ body.show-boundaries [data-layer-tag^="HOST CHROME"]::after {
   }
 }
 
+/* ==========================================================================
+   MODE 3 (P2.1): Artboard R1–R4 Physical Solver X-Ray Lab
+   ========================================================================== */
+html[data-view="physics"] .experience-view,
+html[data-view="physics"] .inspector-view {
+  display: none;
+}
+
+html[data-view="experience"] .physics-view,
+html[data-view="inspector"] .physics-view {
+  display: none;
+}
+
+html[data-view="physics"] .app-shell {
+  max-width: 1480px;
+  padding: 12px 20px 32px;
+}
+
+html[data-view="physics"] .topbar {
+  padding: 10px 16px;
+  margin-bottom: 14px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card), var(--card-top-rim);
+}
+
+.accent-amber-btn {
+  border-color: var(--amber-border);
+  background: var(--amber-soft);
+  color: var(--amber-text);
+}
+
+.accent-amber-btn:hover {
+  background: var(--amber);
+  color: #1a1204;
+  border-color: var(--amber);
+}
+
+.phys-demo-pill {
+  border-color: var(--amber-border);
+  background: var(--amber-soft);
+  color: var(--amber-text);
+}
+
+.phys-demo-pill[aria-pressed="true"] {
+  background: var(--amber);
+  color: #181104;
+  border-color: var(--amber);
+}
+
+.physics-grid {
+  display: grid;
+  grid-template-columns: minmax(340px, 530px) minmax(400px, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.phys-stage-pane {
+  position: sticky;
+  top: 14px;
+}
+
+.phys-stage-card {
+  background: var(--bg-stage);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  padding: 14px;
+  box-shadow: var(--shadow-stage);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.phys-stage-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.phys-stage-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.zero-kb-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: var(--emerald-soft);
+  color: var(--emerald-text);
+  border: 1px solid var(--emerald-border);
+}
+
+.phys-canvas-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  border-radius: 18px;
+  overflow: hidden;
+  background: #141210;
+  border: 1px solid var(--border-strong);
+  user-select: none;
+  touch-action: none;
+}
+
+.phys-photo-mask-wrap {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  transition: clip-path 220ms var(--ease-editorial);
+}
+
+.phys-photo-mask-wrap.mask-circle {
+  clip-path: circle(43% at 50% 50%);
+}
+
+.phys-photo-mask-wrap.mask-torn {
+  clip-path: inset(1.4% 1.4% 1.4% 1.4% round 10px);
+}
+
+.phys-photo-mask-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+  transform-origin: 50% 38%;
+  transition: transform 200ms var(--ease-editorial);
+}
+
+.phys-safe-inset-guide {
+  position: absolute;
+  inset: 2.75% 3.66%;
+  border: 1px dashed rgba(255, 255, 255, 0.16);
+  border-radius: 10px;
+  pointer-events: none;
+}
+
+.phys-zones-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+@keyframes safeZoneBreath {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px rgba(251, 191, 36, 0.42),
+      0 0 18px rgba(251, 191, 36, 0.48),
+      inset 0 0 18px rgba(251, 191, 36, 0.22);
+  }
+  50% {
+    box-shadow:
+      0 0 0 5px rgba(251, 191, 36, 0.72),
+      0 0 32px rgba(251, 191, 36, 0.78),
+      inset 0 0 26px rgba(251, 191, 36, 0.34);
+  }
+}
+
+.phys-safe-zone {
+  position: absolute;
+  border: 1.8px dashed rgba(251, 191, 36, 0.76);
+  background: rgba(251, 191, 36, 0.08);
+  border-radius: 12px;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.phys-safe-zone.minor {
+  border-color: rgba(56, 189, 248, 0.72);
+  background: rgba(56, 189, 248, 0.08);
+  border-radius: 6px;
+}
+
+.phys-safe-zone.is-colliding {
+  border-style: solid;
+  border-width: 2.2px;
+  border-color: #fbbf24;
+  background: rgba(251, 191, 36, 0.19);
+  animation: safeZoneBreath 650ms ease-in-out infinite;
+}
+
+.phys-safe-zone.is-violated {
+  border-style: solid;
+  border-color: #f87171;
+  background: rgba(248, 113, 113, 0.28);
+  box-shadow: 0 0 22px rgba(248, 113, 113, 0.7);
+}
+
+.phys-zone-tag {
+  position: absolute;
+  left: 6px;
+  top: -21px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(12, 11, 9, 0.82);
+  color: #fde68a;
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  white-space: nowrap;
+}
+
+.phys-safe-zone.minor .phys-zone-tag {
+  display: none;
+}
+
+.phys-ghost-box {
+  position: absolute;
+  border: 1.5px dashed rgba(248, 113, 113, 0.85);
+  background: rgba(248, 113, 113, 0.14);
+  border-radius: 10px;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.phys-ghost-tag {
+  position: absolute;
+  right: 6px;
+  top: -19px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(28, 10, 10, 0.86);
+  color: #fca5a5;
+  border: 1px solid rgba(248, 113, 113, 0.5);
+  white-space: nowrap;
+}
+
+.phys-vector-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.phys-headline-node {
+  position: absolute;
+  z-index: 8;
+  cursor: grab;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  border-radius: 12px;
+  outline: 1.5px solid rgba(255, 255, 255, 0.34);
+  transition: box-shadow 120ms ease;
+}
+
+.phys-headline-node:hover {
+  outline-color: rgba(251, 191, 36, 0.85);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+}
+
+.phys-headline-node.is-dragging {
+  cursor: grabbing;
+  outline: 2px solid #fbbf24;
+}
+
+.phys-headline-node.is-violating {
+  outline: 2px solid #f87171;
+}
+
+.phys-headline-chip {
+  position: absolute;
+  left: 0;
+  top: -23px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(10, 10, 12, 0.84);
+  color: #f4f2ed;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.phys-headline-plate {
+  width: 100%;
+  height: 100%;
+  border-radius: 11px;
+  padding: 6px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  gap: 2px;
+  transition: background-color 120ms ease, color 90ms ease;
+}
+
+.phys-headline-plate.has-badge {
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(42, 33, 24, 0.16);
+}
+
+.phys-headline-text {
+  font-family: var(--font-serif);
+  font-size: clamp(17px, 2.05vw, 25px);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  line-height: 1.15;
+}
+
+.phys-subline-text {
+  font-size: clamp(8.5px, 0.85vw, 10.5px);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  opacity: 0.88;
+}
+
+.phys-stage-footer {
+  padding: 8px 11px;
+  border-radius: 11px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.phys-controls-card {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.phys-control-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.phys-control-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.phys-chip-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.phys-toggle-chip,
+.phys-preset-btn,
+.phys-ink-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.phys-toggle-chip:hover,
+.phys-preset-btn:hover,
+.phys-ink-btn:hover {
+  background: var(--bg-pill-hover);
+  color: var(--text-primary);
+}
+
+.phys-toggle-chip.active {
+  background: var(--emerald-soft);
+  border-color: var(--emerald-border);
+  color: var(--emerald-text);
+}
+
+.phys-toggle-chip .chip-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.phys-toggle-chip.active .chip-dot {
+  background: var(--emerald);
+  box-shadow: 0 0 6px var(--emerald);
+}
+
+.phys-preset-btn.active,
+.phys-ink-btn.active {
+  background: var(--ivory-bg);
+  color: var(--ivory-fg);
+  border-color: transparent;
+}
+
+.phys-ink-swatch {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1px solid rgba(128, 128, 128, 0.45);
+  flex-shrink: 0;
+}
+
+.phys-rules-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.phys-rule-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.phys-rule-card.active-amber {
+  border-color: var(--amber-border);
+  background: linear-gradient(155deg, var(--amber-soft), var(--bg-card) 62%);
+}
+
+.phys-rule-card.active-danger {
+  border-color: var(--danger-border);
+  background: linear-gradient(155deg, var(--danger-soft), var(--bg-card) 62%);
+}
+
+.phys-rule-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.phys-rule-head strong {
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.phys-rule-detail {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--text-secondary);
+}
+
+.phys-r4-body {
+  display: grid;
+  grid-template-columns: 94px minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+}
+
+.phys-loupe-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
+#phys-loupe-canvas {
+  width: 84px;
+  height: 84px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border-strong);
+  image-rendering: pixelated;
+  background: #1a1a1c;
+}
+
+.phys-loupe-caption {
+  font-size: 9.5px;
+  color: var(--text-muted);
+}
+
+.phys-r4-metrics {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.phys-metric-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.phys-metric-cell {
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.phys-m-label {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.phys-metric-cell strong {
+  font-size: 11.5px;
+  color: var(--text-primary);
+}
+
+.phys-wire-note {
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 1020px) {
+  .physics-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .phys-stage-pane {
+    position: static;
+    max-width: 520px;
+    margin: 0 auto;
+    width: 100%;
+  }
+}
+
+@media (max-width: 560px) {
+  .phys-rules-two-col,
+  .phys-metric-grid {
+    grid-template-columns: 1fr;
+  }
+  .phys-r4-body {
+    grid-template-columns: 1fr;
+    justify-items: start;
+  }
+}
+
 /* Reduced Motion Support */
 @media (prefers-reduced-motion: reduce) {
   *,

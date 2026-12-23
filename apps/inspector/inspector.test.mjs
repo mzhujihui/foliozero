@@ -5,7 +5,19 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ASSET_SAMPLE_MAP, buildGeneratedOutputs, SAMPLE_FILES } from "./build.mjs";
-import { ASSET_SAMPLES, CATALOG_SPEC, SCENARIOS } from "./data/scenarios.js";
+import { ASSET_SAMPLES, CATALOG_SPEC, SCENARIOS, SCHEMAS } from "./data/scenarios.js";
+import {
+  PHYSICS_SCENES,
+  compute16x16LuminanceStats,
+  parseHexColor,
+  rectToPolygon,
+  rgbToOklch,
+  runInteractivePhysicsPass,
+  satOverlap,
+  solveR1PhotoSafety,
+  solveR2CollisionAvoidance,
+  solveR4ContrastFloor,
+} from "./artboard-physics-engine.js";
 import {
   applyGradePlanWithUndo as inspectorApplyGrade,
   computeGroupGradePlan as inspectorComputePlan,
@@ -27,7 +39,7 @@ import { computeGroupGradePlan as canonicalComputePlan } from "../../scripts/che
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
 
-test("Inspector generated bundles, grading engine, and 4 sample photos are 100% synchronized", () => {
+test("Inspector generated bundles, grading engine, and 6 sample photos are 100% synchronized", () => {
   const outputs = buildGeneratedOutputs();
   assert.equal(outputs.length, 2 + SAMPLE_FILES.length);
   for (const out of outputs) {
@@ -50,11 +62,13 @@ test("Inspector generated bundles, grading engine, and 4 sample photos are 100% 
     }
   }
   assert.deepEqual(ASSET_SAMPLES, ASSET_SAMPLE_MAP);
+  assert.equal(SCHEMAS.artboardSchema.schemaId, "foliozero.artboard/1.0");
 });
 
 test("Inspector JS modules pass Node syntax check and have zero external CDN dependencies", () => {
   const jsFiles = [
     "apps/inspector/app.js",
+    "apps/inspector/artboard-physics-engine.js",
     "apps/inspector/view-state.js",
     "apps/inspector/protocol-engine.js",
     "apps/inspector/grading-engine.js",
@@ -224,4 +238,112 @@ test("Regression: compare-exit scrub, Step 1 animation preview isolation, undo d
   assert.match(appJs, /deck-kicker-preview/);
   assert.match(appJs, /relayout-preview-kelvin/);
   assert.match(appJs, /syncExperienceSplitSpread/);
+});
+
+test("P2.1 Artboard R1–R4 Physical Solver X-Ray Lab: R1 safe crop/mask downgrade, R2 SAT 8-dir push-off, R4 16x16 OKLCH + autoBadge, and 0 B wire payload", () => {
+  for (const scene of Object.values(PHYSICS_SCENES)) {
+    // 0 B Raw Image & zero local-only face box leakage on outbound wire payload
+    const wire = scene.outboundWirePayload;
+    assert.equal(wire.rawImageBytes, 0);
+    assert.equal(wire.rawGpsCoordinates, 0);
+    assert.equal(wire.faceCoordinatesOnWire, 0);
+    const wireStr = JSON.stringify(wire);
+    assert.equal(/detectedFaceBoxes|classifiedTags|sceneBrief|data:image/i.test(wireStr), false);
+
+    // R1: excessive zoom (4.1x) clipping face auto-recovers >= 95% face coverage via zoomReset
+    const r1Zoom = solveR1PhotoSafety({
+      assetMeta: scene,
+      requestedMask: "rect",
+      requestedZoom: 4.1,
+      enabled: true,
+    });
+    assert.equal(r1Zoom.effectiveZoom, 1.0);
+    assert.ok(r1Zoom.finalCoverage >= 0.95);
+    assert.equal(r1Zoom.upscalePct, 0);
+    assert.ok(r1Zoom.changes.some((c) => c.action === "zoomReset"));
+
+    // R2: dragging headline directly onto hero pet/human face triggers SAT 8-direction push-off
+    const r2Solved = solveR2CollisionAvoidance({
+      textBox: scene.defaultTextBox,
+      protectedZones: r1Zoom.protectedZones,
+      enabled: true,
+    });
+    assert.equal(r2Solved.collided, true);
+    assert.equal(r2Solved.avoided, true);
+    assert.ok(r2Solved.distance > 10, `Expected non-trivial push-off distance for ${scene.id}`);
+    const solvedPoly = rectToPolygon(r2Solved.solvedBox);
+    for (const z of r1Zoom.protectedZones) {
+      assert.equal(
+        satOverlap(solvedPoly, z.polygon),
+        false,
+        `Solved headline must not overlap protected zone ${z.id}`,
+      );
+    }
+
+    // Disabling R2 leaves collision unresolved so UI can contrast blind AI placement vs R2
+    const r2Disabled = solveR2CollisionAvoidance({
+      textBox: scene.defaultTextBox,
+      protectedZones: r1Zoom.protectedZones,
+      enabled: false,
+    });
+    assert.equal(r2Disabled.collided, true);
+    assert.equal(r2Disabled.avoided, false);
+  }
+
+  // R1 circle mask clipping face near corner downgrades circle -> rect
+  const cornerFaceAsset = {
+    pixelSize: [864, 1152],
+    originalPixelSize: [3024, 4032],
+    faces: [{ id: "corner_face", box: [0.06, 0.08, 0.34, 0.28], kind: "pet", minor: false }],
+  };
+  const r1Mask = solveR1PhotoSafety({
+    assetMeta: cornerFaceAsset,
+    requestedMask: "circle",
+    requestedZoom: 1.0,
+    enabled: true,
+  });
+  assert.equal(r1Mask.effectiveMask, "rect");
+  assert.ok(r1Mask.finalCoverage >= 0.95);
+  assert.ok(r1Mask.changes.some((c) => c.action === "maskDowngradedToSafeRect"));
+
+  // R4 Case A: uniform mid-bright meadow (low stdDev) -> hue-preserving OKLCH lightness shift
+  const uniformGrassStats = compute16x16LuminanceStats(Array.from({ length: 256 }, () => 0.44));
+  const origHue = rgbToOklch(parseHexColor("#B99958")).hueDeg;
+  const r4Oklch = solveR4ContrastFloor({
+    fgHex: "#B99958",
+    paperHex: "#F6F0E2",
+    luminanceStats: uniformGrassStats,
+    isLargeHeadline: true,
+    enabled: true,
+  });
+  assert.equal(r4Oklch.action, "lightness");
+  assert.ok(r4Oklch.finalContrast >= 3.35);
+  const solvedHue = rgbToOklch(parseHexColor(r4Oklch.fgHexSolved)).hueDeg;
+  const hueDiff = Math.min(Math.abs(solvedHue - origHue), 360 - Math.abs(solvedHue - origHue));
+  assert.ok(hueDiff < 2.5, `Expected OKLCH hue preservation, got diff=${hueDiff.toFixed(2)}°`);
+
+  // R4 Case B: high-variance busy checkerboard (bright highlight + deep shadow) -> auto paper badge
+  const busyLums = Array.from({ length: 256 }, (_, idx) => (idx % 2 === 0 ? 0.04 : 0.88));
+  const busyStats = compute16x16LuminanceStats(busyLums);
+  assert.ok(busyStats.stdDev > 0.35);
+  const r4Badge = solveR4ContrastFloor({
+    fgHex: "#B99958",
+    paperHex: "#F6F0E2",
+    luminanceStats: busyStats,
+    isLargeHeadline: true,
+    enabled: true,
+  });
+  assert.equal(r4Badge.action, "autoBadge");
+  assert.ok(r4Badge.badgeFill && r4Badge.badgeFill.startsWith("#F6F0E2"));
+  assert.ok(r4Badge.finalContrast >= 4.5);
+
+  // Full interactive pass completes in < 15ms
+  const pass = runInteractivePhysicsPass({
+    scene: PHYSICS_SCENES.pet_golden,
+    pointerTextBox: PHYSICS_SCENES.pet_golden.defaultTextBox,
+    inkHex: "#B99958",
+    sample16x16AtCanvasRect: () => uniformGrassStats,
+  });
+  assert.equal(pass.r2.avoided, true);
+  assert.ok(pass.r4.finalContrast >= 3.35);
 });

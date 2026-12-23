@@ -24,6 +24,13 @@ import {
   getDisplayedKelvin,
   resolveDraftAfterUndo,
 } from "./view-state.js";
+import {
+  CANVAS_HEIGHT,
+  CANVAS_WIDTH,
+  PHYSICS_SCENES,
+  compute16x16LuminanceStats,
+  runInteractivePhysicsPass,
+} from "./artboard-physics-engine.js";
 
 const DEFAULT_HERO_TOKEN = "asset://kyoto_citywalk_01/kyoto_alley_hero";
 const MUSEUM_TOKEN = "asset://kyoto_citywalk_01/museum_concrete_sky";
@@ -75,7 +82,7 @@ const ICONS = Object.freeze({
 });
 
 const appState = {
-  viewMode: "experience", // "experience" | "inspector"
+  viewMode: "experience", // "experience" | "inspector" | "physics"
   scenarioId: "kyoto_initial",
   frameIndex: SCENARIOS.kyoto_initial.events.length - 1,
   chaosCaseId: SCENARIOS.chaos_suite.cases[0]?.id ?? "",
@@ -103,9 +110,21 @@ const appState = {
   },
 
   // Focus & scroll restoration across views and drawers
-  savedScrollY: { experience: 0, inspector: 0 },
-  savedFocusEl: { experience: null, inspector: null },
+  savedScrollY: { experience: 0, inspector: 0, physics: 0 },
+  savedFocusEl: { experience: null, inspector: null, physics: null },
   drawerReturnFocus: null,
+
+  // Mode 3 (P2.1): Artboard R1–R4 Physical Solver X-Ray Lab state
+  physSceneId: "pet_golden",
+  physPointerBox: { ...PHYSICS_SCENES.pet_golden.defaultTextBox },
+  physInkHex: PHYSICS_SCENES.pet_golden.inkPresets[0].hex,
+  physRequestedMask: "rect",
+  physRequestedZoom: 1.0,
+  physEnableR1: true,
+  physEnableR2: true,
+  physEnableR4: true,
+  physAutoDemoActive: false,
+  physAutoDemoRafId: null,
 
   // Local interactive darkroom state (starts at neutral 0K so Step 1 reveal is unmistakable)
   kelvinDraft: 0,
@@ -125,6 +144,9 @@ const appState = {
 };
 
 const el = {
+  togglePhysicsBtn: document.getElementById("toggle-physics-btn"),
+  physicsToggleLabel: document.getElementById("physics-toggle-label"),
+  openPhysicsFromEvidence: document.getElementById("open-physics-from-evidence"),
   toggleViewBtn: document.getElementById("toggle-view-btn"),
   viewToggleLabel: document.getElementById("view-toggle-label"),
   themeToggleBtn: document.getElementById("theme-toggle-btn"),
@@ -261,6 +283,52 @@ const el = {
   actionLogJson: document.getElementById("action-log-json"),
   clearActionLogBtn: document.getElementById("clear-action-log-btn"),
   toast: document.getElementById("toast"),
+
+  // Physics X-Ray Lab elements
+  physicsView: document.getElementById("physics-view"),
+  physSceneSwitcher: document.getElementById("phys-scene-switcher"),
+  physAutoDemoBtn: document.getElementById("phys-auto-demo-btn"),
+  physDemoIcon: document.getElementById("phys-demo-icon"),
+  physDemoLabel: document.getElementById("phys-demo-label"),
+  physSnapFaceBtn: document.getElementById("phys-snap-face-btn"),
+  physSnapSafeBtn: document.getElementById("phys-snap-safe-btn"),
+  physBackExpBtn: document.getElementById("phys-back-exp-btn"),
+  physSchemaPill: document.getElementById("phys-schema-pill"),
+  physFpsPill: document.getElementById("phys-fps-pill"),
+  physCanvasFrame: document.getElementById("phys-canvas-frame"),
+  physPhotoMaskWrap: document.getElementById("phys-photo-mask-wrap"),
+  physPhotoImg: document.getElementById("phys-photo-img"),
+  physZonesLayer: document.getElementById("phys-zones-layer"),
+  physGhostBox: document.getElementById("phys-ghost-box"),
+  physVectorLine: document.getElementById("phys-vector-line"),
+  physHeadlineNode: document.getElementById("phys-headline-node"),
+  physHeadlineChip: document.getElementById("phys-headline-chip"),
+  physHeadlinePlate: document.getElementById("phys-headline-plate"),
+  physHeadlineText: document.getElementById("phys-headline-text"),
+  physSublineText: document.getElementById("phys-subline-text"),
+  physLiveBanner: document.getElementById("phys-live-banner"),
+  physRuleToggles: document.getElementById("phys-rule-toggles"),
+  physInkPresets: document.getElementById("phys-ink-presets"),
+  physMaskPresets: document.getElementById("phys-mask-presets"),
+  physR1Card: document.getElementById("phys-r1-card"),
+  physR1Badge: document.getElementById("phys-r1-badge"),
+  physR1Coverage: document.getElementById("phys-r1-coverage"),
+  physR1Detail: document.getElementById("phys-r1-detail"),
+  physR2Card: document.getElementById("phys-r2-card"),
+  physR2Badge: document.getElementById("phys-r2-badge"),
+  physR2Vector: document.getElementById("phys-r2-vector"),
+  physR2Detail: document.getElementById("phys-r2-detail"),
+  physR4Card: document.getElementById("phys-r4-card"),
+  physR4Badge: document.getElementById("phys-r4-badge"),
+  physLoupeCanvas: document.getElementById("phys-loupe-canvas"),
+  physR4Lum: document.getElementById("phys-r4-lum"),
+  physR4Contrast: document.getElementById("phys-r4-contrast"),
+  physR4Oklch: document.getElementById("phys-r4-oklch"),
+  physR4SwatchReadout: document.getElementById("phys-r4-swatch-readout"),
+  physR4Detail: document.getElementById("phys-r4-detail"),
+  physWireBytesPill: document.getElementById("phys-wire-bytes-pill"),
+  physCopyWireBtn: document.getElementById("phys-copy-wire-btn"),
+  physWireJson: document.getElementById("phys-wire-json"),
 };
 
 function prefersReducedMotion() {
@@ -595,13 +663,25 @@ function updateThemeUI() {
 
 function updateViewModeUI(animate = false) {
   const isInspector = appState.viewMode === "inspector";
+  const isPhysics = appState.viewMode === "physics";
+  const isExperience = !isInspector && !isPhysics;
   document.documentElement.setAttribute("data-view", appState.viewMode);
-  el.experienceView.hidden = isInspector;
+  el.experienceView.hidden = !isExperience;
   el.inspectorView.hidden = !isInspector;
+  if (el.physicsView) {
+    el.physicsView.hidden = !isPhysics;
+  }
   el.toggleViewBtn.setAttribute("aria-pressed", String(isInspector));
   el.viewToggleLabel.innerHTML = isInspector
     ? `协议透视<span class="nav-pill-suffix">（已展开）</span>`
     : `协议透视<span class="nav-pill-suffix">（AG-UI / A2UI）</span>`;
+
+  if (el.togglePhysicsBtn && el.physicsToggleLabel) {
+    el.togglePhysicsBtn.setAttribute("aria-pressed", String(isPhysics));
+    el.physicsToggleLabel.innerHTML = isPhysics
+      ? `物理避让透视<span class="nav-pill-suffix">（已展开）</span>`
+      : `物理避让透视<span class="nav-pill-suffix">（R1–R4）</span>`;
+  }
 
   if (!isInspector) {
     stopPlayback();
@@ -610,11 +690,17 @@ function updateViewModeUI(animate = false) {
     document.body.classList.toggle("show-boundaries", appState.showBoundaries);
   }
 
+  if (!isPhysics) {
+    stopPhysicsAutoDemo();
+  }
+
   if (animate && !prefersReducedMotion()) {
-    const target = isInspector ? el.inspectorView : el.experienceView;
-    target.classList.remove("view-entering");
-    void target.offsetWidth;
-    target.classList.add("view-entering");
+    const target = isPhysics ? el.physicsView : isInspector ? el.inspectorView : el.experienceView;
+    if (target) {
+      target.classList.remove("view-entering");
+      void target.offsetWidth;
+      target.classList.add("view-entering");
+    }
   }
 }
 
@@ -626,6 +712,7 @@ function switchViewMode(nextMode, options = {}) {
   appState.savedScrollY[prevMode] = window.scrollY;
   appState.savedFocusEl[prevMode] = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   stopPlayback();
+  stopPhysicsAutoDemo();
   cancelRevealAnimation();
   resetZoomGestures();
 
@@ -1461,13 +1548,15 @@ function initZoomStageGestures() {
 
 function renderScenarioSwitcher() {
   const order = ["kyoto_initial", "kyoto_relayout", "chaos_suite"];
-  el.scenarioSwitcher.innerHTML = order
-    .map((id) => {
-      const s = SCENARIOS[id];
-      const active = appState.scenarioId === id ? "active" : "";
-      return `<button type="button" class="scenario-tab ${active}" data-scenario="${id}">${escapeHtml(s.tabLabel)}</button>`;
-    })
-    .join("");
+  const tabs = order.map((id) => {
+    const s = SCENARIOS[id];
+    const active = appState.scenarioId === id ? "active" : "";
+    return `<button type="button" class="scenario-tab ${active}" data-scenario="${id}">${escapeHtml(s.tabLabel)}</button>`;
+  });
+  tabs.push(
+    `<button type="button" class="scenario-tab" data-jump-physics="1">4. R1–R4 画报物理避让透视 →</button>`,
+  );
+  el.scenarioSwitcher.innerHTML = tabs.join("");
 }
 
 function renderPrivacyAuditBar() {
@@ -2274,6 +2363,10 @@ function renderInspectorMode(livePlan) {
 }
 
 function renderAll() {
+  if (appState.viewMode === "physics") {
+    renderPhysicsMode();
+    return;
+  }
   const livePlan = getLiveGradePlan();
   if (appState.viewMode === "experience") {
     renderExperienceMode(livePlan);
@@ -2307,8 +2400,16 @@ function selectChaosCase(caseId) {
    Event Wiring (Experience Mode + Inspector Mode + Keyboard Accessibility)
    ========================================================================== */
 
+el.togglePhysicsBtn?.addEventListener("click", () => {
+  switchViewMode(appState.viewMode === "physics" ? "experience" : "physics");
+});
+
+el.openPhysicsFromEvidence?.addEventListener("click", () => {
+  switchViewMode("physics");
+});
+
 el.toggleViewBtn.addEventListener("click", () => {
-  switchViewMode(appState.viewMode === "experience" ? "inspector" : "experience");
+  switchViewMode(appState.viewMode === "inspector" ? "experience" : "inspector");
 });
 
 el.openInspectorFromEvidence.addEventListener("click", () => {
@@ -2458,6 +2559,10 @@ el.expToggleEvidenceBtn.addEventListener("click", () => {
 
 // Inspector Mode Event Listeners
 el.scenarioSwitcher.addEventListener("click", (e) => {
+  if (e.target.closest("[data-jump-physics]")) {
+    switchViewMode("physics");
+    return;
+  }
   const btn = e.target.closest("[data-scenario]");
   if (!btn) return;
   selectScenario(btn.getAttribute("data-scenario"));
@@ -2598,10 +2703,548 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
+/* ==========================================================================
+   MODE 3 (P2.1): Artboard R1–R4 Physical Solver X-Ray Lab
+   ========================================================================== */
+
+const physOffscreenCanvas = document.createElement("canvas");
+physOffscreenCanvas.width = 16;
+physOffscreenCanvas.height = 16;
+const physOffscreenCtx = physOffscreenCanvas.getContext("2d", { willReadFrequently: true });
+let physRafPending = false;
+
+function getActivePhysicsScene() {
+  return PHYSICS_SCENES[appState.physSceneId] ?? PHYSICS_SCENES.pet_golden;
+}
+
+function sample16x16PixelsFromStageImage(solvedBox, crop) {
+  const img = el.physPhotoImg;
+  if (!img || !img.complete || !img.naturalWidth || !physOffscreenCtx) {
+    return compute16x16LuminanceStats(null);
+  }
+  const scene = getActivePhysicsScene();
+  const scaleX = img.naturalWidth / Math.max(1, scene.pixelSize[0]);
+  const scaleY = img.naturalHeight / Math.max(1, scene.pixelSize[1]);
+
+  const u0 = solvedBox.x / CANVAS_WIDTH;
+  const v0 = solvedBox.y / CANVAS_HEIGHT;
+  const uw = solvedBox.w / CANVAS_WIDTH;
+  const vh = solvedBox.h / CANVAS_HEIGHT;
+
+  const sx = Math.max(0, (crop.x + u0 * crop.w) * scaleX);
+  const sy = Math.max(0, (crop.y + v0 * crop.h) * scaleY);
+  const sw = Math.max(8, Math.min(img.naturalWidth - sx, uw * crop.w * scaleX));
+  const sh = Math.max(8, Math.min(img.naturalHeight - sy, vh * crop.h * scaleY));
+
+  try {
+    physOffscreenCtx.clearRect(0, 0, 16, 16);
+    physOffscreenCtx.drawImage(img, sx, sy, sw, sh, 0, 0, 16, 16);
+    const rgba = physOffscreenCtx.getImageData(0, 0, 16, 16).data;
+    const loupeCtx = el.physLoupeCanvas?.getContext("2d");
+    if (loupeCtx) {
+      loupeCtx.clearRect(0, 0, 16, 16);
+      loupeCtx.drawImage(physOffscreenCanvas, 0, 0);
+    }
+    return compute16x16LuminanceStats(rgba);
+  } catch {
+    return compute16x16LuminanceStats(null);
+  }
+}
+
+function renderPhysicsStaticControls() {
+  if (!el.physSceneSwitcher) return;
+  const scene = getActivePhysicsScene();
+
+  el.physSceneSwitcher.innerHTML = Object.values(PHYSICS_SCENES)
+    .map(
+      (s) => `
+      <button type="button" class="scenario-tab ${s.id === scene.id ? "active" : ""}" data-phys-scene="${s.id}">
+        ${escapeHtml(s.tabLabel)}
+      </button>`,
+    )
+    .join("");
+
+  el.physInkPresets.innerHTML = scene.inkPresets
+    .map(
+      (p) => `
+      <button type="button" class="phys-ink-btn ${appState.physInkHex === p.hex ? "active" : ""}" data-phys-ink="${escapeHtml(p.hex)}">
+        <span class="phys-ink-swatch" style="background:${escapeHtml(p.hex)};"></span>
+        <span>${escapeHtml(p.label)} (${escapeHtml(p.hex)})</span>
+      </button>`,
+    )
+    .join("");
+
+  el.physRuleToggles.querySelectorAll("[data-rule-toggle]").forEach((btn) => {
+    const r = btn.getAttribute("data-rule-toggle");
+    const on =
+      r === "R1" ? appState.physEnableR1 : r === "R2" ? appState.physEnableR2 : appState.physEnableR4;
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-pressed", String(on));
+  });
+
+  el.physMaskPresets.querySelectorAll("[data-mask]").forEach((btn) => {
+    const m = btn.getAttribute("data-mask");
+    const z = Number(btn.getAttribute("data-zoom"));
+    const active = appState.physRequestedMask === m && Math.abs(appState.physRequestedZoom - z) < 0.02;
+    btn.classList.toggle("active", active);
+  });
+
+  const wireJsonStr = JSON.stringify(scene.outboundWirePayload);
+  el.physWireBytesPill.textContent = `0 B Raw Image · ${new TextEncoder().encode(wireJsonStr).length} B JSON`;
+  el.physWireJson.innerHTML = highlightJson(scene.outboundWirePayload);
+}
+
+function updatePhysicsFrameFast() {
+  if (!el.physicsView || appState.viewMode !== "physics") return;
+  const scene = getActivePhysicsScene();
+
+  if (el.physPhotoImg.getAttribute("src") !== scene.sampleSrc) {
+    el.physPhotoImg.setAttribute("src", scene.sampleSrc);
+  }
+  el.physHeadlineText.textContent = scene.headlineText;
+  el.physSublineText.textContent = scene.sublineText;
+  el.physSchemaPill.textContent = `foliozero.artboard/1.0 · ${scene.archetype} · 1200×1600`;
+
+  const result = runInteractivePhysicsPass({
+    scene,
+    pointerTextBox: appState.physPointerBox,
+    inkHex: appState.physInkHex,
+    requestedMask: appState.physRequestedMask,
+    requestedZoom: appState.physRequestedZoom,
+    enableR1: appState.physEnableR1,
+    enableR2: appState.physEnableR2,
+    enableR4: appState.physEnableR4,
+    sample16x16AtCanvasRect: sample16x16PixelsFromStageImage,
+  });
+
+  const { r1, r2, r4, elapsedMs } = result;
+  el.physFpsPill.textContent = `端侧求解 ${elapsedMs.toFixed(2)} ms`;
+
+  // Apply R1 mask & zoom visual state
+  el.physPhotoMaskWrap.classList.toggle("mask-circle", r1.effectiveMask === "circle");
+  el.physPhotoMaskWrap.classList.toggle("mask-torn", r1.effectiveMask === "tornEdge");
+  el.physPhotoImg.style.transform =
+    r1.effectiveZoom > 1.01 ? `scale(${r1.effectiveZoom.toFixed(2)})` : "none";
+
+  // Render Protected Face / Pet Safe Zones
+  const collidedSet = new Set(r2.collidedZoneIds);
+  el.physZonesLayer.innerHTML = r1.protectedZones
+    .map((z) => {
+      const left = (z.safeRect.x / CANVAS_WIDTH) * 100;
+      const top = (z.safeRect.y / CANVAS_HEIGHT) * 100;
+      const width = (z.safeRect.w / CANVAS_WIDTH) * 100;
+      const height = (z.safeRect.h / CANVAS_HEIGHT) * 100;
+      const isHit = collidedSet.has(z.id);
+      const stateCls = isHit ? (r2.avoided ? "is-colliding" : "is-violated") : "";
+      const tagLabel =
+        z.kind === "pet"
+          ? `PET SAFE ZONE · ${z.note}`
+          : `FACE SAFE ZONE · ${z.note}`;
+      return `
+        <div
+          class="phys-safe-zone ${z.minor ? "minor" : ""} ${stateCls}"
+          style="left:${left.toFixed(2)}%;top:${top.toFixed(2)}%;width:${width.toFixed(2)}%;height:${height.toFixed(2)}%;"
+        >
+          <span class="phys-zone-tag">${escapeHtml(tagLabel)}</span>
+        </div>`;
+    })
+    .join("");
+
+  // R2 Ghost pointer drop box & vector arrow
+  if (r2.collided && r2.avoided && r2.distance > 2) {
+    el.physGhostBox.hidden = false;
+    el.physGhostBox.style.left = `${((r2.rawBox.x / CANVAS_WIDTH) * 100).toFixed(2)}%`;
+    el.physGhostBox.style.top = `${((r2.rawBox.y / CANVAS_HEIGHT) * 100).toFixed(2)}%`;
+    el.physGhostBox.style.width = `${((r2.rawBox.w / CANVAS_WIDTH) * 100).toFixed(2)}%`;
+    el.physGhostBox.style.height = `${((r2.rawBox.h / CANVAS_HEIGHT) * 100).toFixed(2)}%`;
+
+    const x1 = r2.rawBox.x + r2.rawBox.w * 0.5;
+    const y1 = r2.rawBox.y + r2.rawBox.h * 0.5;
+    const x2 = r2.solvedBox.x + r2.solvedBox.w * 0.5;
+    const y2 = r2.solvedBox.y + r2.solvedBox.h * 0.5;
+    el.physVectorLine.setAttribute("x1", x1.toFixed(1));
+    el.physVectorLine.setAttribute("y1", y1.toFixed(1));
+    el.physVectorLine.setAttribute("x2", x2.toFixed(1));
+    el.physVectorLine.setAttribute("y2", y2.toFixed(1));
+    el.physVectorLine.setAttribute("visibility", "visible");
+  } else {
+    el.physGhostBox.hidden = true;
+    el.physVectorLine.setAttribute("visibility", "hidden");
+  }
+
+  // Position live solved headline node + R4 OKLCH / Badge styling
+  const sb = r2.solvedBox;
+  el.physHeadlineNode.style.left = `${((sb.x / CANVAS_WIDTH) * 100).toFixed(2)}%`;
+  el.physHeadlineNode.style.top = `${((sb.y / CANVAS_HEIGHT) * 100).toFixed(2)}%`;
+  el.physHeadlineNode.style.width = `${((sb.w / CANVAS_WIDTH) * 100).toFixed(2)}%`;
+  el.physHeadlineNode.style.height = `${((sb.h / CANVAS_HEIGHT) * 100).toFixed(2)}%`;
+  el.physHeadlineNode.setAttribute("aria-valuenow", String(Math.round(sb.y)));
+  el.physHeadlineNode.classList.toggle(
+    "is-violating",
+    (r2.collided && !r2.avoided) || r4.action === "disabledViolation",
+  );
+
+  el.physHeadlinePlate.style.color = r4.fgHexSolved;
+  if (r4.badgeFill) {
+    el.physHeadlinePlate.classList.add("has-badge");
+    el.physHeadlinePlate.style.backgroundColor = r4.badgeFill;
+  } else {
+    el.physHeadlinePlate.classList.remove("has-badge");
+    el.physHeadlinePlate.style.backgroundColor = "transparent";
+  }
+
+  const r2ChipPart = r2.collided
+    ? r2.avoided
+      ? `R2 ${r2.directionLabel} Δ(${r2.dx >= 0 ? "+" : ""}${r2.dx}, ${r2.dy >= 0 ? "+" : ""}${r2.dy})`
+      : "✕ R2 关闭 · 标题压脸冲突"
+    : "R2 无遮挡";
+  const r4ChipPart =
+    r4.action === "autoBadge"
+      ? `R4 纸托 ${r4.finalContrast.toFixed(1)}:1`
+      : r4.action === "lightness"
+        ? `R4 OKLCH ${r4.finalContrast.toFixed(1)}:1`
+        : `${r4.finalContrast.toFixed(1)}:1`;
+  el.physHeadlineChip.textContent = `${r2ChipPart} · ${r4ChipPart}`;
+
+  // Update R1 Telemetry Card
+  const r1Changed = r1.changes.length > 0;
+  const r1Broken = r1.finalCoverage < 0.95;
+  el.physR1Card.className = `panel-card phys-rule-card ${r1Broken ? "active-danger" : r1Changed ? "active-amber" : ""}`;
+  el.physR1Badge.className = `mono-pill ${r1Broken ? "danger" : "success"}`;
+  el.physR1Badge.textContent = r1Broken
+    ? "R1 · FACE CLIPPED"
+    : r1Changed
+      ? `R1 · ${r1.changes[0].action}`
+      : "R1 · SAFE CROP";
+  el.physR1Coverage.textContent = `主体完整度 ${(r1.finalCoverage * 100).toFixed(0)}%`;
+  el.physR1Detail.textContent = r1Changed
+    ? r1.changes.map((c) => c.detail).join("；")
+    : r1Broken
+      ? `R1 已关闭：当前遮罩/放大裁掉主体面部（仅保留 ${(r1.finalCoverage * 100).toFixed(0)}% < 95%）`
+      : `受保护安全区 ${r1.protectedZones.length} 处 · 插值放大 ${r1.upscalePct.toFixed(1)}%（严禁像素糊化）`;
+
+  // Update R2 Telemetry Card
+  el.physR2Card.className = `panel-card phys-rule-card ${
+    r2.collided ? (r2.avoided ? "active-amber" : "active-danger") : ""
+  }`;
+  el.physR2Badge.className = `mono-pill ${
+    r2.collided ? (r2.avoided ? "success" : "danger") : ""
+  }`;
+  el.physR2Badge.textContent = r2.collided
+    ? r2.avoided
+      ? "R2 · SAT PUSH-OFF"
+      : "R2 · COLLISION"
+    : "R2 · CLEAR";
+  el.physR2Vector.textContent = `Δ(${r2.dx >= 0 ? "+" : ""}${r2.dx}, ${r2.dy >= 0 ? "+" : ""}${r2.dy}) px`;
+  el.physR2Detail.textContent = r2.change
+    ? r2.change.detail
+    : r2.collided
+      ? `R2 已关闭：标题直接压在「${r2.collidedNotes.join("、")}」上（典型 AI 盲排翻车）`
+      : "标题与全部人脸/宠物安全框保持分离轴净距，零压脸遮挡。";
+
+  // Update R4 Telemetry Card
+  el.physR4Badge.className = `mono-pill ${r4.action === "disabledViolation" ? "danger" : "success"}`;
+  el.physR4Badge.textContent =
+    r4.action === "autoBadge"
+      ? "R4 · AUTO PAPER BADGE"
+      : r4.action === "lightness"
+        ? "R4 · OKLCH SHIFT"
+        : r4.action === "disabledViolation"
+          ? "R4 · LOW CONTRAST"
+          : "R4 · WCAG PASS";
+  el.physR4Lum.textContent = `L=${r4.meanLum.toFixed(2)} · σ=${r4.stdLum.toFixed(2)}`;
+  el.physR4Contrast.textContent = `${r4.rawContrast.toFixed(2)}:1 → ${r4.finalContrast.toFixed(2)}:1`;
+  el.physR4Oklch.textContent = `H=${Math.round(r4.hueDeg)}° · ΔL=${r4.deltaL >= 0 ? "+" : ""}${r4.deltaL.toFixed(2)}`;
+  el.physR4SwatchReadout.textContent = r4.badgeFill
+    ? `${r4.fgHexSolved} + 纸托`
+    : `${r4.fgHexOriginal} → ${r4.fgHexSolved}`;
+  el.physR4Detail.textContent = r4.detail;
+
+  el.physLiveBanner.textContent = r2.collided && r2.avoided
+    ? `已触发 R2 分离轴弹开：${r2.change?.detail ?? ""}；同时 ${r4.detail}`
+    : `${r4.detail}（随时拖动标题压向脸部或亮草地测试）。`;
+}
+
+function schedulePhysicsFrame() {
+  if (physRafPending) return;
+  physRafPending = true;
+  requestAnimationFrame(() => {
+    physRafPending = false;
+    updatePhysicsFrameFast();
+  });
+}
+
+function renderPhysicsMode() {
+  renderPhysicsStaticControls();
+  updatePhysicsFrameFast();
+}
+
+function stopPhysicsAutoDemo() {
+  if (appState.physAutoDemoRafId) {
+    cancelAnimationFrame(appState.physAutoDemoRafId);
+    appState.physAutoDemoRafId = null;
+  }
+  if (appState.physAutoDemoActive) {
+    appState.physAutoDemoActive = false;
+    if (el.physAutoDemoBtn) {
+      el.physAutoDemoBtn.setAttribute("aria-pressed", "false");
+      el.physDemoIcon.textContent = "▶";
+      el.physDemoLabel.textContent = "15s 自动巡航演示";
+    }
+  }
+}
+
+function startPhysicsAutoDemo() {
+  stopPhysicsAutoDemo();
+  appState.physEnableR1 = true;
+  appState.physEnableR2 = true;
+  appState.physEnableR4 = true;
+  appState.physAutoDemoActive = true;
+  el.physAutoDemoBtn.setAttribute("aria-pressed", "true");
+  el.physDemoIcon.textContent = "■";
+  el.physDemoLabel.textContent = "停止自动演示";
+  renderPhysicsStaticControls();
+
+  const durationMs = 15000;
+  const tStart = performance.now();
+
+  const step = (now) => {
+    if (!appState.physAutoDemoActive || appState.viewMode !== "physics") {
+      stopPhysicsAutoDemo();
+      return;
+    }
+    const elapsed = (now - tStart) % durationMs;
+    const scene = getActivePhysicsScene();
+    const heroFace = scene.faces.find((f) => !f.minor) ?? scene.faces[0];
+    const faceCenterX = (heroFace.box[0] + heroFace.box[2] * 0.5) * CANVAS_WIDTH;
+    const faceCenterY = (heroFace.box[1] + heroFace.box[3] * 0.5) * CANVAS_HEIGHT;
+    const boxW = scene.defaultTextBox.w;
+    const boxH = scene.defaultTextBox.h;
+
+    if (elapsed < 5200) {
+      // Phase 1: Sweep straight across face/pet safe zone -> R2 8-dir push-off + amber halo
+      const p = elapsed / 5200;
+      const angle = p * Math.PI * 2;
+      appState.physRequestedMask = "rect";
+      appState.physRequestedZoom = 1.0;
+      appState.physInkHex = scene.inkPresets[0].hex;
+      appState.physPointerBox = {
+        x: faceCenterX - boxW * 0.5 + Math.cos(angle) * 135,
+        y: faceCenterY - boxH * 0.5 + Math.sin(angle) * 155,
+        w: boxW,
+        h: boxH,
+      };
+    } else if (elapsed < 10500) {
+      // Phase 2: Sweep across bright grass/wall & busy foreground -> R4 16x16 OKLCH + autoBadge
+      const p = (elapsed - 5200) / 5300;
+      appState.physRequestedMask = "rect";
+      appState.physRequestedZoom = 1.0;
+      appState.physInkHex = scene.inkPresets[1]?.hex ?? scene.inkPresets[0].hex;
+      appState.physPointerBox = {
+        x: 160 + Math.sin(p * Math.PI) * 140,
+        y: 720 + p * 610,
+        w: boxW,
+        h: boxH,
+      };
+    } else {
+      // Phase 3: R1 Circle Mask torture test -> auto safe-rect downgrade, settling cleanly
+      const p = (elapsed - 10500) / 4500;
+      const maskTest = p < 0.68;
+      const changedMask =
+        appState.physRequestedMask !== (maskTest ? "circle" : "rect");
+      appState.physRequestedMask = maskTest ? "circle" : "rect";
+      appState.physRequestedZoom = maskTest ? 1.35 : 1.0;
+      appState.physInkHex = scene.inkPresets[0].hex;
+      appState.physPointerBox = { ...scene.defaultTextBox };
+      if (changedMask) {
+        renderPhysicsStaticControls();
+      }
+    }
+
+    updatePhysicsFrameFast();
+    appState.physAutoDemoRafId = requestAnimationFrame(step);
+  };
+
+  appState.physAutoDemoRafId = requestAnimationFrame(step);
+}
+
+function initPhysicsLab() {
+  if (!el.physicsView) return;
+
+  el.physPhotoImg.addEventListener("load", () => {
+    if (appState.viewMode === "physics") {
+      updatePhysicsFrameFast();
+    }
+  });
+
+  el.physSceneSwitcher.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-phys-scene]");
+    if (!btn) return;
+    stopPhysicsAutoDemo();
+    const nextId = btn.getAttribute("data-phys-scene");
+    if (!PHYSICS_SCENES[nextId]) return;
+    appState.physSceneId = nextId;
+    const sc = PHYSICS_SCENES[nextId];
+    appState.physPointerBox = { ...sc.defaultTextBox };
+    appState.physInkHex = sc.inkPresets[0].hex;
+    appState.physRequestedMask = "rect";
+    appState.physRequestedZoom = 1.0;
+    renderPhysicsMode();
+  });
+
+  el.physAutoDemoBtn.addEventListener("click", () => {
+    if (appState.physAutoDemoActive) {
+      stopPhysicsAutoDemo();
+    } else {
+      startPhysicsAutoDemo();
+    }
+  });
+
+  el.physSnapFaceBtn.addEventListener("click", () => {
+    stopPhysicsAutoDemo();
+    const sc = getActivePhysicsScene();
+    appState.physPointerBox = { ...sc.defaultTextBox };
+    updatePhysicsFrameFast();
+  });
+
+  el.physSnapSafeBtn.addEventListener("click", () => {
+    stopPhysicsAutoDemo();
+    const sc = getActivePhysicsScene();
+    appState.physPointerBox = { ...sc.safePresetBox };
+    updatePhysicsFrameFast();
+  });
+
+  el.physBackExpBtn.addEventListener("click", () => {
+    switchViewMode("experience");
+  });
+
+  el.physRuleToggles.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-rule-toggle]");
+    if (!btn) return;
+    stopPhysicsAutoDemo();
+    const r = btn.getAttribute("data-rule-toggle");
+    if (r === "R1") appState.physEnableR1 = !appState.physEnableR1;
+    if (r === "R2") appState.physEnableR2 = !appState.physEnableR2;
+    if (r === "R4") appState.physEnableR4 = !appState.physEnableR4;
+    renderPhysicsMode();
+  });
+
+  el.physInkPresets.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-phys-ink]");
+    if (!btn) return;
+    stopPhysicsAutoDemo();
+    appState.physInkHex = btn.getAttribute("data-phys-ink");
+    renderPhysicsMode();
+  });
+
+  el.physMaskPresets.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-mask]");
+    if (!btn) return;
+    stopPhysicsAutoDemo();
+    appState.physRequestedMask = btn.getAttribute("data-mask");
+    appState.physRequestedZoom = Number(btn.getAttribute("data-zoom")) || 1.0;
+    renderPhysicsMode();
+  });
+
+  el.physCopyWireBtn.addEventListener("click", async () => {
+    const sc = getActivePhysicsScene();
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(sc.outboundWirePayload, null, 2));
+      showToast("已复制 0 B 原图脱敏画报请求 JSON");
+    } catch {
+      showToast("复制失败，请手动选中复制");
+    }
+  });
+
+  // 60fps Pointer & Touch Dragging across the 1200x1600 Artboard Stage
+  const dragState = {
+    pointerId: null,
+    offsetX: 0,
+    offsetY: 0,
+  };
+
+  const movePointerTo = (clientX, clientY) => {
+    const rect = el.physCanvasFrame.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const canvasX = ((clientX - rect.left) / rect.width) * CANVAS_WIDTH;
+    const canvasY = ((clientY - rect.top) / rect.height) * CANVAS_HEIGHT;
+    appState.physPointerBox = {
+      ...appState.physPointerBox,
+      x: canvasX - dragState.offsetX,
+      y: canvasY - dragState.offsetY,
+    };
+    schedulePhysicsFrame();
+  };
+
+  el.physCanvasFrame.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    stopPhysicsAutoDemo();
+    const rect = el.physCanvasFrame.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const canvasX = ((e.clientX - rect.left) / rect.width) * CANVAS_WIDTH;
+    const canvasY = ((e.clientY - rect.top) / rect.height) * CANVAS_HEIGHT;
+
+    const onHeadline = Boolean(e.target.closest("#phys-headline-node"));
+    if (onHeadline) {
+      // Anchor offset to current visual solved box so grabbing feels natural
+      const curLeftPct = parseFloat(el.physHeadlineNode.style.left || "0") / 100;
+      const curTopPct = parseFloat(el.physHeadlineNode.style.top || "0") / 100;
+      dragState.offsetX = canvasX - curLeftPct * CANVAS_WIDTH;
+      dragState.offsetY = canvasY - curTopPct * CANVAS_HEIGHT;
+    } else {
+      dragState.offsetX = appState.physPointerBox.w * 0.5;
+      dragState.offsetY = appState.physPointerBox.h * 0.5;
+    }
+
+    dragState.pointerId = e.pointerId;
+    el.physHeadlineNode.classList.add("is-dragging");
+    try {
+      el.physCanvasFrame.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore synthetic events
+    }
+    movePointerTo(e.clientX, e.clientY);
+  });
+
+  el.physCanvasFrame.addEventListener("pointermove", (e) => {
+    if (dragState.pointerId !== e.pointerId) return;
+    movePointerTo(e.clientX, e.clientY);
+  });
+
+  const endDrag = (e) => {
+    if (dragState.pointerId !== null && (!e || dragState.pointerId === e.pointerId)) {
+      dragState.pointerId = null;
+      el.physHeadlineNode.classList.remove("is-dragging");
+    }
+  };
+
+  el.physCanvasFrame.addEventListener("pointerup", endDrag);
+  el.physCanvasFrame.addEventListener("pointercancel", endDrag);
+  el.physCanvasFrame.addEventListener("lostpointercapture", () => endDrag(null));
+
+  // Keyboard arrow nudging when headline node is focused
+  el.physHeadlineNode.addEventListener("keydown", (e) => {
+    const stepPx = e.shiftKey ? 48 : 22;
+    let moved = false;
+    if (e.key === "ArrowUp") { appState.physPointerBox.y -= stepPx; moved = true; }
+    if (e.key === "ArrowDown") { appState.physPointerBox.y += stepPx; moved = true; }
+    if (e.key === "ArrowLeft") { appState.physPointerBox.x -= stepPx; moved = true; }
+    if (e.key === "ArrowRight") { appState.physPointerBox.x += stepPx; moved = true; }
+    if (moved) {
+      e.preventDefault();
+      e.stopPropagation();
+      stopPhysicsAutoDemo();
+      schedulePhysicsFrame();
+    }
+  });
+}
+
 // Deep-linking support:
 // Default: Experience Mode (?view=experience, ?step=1|2|3)
+// Physics X-Ray Lab: ?view=physics or ?mode=physics (&demo=1)
 // Developer Inspector: ?view=inspector or ?mode=initial|relayout|chaos&case=<id>
 let initialExpStep = 0;
+let initialPhysDemo = false;
 (function initFromQuery() {
   try {
     const params = new URLSearchParams(window.location.search);
@@ -2609,7 +3252,16 @@ let initialExpStep = 0;
     const mode = params.get("mode");
     const step = params.get("step");
 
-    if (view === "inspector" || mode === "relayout" || mode === "chaos" || mode === "initial") {
+    if (view === "physics" || mode === "physics") {
+      appState.viewMode = "physics";
+      const sc = params.get("scene");
+      if (sc && PHYSICS_SCENES[sc]) {
+        appState.physSceneId = sc;
+        appState.physPointerBox = { ...PHYSICS_SCENES[sc].defaultTextBox };
+        appState.physInkHex = PHYSICS_SCENES[sc].inkPresets[0].hex;
+      }
+      initialPhysDemo = params.get("demo") === "1";
+    } else if (view === "inspector" || mode === "relayout" || mode === "chaos" || mode === "initial") {
       appState.viewMode = "inspector";
       if (mode === "relayout") {
         appState.scenarioId = "kyoto_relayout";
@@ -2636,10 +3288,13 @@ let initialExpStep = 0;
 
 initPaletteBar();
 initZoomStageGestures();
+initPhysicsLab();
 updateThemeUI();
 updateViewModeUI(false);
 updatePlayButton();
 renderAll();
 if (appState.viewMode === "experience" && initialExpStep > 0) {
   triggerExperienceStep(initialExpStep);
+} else if (appState.viewMode === "physics" && initialPhysDemo) {
+  startPhysicsAutoDemo();
 }

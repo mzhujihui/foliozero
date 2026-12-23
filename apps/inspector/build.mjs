@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * FolioZero Inspector Static Data, Grading Engine & Sample Photo Synchronizer
- * Bundles spec/, fixtures/, scripts/checks/grading-engine.mjs, and assets/samples/*.jpg
+ * Bundles spec/, fixtures/, scripts/checks/grading-engine.mjs, and sample photos
  * into zero-dependency static assets so apps/inspector/ can be deployed directly to
  * GitHub Pages with zero backend and zero external CDNs.
  *
@@ -35,6 +35,13 @@ export const SAMPLE_FILES = Object.freeze([
   "museum-concrete-sky.jpg",
   "cafe-travertine-sun.jpg",
   "lantern-rain-night.jpg",
+  "scene-pet-park.jpg",
+  "scene-checkin-portrait.jpg",
+]);
+
+const SAMPLE_SOURCE_DIRS = Object.freeze([
+  "assets/samples",
+  "apps/ios/FolioZeroKit/Sources/FolioZeroKit/Resources/Artboards",
 ]);
 
 export const ASSET_SAMPLE_MAP = Object.freeze({
@@ -154,6 +161,7 @@ export function buildGeneratedOutputs() {
   const agUiSchema = readJson("spec/ag-ui-events.schema.json");
   const privacySchema = readJson("spec/privacy-payload.schema.json");
   const gradingSchema = readJson("spec/grading-math.schema.json");
+  const artboardSchema = readJson("spec/artboard.v1.schema.json");
 
   const kyotoInput = readJson("fixtures/golden/kyoto-citywalk-input.json");
   const kyotoSession = readJsonl("fixtures/golden/kyoto-citywalk-session.jsonl");
@@ -239,6 +247,7 @@ export function buildGeneratedOutputs() {
     agUiSchema,
     privacySchema,
     gradingSchema,
+    artboardSchema,
   };
 
   const scenariosModule = [
@@ -280,9 +289,11 @@ export function buildGeneratedOutputs() {
   ];
 
   const binaryOutputs = SAMPLE_FILES.map((filename) => {
-    const srcAbs = path.join(REPO_ROOT, "assets/samples", filename);
-    if (!fs.existsSync(srcAbs)) {
-      throw new Error(`MISSING_SAMPLE_ASSET: assets/samples/${filename}`);
+    const srcAbs = SAMPLE_SOURCE_DIRS.map((dir) => path.join(REPO_ROOT, dir, filename)).find((p) =>
+      fs.existsSync(p),
+    );
+    if (!srcAbs) {
+      throw new Error(`MISSING_SAMPLE_ASSET: ${filename}`);
     }
     return {
       relPath: `apps/inspector/samples/${filename}`,
@@ -346,13 +357,13 @@ function main() {
 
   if (checkOnly) {
     if (drifts.length > 0) {
-      console.error("[FAILED] Inspector generated assets drifted from spec/, fixtures/, or assets/samples/:");
+      console.error("[FAILED] Inspector generated assets drifted from spec/, fixtures/, or sample assets:");
       for (const d of drifts) console.error(" -", d);
       console.error("Run `pnpm run build:inspector` to resynchronize.");
       process.exit(1);
     }
     console.log(
-      `[OK] Inspector data, grading engine, and ${SAMPLE_FILES.length} sample photos are 100% synchronized with spec/, fixtures/, and assets/samples/.`,
+      `[OK] Inspector data, grading engine, and ${SAMPLE_FILES.length} sample photos are 100% synchronized with spec/, fixtures/, and sample assets.`,
     );
   }
 }
