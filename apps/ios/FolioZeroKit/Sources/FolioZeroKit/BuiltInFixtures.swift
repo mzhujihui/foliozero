@@ -6,6 +6,100 @@ public enum BuiltInFixtures {
     public static let tripId = "kyoto_citywalk_01"
     public static let surfaceId = "surf_kyoto_citywalk_01"
     public static let threadId = "thread_kyoto_citywalk_01"
+    public static let defaultDemoTitle = "京都 · 清晨到雨夜"
+
+    /// Three high-contrast curated showcase collections reusing the bundled 12 real 35mm assets (0 byte bundle increase).
+    public enum DemoShowcaseKind: String, CaseIterable, Identifiable, Sendable {
+        case concreteAndSun = "demo_concrete_sun"
+        case rainyNightCinema = "demo_rainy_cinema"
+        case kyotoFullWalk = "kyoto_citywalk_01"
+
+        public var id: String { rawValue }
+
+        public var shortChipTitle: String {
+            switch self {
+            case .concreteAndSun: return "清水与斜阳"
+            case .rainyNightCinema: return "雨夜与电车"
+            case .kyotoFullWalk: return "京都漫游"
+            }
+        }
+
+        public var fullTitle: String {
+            switch self {
+            case .concreteAndSun: return "清水与斜阳"
+            case .rainyNightCinema: return "雨夜与电车"
+            case .kyotoFullWalk: return BuiltInFixtures.defaultDemoTitle
+            }
+        }
+
+        public var gallerySubtitle: String {
+            switch self {
+            case .concreteAndSun: return "3 张合成 1 张 · 冷白三联展板"
+            case .rainyNightCinema: return "4 张宽银幕 · 自动深靛暗房电影"
+            case .kyotoFullWalk: return "9 张精选 · 暖宣纸杂志画刊"
+            }
+        }
+
+        public var tripId: String {
+            switch self {
+            case .concreteAndSun: return "demo_concrete_sun_01"
+            case .rainyNightCinema: return "demo_rainy_cinema_01"
+            case .kyotoFullWalk: return BuiltInFixtures.tripId
+            }
+        }
+    }
+
+    public static func isBuiltInDemoTripId(_ id: String) -> Bool {
+        DemoShowcaseKind.allCases.contains(where: { $0.tripId == id })
+    }
+
+    public static func demoShowcaseKind(forTripId id: String) -> DemoShowcaseKind? {
+        DemoShowcaseKind.allCases.first(where: { $0.tripId == id })
+    }
+
+    public static func showcaseFrames(for kind: DemoShowcaseKind) -> [SemanticFrame] {
+        let all = kyotoFrames()
+        let byToken = Dictionary(uniqueKeysWithValues: all.map { ($0.assetToken, $0) })
+        switch kind {
+        case .concreteAndSun:
+            let tokens = [archToken, coffeeToken, bambooToken]
+            return tokens.enumerated().compactMap { idx, tok in
+                guard var frame = byToken[tok] else { return nil }
+                frame.isCulled = false
+                frame.locked = (idx == 0)
+                frame.manualGrade = (idx == 0) ? ManualGrade.portraCool : nil
+                return frame
+            }
+        case .rainyNightCinema:
+            let tokens = [nightToken, tramToken, rainWindowToken, matchaToken]
+            return tokens.enumerated().compactMap { idx, tok in
+                guard var frame = byToken[tok] else { return nil }
+                frame.isCulled = false
+                frame.locked = (idx == 0)
+                frame.manualGrade = nil
+                return frame
+            }
+        case .kyotoFullWalk:
+            return all
+        }
+    }
+
+    public static func showcaseLocalMetadata(for kind: DemoShowcaseKind) -> [String: FrameLocalMetadata] {
+        let full = kyotoLocalMetadata()
+        let allowed = Set(showcaseFrames(for: kind).map(\.assetToken))
+        return full.filter { allowed.contains($0.key) }
+    }
+
+    public static func showcasePalette(for kind: DemoShowcaseKind) -> [String] {
+        switch kind {
+        case .concreteAndSun:
+            return ["#3F4852", "#9AA7B2", "#B59A7D", "#D4C5AE", "#5F85A6"]
+        case .rainyNightCinema:
+            return ["#14161A", "#4A617A", "#C86D2E", "#F2C478", "#4F3A28"]
+        case .kyotoFullWalk:
+            return ["#C8A986", "#8C6A4E", "#546D82", "#657B44", "#2A2622"]
+        }
+    }
 
     // 9 Curated frames
     public static let heroToken = "asset://kyoto_citywalk_01/kyoto_alley_hero"
@@ -320,7 +414,7 @@ public enum BuiltInFixtures {
                 "id": .string("folio_root"),
                 "component": .object([
                     "HeroSpread": .object([
-                        "title": .string("午后杉木与斜阳"),
+                        "title": .string(defaultDemoTitle),
                         "subtitle": .string(""),
                         "issueLabel": .string("示例 · 9 张精选"),
                         "assetToken": .string(heroToken),
@@ -471,7 +565,7 @@ public enum BuiltInFixtures {
                         "catalogId": .string(CatalogRegistry.catalogId),
                         "rootComponentId": .string("folio_root"),
                         "theme": .string("editorial_classic"),
-                        "title": .string("午后杉木与斜阳"),
+                        "title": .string(defaultDemoTitle),
                     ]),
                 ])
             ),

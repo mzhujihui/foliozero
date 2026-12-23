@@ -9,6 +9,8 @@ public struct EditorialCanvasView: View {
     public let palette: DarkroomPalette
     public let metrics: FolioMetrics
     public let viewportHeight: CGFloat
+    public let isComparingOriginal: Bool
+    public let disableParallax: Bool
     public let onOpenDarkroom: (String) -> Void
     public let onOpenCullBasket: () -> Void
     public let onScrollToToken: (String) -> Void
@@ -26,6 +28,8 @@ public struct EditorialCanvasView: View {
         palette: DarkroomPalette,
         metrics: FolioMetrics,
         viewportHeight: CGFloat,
+        isComparingOriginal: Bool = false,
+        disableParallax: Bool = false,
         onOpenDarkroom: @escaping (String) -> Void,
         onOpenCullBasket: @escaping () -> Void = {},
         onScrollToToken: @escaping (String) -> Void = { _ in }
@@ -34,6 +38,8 @@ public struct EditorialCanvasView: View {
         self.palette = palette
         self.metrics = metrics
         self.viewportHeight = viewportHeight
+        self.isComparingOriginal = isComparingOriginal
+        self.disableParallax = disableParallax
         self.onOpenDarkroom = onOpenDarkroom
         self.onOpenCullBasket = onOpenCullBasket
         self.onScrollToToken = onScrollToToken
@@ -203,11 +209,13 @@ public struct EditorialCanvasView: View {
                         grade: frame?.manualGrade,
                         isMonochrome: isMono,
                         tier: .display,
-                        saliencyBox: frame?.saliencyBox
+                        bypassGrade: isComparingOriginal,
+                        saliencyBox: frame?.saliencyBox,
+                        placeholderHex: frame?.dominantPalette.first
                     )
-                    .frame(width: plateWidth, height: heroHeight + (reduceMotion ? 0 : 16))
+                    .frame(width: plateWidth, height: heroHeight + ((reduceMotion || disableParallax) ? 0 : 16))
                     .visualEffect { content, proxy in
-                        if reduceMotion {
+                        if reduceMotion || disableParallax {
                             return content.offset(y: 0).scaleEffect(1.0)
                         }
                         let minY = proxy.frame(in: .named("folio_scroll")).minY
@@ -687,7 +695,9 @@ public struct EditorialCanvasView: View {
                 grade: frame?.manualGrade,
                 isMonochrome: store.isMonochrome(assetToken: token),
                 tier: .display,
-                saliencyBox: frame?.saliencyBox
+                bypassGrade: isComparingOriginal,
+                saliencyBox: frame?.saliencyBox,
+                placeholderHex: frame?.dominantPalette.first
             )
             .frame(width: width, height: height)
             .clipped()
@@ -857,7 +867,9 @@ public struct EditorialCanvasView: View {
                                             grade: frame.manualGrade,
                                             isMonochrome: isMono,
                                             tier: .display,
-                                            saliencyBox: frame.saliencyBox
+                                            bypassGrade: isComparingOriginal,
+                                            saliencyBox: frame.saliencyBox,
+                                            placeholderHex: frame.dominantPalette.first
                                         )
                                         .frame(width: frameW, height: frameH)
                                         .clipped()

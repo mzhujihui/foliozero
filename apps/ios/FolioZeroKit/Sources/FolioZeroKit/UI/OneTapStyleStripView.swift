@@ -226,9 +226,17 @@ public struct InPlaceTileActionDockView: View {
         frame?.locked == true || store.snapshot.lockedAssets[assetToken]?.locked == true
     }
 
-    /// Replacement candidates prioritized by same burst cluster first, then other overflow/unselected frames.
+    /// Replacement candidates computed strictly against the CURRENT publish mode's active members
+    /// (so a photo displayed on slide 10 of Carousel is never wrongly offered as an unselected replacement).
     private var replacementCandidates: [SemanticFrame] {
-        let activeTokens = Set(store.snapshot.plannedMomentsCells().map(\.frame.assetToken))
+        let activeTokens: Set<String> = switch store.snapshot.publishMode {
+        case .momentsGrid:
+            Set(store.snapshot.plannedMomentsCells().map(\.frame.assetToken))
+        case .xiaohongshuCarousel:
+            Set(store.snapshot.plannedCarouselSlides().flatMap { $0.frames.map(\.assetToken) })
+        case .longFormZine:
+            Set(store.snapshot.eligibleFrames.map(\.assetToken))
+        }
         let overflowEligible = store.snapshot.eligibleFrames.filter { !activeTokens.contains($0.assetToken) }
         let unselected = store.snapshot.culledFrames.filter { LocalAssetStore.shared.hasAsset(for: $0.assetToken) }
         let combined = overflowEligible + unselected

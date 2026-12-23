@@ -220,46 +220,60 @@ public enum MomentsGridPlanner {
             }
         }
 
-        // 4. Visual-balance outer ring around center hero (slot 4)
-        var coolPool = others.filter { $0.sceneCategory == .daylight || $0.sceneCategory == .indoor }
-        var warmPool = others.filter { $0.sceneCategory == .goldenHour }
-        var portraitPool = others.filter { $0.sceneCategory == .portrait }
-        var nightPool = others.filter { $0.sceneCategory == .nightScene }
+        // 4. Chronological breathing order around center hero (slot 4),
+        // keeping genuine time progression while preventing two night frames from clumping adjacently.
+        let orderedOthers: [SemanticFrame] = {
+            let hasReliableOrder = others.contains { localMetadata[$0.assetToken]?.capturedDate != nil }
+                || others.allSatisfy { !$0.capturedTimeBucket.isEmpty && $0.capturedTimeBucket != OnDevicePhotoAnalyzer.unknownTimeBucket }
+            if hasReliableOrder {
+                return others.sorted { a, b in
+                    if let da = localMetadata[a.assetToken]?.capturedDate,
+                       let db = localMetadata[b.assetToken]?.capturedDate,
+                       da != db
+                    {
+                        return da < db
+                    }
+                    if a.capturedTimeBucket != b.capturedTimeBucket {
+                        return a.capturedTimeBucket < b.capturedTimeBucket
+                    }
+                    return a.aestheticsScore > b.aestheticsScore
+                }
+            }
+            return others
+        }()
 
-        func takeFirst(from pool: inout [SemanticFrame]) -> SemanticFrame? {
-            guard !pool.isEmpty else { return nil }
-            return pool.removeFirst()
-        }
-
-        func takeAnyRemaining() -> SemanticFrame? {
-            if let f = takeFirst(from: &coolPool) { return f }
-            if let f = takeFirst(from: &warmPool) { return f }
-            if let f = takeFirst(from: &portraitPool) { return f }
-            if let f = takeFirst(from: &nightPool) { return f }
-            return nil
-        }
-
-        let totalSlots = selected.count
-        var slots = Array<SemanticFrame?>(repeating: nil, count: totalSlots)
+        let outerSlotIndices = [0, 1, 2, 3, 5, 6, 7, 8]
+        var slots = Array<SemanticFrame?>(repeating: nil, count: 9)
         slots[4] = heroFrame
-
-        let preferredPools: [(slot: Int, selector: () -> SemanticFrame?)] = [
-            (0, { takeFirst(from: &coolPool) }),
-            (1, { takeFirst(from: &warmPool) }),
-            (2, { takeFirst(from: &nightPool) ?? takeFirst(from: &coolPool) }),
-            (3, { takeFirst(from: &portraitPool) ?? takeFirst(from: &coolPool) }),
-            (5, { takeFirst(from: &coolPool) ?? takeFirst(from: &warmPool) }),
-            (6, { takeFirst(from: &warmPool) ?? takeFirst(from: &coolPool) }),
-            (7, { takeFirst(from: &coolPool) ?? takeFirst(from: &portraitPool) }),
-            (8, { takeFirst(from: &nightPool) ?? takeFirst(from: &warmPool) }),
-        ]
-
-        for entry in preferredPools where entry.slot < totalSlots && slots[entry.slot] == nil {
-            slots[entry.slot] = entry.selector()
+        for (offset, frame) in orderedOthers.prefix(8).enumerated() {
+            slots[outerSlotIndices[offset]] = frame
         }
 
-        for i in 0..<totalSlots where slots[i] == nil {
-            slots[i] = takeAnyRemaining()
+        // Preserve diagonal balance when two night frames land on adjacent slots (e.g. slots 7 & 8 -> swap 6 & 7)
+        let nightIndices = slots.enumerated().compactMap { idx, frame -> Int? in
+            frame?.sceneCategory == .nightScene ? idx : nil
+        }
+        if nightIndices.count == 2 && abs(nightIndices[0] - nightIndices[1]) == 1 {
+            let first = nightIndices[0]
+            let second = nightIndices[1]
+            if first == 7 && second == 8 {
+                slots.swapAt(6, 7)
+            } else if first == 0 && second == 1 {
+                slots.swapAt(1, 2)
+            } else if first == 6 && second == 7 {
+                slots.swapAt(7, 8)
+            } else if first == 2 && second == 3 {
+                slots.swapAt(3, 6)
+            } else if first == 5 && second == 6 {
+                slots.swapAt(2, 5)
+            } else {
+                let candidate = outerSlotIndices.first { candidateIdx in
+                    candidateIdx != first && candidateIdx != second && abs(candidateIdx - first) > 1
+                }
+                if let candidate {
+                    slots.swapAt(second, candidate)
+                }
+            }
         }
 
         return slots.enumerated().compactMap { idx, optFrame in
@@ -361,6 +375,8 @@ public struct EditorialCarouselSlide: Sendable, Equatable, Identifiable {
         case cover
         case singlePlate
         case diptych
+        case triptychPlate
+        case cinemaWide
     }
 
     public let id: String
@@ -400,8 +416,11 @@ public struct EditorialCarouselSlide: Sendable, Equatable, Identifiable {
 }
 
 public enum EditorialCarouselPlanner {
+    /// Platform hard ceiling (Xiaohongshu max 18 slides per post).
+    public static let maxSlideCount = 18
+
     /// Plans a restrained, zero-jargon sequence of 3:4 magazine cards covering curated frames.
-    /// When `pinnedOrder` is supplied, preserves exact member set and page ordering without drifting across mode switches.
+    /// Enforces the 18-page hard ceiling and adapts slide composition to `archetype` (triptych plate, cinema widescreen, or editorial deck).
     /// Demo-specific titles & scene copy NEVER leak to user-imported photo sets.
     public static func planSlides(
         frames: [SemanticFrame],
@@ -412,7 +431,8 @@ public enum EditorialCarouselPlanner {
         userLockedCoverToken: String? = nil,
         localMetadata: [String: FrameLocalMetadata] = [:],
         isBuiltInDemo: Bool? = nil,
-        pinnedOrder: [String]? = nil
+        pinnedOrder: [String]? = nil,
+        archetype: AdaptivePresentationArchetype? = nil
     ) -> [EditorialCarouselSlide] {
         let allEligible = frames.filter { !$0.isCulled }
         guard !allEligible.isEmpty else { return [] }
@@ -469,10 +489,60 @@ public enum EditorialCarouselPlanner {
                 }
                 return trimmedTitle
             }
-            return isDemo ? "午后杉木与斜阳" : defaultUserTitle(for: eligible, localMetadata: localMetadata)
+            return isDemo ? BuiltInFixtures.defaultDemoTitle : defaultUserTitle(for: eligible, localMetadata: localMetadata)
         }()
 
         let countLabel = "\(eligible.count) 张精选"
+
+        // Archetype ①: Minimalist Gallery Triptych / Diptych Single Plate (2-4 frames -> 1 museum 1200x1600 composite!)
+        if archetype == .galleryTriptychPlate && (2...4).contains(eligible.count) {
+            let plateFrames = Array(([coverFrame] + remaining).prefix(3))
+            let plateSub = plateFrames.count == 2 ? "2 张双联展板" : "\(plateFrames.count) 张三联展板"
+            return [
+                EditorialCarouselSlide(
+                    id: "slide_1_triptych_\(coverFrame.assetToken)",
+                    pageIndex: 1,
+                    totalPages: 1,
+                    kind: .triptychPlate,
+                    frames: plateFrames,
+                    title: resolvedTitle,
+                    subtitle: plateSub,
+                    caption: shortCaption(for: coverFrame, metadata: localMetadata[coverFrame.assetToken], isDemo: isDemo),
+                    issueLabel: plateSub,
+                    paletteHexes: swatches
+                ),
+            ]
+        }
+
+        // Archetype ②: Cinema Darkroom Widescreen Deck (16:10 / 4:3 frames in deep indigo space, never waist-sliced)
+        if archetype == .cinemaDarkroom {
+            let ordered = Array(([coverFrame] + remaining).prefix(maxSlideCount))
+            let total = ordered.count
+            return ordered.enumerated().map { offset, frame in
+                let timeText = FrameLocalMetadata.displayTimeText(
+                    for: frame,
+                    metadata: localMetadata[frame.assetToken],
+                    isBuiltInDemo: isDemo
+                )
+                let isFirst = (offset == 0)
+                let slideTitle = isFirst ? resolvedTitle : slideHeading(for: frame, isDemo: isDemo)
+                let slideSub: String? = isFirst
+                    ? ([timeText, "\(total) 张宽银幕"].compactMap { $0 }.joined(separator: " · "))
+                    : timeText
+                return EditorialCarouselSlide(
+                    id: "slide_cinema_\(offset + 1)_\(frame.assetToken)",
+                    pageIndex: offset + 1,
+                    totalPages: total,
+                    kind: .cinemaWide,
+                    frames: [frame],
+                    title: slideTitle,
+                    subtitle: slideSub,
+                    caption: shortCaption(for: frame, metadata: localMetadata[frame.assetToken], isDemo: isDemo),
+                    issueLabel: "\(total) 张宽银幕",
+                    paletteHexes: swatches
+                )
+            }
+        }
 
         struct DraftSlide {
             let kind: EditorialCarouselSlide.Kind
@@ -557,8 +627,32 @@ public enum EditorialCarouselPlanner {
             }
         }
 
-        let total = drafts.count
-        return drafts.enumerated().map { offset, draft in
+        // Enforce strict 18-slide ceiling (preserve cover + highest-value inner slides in natural reading order)
+        let cappedDrafts: [DraftSlide]
+        if drafts.count > maxSlideCount {
+            let coverDraft = drafts[0]
+            let innerIndexed = Array(drafts.dropFirst().enumerated())
+            let bestInnerIndices = Set(
+                innerIndexed
+                    .sorted { a, b in
+                        let scoreA = a.element.frames.map(\.aestheticsScore).max() ?? 0
+                        let scoreB = b.element.frames.map(\.aestheticsScore).max() ?? 0
+                        if abs(scoreA - scoreB) > 0.001 { return scoreA > scoreB }
+                        return a.offset < b.offset
+                    }
+                    .prefix(maxSlideCount - 1)
+                    .map(\.offset)
+            )
+            let keptInner = innerIndexed
+                .filter { bestInnerIndices.contains($0.offset) }
+                .map(\.element)
+            cappedDrafts = [coverDraft] + keptInner
+        } else {
+            cappedDrafts = drafts
+        }
+
+        let total = cappedDrafts.count
+        return cappedDrafts.enumerated().map { offset, draft in
             EditorialCarouselSlide(
                 id: "slide_\(offset + 1)_\(draft.frames.first?.assetToken ?? "empty")",
                 pageIndex: offset + 1,
@@ -714,7 +808,7 @@ public enum SocialCopyGenerator {
 
         // Built-in demo retains its authentic Kyoto sample context without forbidden jargon
         if isDemo {
-            let demoAnchor = anchor ?? "午后杉木与斜阳"
+            let demoAnchor = anchor ?? BuiltInFixtures.defaultDemoTitle
             switch style {
             case .minimal:
                 if hasNight && hasGolden {

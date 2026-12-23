@@ -27,7 +27,14 @@ public struct UnselectedPoolSheetView: View {
     }
 
     private var activeGridTokens: Set<String> {
-        Set(store.snapshot.plannedMomentsCells().map(\.frame.assetToken))
+        switch store.snapshot.publishMode {
+        case .momentsGrid:
+            return Set(store.snapshot.plannedMomentsCells().map(\.frame.assetToken))
+        case .xiaohongshuCarousel:
+            return Set(store.snapshot.plannedCarouselSlides().flatMap { $0.frames.map(\.assetToken) })
+        case .longFormZine:
+            return Set(store.snapshot.eligibleFrames.map(\.assetToken))
+        }
     }
 
     private var overflowEligible: [SemanticFrame] {

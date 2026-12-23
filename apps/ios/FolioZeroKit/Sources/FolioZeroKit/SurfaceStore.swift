@@ -97,12 +97,68 @@ public enum DiskLoadOutcome: Sendable, Equatable {
     case corrupted(fileURL: URL, detail: String)
 }
 
-/// Tracks the last genuinely confirmed Photos library save keyed by `(projectId, projectRevision, publishMode)`.
-/// Prevents accidental duplicate writes when tapping a "saved" button again.
+/// Cryptographic-style identity binding an export task / pending share bundle strictly to
+/// `(projectId, projectRevision, publishMode, adaptiveArchetype, paperThemeHash)` so a failed render
+/// on project B can NEVER expose or share stale files from project A.
+public struct ExportBindingKey: Sendable, Equatable, Hashable {
+    public let projectId: String
+    public let projectRevision: UInt64
+    public let publishMode: PublishMode
+    public let adaptiveArchetype: AdaptivePresentationArchetype
+    public let paperThemeHash: String
+
+    public init(
+        projectId: String,
+        projectRevision: UInt64,
+        publishMode: PublishMode,
+        adaptiveArchetype: AdaptivePresentationArchetype,
+        paperThemeHash: String
+    ) {
+        self.projectId = projectId
+        self.projectRevision = projectRevision
+        self.publishMode = publishMode
+        self.adaptiveArchetype = adaptiveArchetype
+        self.paperThemeHash = paperThemeHash
+    }
+}
+
+/// Real rendered export bundle bound to a specific export task and project state.
+public struct RenderedExportBundle: Identifiable, Equatable, Sendable {
+    public let id: UUID // exportTaskID
+    public let binding: ExportBindingKey
+    public let fileURLs: [URL]
+    public let previewThumbURLs: [URL]
+    public let itemCount: Int
+    public let unitLabel: String
+
+    public var mode: PublishMode { binding.publishMode }
+    public var projectRevision: UInt64 { binding.projectRevision }
+
+    public init(
+        id: UUID,
+        binding: ExportBindingKey,
+        fileURLs: [URL],
+        previewThumbURLs: [URL],
+        itemCount: Int,
+        unitLabel: String
+    ) {
+        self.id = id
+        self.binding = binding
+        self.fileURLs = fileURLs
+        self.previewThumbURLs = previewThumbURLs
+        self.itemCount = itemCount
+        self.unitLabel = unitLabel
+    }
+}
+
+/// Tracks the last genuinely confirmed Photos library save keyed by `(projectId, projectRevision, publishMode, archetype, paperThemeHash)`.
+/// Strictly separated from transient `pendingShareBundle` so failed renders on another project never cross-contaminate.
 public struct SavedExportRecord: Sendable, Equatable {
     public let projectId: String
     public let projectRevision: UInt64
     public let publishMode: PublishMode
+    public let adaptiveArchetype: AdaptivePresentationArchetype
+    public let paperThemeHash: String
     public let fileURLs: [URL]
     public let savedCount: Int
     public let savedAt: Date
@@ -111,6 +167,8 @@ public struct SavedExportRecord: Sendable, Equatable {
         projectId: String,
         projectRevision: UInt64,
         publishMode: PublishMode,
+        adaptiveArchetype: AdaptivePresentationArchetype = .editorialZineDeck,
+        paperThemeHash: String = AmbientPaperTheme.warmRicePaper.themeHash,
         fileURLs: [URL],
         savedCount: Int,
         savedAt: Date = Date()
@@ -118,6 +176,8 @@ public struct SavedExportRecord: Sendable, Equatable {
         self.projectId = projectId
         self.projectRevision = projectRevision
         self.publishMode = publishMode
+        self.adaptiveArchetype = adaptiveArchetype
+        self.paperThemeHash = paperThemeHash
         self.fileURLs = fileURLs
         self.savedCount = savedCount
         self.savedAt = savedAt
@@ -227,6 +287,8 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
     public var activeMomentsOrder: [String]
     /// Independently persisted 3:4 Carousel member set & slide ordering.
     public var activeCarouselOrder: [String]
+    /// Optional user-selected adaptive presentation archetype ("换个感觉 ↻"); nil means automatic DNA choice.
+    public var preferredAdaptiveArchetype: AdaptivePresentationArchetype?
     /// Last user edit timestamp for multi-project sorting.
     public var updatedAt: Date
 
@@ -236,7 +298,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         case lastAssistantSummary, lastReasoning, userConfirmedAudit, themePreference
         case serverBaseURL, activeRunId, monochromeAssets
         case userLockedCoverToken, frameLocalMetadata
-        case projectRevision, activeMomentsOrder, activeCarouselOrder, updatedAt
+        case projectRevision, activeMomentsOrder, activeCarouselOrder, preferredAdaptiveArchetype, updatedAt
     }
 
     public init(
@@ -244,7 +306,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         threadId: String = BuiltInFixtures.threadId,
         surfaceId: String = BuiltInFixtures.surfaceId,
         rootComponentId: String = "folio_root",
-        title: String = "午后杉木与斜阳",
+        title: String = BuiltInFixtures.defaultDemoTitle,
         narrativeAnchor: String? = nil,
         narrativeStyle: NarrativeStyle = .editorialClassic,
         publishMode: PublishMode = .momentsGrid,
@@ -267,6 +329,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         projectRevision: UInt64 = 1,
         activeMomentsOrder: [String] = [],
         activeCarouselOrder: [String] = [],
+        preferredAdaptiveArchetype: AdaptivePresentationArchetype? = nil,
         updatedAt: Date = Date()
     ) {
         self.tripId = tripId
@@ -296,6 +359,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         self.projectRevision = projectRevision
         self.activeMomentsOrder = activeMomentsOrder
         self.activeCarouselOrder = activeCarouselOrder
+        self.preferredAdaptiveArchetype = preferredAdaptiveArchetype
         self.updatedAt = updatedAt
     }
 
@@ -328,11 +392,23 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         projectRevision = try c.decodeIfPresent(UInt64.self, forKey: .projectRevision) ?? 1
         activeMomentsOrder = try c.decodeIfPresent([String].self, forKey: .activeMomentsOrder) ?? []
         activeCarouselOrder = try c.decodeIfPresent([String].self, forKey: .activeCarouselOrder) ?? []
+        preferredAdaptiveArchetype = try c.decodeIfPresent(AdaptivePresentationArchetype.self, forKey: .preferredAdaptiveArchetype)
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
 
     public var isBuiltInDemo: Bool {
-        tripId == BuiltInFixtures.tripId
+        BuiltInFixtures.isBuiltInDemoTripId(tripId)
+    }
+
+    /// Deterministic CollectionStyleDNA derived purely from collection frames (never system dark/light mode).
+    public func computedStyleDNA() -> CollectionStyleDNA {
+        CollectionAtmosphereEngine.analyze(
+            frames: frames,
+            localMetadata: frameLocalMetadata,
+            paletteHexes: palette,
+            overrideArchetype: preferredAdaptiveArchetype,
+            isBuiltInDemo: isBuiltInDemo
+        )
     }
 
     public var eligibleFrames: [SemanticFrame] {
@@ -379,14 +455,19 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
     }
 
     /// Single frozen 3:4 carousel slide sequence shared across preview, copy generation, and export.
-    /// Uses independently persisted `activeCarouselOrder` when customized, otherwise stays aligned with the
-    /// active Moments member selection so switching modes never drifts members.
+    /// Decoupled from 9-slot `activeMomentsOrder` when eligibleFrames > 9 so dragging in Moments Grid
+    /// NEVER truncates a 15-photo carousel down to 9 photos!
     public func plannedCarouselSlides() -> [EditorialCarouselSlide] {
+        let eligible = eligibleFrames
         let resolvedOrder: [String]? = {
             if !activeCarouselOrder.isEmpty { return activeCarouselOrder }
-            if !activeMomentsOrder.isEmpty { return activeMomentsOrder }
+            // Only mirror activeMomentsOrder when the whole roll fits inside <= 9 photos
+            if !activeMomentsOrder.isEmpty && eligible.count <= 9 && activeMomentsOrder.count == eligible.count {
+                return activeMomentsOrder
+            }
             return nil
         }()
+        let dna = computedStyleDNA()
         return EditorialCarouselPlanner.planSlides(
             frames: frames,
             coverAssetToken: coverAssetToken,
@@ -396,7 +477,8 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
             userLockedCoverToken: userLockedCoverToken,
             localMetadata: frameLocalMetadata,
             isBuiltInDemo: isBuiltInDemo,
-            pinnedOrder: resolvedOrder
+            pinnedOrder: resolvedOrder,
+            archetype: dna.archetype
         )
     }
 
@@ -458,12 +540,22 @@ public final class SurfaceStore: ObservableObject {
     @Published public private(set) var projectSummaries: [FolioProjectSummary] = []
     @Published public private(set) var isViewingEmptyLanding: Bool = false
     @Published public private(set) var isReadOnlyDemoSession: Bool = false
+    @Published public private(set) var activeDemoShowcaseKind: BuiltInFixtures.DemoShowcaseKind = .kyotoFullWalk
     @Published public private(set) var corruptedArchiveError: String?
     @Published public private(set) var corruptedArchiveURL: URL?
     @Published public private(set) var lastSavedExport: SavedExportRecord?
+    // Batch 0 Anti-Cross-Contamination Export Session State (strictly separated from lastSavedExport)
+    @Published public private(set) var activeExportTaskID: UUID?
+    @Published public private(set) var pendingShareBundle: RenderedExportBundle?
+    @Published public private(set) var exportFailureMessage: String?
+    @Published public private(set) var exportPermissionDenied: Bool = false
+    @Published public private(set) var exportPermissionRestrictedMessage: String?
     @Published public private(set) var savedSceneStylePreferences: [String: String] = [:] // SceneCategory.rawValue -> DarkroomPreset.rawValue
     @Published public private(set) var activeConsentGrant: ConsentGrant?
     @Published public private(set) var includeAmbientKeywordsInRemote: Bool = false
+
+    private var projectIdBeforeDemo: String?
+    private var wasEmptyLandingBeforeDemo: Bool = false
 
     private struct UndoEntry {
         let snapshot: FolioSnapshot
@@ -678,23 +770,66 @@ public final class SurfaceStore: ObservableObject {
         }
     }
 
-    private func loadSeededBuiltInDemo(readOnly: Bool, persistToLegacyPath: Bool) {
-        let seedFrames = BuiltInFixtures.kyotoFrames()
-        var fresh = FolioSnapshot(
-            narrativeAnchor: "京都雨后半日建筑散步",
-            publishMode: snapshot.publishMode,
+    private func loadSeededBuiltInDemo(
+        kind: BuiltInFixtures.DemoShowcaseKind = .kyotoFullWalk,
+        readOnly: Bool,
+        persistToLegacyPath: Bool
+    ) {
+        activeDemoShowcaseKind = kind
+        let seedFrames = BuiltInFixtures.showcaseFrames(for: kind)
+        let seedMeta = BuiltInFixtures.showcaseLocalMetadata(for: kind)
+        let seedPalette = BuiltInFixtures.showcasePalette(for: kind)
+        let dna = CollectionAtmosphereEngine.analyze(
+            frames: seedFrames,
+            localMetadata: seedMeta,
+            paletteHexes: seedPalette,
+            isBuiltInDemo: true
+        )
+        let preferredMode: PublishMode = readOnly ? dna.recommendedPublishMode : snapshot.publishMode
+        let demoTitle = kind.fullTitle
+
+        let fresh = FolioSnapshot(
+            tripId: kind.tripId,
+            threadId: "thread_\(kind.tripId)",
+            surfaceId: "surf_\(kind.tripId)",
+            title: demoTitle,
+            narrativeAnchor: demoTitle,
+            publishMode: preferredMode,
+            frames: seedFrames,
+            palette: seedPalette,
             themePreference: snapshot.themePreference,
             serverBaseURL: snapshot.serverBaseURL,
-            frameLocalMetadata: BuiltInFixtures.kyotoLocalMetadata()
+            userLockedCoverToken: kind == .kyotoFullWalk ? nil : seedFrames.first?.assetToken,
+            frameLocalMetadata: seedMeta
         )
-        fresh.frames = seedFrames
+        fallbackAlert = nil
         snapshot = fresh
         isViewingEmptyLanding = false
         isReadOnlyDemoSession = readOnly
-        _ = applyEventBatchAtomically(BuiltInFixtures.initialKyotoEvents(), recordUndo: false, persistAfter: false)
-        snapshot.frames = seedFrames
-        snapshot.frameLocalMetadata = BuiltInFixtures.kyotoLocalMetadata()
-        recomputeGradeStrategy()
+        invalidateTransientExportState()
+
+        if kind == .kyotoFullWalk {
+            _ = applyEventBatchAtomically(BuiltInFixtures.initialKyotoEvents(), recordUndo: false, persistAfter: false)
+            snapshot.frames = seedFrames
+            snapshot.frameLocalMetadata = seedMeta
+            snapshot.palette = seedPalette
+            snapshot.title = demoTitle
+            snapshot.narrativeAnchor = demoTitle
+            snapshot.publishMode = preferredMode
+            recomputeGradeStrategy()
+        } else {
+            rebuildEditorialSurfaceFromFrames(narrativeStyle: .editorialClassic)
+            if let first = seedFrames.first {
+                snapshot.lockedAssets[first.assetToken] = LockedAssetRecord(
+                    locked: true,
+                    role: "cover",
+                    manualGrade: first.manualGrade
+                )
+            }
+            snapshot.title = demoTitle
+            snapshot.narrativeAnchor = demoTitle
+            snapshot.publishMode = preferredMode
+        }
         refreshAuditReport()
         if persistToLegacyPath && !readOnly {
             persistToDisk()
@@ -840,24 +975,30 @@ public final class SurfaceStore: ObservableObject {
 
     // MARK: - Multi-Project Switching & Read-Only Demo Showcase
 
-    /// Opens the built-in Kyoto sample as an isolated READ-ONLY showcase (never overwrites user projects).
-    public func openReadOnlyDemoShowcase() {
+    /// Opens one of the 3 curated showcase collections as an isolated READ-ONLY session
+    /// (never overwrites user projects, and remembers the exact pre-demo project to return to).
+    public func openReadOnlyDemoShowcase(kind: BuiltInFixtures.DemoShowcaseKind = .kyotoFullWalk) {
+        if !isReadOnlyDemoSession {
+            wasEmptyLandingBeforeDemo = isViewingEmptyLanding
+            projectIdBeforeDemo = (!isViewingEmptyLanding && !snapshot.isBuiltInDemo) ? snapshot.tripId : nil
+        }
         importEpoch &+= 1
         activeImportTask?.cancel()
         undoStack.removeAll()
         gradeUndoStack.removeAll()
         invalidateRemoteSession()
+        invalidateTransientExportState()
         corruptedArchiveError = nil
         corruptedArchiveURL = nil
-        loadSeededBuiltInDemo(readOnly: true, persistToLegacyPath: false)
+        loadSeededBuiltInDemo(kind: kind, readOnly: true, persistToLegacyPath: false)
         statusBanner = nil
     }
 
     /// Switches to a persisted user project by ID, incrementing projectRevision to invalidate stale tasks.
     @discardableResult
     public func switchToProject(projectId: String) -> Bool {
-        if projectId == BuiltInFixtures.tripId {
-            openReadOnlyDemoShowcase()
+        if let demoKind = BuiltInFixtures.demoShowcaseKind(forTripId: projectId) {
+            openReadOnlyDemoShowcase(kind: demoKind)
             return true
         }
         guard let url = snapshotFileURL(forProjectId: projectId) else { return false }
@@ -868,6 +1009,7 @@ public final class SurfaceStore: ObservableObject {
             undoStack.removeAll()
             gradeUndoStack.removeAll()
             invalidateRemoteSession()
+            invalidateTransientExportState()
             corruptedArchiveError = nil
             corruptedArchiveURL = nil
             loaded.projectRevision = max(1, loaded.projectRevision)
@@ -895,8 +1037,11 @@ public final class SurfaceStore: ObservableObject {
     /// Deletes a user project directory and updates the index (read-only demo cannot be deleted).
     @discardableResult
     public func deleteProject(projectId: String) -> Bool {
-        guard projectId != BuiltInFixtures.tripId else { return false }
+        guard !BuiltInFixtures.isBuiltInDemoTripId(projectId) else { return false }
         projectSummaries.removeAll { $0.projectId == projectId }
+        if projectIdBeforeDemo == projectId {
+            projectIdBeforeDemo = nil
+        }
         if let dir = snapshotFileURL(forProjectId: projectId)?.deletingLastPathComponent() {
             try? FileManager.default.removeItem(at: dir)
         }
@@ -906,6 +1051,7 @@ public final class SurfaceStore: ObservableObject {
             try? Self.writeAtomically(data, to: projectsIndexURL)
         }
         if snapshot.tripId == projectId {
+            invalidateTransientExportState()
             if let nextId = nextActiveId {
                 _ = switchToProject(projectId: nextId)
             } else {
@@ -918,21 +1064,55 @@ public final class SurfaceStore: ObservableObject {
         return true
     }
 
-    /// Leaves the read-only demo showcase back to the user's most recent project or clean empty landing.
+    /// Leaves the read-only demo showcase back to the EXACT project (or landing screen) the user came from.
     public func exitReadOnlyDemo() {
         guard isReadOnlyDemoSession else { return }
-        if let latest = projectSummaries.first {
-            _ = switchToProject(projectId: latest.projectId)
-        } else {
+        invalidateTransientExportState()
+        let priorId = projectIdBeforeDemo
+        let wasEmpty = wasEmptyLandingBeforeDemo
+        projectIdBeforeDemo = nil
+        wasEmptyLandingBeforeDemo = false
+
+        if !wasEmpty, let priorId, projectSummaries.contains(where: { $0.projectId == priorId }) {
+            if switchToProject(projectId: priorId) {
+                return
+            }
+        }
+        if wasEmpty || projectSummaries.isEmpty {
             isViewingEmptyLanding = true
             isReadOnlyDemoSession = false
             snapshot = FolioSnapshot(tripId: "empty_landing", title: "选照片开始", themePreference: snapshot.themePreference)
             refreshAuditReport()
+        } else if let latest = projectSummaries.first {
+            _ = switchToProject(projectId: latest.projectId)
         }
     }
 
     public func resetToBuiltInDemo() {
-        openReadOnlyDemoShowcase()
+        openReadOnlyDemoShowcase(kind: .kyotoFullWalk)
+    }
+
+    /// Cycles to the next suitable adaptive presentation archetype ("换个感觉 ↻") without complex dialogs.
+    @discardableResult
+    public func cycleAdaptiveArchetype() -> CollectionStyleDNA {
+        let currentDNA = snapshot.computedStyleDNA()
+        let nextArchetype = currentDNA.nextShuffledArchetype()
+        return setAdaptiveArchetype(nextArchetype)
+    }
+
+    @discardableResult
+    public func setAdaptiveArchetype(_ archetype: AdaptivePresentationArchetype) -> CollectionStyleDNA {
+        snapshot.preferredAdaptiveArchetype = archetype
+        let nextDNA = snapshot.computedStyleDNA()
+        // Align publishMode with the selected archetype so screen and export always match 1:1
+        if snapshot.publishMode != nextDNA.recommendedPublishMode {
+            snapshot.publishMode = nextDNA.recommendedPublishMode
+        }
+        snapshot.projectRevision &+= 1
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        persistToDisk()
+        return nextDNA
     }
 
     // MARK: - Scene Style Memory (Local Only + One-Tap Clear)
@@ -986,21 +1166,129 @@ public final class SurfaceStore: ObservableObject {
         return decoded
     }
 
-    // MARK: - Anti-Duplicate Save State Tracking
+    // MARK: - Anti-Cross-Contamination Export Session & Anti-Duplicate Save Tracking
+
+    public var currentExportBindingKey: ExportBindingKey {
+        let dna = snapshot.computedStyleDNA()
+        return ExportBindingKey(
+            projectId: snapshot.tripId,
+            projectRevision: snapshot.projectRevision,
+            publishMode: snapshot.publishMode,
+            adaptiveArchetype: dna.archetype,
+            paperThemeHash: dna.paperTheme.themeHash
+        )
+    }
+
+    /// Starts a new export task and IMMEDIATELY clears any previous pending share bundle and error state
+    /// so a failed render on Project B can NEVER expose or share stale files from Project A.
+    public func beginExportTask() -> (taskID: UUID, binding: ExportBindingKey) {
+        let taskID = UUID()
+        let binding = currentExportBindingKey
+        activeExportTaskID = taskID
+        pendingShareBundle = nil
+        exportFailureMessage = nil
+        exportPermissionDenied = false
+        exportPermissionRestrictedMessage = nil
+        return (taskID, binding)
+    }
+
+    /// Clears transient pending share bundle and error alerts on project/mode/revision switch.
+    public func invalidateTransientExportState() {
+        activeExportTaskID = nil
+        pendingShareBundle = nil
+        exportFailureMessage = nil
+        exportPermissionDenied = false
+        exportPermissionRestrictedMessage = nil
+    }
+
+    /// Accepts a rendered export bundle ONLY when its taskID, full ExportBindingKey, and on-disk files all match.
+    @discardableResult
+    public func acceptRenderedExportBundle(_ bundle: RenderedExportBundle, forTaskID taskID: UUID) -> Bool {
+        guard activeExportTaskID == taskID,
+              bundle.id == taskID,
+              bundle.binding == currentExportBindingKey,
+              !bundle.fileURLs.isEmpty,
+              bundle.fileURLs.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) })
+        else {
+            return false
+        }
+        pendingShareBundle = bundle
+        exportFailureMessage = nil
+        return true
+    }
+
+    /// Records render/write failure for the active task and guarantees `pendingShareBundle` is wiped if render failed.
+    public func recordExportFailure(forTaskID taskID: UUID, message: String, clearPendingBundle: Bool = true) {
+        guard activeExportTaskID == taskID else { return }
+        if clearPendingBundle {
+            pendingShareBundle = nil
+        }
+        exportFailureMessage = message
+    }
+
+    /// Records Photos permission denied/restricted for the active task (only preserves bundle if it belongs to this exact task).
+    public func recordExportPermissionOutcome(forTaskID taskID: UUID, denied: Bool, restrictedMessage: String?) {
+        guard activeExportTaskID == taskID else { return }
+        exportPermissionDenied = denied
+        exportPermissionRestrictedMessage = restrictedMessage
+    }
+
+    /// Double-checks binding ownership and on-disk file existence before returning files to UIActivityViewController.
+    public func validatedShareableFileURLs() -> [URL]? {
+        let current = currentExportBindingKey
+        if let pending = pendingShareBundle,
+           pending.binding == current,
+           !pending.fileURLs.isEmpty,
+           pending.fileURLs.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) })
+        {
+            return pending.fileURLs
+        }
+        if let saved = lastSavedExport,
+           saved.projectId == current.projectId,
+           saved.projectRevision == current.projectRevision,
+           saved.publishMode == current.publishMode,
+           saved.adaptiveArchetype == current.adaptiveArchetype,
+           saved.paperThemeHash == current.paperThemeHash,
+           !saved.fileURLs.isEmpty,
+           saved.fileURLs.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) })
+        {
+            return saved.fileURLs
+        }
+        return nil
+    }
 
     public func hasAlreadySavedCurrentExport(for mode: PublishMode? = nil) -> Bool {
         let targetMode = mode ?? snapshot.publishMode
         guard let record = lastSavedExport else { return false }
+        let dna = snapshot.computedStyleDNA()
         return record.projectId == snapshot.tripId
             && record.projectRevision == snapshot.projectRevision
             && record.publishMode == targetMode
+            && record.adaptiveArchetype == dna.archetype
+            && record.paperThemeHash == dna.paperTheme.themeHash
     }
 
-    public func markExportSavedToPhotos(mode: PublishMode, fileURLs: [URL], count: Int) {
+    public func markExportSavedToPhotos(
+        mode: PublishMode,
+        fileURLs: [URL],
+        count: Int,
+        expectedBinding: ExportBindingKey? = nil
+    ) {
+        let current = currentExportBindingKey
+        if let expectedBinding, expectedBinding != current {
+            return
+        }
+        guard !fileURLs.isEmpty,
+              fileURLs.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) })
+        else {
+            return
+        }
         lastSavedExport = SavedExportRecord(
-            projectId: snapshot.tripId,
-            projectRevision: snapshot.projectRevision,
+            projectId: current.projectId,
+            projectRevision: current.projectRevision,
             publishMode: mode,
+            adaptiveArchetype: current.adaptiveArchetype,
+            paperThemeHash: current.paperThemeHash,
             fileURLs: fileURLs,
             savedCount: count
         )
@@ -1847,12 +2135,13 @@ public final class SurfaceStore: ObservableObject {
         var working = snapshot
         let wasCover = (working.coverAssetToken == oldToken) || (working.userLockedCoverToken == oldToken)
 
-        // Freeze current visual grid & carousel orders before modifying members so slot index stays rock-solid
+        // Freeze current visual grid & carousel orders before modifying members so slot index stays rock-solid.
+        // Never truncate a >9-photo carousel down to 9 slots when initializing carouselOrder!
         var momentsOrder = working.activeMomentsOrder.isEmpty
             ? working.plannedMomentsCells().map(\.frame.assetToken)
             : working.activeMomentsOrder
         var carouselOrder = working.activeCarouselOrder.isEmpty
-            ? momentsOrder
+            ? working.eligibleFrames.map(\.assetToken)
             : working.activeCarouselOrder
 
         if let slotPos = momentsOrder.firstIndex(of: oldToken) {
@@ -1928,23 +2217,17 @@ public final class SurfaceStore: ObservableObject {
         order.swapAt(fromIndex, toIndex)
         working.activeMomentsOrder = order
 
-        // If dragged into the center slot of a full 9-grid (index 4), promote to cover automatically
+        // If dragged into the center slot of a full 9-grid (index 4), promote to cover in a single atomic transaction
+        // that keeps HeroSpread root, old cover lock, and SplitSpread body in sync without truncating activeCarouselOrder.
         if order.count == 9 && (toIndex == 4 || fromIndex == 4) {
             let centerToken = order[4]
-            working.userLockedCoverToken = centerToken
-            if let idx = working.frames.firstIndex(where: { $0.assetToken == centerToken }) {
-                working.frames[idx].locked = true
-                working.lockedAssets[centerToken] = LockedAssetRecord(
-                    locked: true,
-                    role: "cover",
-                    manualGrade: working.frames[idx].manualGrade
-                )
-            }
+            Self.synchronizeCoverTransaction(to: centerToken, on: &working)
         }
 
         working.projectRevision &+= 1
         snapshot = working
         mutationGeneration += 1
+        invalidateTransientExportState()
         invalidateSessionConsent()
         refreshAuditReport()
         persistToDisk()
@@ -2126,6 +2409,13 @@ public final class SurfaceStore: ObservableObject {
         corruptedArchiveURL = nil
 
         if shouldStartFreshProject {
+            let initialPalette = OnDevicePhotoAnalyzer.aggregateDominantPalette(from: analysis.frames.filter { !$0.isCulled })
+            let initialDNA = CollectionAtmosphereEngine.analyze(
+                frames: analysis.frames,
+                localMetadata: analysis.localMetadataByToken,
+                paletteHexes: initialPalette,
+                isBuiltInDemo: false
+            )
             let newSnap = FolioSnapshot(
                 tripId: targetTripId,
                 threadId: "thread_\(targetTripId)",
@@ -2133,9 +2423,9 @@ public final class SurfaceStore: ObservableObject {
                 title: "这组照片",
                 narrativeAnchor: nil,
                 narrativeStyle: .editorialClassic,
-                publishMode: .momentsGrid,
+                publishMode: initialDNA.recommendedPublishMode,
                 frames: analysis.frames,
-                palette: OnDevicePhotoAnalyzer.aggregateDominantPalette(from: analysis.frames.filter { !$0.isCulled }),
+                palette: initialPalette,
                 themePreference: snapshot.themePreference,
                 serverBaseURL: snapshot.serverBaseURL,
                 userLockedCoverToken: nil,
@@ -2146,13 +2436,12 @@ public final class SurfaceStore: ObservableObject {
             isViewingEmptyLanding = false
             isReadOnlyDemoSession = false
         } else {
-            // Preserve all existing user decisions: locked cover, manual grades, culled frames, Moments & Carousel orders
+            // Preserve all existing user decisions: locked cover, manual grades, culled frames, Moments & Carousel orders.
+            // If Carousel had no custom order, keep it empty so new frames automatically participate without 9-slot truncation!
             let priorMomentsOrder = snapshot.activeMomentsOrder.isEmpty
                 ? snapshot.plannedMomentsCells().map(\.frame.assetToken)
                 : snapshot.activeMomentsOrder
-            let priorCarouselOrder = snapshot.activeCarouselOrder.isEmpty
-                ? priorMomentsOrder
-                : snapshot.activeCarouselOrder
+            let priorCarouselOrder = snapshot.activeCarouselOrder
 
             snapshot.frames.append(contentsOf: analysis.frames)
             for (token, meta) in analysis.localMetadataByToken {
@@ -2162,6 +2451,7 @@ public final class SurfaceStore: ObservableObject {
             snapshot.activeCarouselOrder = priorCarouselOrder
             snapshot.projectRevision &+= 1
         }
+        invalidateTransientExportState()
 
         snapshot.palette = OnDevicePhotoAnalyzer.aggregateDominantPalette(from: snapshot.eligibleFrames)
         rebuildEditorialSurfaceFromFrames(narrativeStyle: snapshot.narrativeStyle)
@@ -2259,118 +2549,40 @@ public final class SurfaceStore: ObservableObject {
 
         switch targetStyle {
         case .minimalWhitespace:
-            heroTitle = activeAnchor ?? (isDemo ? "午后杉木与斜阳" : defaultUserTitle)
+            heroTitle = activeAnchor ?? (isDemo ? BuiltInFixtures.defaultDemoTitle : defaultUserTitle)
         case .architecturalZine:
             heroTitle = activeAnchor ?? (isDemo ? "光影与几何" : defaultUserTitle)
         case .cinematicContact:
-            heroTitle = activeAnchor ?? (isDemo ? "午后杉木与斜阳" : defaultUserTitle)
+            heroTitle = activeAnchor ?? (isDemo ? BuiltInFixtures.defaultDemoTitle : defaultUserTitle)
         case .editorialClassic:
-            heroTitle = activeAnchor ?? (isDemo ? "午后杉木与斜阳" : defaultUserTitle)
+            heroTitle = activeAnchor ?? (isDemo ? BuiltInFixtures.defaultDemoTitle : defaultUserTitle)
         }
 
         let secondary = eligible.filter { $0.assetToken != coverToken }
-        let splitItems: [JSONValue] = secondary.map { f in
-            var captionParts: [String] = []
-            if let localCap = f.localCaption, !localCap.isEmpty {
-                captionParts.append(localCap)
-            } else if isDemo {
-                if f.assetToken == BuiltInFixtures.archToken {
-                    captionParts.append("清水混凝土切开冷蓝天空。")
-                } else if f.assetToken == BuiltInFixtures.coffeeToken {
-                    captionParts.append("斜阳落进手冲杯沿。")
-                } else {
-                    captionParts.append(f.sceneCategory.displayName)
-                }
-            } else {
-                captionParts.append(f.sceneCategory.displayName)
-                if let timeText = FrameLocalMetadata.displayTimeText(
-                    for: f,
-                    metadata: snapshot.frameLocalMetadata[f.assetToken],
-                    isBuiltInDemo: false
-                ) {
-                    captionParts.append(timeText)
-                }
-            }
-            return .object([
-                "assetToken": .string(f.assetToken),
-                "caption": .string(captionParts.joined(separator: " · ")),
-            ])
-        }
+        let chaptered = Self.buildChapteredSpreadComponents(
+            secondaryFrames: secondary,
+            chapters: chapters,
+            narrativeStyle: targetStyle,
+            whitespaceScale: whitespaceScale,
+            isDemo: isDemo,
+            localMetadata: snapshot.frameLocalMetadata
+        )
 
-        var children: [JSONValue] = []
+        var children: [JSONValue] = [.string("palette_strip")]
         var components: [JSONValue] = []
 
-        if targetStyle == .minimalWhitespace {
-            children = [
-                .string("palette_strip"),
-                .string("divider_minimal"),
-                .string("note_opening"),
-                .string("split_midday"),
-                .string("filmstrip_sequence"),
-                .string("grade_strategy_card"),
-            ]
-            let openingLabel = isDemo ? "清晨到夜色" : (chapters.first?.title ?? "这组精选")
-            let openingTime = isDemo ? "07:30-20:30" : (chapters.first?.timeRangeText ?? "")
-            components.append(.object([
-                "id": .string("divider_minimal"),
-                "component": .object([
-                    "SectionDivider": .object([
-                        "label": .string(openingLabel),
-                        "chapterIndex": .int(1),
-                        "timeBucket": .string(openingTime),
-                        "style": .string("spacious"),
-                        "whitespaceScale": .double(whitespaceScale),
-                    ]),
-                ]),
-            ]))
-            components.append(.object([
-                "id": .string("note_opening"),
-                "component": .object([
-                    "EditorialNote": .object([
-                        "kicker": .string(""),
-                        "headline": .string("留白即呼吸"),
-                        "body": .string(
-                            isDemo
-                                ? "收起多余文字、放大四周留白，让石板巷、清水墙与夜灯各自安静呈现。"
-                                : "放大页边距，减少多余装饰，让每一张照片的光线与构图成为主角。"
-                        ),
-                        "tone": .string("minimal"),
-                        "align": .string("center"),
-                    ]),
-                ]),
-            ]))
-        } else if targetStyle == .cinematicContact {
-            children = [
-                .string("palette_strip"),
-                .string("filmstrip_sequence"),
-                .string("split_midday"),
-                .string("grade_strategy_card"),
-            ]
+        if targetStyle == .cinematicContact {
+            children.append(.string("filmstrip_sequence"))
+            children.append(contentsOf: chaptered.childIds.map { .string($0) })
+            children.append(.string("grade_strategy_card"))
         } else {
-            children = [
-                .string("palette_strip"),
-                .string("split_midday"),
-                .string("divider_night"),
-                .string("filmstrip_sequence"),
-                .string("grade_strategy_card"),
-            ]
-            let secondChapter = chapters.count >= 2 ? chapters[1] : chapters.first
-            let dividerLabel = isDemo ? "雨后夜色" : (secondChapter?.title ?? "精选细节")
-            let dividerTime = isDemo ? "19:45-21:00" : (secondChapter?.timeRangeText ?? "")
-            components.append(.object([
-                "id": .string("divider_night"),
-                "component": .object([
-                    "SectionDivider": .object([
-                        "label": .string(dividerLabel),
-                        "chapterIndex": .int(2),
-                        "timeBucket": .string(dividerTime),
-                        "style": .string("hairline"),
-                    ]),
-                ]),
-            ]))
+            // Never inject instructional EditorialNote copy ("放大页边距，减少多余装饰…") into the printed artwork!
+            children.append(contentsOf: chaptered.childIds.map { .string($0) })
+            children.append(.string("filmstrip_sequence"))
+            children.append(.string("grade_strategy_card"))
         }
 
-        components.insert(.object([
+        components.append(.object([
             "id": .string("folio_root"),
             "component": .object([
                 "HeroSpread": .object([
@@ -2385,7 +2597,7 @@ public final class SurfaceStore: ObservableObject {
                     "children": .array(children),
                 ]),
             ]),
-        ]), at: 0)
+        ]))
 
         components.append(.object([
             "id": .string("palette_strip"),
@@ -2398,29 +2610,7 @@ public final class SurfaceStore: ObservableObject {
             ]),
         ]))
 
-        let splitCaption: String = {
-            if isDemo {
-                return targetStyle == .minimalWhitespace
-                    ? "大留白装裱，让混凝土与斜阳各自呼吸。"
-                    : "斜阳落进手冲杯沿。"
-            }
-            return secondary.dropFirst().first?.localCaption ?? ""
-        }()
-
-        components.append(.object([
-            "id": .string("split_midday"),
-            "component": .object([
-                "SplitSpread": .object([
-                    "layout": .string(targetStyle == .minimalWhitespace ? "minimal_framed" : "asymmetric_60_40"),
-                    "title": .string(isDemo ? "光影对位" : "画面呼应"),
-                    "caption": .string(splitCaption),
-                    "ratio": .string(targetStyle == .minimalWhitespace ? "1:1" : "3:2"),
-                    "spacing": .int(targetStyle == .minimalWhitespace ? 20 : 12),
-                    "whitespaceScale": .double(whitespaceScale),
-                    "items": .array(splitItems),
-                ]),
-            ]),
-        ]))
+        components.append(contentsOf: chaptered.components)
 
         components.append(.object([
             "id": .string("filmstrip_sequence"),
@@ -2614,20 +2804,23 @@ public final class SurfaceStore: ObservableObject {
     public func setPublishMode(_ mode: PublishMode) {
         guard snapshot.publishMode != mode else { return }
         snapshot.publishMode = mode
+        invalidateTransientExportState()
         persistToDisk()
     }
 
-    public func setCoverAsset(assetToken: String) {
-        guard let idx = snapshot.frames.firstIndex(where: { $0.assetToken == assetToken && !$0.isCulled }) else { return }
-        pushUndoSnapshot(kind: .relayout, label: "撤回更换封面")
-        var updated = snapshot
-        // Unlock previous cover role entry if different
-        if let prevCover = updated.coverAssetToken, prevCover != assetToken {
+    /// Single atomic transaction synchronizing HeroSpread root, lock flags, and SplitSpread body items
+    /// so promoting a new cover never duplicates it in the body or drops the displaced old cover.
+    private static func synchronizeCoverTransaction(to assetToken: String, on updated: inout FolioSnapshot) {
+        guard let idx = updated.frames.firstIndex(where: { $0.assetToken == assetToken && !$0.isCulled }) else { return }
+        let prevCover = updated.coverAssetToken
+
+        if let prevCover, prevCover != assetToken {
             if let prevIdx = updated.frames.firstIndex(where: { $0.assetToken == prevCover }) {
                 updated.frames[prevIdx].locked = false
             }
             updated.lockedAssets.removeValue(forKey: prevCover)
         }
+
         updated.frames[idx].locked = true
         updated.userLockedCoverToken = assetToken
         updated.lockedAssets[assetToken] = LockedAssetRecord(
@@ -2635,6 +2828,7 @@ public final class SurfaceStore: ObservableObject {
             role: "cover",
             manualGrade: updated.frames[idx].manualGrade
         )
+
         if let root = updated.components[updated.rootComponentId], root.componentName == "HeroSpread" {
             var props = root.props
             props["assetToken"] = .string(assetToken)
@@ -2645,7 +2839,80 @@ public final class SurfaceStore: ObservableObject {
                 component: ["HeroSpread": .object(props)]
             )
         }
-        // Keep persisted Moments & Carousel orders synchronized with newly pinned cover
+
+        // Synchronize SplitSpread body nodes: replace newCover with prevCover (no body duplication, no lost old cover)
+        if let prevCover, prevCover != assetToken {
+            let prevEligible = updated.frames.first(where: { $0.assetToken == prevCover && !$0.isCulled })
+            var replacedInBody = false
+            var firstSplitId: String?
+
+            let splitIds = updated.components.values
+                .filter { $0.componentName == "SplitSpread" }
+                .map(\.id)
+                .sorted()
+
+            for splitId in splitIds {
+                guard let node = updated.components[splitId] else { continue }
+                if firstSplitId == nil { firstSplitId = splitId }
+                var props = node.props
+                var items = props["items"]?.arrayValue ?? []
+                var mutated = false
+
+                for i in items.indices {
+                    if items[i]["assetToken"]?.stringValue == assetToken {
+                        if !replacedInBody, let prevFrame = prevEligible {
+                            items[i] = .object([
+                                "assetToken": .string(prevCover),
+                                "caption": .string(prevFrame.localCaption ?? prevFrame.sceneCategory.displayName),
+                            ])
+                            replacedInBody = true
+                        } else {
+                            items[i] = .null
+                        }
+                        mutated = true
+                    }
+                }
+                if mutated {
+                    let cleaned = items.filter { $0 != .null }
+                    props["items"] = .array(cleaned)
+                    updated.components[splitId] = A2UIComponentNode(
+                        id: splitId,
+                        component: ["SplitSpread": .object(props)]
+                    )
+                }
+            }
+
+            // If prevCover wasn't swapped into an existing body slot and isn't already in any SplitSpread, insert it at start of first SplitSpread
+            if !replacedInBody, let prevFrame = prevEligible, let targetSplitId = firstSplitId,
+               let node = updated.components[targetSplitId]
+            {
+                let alreadyPresent = splitIds.contains { sid in
+                    let items = updated.components[sid]?.props["items"]?.arrayValue ?? []
+                    return items.contains { $0["assetToken"]?.stringValue == prevCover }
+                }
+                if !alreadyPresent {
+                    var props = node.props
+                    var items = props["items"]?.arrayValue ?? []
+                    items.insert(.object([
+                        "assetToken": .string(prevCover),
+                        "caption": .string(prevFrame.localCaption ?? prevFrame.sceneCategory.displayName),
+                    ]), at: 0)
+                    props["items"] = .array(items)
+                    updated.components[targetSplitId] = A2UIComponentNode(
+                        id: targetSplitId,
+                        component: ["SplitSpread": .object(props)]
+                    )
+                }
+            }
+        }
+    }
+
+    public func setCoverAsset(assetToken: String) {
+        guard snapshot.frames.contains(where: { $0.assetToken == assetToken && !$0.isCulled }) else { return }
+        pushUndoSnapshot(kind: .relayout, label: "撤回更换封面")
+        var updated = snapshot
+        Self.synchronizeCoverTransaction(to: assetToken, on: &updated)
+        // Keep persisted Moments order synchronized with newly pinned cover (without truncating Carousel)
         if !updated.activeMomentsOrder.isEmpty {
             if let existingPos = updated.activeMomentsOrder.firstIndex(of: assetToken) {
                 let targetIdx = MomentsGridLayoutSpec.heroSlotIndex(for: updated.activeMomentsOrder.count)
@@ -2657,6 +2924,7 @@ public final class SurfaceStore: ObservableObject {
         updated.projectRevision &+= 1
         snapshot = updated
         mutationGeneration += 1
+        invalidateTransientExportState()
         invalidateSessionConsent()
         recomputeGradeStrategy(referenceToken: assetToken)
         refreshAuditReport()
@@ -2863,6 +3131,196 @@ public final class SurfaceStore: ObservableObject {
         }
     }
 
+    /// Shared chaptered SplitSpread + SectionDivider builder so every SectionDivider is strictly placed
+    /// BEFORE its own chapter's photos (never trailing after all photos), with zero empty dividers.
+    private static func buildChapteredSpreadComponents(
+        secondaryFrames: [SemanticFrame],
+        chapters: [PhotoTimeChapter],
+        narrativeStyle: NarrativeStyle,
+        whitespaceScale: Double,
+        isDemo: Bool,
+        localMetadata: [String: FrameLocalMetadata]
+    ) -> (childIds: [String], components: [JSONValue]) {
+        func makeSplitItem(_ f: SemanticFrame) -> JSONValue {
+            var captionParts: [String] = []
+            if let localCap = f.localCaption, !localCap.isEmpty {
+                captionParts.append(localCap)
+            } else if isDemo {
+                switch f.assetToken {
+                case BuiltInFixtures.archToken: captionParts.append("清水混凝土切开冷蓝天空。")
+                case BuiltInFixtures.coffeeToken: captionParts.append("斜阳落进手冲杯沿。")
+                case BuiltInFixtures.portraitToken: captionParts.append("白川桥畔自然光人像")
+                case BuiltInFixtures.matchaToken: captionParts.append("木桌上的抹茶与和菓子")
+                case BuiltInFixtures.bambooToken: captionParts.append("灰泥墙面与午后竹影")
+                case BuiltInFixtures.tramToken: captionParts.append("黄昏有轨电车驶过河桥")
+                case BuiltInFixtures.nightToken: captionParts.append("雨夜灯笼巷与湿润石板")
+                case BuiltInFixtures.rainWindowToken: captionParts.append("雨滴玻璃与街灯散景")
+                default: captionParts.append(f.sceneCategory.displayName)
+                }
+            } else {
+                captionParts.append(f.sceneCategory.displayName)
+                if let timeText = FrameLocalMetadata.displayTimeText(
+                    for: f,
+                    metadata: localMetadata[f.assetToken],
+                    isBuiltInDemo: false
+                ) {
+                    captionParts.append(timeText)
+                }
+            }
+            return .object([
+                "assetToken": .string(f.assetToken),
+                "caption": .string(captionParts.joined(separator: " · ")),
+            ])
+        }
+
+        let layoutStr = narrativeStyle == .minimalWhitespace ? "minimal_framed" : "asymmetric_60_40"
+        let ratioStr = narrativeStyle == .minimalWhitespace ? "1:1" : "3:2"
+        let spacingInt = narrativeStyle == .minimalWhitespace ? 20 : 12
+
+        guard !secondaryFrames.isEmpty else { return ([], []) }
+
+        var childIds: [String] = []
+        var components: [JSONValue] = []
+
+        if isDemo {
+            let daytimeFrames = secondaryFrames.filter { $0.sceneCategory != .nightScene }
+            let nightFrames = secondaryFrames.filter { $0.sceneCategory == .nightScene }
+            if !daytimeFrames.isEmpty {
+                let id = "split_midday"
+                childIds.append(id)
+                components.append(.object([
+                    "id": .string(id),
+                    "component": .object([
+                        "SplitSpread": .object([
+                            "layout": .string(layoutStr),
+                            "title": .string("清水混凝土与午后斜阳"),
+                            "caption": .string("斜阳落进手冲杯沿。"),
+                            "ratio": .string(ratioStr),
+                            "spacing": .int(spacingInt),
+                            "whitespaceScale": .double(whitespaceScale),
+                            "items": .array(daytimeFrames.map(makeSplitItem)),
+                        ]),
+                    ]),
+                ]))
+            }
+            if !nightFrames.isEmpty {
+                let divId = "divider_night"
+                childIds.append(divId)
+                components.append(.object([
+                    "id": .string(divId),
+                    "component": .object([
+                        "SectionDivider": .object([
+                            "label": .string("雨后夜色"),
+                            "chapterIndex": .int(2),
+                            "timeBucket": .string("19:45-21:00"),
+                            "style": .string("hairline"),
+                        ]),
+                    ]),
+                ]))
+                let nightSplitId = "split_night"
+                childIds.append(nightSplitId)
+                components.append(.object([
+                    "id": .string(nightSplitId),
+                    "component": .object([
+                        "SplitSpread": .object([
+                            "layout": .string(layoutStr),
+                            "title": .string("雨后夜色"),
+                            "caption": .string("灯笼暖光与雨滴街灯各自成立。"),
+                            "ratio": .string(ratioStr),
+                            "spacing": .int(spacingInt),
+                            "whitespaceScale": .double(whitespaceScale),
+                            "items": .array(nightFrames.map(makeSplitItem)),
+                        ]),
+                    ]),
+                ]))
+            }
+            return (childIds, components)
+        }
+
+        // User-imported photos with >= 2 genuine EXIF time chapters: place each SectionDivider strictly BEFORE its chapter's SplitSpread!
+        if chapters.count >= 2 {
+            let secondaryByToken = Dictionary(uniqueKeysWithValues: secondaryFrames.map { ($0.assetToken, $0) })
+            var used = Set<String>()
+            for (cIdx, chapter) in chapters.enumerated() {
+                let chapterFrames = chapter.assetTokens.compactMap { tok -> SemanticFrame? in
+                    guard let f = secondaryByToken[tok], used.insert(tok).inserted else { return nil }
+                    return f
+                }
+                guard !chapterFrames.isEmpty else { continue }
+                if cIdx > 0 {
+                    let divId = "divider_chapter_\(cIdx + 1)"
+                    childIds.append(divId)
+                    components.append(.object([
+                        "id": .string(divId),
+                        "component": .object([
+                            "SectionDivider": .object([
+                                "label": .string(chapter.title),
+                                "chapterIndex": .int(cIdx + 1),
+                                "timeBucket": .string(chapter.timeRangeText ?? ""),
+                                "style": .string("hairline"),
+                            ]),
+                        ]),
+                    ]))
+                }
+                let splitId = cIdx == 0 ? "split_midday" : "split_chapter_\(cIdx + 1)"
+                childIds.append(splitId)
+                components.append(.object([
+                    "id": .string(splitId),
+                    "component": .object([
+                        "SplitSpread": .object([
+                            "layout": .string(layoutStr),
+                            "title": .string(chapter.title),
+                            "caption": .string(chapterFrames.dropFirst().first?.localCaption ?? ""),
+                            "ratio": .string(ratioStr),
+                            "spacing": .int(spacingInt),
+                            "whitespaceScale": .double(whitespaceScale),
+                            "items": .array(chapterFrames.map(makeSplitItem)),
+                        ]),
+                    ]),
+                ]))
+            }
+            let remaining = secondaryFrames.filter { !used.contains($0.assetToken) }
+            if !remaining.isEmpty {
+                let tailId = childIds.isEmpty ? "split_midday" : "split_remaining"
+                childIds.append(tailId)
+                components.append(.object([
+                    "id": .string(tailId),
+                    "component": .object([
+                        "SplitSpread": .object([
+                            "layout": .string(layoutStr),
+                            "title": .string("画面呼应"),
+                            "caption": .string(""),
+                            "ratio": .string(ratioStr),
+                            "spacing": .int(spacingInt),
+                            "whitespaceScale": .double(whitespaceScale),
+                            "items": .array(remaining.map(makeSplitItem)),
+                        ]),
+                    ]),
+                ]))
+            }
+            return (childIds, components)
+        }
+
+        // Single chapter / undated user photos
+        let splitId = "split_midday"
+        childIds.append(splitId)
+        components.append(.object([
+            "id": .string(splitId),
+            "component": .object([
+                "SplitSpread": .object([
+                    "layout": .string(layoutStr),
+                    "title": .string("画面呼应"),
+                    "caption": .string(secondaryFrames.dropFirst().first?.localCaption ?? ""),
+                    "ratio": .string(ratioStr),
+                    "spacing": .int(spacingInt),
+                    "whitespaceScale": .double(whitespaceScale),
+                    "items": .array(secondaryFrames.map(makeSplitItem)),
+                ]),
+            ]),
+        ]))
+        return (childIds, components)
+    }
+
     private func rebuildEditorialSurfaceFromFrames(narrativeStyle: NarrativeStyle) {
         let eligible = snapshot.eligibleFrames
         let hero: SemanticFrame? = {
@@ -2892,35 +3350,23 @@ public final class SurfaceStore: ObservableObject {
         let chapters = isDemo ? [] : snapshot.realTimeChapters()
 
         let secondary = eligible.filter { $0.assetToken != hero.assetToken }
-        let splitItems: [JSONValue] = secondary.map { f in
-            let cap: String
-            if let localCap = f.localCaption, !localCap.isEmpty {
-                cap = localCap
-            } else if isDemo && f.assetToken == BuiltInFixtures.coffeeToken {
-                cap = "斜阳落进手冲杯沿。"
-            } else if let timeText = FrameLocalMetadata.displayTimeText(
-                for: f,
-                metadata: snapshot.frameLocalMetadata[f.assetToken],
-                isBuiltInDemo: isDemo
-            ) {
-                cap = "\(f.sceneCategory.displayName) · \(timeText)"
-            } else {
-                cap = f.sceneCategory.displayName
-            }
-            return .object([
-                "assetToken": .string(f.assetToken),
-                "caption": .string(cap),
-            ])
-        }
+        let chaptered = Self.buildChapteredSpreadComponents(
+            secondaryFrames: secondary,
+            chapters: chapters,
+            narrativeStyle: narrativeStyle,
+            whitespaceScale: snapshot.whitespaceScale,
+            isDemo: isDemo,
+            localMetadata: snapshot.frameLocalMetadata
+        )
 
         let defaultUserTitle = chapters.first.map { "\($0.title) · \(eligible.count) 张精选" } ?? "这组照片"
-        let defaultTitle = snapshot.narrativeAnchor ?? (isDemo ? "午后杉木与斜阳" : defaultUserTitle)
+        let defaultTitle = snapshot.narrativeAnchor ?? (isDemo ? BuiltInFixtures.defaultDemoTitle : defaultUserTitle)
         let countLabel = isDemo ? "示例 · \(eligible.count) 张" : "精选 · \(eligible.count) 张"
 
-        var children: [JSONValue] = [
-            .string("palette_strip"),
-            .string("split_midday"),
-        ]
+        var children: [JSONValue] = [.string("palette_strip")]
+        children.append(contentsOf: chaptered.childIds.map { .string($0) })
+        children.append(contentsOf: [.string("filmstrip_sequence"), .string("grade_strategy_card")])
+
         var components: [JSONValue] = [
             .object([
                 "id": .string("folio_root"),
@@ -2934,7 +3380,7 @@ public final class SurfaceStore: ObservableObject {
                         "locked": .bool(hero.locked),
                         "gradeBindingPath": .string("/frames/0/manualGrade"),
                         "layoutDensity": .string(narrativeStyle.rawValue),
-                        "children": .array([]),
+                        "children": .array(children),
                     ]),
                 ]),
             ]),
@@ -2948,50 +3394,9 @@ public final class SurfaceStore: ObservableObject {
                     ]),
                 ]),
             ]),
-            .object([
-                "id": .string("split_midday"),
-                "component": .object([
-                    "SplitSpread": .object([
-                        "layout": .string("asymmetric_60_40"),
-                        "title": .string("画面呼应"),
-                        "caption": .string(isDemo ? "斜阳落进手冲杯沿。" : (secondary.dropFirst().first?.localCaption ?? "")),
-                        "ratio": .string("3:2"),
-                        "spacing": .int(12),
-                        "items": .array(splitItems),
-                    ]),
-                ]),
-            ]),
         ]
 
-        // Add real EXIF chapter divider when >= 2 time chapters are detected
-        if !isDemo && chapters.count >= 2 {
-            let second = chapters[1]
-            children.append(.string("divider_chapter_2"))
-            components.append(.object([
-                "id": .string("divider_chapter_2"),
-                "component": .object([
-                    "SectionDivider": .object([
-                        "label": .string(second.title),
-                        "chapterIndex": .int(2),
-                        "timeBucket": .string(second.timeRangeText ?? ""),
-                        "style": .string("hairline"),
-                    ]),
-                ]),
-            ]))
-        }
-
-        children.append(contentsOf: [.string("filmstrip_sequence"), .string("grade_strategy_card")])
-
-        // Update root children array
-        if var rootObj = components[0].objectValue,
-           var compObj = rootObj["component"]?.objectValue,
-           var heroProps = compObj["HeroSpread"]?.objectValue
-        {
-            heroProps["children"] = .array(children)
-            compObj["HeroSpread"] = .object(heroProps)
-            rootObj["component"] = .object(compObj)
-            components[0] = .object(rootObj)
-        }
+        components.append(contentsOf: chaptered.components)
 
         components.append(contentsOf: [
             .object([

@@ -222,14 +222,16 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             }
         }
 
-        // 4. Guard against culling every single non-utility frame in tiny batches
+        // 4. Guard against culling every single non-utility frame in tiny batches.
+        // Utility images (screenshots / documents / QR) MUST NEVER be rescued into curated output.
         if !rawEntries.isEmpty && rawEntries.allSatisfy({ $0.frame.isCulled }) {
             let nonUtilityIndices = rawEntries.indices.filter { !rawEntries[$0].metadata.isUtility }
-            let rescuePool = nonUtilityIndices.isEmpty ? Array(rawEntries.indices) : nonUtilityIndices
-            if let bestIdx = rescuePool.max(by: {
-                Self.clusterCandidateScore(frame: rawEntries[$0].frame, metadata: rawEntries[$0].metadata)
-                    < Self.clusterCandidateScore(frame: rawEntries[$1].frame, metadata: rawEntries[$1].metadata)
-            }) {
+            if !nonUtilityIndices.isEmpty,
+               let bestIdx = nonUtilityIndices.max(by: {
+                   Self.clusterCandidateScore(frame: rawEntries[$0].frame, metadata: rawEntries[$0].metadata)
+                       < Self.clusterCandidateScore(frame: rawEntries[$1].frame, metadata: rawEntries[$1].metadata)
+               })
+            {
                 rawEntries[bestIdx].frame.isCulled = false
                 rawEntries[bestIdx].frame.cullReason = nil
                 rawEntries[bestIdx].metadata.cullReasonTag = nil

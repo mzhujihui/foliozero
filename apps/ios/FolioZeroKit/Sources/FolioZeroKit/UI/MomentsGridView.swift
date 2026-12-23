@@ -3,12 +3,12 @@ import SwiftUI
 #if canImport(UIKit)
 import UIKit
 
-/// Format ①: Clean 1–9 Adaptive Grid Studio.
-/// - Zero black corner badges on photos (only subtle 1.2pt warm copper frame on hero or active selection).
-/// - Adaptive natural rows for 1–9 photos (1 large, 2 side-by-side, 3 row, 4 2×2, 5 3+2, 6 3+3, 7 3+3+1, 8 3+3+2, 9 3×3).
-/// - Tap any photo -> selects in-place and reveals lightweight bottom action/swap drawer (never jumps full-screen).
-/// - Long-press drag -> reorders tiles directly and persists `activeMomentsOrder`.
-/// - Below grid: quiet unselected-pool link (if any) + 5 live-thumbnail one-tap style capsules.
+/// Format ①: Clean 1–9 Breathing Moments Grid Studio.
+/// - Clean borderless photography (zero permanent copper outline on hero, zero redundant outer card chrome).
+/// - 1 photo renders at its authentic natural aspect ratio (never forced square crop).
+/// - 5 / 7 / 8 photos show a gentle single-line suggestion ("排成 4 / 6 / 9 张更整齐 · 一键整理") without silently deleting photos.
+/// - Tap any photo -> selects in-place and reveals lightweight bottom action/swap drawer.
+/// - Long-press drag -> reorders tiles directly and persists `activeMomentsOrder` independently from Carousel.
 public struct MomentsGridView: View {
     @ObservedObject public var store: SurfaceStore
     public let palette: DarkroomPalette
@@ -65,9 +65,10 @@ public struct MomentsGridView: View {
             return anchor
         }
         if store.snapshot.isBuiltInDemo {
-            return "京都雨后散步"
+            return BuiltInFixtures.defaultDemoTitle
         }
-        if let firstDate = store.snapshot.frames.compactMap({ store.snapshot.frameLocalMetadata[$0.assetToken]?.capturedDate }).min() {
+        // Derive date strictly from active grid cells (never from culled photos)
+        if let firstDate = cells.compactMap({ store.snapshot.frameLocalMetadata[$0.frame.assetToken]?.capturedDate }).min() {
             let cal = Calendar.current
             let m = cal.component(.month, from: firstDate)
             let d = cal.component(.day, from: firstDate)
@@ -75,6 +76,26 @@ public struct MomentsGridView: View {
         }
         let trimmed = store.snapshot.title.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "这组照片" : trimmed
+    }
+
+    /// Gentle, non-destructive neatness suggestion for uneven WeChat Moments counts (5 / 7 / 8).
+    private var tidyGridSuggestion: (targetCount: Int, label: String)? {
+        switch cells.count {
+        case 5:
+            let canFillTo6 = extraAvailableCount > 0
+            return canFillTo6
+                ? (6, "排成 4 或 6 张更整齐 · 一键整理")
+                : (4, "排成 4 张更整齐 · 一键整理")
+        case 7:
+            return (6, "排成 6 或 9 张更整齐 · 一键整理")
+        case 8:
+            let canFillTo9 = extraAvailableCount > 0
+            return canFillTo9
+                ? (9, "排成 6 或 9 张更整齐 · 一键整理")
+                : (6, "排成 6 张更整齐 · 一键整理")
+        default:
+            return nil
+        }
     }
 
     public var body: some View {
@@ -90,9 +111,36 @@ public struct MomentsGridView: View {
             } else {
                 compactHeaderRow
                 adaptiveGridPlate
+
+                if let suggestion = tidyGridSuggestion {
+                    Button {
+                        FolioHaptics.selection()
+                        onOpenUnselectedPool()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "square.grid.2x2")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(palette.copperAccent)
+                            Text(suggestion.label)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.secondaryText)
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(palette.secondaryText)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(palette.surface.opacity(0.65))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 if extraAvailableCount > 0 {
                     extraCandidatesHintRow
                 }
+
                 OneTapStyleStripView(
                     store: store,
                     palette: palette,
@@ -139,44 +187,71 @@ public struct MomentsGridView: View {
         }
     }
 
-    // MARK: - Adaptive 1–9 Natural Grid Plate (Zero Empty Boxes, Zero Corner Badges)
+    // MARK: - Clean Borderless Adaptive 1–9 Grid (Natural Ratio for 1 Photo, Zero Outer Chrome)
 
     private var adaptiveGridPlate: some View {
         let rows = MomentsGridLayoutSpec.rowDistribution(for: cells.count)
-        let innerPad: CGFloat = 6
-        let gap: CGFloat = 4
-        let plateInnerWidth = max(240, metrics.contentWidth - innerPad * 2)
+        let gap: CGFloat = 5
+        let plateWidth = max(240, metrics.contentWidth)
         let maxCols = max(1, rows.map(\.count).max() ?? 1)
-        let tileSide: CGFloat = {
-            if cells.count == 1 {
-                return floor(min(plateInnerWidth, 340))
-            }
-            return floor((plateInnerWidth - gap * CGFloat(maxCols - 1)) / CGFloat(maxCols))
-        }()
+        let tileSide = floor((plateWidth - gap * CGFloat(maxCols - 1)) / CGFloat(maxCols))
 
-        return VStack(alignment: .leading, spacing: gap) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, rowIndices in
-                HStack(spacing: gap) {
-                    ForEach(rowIndices, id: \.self) { slotIdx in
-                        if slotIdx < cells.count {
-                            let cell = cells[slotIdx]
-                            gridTile(cell: cell, side: tileSide)
+        return Group {
+            if cells.count == 1, let solo = cells.first {
+                soloNaturalPlate(cell: solo, maxWidth: plateWidth)
+            } else {
+                VStack(alignment: .leading, spacing: gap) {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, rowIndices in
+                        HStack(spacing: gap) {
+                            ForEach(rowIndices, id: \.self) { slotIdx in
+                                if slotIdx < cells.count {
+                                    gridTile(cell: cells[slotIdx], side: tileSide)
+                                }
+                            }
+                            if rowIndices.count < maxCols {
+                                Spacer(minLength: 0)
+                            }
                         }
                     }
-                    if rowIndices.count < maxCols && cells.count > 1 {
-                        Spacer(minLength: 0)
-                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(innerPad)
-        .frame(maxWidth: .infinity, alignment: cells.count == 1 ? .center : .leading)
-        .background(palette.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(palette.border, lineWidth: hairline)
-        )
+    }
+
+    /// 1 photo renders at its authentic aspect ratio (never forcefully square-cropped).
+    private func soloNaturalPlate(cell: MomentsGridCell, maxWidth: CGFloat) -> some View {
+        let frame = cell.frame
+        let isMono = store.isMonochrome(assetToken: frame.assetToken)
+        let isSelected = (selectedAssetToken == frame.assetToken)
+        let naturalRatio = max(0.65, min(1.85, CGFloat(frame.aspectRatio)))
+        let height = min(maxWidth * 1.25, max(190, (maxWidth / naturalRatio).rounded()))
+
+        return Button {
+            FolioHaptics.selection()
+            withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.26, dampingFraction: 0.86)) {
+                selectedAssetToken = isSelected ? nil : frame.assetToken
+            }
+        } label: {
+            GradedPhotoView(
+                assetToken: frame.assetToken,
+                grade: frame.manualGrade,
+                isMonochrome: isMono,
+                tier: .display,
+                bypassGrade: isComparingOriginal,
+                saliencyBox: frame.saliencyBox,
+                placeholderHex: frame.dominantPalette.first
+            )
+            .frame(width: maxWidth, height: height)
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .stroke(isSelected ? palette.copperAccent : Color.clear, lineWidth: isSelected ? 2.0 : 0)
+            )
+        }
+        .buttonStyle(FolioPhotoPressStyle())
+        .accessibilityLabel(tileAccessibilityLabel(cell: cell, isSelected: isSelected))
     }
 
     private func gridTile(cell: MomentsGridCell, side: CGFloat) -> some View {
@@ -188,11 +263,7 @@ public struct MomentsGridView: View {
         return Button {
             FolioHaptics.selection()
             withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.26, dampingFraction: 0.86)) {
-                if selectedAssetToken == frame.assetToken {
-                    selectedAssetToken = nil
-                } else {
-                    selectedAssetToken = frame.assetToken
-                }
+                selectedAssetToken = isSelected ? nil : frame.assetToken
             }
         } label: {
             ZStack(alignment: .topTrailing) {
@@ -202,12 +273,13 @@ public struct MomentsGridView: View {
                     isMonochrome: isMono,
                     tier: .display,
                     bypassGrade: isComparingOriginal,
-                    saliencyBox: frame.saliencyBox
+                    saliencyBox: frame.saliencyBox,
+                    placeholderHex: frame.dominantPalette.first
                 )
                 .frame(width: side, height: side)
                 .clipped()
 
-                // Quiet minimal pin dot ONLY when explicitly selected or user-pinned (never black pill badge)
+                // Quiet pin indicator ONLY when selected or explicitly user-pinned
                 if isSelected || (frame.locked && store.snapshot.userLockedCoverToken == frame.assetToken) {
                     Circle()
                         .fill(palette.copperAccent)
@@ -218,14 +290,10 @@ public struct MomentsGridView: View {
             }
             .frame(width: side, height: side)
             .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+            // Pure borderless photo in idle state; copper frame appears ONLY on active selection
             .overlay(
                 RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .stroke(
-                        isSelected
-                            ? palette.copperAccent
-                            : (cell.isCenterHero ? palette.copperAccent.opacity(0.75) : Color.clear),
-                        lineWidth: isSelected ? 2.0 : (cell.isCenterHero ? 1.2 : 0)
-                    )
+                    .stroke(isSelected ? palette.copperAccent : Color.clear, lineWidth: isSelected ? 2.0 : 0)
             )
             .opacity(hasActiveSelection && !isSelected ? 0.72 : 1.0)
         }
@@ -236,7 +304,8 @@ public struct MomentsGridView: View {
                 grade: frame.manualGrade,
                 isMonochrome: isMono,
                 tier: .analysis,
-                saliencyBox: frame.saliencyBox
+                saliencyBox: frame.saliencyBox,
+                placeholderHex: frame.dominantPalette.first
             )
             .frame(width: 72, height: 72)
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -291,7 +360,7 @@ public struct MomentsGridView: View {
         .accessibilityLabel("查看另外 \(extraAvailableCount) 张备选照片")
     }
 
-    // MARK: - Safe Empty Draft State (Never Overwrites with Kyoto Demo!)
+    // MARK: - Safe Empty Draft State
 
     private var emptyDraftState: some View {
         VStack(spacing: 12) {

@@ -340,6 +340,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
         public let issueLabel: String
         public let narrativeStyle: NarrativeStyle
         public let isDarkTheme: Bool
+        public let paperTheme: AmbientPaperTheme
         public let blocks: [PrintBlock]
         public let includedFrameCount: Int
         public let totalEligibleCount: Int
@@ -348,13 +349,16 @@ public final class DarkroomRenderer: @unchecked Sendable {
             issueLabel: String,
             narrativeStyle: NarrativeStyle,
             isDarkTheme: Bool,
+            paperTheme: AmbientPaperTheme? = nil,
             blocks: [PrintBlock],
             includedFrameCount: Int,
             totalEligibleCount: Int
         ) {
             self.issueLabel = issueLabel
             self.narrativeStyle = narrativeStyle
-            self.isDarkTheme = isDarkTheme
+            let resolvedPaper = paperTheme ?? (isDarkTheme ? .deepIndigoDarkroom : .warmRicePaper)
+            self.paperTheme = resolvedPaper
+            self.isDarkTheme = resolvedPaper.isDark
             self.blocks = blocks
             self.includedFrameCount = includedFrameCount
             self.totalEligibleCount = totalEligibleCount
@@ -394,7 +398,13 @@ public final class DarkroomRenderer: @unchecked Sendable {
         }
 
         /// Resolves the validated A2UI component tree in exact visual order against the committed snapshot.
-        public static func build(from snapshot: FolioSnapshot, isDarkTheme: Bool) -> PrintPlan {
+        /// Paper theme is strictly derived from CollectionStyleDNA (decoupled from device dark/light mode).
+        public static func build(
+            from snapshot: FolioSnapshot,
+            isDarkTheme: Bool = false,
+            paperTheme: AmbientPaperTheme? = nil
+        ) -> PrintPlan {
+            let resolvedPaper = paperTheme ?? snapshot.computedStyleDNA().paperTheme
             let eligible = snapshot.eligibleFrames
             let frameMap = Dictionary(uniqueKeysWithValues: eligible.map { ($0.assetToken, $0) })
             let indexMap = Dictionary(uniqueKeysWithValues: eligible.enumerated().map { ($0.element.assetToken, $0.offset + 1) })
@@ -456,7 +466,9 @@ public final class DarkroomRenderer: @unchecked Sendable {
 
                 case "EditorialNote":
                     let body = node.props["body"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    if !body.isEmpty {
+                    let isInstructionalNoise = body.contains("放大页边距，减少多余装饰")
+                        || body.contains("收起多余文字、放大四周留白")
+                    if !body.isEmpty && !isInstructionalNoise {
                         let rawKicker = node.props["kicker"]?.stringValue
                         let cleanKicker = sanitizeKickerForPrint(rawKicker)
                         blocks.append(.editorialNote(
@@ -527,7 +539,8 @@ public final class DarkroomRenderer: @unchecked Sendable {
             return PrintPlan(
                 issueLabel: resolvedIssueLabel,
                 narrativeStyle: snapshot.narrativeStyle,
-                isDarkTheme: isDarkTheme,
+                isDarkTheme: resolvedPaper.isDark,
+                paperTheme: resolvedPaper,
                 blocks: blocks,
                 includedFrameCount: uniqueTokens.count,
                 totalEligibleCount: eligible.count
@@ -546,11 +559,11 @@ public final class DarkroomRenderer: @unchecked Sendable {
 
         private static func sanitizeTitleForPrint(_ raw: String, eligibleCount: Int, isDemo: Bool) -> String {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { return isDemo ? "午后杉木与斜阳" : "这组照片" }
+            if trimmed.isEmpty { return isDemo ? BuiltInFixtures.defaultDemoTitle : "这组照片" }
             if trimmed == "35mm 接触印相" {
-                return isDemo ? "午后杉木与斜阳" : "这组照片 · \(eligibleCount) 张"
+                return isDemo ? BuiltInFixtures.defaultDemoTitle : "这组照片 · \(eligibleCount) 张"
             }
-            if !isDemo && (trimmed == "午后杉木与斜阳" || trimmed == "精选摄影集") {
+            if !isDemo && (trimmed == "午后杉木与斜阳" || trimmed == BuiltInFixtures.defaultDemoTitle || trimmed == "精选摄影集") {
                 return "这组照片"
             }
             return trimmed
@@ -672,6 +685,79 @@ public final class DarkroomRenderer: @unchecked Sendable {
         }
     }
 
+    /// Preflight height estimate for 2048px long posters so UI can warn or recommend pagination before allocating RAM.
+    public struct LongPosterPreflight: Sendable, Equatable {
+        public let estimatedRawHeight: Int
+        public let safeHeightCeiling: Int
+        public let hardHeightCeiling: Int
+        public let willDownscale: Bool
+        public let exceedsHardCeiling: Bool
+        public let recommendedSlideCount: Int
+
+        public init(
+            estimatedRawHeight: Int,
+            safeHeightCeiling: Int = 14_000,
+            hardHeightCeiling: Int = 24_000,
+            recommendedSlideCount: Int
+        ) {
+            self.estimatedRawHeight = estimatedRawHeight
+            self.safeHeightCeiling = safeHeightCeiling
+            self.hardHeightCeiling = hardHeightCeiling
+            self.willDownscale = estimatedRawHeight > safeHeightCeiling && estimatedRawHeight <= hardHeightCeiling
+            self.exceedsHardCeiling = estimatedRawHeight > hardHeightCeiling
+            self.recommendedSlideCount = min(EditorialCarouselPlanner.maxSlideCount, max(1, recommendedSlideCount))
+        }
+    }
+
+    public func estimateLongPosterPreflight(
+        plan: PrintPlan,
+        assetStore: LocalAssetStore = .shared
+    ) -> LongPosterPreflight {
+        let contentWidth: CGFloat = 1800
+        var cursorY: CGFloat = 172
+        for block in plan.blocks {
+            switch block {
+            case .hero(let item, _, let subtitle, _):
+                let naturalSize = assetStore.pixelDimensions(for: item.frame.assetToken) ?? CGSize(width: 864, height: 1152)
+                let naturalRatio = naturalSize.width / max(1, naturalSize.height)
+                let heightFactor = SaliencyCropGeometry.heroAspectHeightFactor(
+                    naturalRatio: naturalRatio,
+                    style: plan.narrativeStyle
+                )
+                cursorY += evenPixel(contentWidth * heightFactor) + 72 + 154
+                if let subtitle, !subtitle.isEmpty { cursorY += 86 }
+                cursorY += 64
+            case .palette:
+                cursorY += 48 + 120
+            case .editorialNote(let kicker, let headline, _, _):
+                cursorY += 24 + (kicker == nil ? 0 : 60) + (headline == nil ? 0 : 110) + 144 + 104
+            case .split(let items, _, let isMinimal):
+                let inset: CGFloat = isMinimal ? 64 : 0
+                let usableW = contentWidth - inset * 2
+                let gap: CGFloat = 40
+                let leftW = floor((usableW - gap) * 0.60)
+                let leftH = evenPixel(leftW * (4.0 / 3.0))
+                let pairCount = items.count / 2
+                let remainder = items.count % 2
+                cursorY += CGFloat(pairCount) * (leftH + 104)
+                if remainder == 1 {
+                    cursorY += evenPixel(usableW * 0.66) + 180
+                }
+            case .divider:
+                cursorY += 54 + 48
+            case .contactSheet(let frames, _):
+                let rows = max(1, Int(ceil(Double(frames.count) / 4.0)))
+                cursorY += CGFloat(rows) * 448 + CGFloat(max(0, rows - 1)) * 32 + 96
+            }
+        }
+        let rawTotalHeight = Int(ceil(cursorY + 48 + 128))
+        let recSlides = max(1, min(EditorialCarouselPlanner.maxSlideCount, Int(ceil(Double(plan.totalEligibleCount) * 0.65))))
+        return LongPosterPreflight(
+            estimatedRawHeight: rawTotalHeight,
+            recommendedSlideCount: recSlides
+        )
+    }
+
     /// Renders a genuine 2048px-wide museum-grade editorial long poster with Core Text two-pass typography.
     public func exportEditorialPoster2048(
         config: ExportConfiguration,
@@ -695,13 +781,13 @@ public final class DarkroomRenderer: @unchecked Sendable {
         let width: CGFloat = 2048
         let margin: CGFloat = 124
         let contentWidth: CGFloat = 1800 // 2048 - 124 * 2
-        let isDark = plan.isDarkTheme
+        let paper = plan.paperTheme
 
-        // Theme inks (identical to screen palette)
-        let bgColor = isDark ? srgbColor(10, 10, 11) : srgbColor(246, 244, 239)
-        let primaryInk = isDark ? srgbColor(244, 242, 237) : srgbColor(26, 25, 24)
-        let secondaryInk = isDark ? srgbColor(170, 167, 162) : srgbColor(102, 95, 88)
-        let hairlineInk = isDark ? srgbColor(52, 52, 55) : srgbColor(216, 209, 198)
+        // Paper & ink strictly derived from CollectionStyleDNA.paperTheme (decoupled from device dark/light mode)
+        let bgColor = Self.cgColor(fromHex: paper.canvasHex)
+        let primaryInk = Self.cgColor(fromHex: paper.primaryInkHex)
+        let secondaryInk = Self.cgColor(fromHex: paper.secondaryInkHex)
+        let hairlineInk = Self.cgColor(fromHex: paper.borderHex)
 
         // MARK: Pass 1 - Measure every layout block with real Core Text glyph metrics
         struct MeasuredHero {
@@ -1322,7 +1408,9 @@ public final class DarkroomRenderer: @unchecked Sendable {
     public func exportMomentsGridBatch(
         cells: [MomentsGridCell],
         monochromeAssets: Set<String> = [],
-        isDarkTheme: Bool = true,
+        isDarkTheme: Bool = false,
+        paperTheme: AmbientPaperTheme? = nil,
+        preserveNaturalAspectForSingle: Bool = false,
         tilePixelSize: Int = 1080,
         assetStore: LocalAssetStore = .shared
     ) throws -> MomentsGridExportResult {
@@ -1345,12 +1433,15 @@ public final class DarkroomRenderer: @unchecked Sendable {
 
         let colorSpace = Self.displayP3ColorSpace
         let limitedCells = Array(cells.prefix(9))
+        let resolvedPaper = paperTheme ?? (isDarkTheme ? .deepIndigoDarkroom : .warmRicePaper)
         var tiles: [BatchRenderedTile] = []
 
         // Render and flush each tile page-by-page immediately to disk in Display P3 JPEG (0 multi-page bitmap retention)
         for (idx, cell) in limitedCells.enumerated() {
             var writtenByteCount = 0
             var writtenURL: URL?
+            var outW = tilePixelSize
+            var outH = tilePixelSize
             var caughtError: Error?
 
             autoreleasepool {
@@ -1364,22 +1455,33 @@ public final class DarkroomRenderer: @unchecked Sendable {
                         grade: cell.frame.manualGrade,
                         isMonochrome: monochromeAssets.contains(cell.frame.assetToken)
                     )
+                    if limitedCells.count == 1 && preserveNaturalAspectForSingle {
+                        let naturalRatio = CGFloat(graded.width) / max(1, CGFloat(graded.height))
+                        let maxEdge = CGFloat(max(tilePixelSize, 1440))
+                        if naturalRatio >= 1.0 {
+                            outW = Int(maxEdge)
+                            outH = max(480, Int((maxEdge / naturalRatio).rounded()))
+                        } else {
+                            outH = Int(maxEdge)
+                            outW = max(480, Int((maxEdge * naturalRatio).rounded()))
+                        }
+                    }
                     guard let tileCtx = CGContext(
                         data: nil,
-                        width: tilePixelSize,
-                        height: tilePixelSize,
+                        width: outW,
+                        height: outH,
                         bitsPerComponent: 8,
-                        bytesPerRow: tilePixelSize * 4,
+                        bytesPerRow: outW * 4,
                         space: colorSpace,
                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
                     ) else {
                         caughtError = ExportError.contextAllocationFailed
                         return
                     }
-                    tileCtx.translateBy(x: 0, y: CGFloat(tilePixelSize))
+                    tileCtx.translateBy(x: 0, y: CGFloat(outH))
                     tileCtx.scaleBy(x: 1, y: -1)
 
-                    let rect = CGRect(x: 0, y: 0, width: tilePixelSize, height: tilePixelSize)
+                    let rect = CGRect(x: 0, y: 0, width: outW, height: outH)
                     let drawRect = SaliencyCropGeometry.aspectFillRect(
                         imageSize: CGSize(width: graded.width, height: graded.height),
                         targetRect: rect,
@@ -1417,8 +1519,8 @@ public final class DarkroomRenderer: @unchecked Sendable {
                 assetToken: cell.frame.assetToken,
                 fileURL: url,
                 fileByteCount: writtenByteCount,
-                pixelWidth: tilePixelSize,
-                pixelHeight: tilePixelSize,
+                pixelWidth: outW,
+                pixelHeight: outH,
                 title: String(format: "%02d / %02d%@", idx + 1, limitedCells.count, roleSuffix)
             ))
         }
@@ -1454,7 +1556,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
                 }
                 compCtx.translateBy(x: 0, y: CGFloat(compositeH))
                 compCtx.scaleBy(x: 1, y: -1)
-                let bgColor = isDarkTheme ? srgbColor(10, 10, 11) : srgbColor(246, 244, 239)
+                let bgColor = Self.cgColor(fromHex: resolvedPaper.canvasHex)
                 compCtx.setFillColor(bgColor)
                 compCtx.fill(CGRect(x: 0, y: 0, width: compositeSize, height: compositeH))
 
@@ -1515,7 +1617,8 @@ public final class DarkroomRenderer: @unchecked Sendable {
     public func exportEditorialCarouselBatch(
         slides: [EditorialCarouselSlide],
         monochromeAssets: Set<String> = [],
-        isDarkTheme: Bool = true,
+        isDarkTheme: Bool = false,
+        styleDNA: CollectionStyleDNA? = nil,
         assetStore: LocalAssetStore = .shared
     ) throws -> CarouselExportResult {
         exportLock.lock()
@@ -1532,15 +1635,30 @@ public final class DarkroomRenderer: @unchecked Sendable {
             }
         }
 
-        let cardW = 1200
-        let cardH = 1600
-        let margin: CGFloat = 78
-        let contentW = CGFloat(cardW) - margin * 2 // 1044
+        let cardW = Int(EditorialPageSpec.canonicalSize.width) // 1200
+        let cardH = Int(EditorialPageSpec.canonicalSize.height) // 1600
+        let canvasSize = EditorialPageSpec.canonicalSize
 
-        let bgColor = isDarkTheme ? srgbColor(10, 10, 11) : srgbColor(246, 244, 239)
-        let primaryInk = isDarkTheme ? srgbColor(244, 242, 237) : srgbColor(26, 25, 24)
-        let secondaryInk = isDarkTheme ? srgbColor(170, 167, 162) : srgbColor(102, 95, 88)
-        let hairlineInk = isDarkTheme ? srgbColor(52, 52, 55) : srgbColor(216, 209, 198)
+        let resolvedDNA: CollectionStyleDNA = styleDNA ?? {
+            let allFrames = slides.flatMap(\.frames)
+            let inferred = CollectionAtmosphereEngine.analyze(frames: allFrames)
+            let paper: AmbientPaperTheme = isDarkTheme ? .deepIndigoDarkroom : inferred.paperTheme
+            return CollectionStyleDNA(
+                archetype: inferred.archetype,
+                paperTheme: paper,
+                recommendedPublishMode: inferred.recommendedPublishMode,
+                shuffleVariants: inferred.shuffleVariants,
+                badgeTitle: inferred.badgeTitle,
+                badgeSubtitle: inferred.badgeSubtitle,
+                primaryPaletteHexes: inferred.primaryPaletteHexes
+            )
+        }()
+
+        let paper = resolvedDNA.paperTheme
+        let bgColor = Self.cgColor(fromHex: paper.canvasHex)
+        let primaryInk = Self.cgColor(fromHex: paper.primaryInkHex)
+        let secondaryInk = Self.cgColor(fromHex: paper.secondaryInkHex)
+        let accentInk = Self.cgColor(fromHex: paper.accentHex)
 
         let colorSpace = Self.displayP3ColorSpace
 
@@ -1551,8 +1669,10 @@ public final class DarkroomRenderer: @unchecked Sendable {
 
         var renderedSlides: [BatchRenderedTile] = []
 
-        // Render each 3:4 slide inside autoreleasepool, write Display P3 JPEG immediately, and release bitmap
+        // Render each 3:4 slide from the SAME EditorialPageSpec shared with SwiftUI preview,
+        // flush Display P3 JPEG immediately, and release bitmap inside autoreleasepool.
         for slide in slides {
+            let spec = EditorialPageSpec.build(for: slide, dna: resolvedDNA)
             var writtenURL: URL?
             var writtenBytes = 0
             var caughtError: Error?
@@ -1578,124 +1698,65 @@ public final class DarkroomRenderer: @unchecked Sendable {
                     ctx.setFillColor(bgColor)
                     ctx.fill(CGRect(x: 0, y: 0, width: cardW, height: cardH))
 
-                    // Clean top rule + quiet page number (zero brand watermark)
-                    let pageText = String(format: "%02d / %02d", slide.pageIndex, slide.totalPages)
-                    let pageAttr = makeEditorialAttributedString(
-                        pageText,
-                        fontSize: 22,
-                        lineHeight: 34,
-                        tracking: 2.0,
-                        color: secondaryInk,
-                        style: .monospaced,
-                        alignment: .right
-                    )
-                    drawCoreText(pageAttr, in: ctx, rect: CGRect(x: margin + 620, y: 64, width: contentW - 620, height: 34))
-
-                    ctx.setFillColor(hairlineInk)
-                    ctx.fill(CGRect(x: margin, y: 112, width: contentW, height: 2))
-
-                    switch slide.kind {
-                    case .cover:
-                        if let hero = slide.frames.first {
-                            let photoRect = CGRect(x: margin, y: 146, width: contentW, height: 1030)
-                            let item = PrintFrameItem(frame: hero, isMonochrome: monochromeAssets.contains(hero.assetToken))
-                            try drawPrintImage(in: ctx, rect: photoRect, item: item, tier: .export, assetStore: assetStore)
-                        }
-                        let countAttr = makeEditorialAttributedString(
-                            slide.issueLabel,
-                            fontSize: 22,
-                            lineHeight: 32,
-                            tracking: 1.6,
-                            color: secondaryInk,
-                            style: .body
+                    // 1. Draw every photo slot at exact PageSpec normalized coordinates
+                    for slot in spec.photoSlots {
+                        let pixelRect = slot.normalizedRect.resolvedRect(in: canvasSize)
+                        let item = PrintFrameItem(
+                            frame: slot.frame,
+                            isMonochrome: monochromeAssets.contains(slot.frame.assetToken)
                         )
-                        drawCoreText(countAttr, in: ctx, rect: CGRect(x: margin, y: 1212, width: contentW, height: 34))
-
-                        let titleAttr = makeEditorialAttributedString(
-                            slide.title,
-                            fontSize: 66,
-                            lineHeight: 84,
-                            tracking: 0.8,
-                            color: primaryInk,
-                            style: .chineseSerifPreferred
+                        try drawPrintImage(
+                            in: ctx,
+                            rect: pixelRect,
+                            item: item,
+                            tier: .export,
+                            assetStore: assetStore,
+                            contentFit: slot.contentFit
                         )
-                        drawCoreText(titleAttr, in: ctx, rect: CGRect(x: margin, y: 1258, width: contentW, height: 170))
-
-                    case .singlePlate:
-                        if let frame = slide.frames.first {
-                            let photoRect = CGRect(x: margin + 32, y: 162, width: contentW - 64, height: 1020)
-                            let item = PrintFrameItem(frame: frame, isMonochrome: monochromeAssets.contains(frame.assetToken))
-                            try drawPrintImage(in: ctx, rect: photoRect, item: item, tier: .export, assetStore: assetStore)
-                        }
-                        let headingAttr = makeEditorialAttributedString(
-                            slide.title,
-                            fontSize: 42,
-                            lineHeight: 56,
-                            tracking: 0.6,
-                            color: primaryInk,
-                            style: .chineseSerifPreferred
-                        )
-                        drawCoreText(headingAttr, in: ctx, rect: CGRect(x: margin + 32, y: 1226, width: contentW - 64, height: 60))
-
-                        let capAttr = makeEditorialAttributedString(
-                            slide.caption,
-                            fontSize: 28,
-                            lineHeight: 44,
-                            tracking: 0.4,
-                            color: secondaryInk,
-                            style: .body
-                        )
-                        drawCoreText(capAttr, in: ctx, rect: CGRect(x: margin + 32, y: 1296, width: contentW - 64, height: 110))
-
-                    case .diptych:
-                        if slide.frames.count >= 2 {
-                            let topRect = CGRect(x: margin, y: 152, width: contentW, height: 536)
-                            let bottomRect = CGRect(x: margin, y: 716, width: contentW, height: 536)
-                            let topItem = PrintFrameItem(frame: slide.frames[0], isMonochrome: monochromeAssets.contains(slide.frames[0].assetToken))
-                            let bottomItem = PrintFrameItem(frame: slide.frames[1], isMonochrome: monochromeAssets.contains(slide.frames[1].assetToken))
-                            try drawPrintImage(in: ctx, rect: topRect, item: topItem, tier: .export, assetStore: assetStore)
-                            try drawPrintImage(in: ctx, rect: bottomRect, item: bottomItem, tier: .export, assetStore: assetStore)
-                        }
-                        let capAttr = makeEditorialAttributedString(
-                            slide.caption,
-                            fontSize: 30,
-                            lineHeight: 46,
-                            tracking: 0.4,
-                            color: primaryInk,
-                            style: .body
-                        )
-                        drawCoreText(capAttr, in: ctx, rect: CGRect(x: margin, y: 1286, width: contentW, height: 116))
                     }
 
-                    // Bottom 5-color palette corner badge + colophon line
-                    ctx.setFillColor(hairlineInk)
-                    ctx.fill(CGRect(x: margin, y: 1456, width: contentW, height: 2))
-
-                    let swatchW: CGFloat = 46
-                    let swatchH: CGFloat = 18
-                    let swatchGap: CGFloat = 6
-                    for (i, hex) in slide.paletteHexes.prefix(5).enumerated() {
-                        let sRect = CGRect(
-                            x: margin + CGFloat(i) * (swatchW + swatchGap),
-                            y: 1488,
-                            width: swatchW,
-                            height: swatchH
+                    // 2. Draw every text slot at exact PageSpec normalized coordinates
+                    for textSlot in spec.textSlots where !textSlot.text.isEmpty {
+                        let pixelRect = textSlot.normalizedRect.resolvedRect(in: canvasSize)
+                        let ink: CGColor = textSlot.usesAccentColor
+                            ? accentInk
+                            : (textSlot.usesSecondaryColor ? secondaryInk : primaryInk)
+                        let fontStyle: PrintFontStyle = textSlot.isMonospaced
+                            ? .monospaced
+                            : (textSlot.isSerif ? .chineseSerifPreferred : .body)
+                        let align: CTTextAlignment = switch textSlot.alignment {
+                        case .leading: .left
+                        case .center: .center
+                        case .trailing: .right
+                        }
+                        let attr = makeEditorialAttributedString(
+                            textSlot.text,
+                            fontSize: CGFloat(textSlot.fontSizeAt1200),
+                            lineHeight: CGFloat(textSlot.lineHeightAt1200),
+                            tracking: CGFloat(textSlot.trackingAt1200),
+                            color: ink,
+                            style: fontStyle,
+                            alignment: align
                         )
-                        ctx.setFillColor(Self.cgColor(fromHex: hex))
-                        ctx.fill(sRect)
+                        drawCoreText(attr, in: ctx, rect: pixelRect)
                     }
 
-                    if let sub = slide.subtitle, !sub.isEmpty {
-                        let footerMeta = makeEditorialAttributedString(
-                            sub,
-                            fontSize: 20,
-                            lineHeight: 28,
-                            tracking: 1.2,
-                            color: secondaryInk,
-                            style: .body,
-                            alignment: .right
-                        )
-                        drawCoreText(footerMeta, in: ctx, rect: CGRect(x: margin + 320, y: 1484, width: contentW - 320, height: 32))
+                    // 3. Draw single curated 5-color palette ribbon ONLY where PageSpec places it (cover / triptych)
+                    if let bar = spec.paletteBar, !bar.hexes.isEmpty {
+                        let barRect = bar.normalizedRect.resolvedRect(in: canvasSize)
+                        let count = min(5, bar.hexes.count)
+                        let gap: CGFloat = 6
+                        let segW = (barRect.width - gap * CGFloat(max(0, count - 1))) / CGFloat(max(1, count))
+                        for (i, hex) in bar.hexes.prefix(5).enumerated() {
+                            let segRect = CGRect(
+                                x: barRect.minX + CGFloat(i) * (segW + gap),
+                                y: barRect.minY,
+                                width: segW,
+                                height: barRect.height
+                            )
+                            ctx.setFillColor(Self.cgColor(fromHex: hex))
+                            ctx.fill(segRect)
+                        }
                     }
 
                     guard let cardCG = ctx.makeImage() else {
@@ -1732,7 +1793,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
             slides: renderedSlides,
             pixelWidth: cardW,
             pixelHeight: cardH,
-            isDarkTheme: isDarkTheme
+            isDarkTheme: paper.isDark
         )
     }
 
@@ -1847,7 +1908,8 @@ public final class DarkroomRenderer: @unchecked Sendable {
         rect: CGRect,
         item: PrintFrameItem,
         tier: AssetRenderTier,
-        assetStore: LocalAssetStore
+        assetStore: LocalAssetStore,
+        contentFit: SlotContentFit = .aspectFillSaliency
     ) throws {
         var missingToken: String?
         autoreleasepool {
@@ -1861,11 +1923,25 @@ public final class DarkroomRenderer: @unchecked Sendable {
                 isMonochrome: item.isMonochrome
             )
             let imgSize = CGSize(width: graded.width, height: graded.height)
-            let drawRect = SaliencyCropGeometry.aspectFillRect(
-                imageSize: imgSize,
-                targetRect: rect,
-                saliencyBox: item.frame.saliencyBox
-            )
+            let drawRect: CGRect
+            switch contentFit {
+            case .aspectFillSaliency:
+                drawRect = SaliencyCropGeometry.aspectFillRect(
+                    imageSize: imgSize,
+                    targetRect: rect,
+                    saliencyBox: item.frame.saliencyBox
+                )
+            case .aspectFitNatural:
+                let scale = min(rect.width / max(1, imgSize.width), rect.height / max(1, imgSize.height))
+                let w = imgSize.width * scale
+                let h = imgSize.height * scale
+                drawRect = CGRect(
+                    x: rect.minX + (rect.width - w) * 0.5,
+                    y: rect.minY + (rect.height - h) * 0.5,
+                    width: w,
+                    height: h
+                )
+            }
 
             ctx.saveGState()
             ctx.clip(to: rect)

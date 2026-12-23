@@ -12,29 +12,58 @@ private struct FineTuneTargetItem: Identifiable, Equatable {
     var token: String { id }
 }
 
-/// Real rendered export bundle backing direct save, inline completion card, and permission-denied System Share Sheet.
-private struct RenderedExportBundle: Identifiable, Equatable {
-    let id: UUID = UUID()
-    let mode: PublishMode
-    let fileURLs: [URL]
-    let previewThumbURLs: [URL]
-    let itemCount: Int
-    let unitLabel: String // "张" or "页"
-    let projectRevision: UInt64
-}
-
-/// Wrapper for presenting the real UIActivityViewController share sheet bound to exported files.
+/// Wrapper for presenting the real UIActivityViewController share sheet bound to verified exported files.
 private struct SharePayloadItem: Identifiable {
     let id = UUID()
     let fileURLs: [URL]
 }
 
-/// FolioZero V1.0 Wave 2 Root View.
-/// Streamlined 3-step zero-brain-overhead workflow:
-/// 1. Empty Landing / Read-Only Demo -> 52pt thumb-zone CTA to pick up to 100 photos (0 full-library read permission, 0 launch network).
-/// 2. Clean 1–9 Adaptive Grid / 3:4 Carousel / Long Zine + 5 live-thumbnail one-tap styles + in-place bottom swap drawer.
-/// 3. Direct 52pt thumb-zone Save -> real Photos confirmation haptic -> inline completion card with Share + Copy Caption + order thumbs,
-///    plus genuine system ShareSheet fallback when Photos Add-Only permission is denied.
+/// Precomputed live showcase item for the zero-gray-box Home Gallery (backed by real PageSpec & DNA).
+private struct HomeShowcaseCardModel: Identifiable {
+    let kind: BuiltInFixtures.DemoShowcaseKind
+    let dna: CollectionStyleDNA
+    let coverSpec: EditorialPageSpec
+    let monochromeAssets: Set<String>
+
+    var id: String { kind.id }
+
+    static func buildAll() -> [HomeShowcaseCardModel] {
+        BuiltInFixtures.DemoShowcaseKind.allCases.compactMap { kind in
+            let frames = BuiltInFixtures.showcaseFrames(for: kind)
+            let meta = BuiltInFixtures.showcaseLocalMetadata(for: kind)
+            let palette = BuiltInFixtures.showcasePalette(for: kind)
+            let dna = CollectionAtmosphereEngine.analyze(
+                frames: frames,
+                localMetadata: meta,
+                paletteHexes: palette,
+                isBuiltInDemo: true
+            )
+            let slides = EditorialCarouselPlanner.planSlides(
+                frames: frames,
+                coverAssetToken: frames.first?.assetToken,
+                title: kind.fullTitle,
+                narrativeAnchor: kind.fullTitle,
+                paletteHexes: palette,
+                localMetadata: meta,
+                isBuiltInDemo: true,
+                archetype: dna.archetype
+            )
+            guard let firstSlide = slides.first else { return nil }
+            let spec = EditorialPageSpec.build(for: firstSlide, dna: dna)
+            return HomeShowcaseCardModel(
+                kind: kind,
+                dna: dna,
+                coverSpec: spec,
+                monochromeAssets: []
+            )
+        }
+    }
+}
+
+/// FolioZero V1.1 Root View.
+/// - Zero gray-box landing: live real-engine 3-collection showcase gallery.
+/// - Adaptive presentation DNA ("推荐画刊 / 朋友圈 / 长图" + one-tap "换个感觉 ↻") decoupled from device dark/light mode.
+/// - Task-bound export & share pipeline eliminating cross-project stale file sharing.
 public struct FolioZeroRootView: View {
     @StateObject private var store: SurfaceStore
     @Environment(\.colorScheme) private var systemColorScheme
@@ -71,17 +100,17 @@ public struct FolioZeroRootView: View {
     @State private var draftError: String?
     @State private var isRelayoutRunning: Bool = false
 
-    // Direct Save / Completion / Permission-Denied Share state (Codex #9 & #10)
+    // Direct Save / Completion UI state (authoritative binding lives on SurfaceStore!)
     @State private var isSavingExport: Bool = false
     @State private var exportProgressMessage: String = "正在生成成片…"
-    @State private var latestExportBundle: RenderedExportBundle?
     @State private var showCompletionCard: Bool = false
-    @State private var photoPermissionDeniedState: Bool = false
-    @State private var photoPermissionRestrictedMessage: String?
-    @State private var saveFailureMessage: String?
     @State private var sharePayload: SharePayloadItem?
     @State private var copyStyleIndex: Int = 0
     @State private var copiedCaptionRecently: Bool = false
+
+    // Home live showcase gallery models (computed once from bundled assets)
+    @State private var homeShowcaseCards: [HomeShowcaseCardModel] = HomeShowcaseCardModel.buildAll()
+    @State private var activeHomeGalleryIndex: Int? = 0
 
     // Quiet auto-dismissing toast
     @State private var toastMessage: String?
@@ -93,6 +122,7 @@ public struct FolioZeroRootView: View {
         _store = StateObject(wrappedValue: store ?? SurfaceStore.forAppLaunch())
     }
 
+    /// App chrome dark/light state (follows system or user appearance preference).
     private var resolvedIsDark: Bool {
         switch store.snapshot.themePreference {
         case .dark: return true
@@ -102,6 +132,9 @@ public struct FolioZeroRootView: View {
     }
 
     private var preferredScheme: ColorScheme? {
+        if !store.isViewingEmptyLanding && currentDNA.archetype == .cinemaDarkroom && store.snapshot.publishMode != .momentsGrid {
+            return .dark
+        }
         switch store.snapshot.themePreference {
         case .dark: return .dark
         case .light: return .light
@@ -109,8 +142,31 @@ public struct FolioZeroRootView: View {
         }
     }
 
+    /// Deterministic collection DNA decoupled from device dark/light mode.
+    private var currentDNA: CollectionStyleDNA {
+        store.snapshot.computedStyleDNA()
+    }
+
+    /// App shell palette (chrome controls follow system/user appearance; cinema darkroom elevates canvas naturally).
     private var palette: DarkroomPalette {
         DarkroomPalette(isDark: resolvedIsDark)
+    }
+
+    /// Ambient workspace background gently tinted by collection DNA when viewing cinema darkroom,
+    /// while keeping chrome legible in both light & dark modes.
+    private var workspaceCanvasColor: Color {
+        if !store.isViewingEmptyLanding && currentDNA.archetype == .cinemaDarkroom && store.snapshot.publishMode != .momentsGrid {
+            return Color(hex: currentDNA.paperTheme.canvasHex)
+        }
+        return palette.canvas
+    }
+
+    /// Chrome palette used inside workspace when darkroom cinema canvas takes over in light system mode.
+    private var workspaceChromePalette: DarkroomPalette {
+        if !store.isViewingEmptyLanding && currentDNA.archetype == .cinemaDarkroom && store.snapshot.publishMode != .momentsGrid {
+            return DarkroomPalette(isDark: true)
+        }
+        return palette
     }
 
     private var hairline: CGFloat {
@@ -123,6 +179,18 @@ public struct FolioZeroRootView: View {
 
     private var currentCarouselSlides: [EditorialCarouselSlide] {
         store.snapshot.plannedCarouselSlides()
+    }
+
+    private var longPosterPreflight: DarkroomRenderer.LongPosterPreflight? {
+        guard store.snapshot.publishMode == .longFormZine, !store.snapshot.eligibleFrames.isEmpty else {
+            return nil
+        }
+        let plan = DarkroomRenderer.PrintPlan.build(
+            from: store.snapshot,
+            isDarkTheme: currentDNA.paperTheme.isDark,
+            paperTheme: currentDNA.paperTheme
+        )
+        return DarkroomRenderer.shared.estimateLongPosterPreflight(plan: plan)
     }
 
     private var activeCopyStyle: MomentsCopyStyle {
@@ -147,11 +215,16 @@ public struct FolioZeroRootView: View {
                 style: activeCopyStyle,
                 narrativeAnchor: store.snapshot.narrativeAnchor,
                 title: store.snapshot.title,
-                frames: currentMomentsCells.map(\.frame),
+                frames: store.snapshot.publishMode == .longFormZine ? store.snapshot.eligibleFrames : currentMomentsCells.map(\.frame),
                 localMetadata: store.snapshot.frameLocalMetadata,
                 isBuiltInDemo: store.snapshot.isBuiltInDemo
             )
         }
+    }
+
+    /// Displayed publish tabs ordered by consumer intent: 推荐画刊 -> 朋友圈 -> 长图.
+    private var orderedPublishModes: [PublishMode] {
+        [.xiaohongshuCarousel, .momentsGrid, .longFormZine]
     }
 
     public var body: some View {
@@ -159,12 +232,15 @@ public struct FolioZeroRootView: View {
             let metrics = FolioMetrics(containerWidth: rootGeo.size.width)
 
             ZStack(alignment: .bottom) {
-                palette.canvas.ignoresSafeArea()
+                workspaceCanvasColor
+                    .ignoresSafeArea()
+                    .animation(reduceMotion ? .none : .easeInOut(duration: 0.36), value: currentDNA.paperTheme.themeHash)
+                    .animation(reduceMotion ? .none : .easeInOut(duration: 0.36), value: store.snapshot.publishMode)
 
                 if let corruptMsg = store.corruptedArchiveError {
                     corruptedArchiveRecoveryView(message: corruptMsg, metrics: metrics)
                 } else if store.isViewingEmptyLanding {
-                    emptyLandingView(metrics: metrics)
+                    emptyLandingView(metrics: metrics, viewportHeight: rootGeo.size.height)
                 } else {
                     mainWorkspaceView(metrics: metrics, viewportHeight: rootGeo.size.height)
                 }
@@ -179,32 +255,35 @@ public struct FolioZeroRootView: View {
             applyLaunchOverridesIfPresent()
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active && photoPermissionDeniedState {
+            if phase == .active && store.exportPermissionDenied {
                 let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
                 if status == .authorized || status == .limited {
-                    photoPermissionDeniedState = false
-                    photoPermissionRestrictedMessage = nil
+                    store.invalidateTransientExportState()
                 }
             }
         }
         .onChange(of: store.currentProjectRevision) { _, _ in
-            // Invalidate transient save banners when content changes
             showCompletionCard = false
-            photoPermissionDeniedState = false
-            saveFailureMessage = nil
             copiedCaptionRecently = false
+            store.invalidateTransientExportState()
         }
         .onChange(of: store.snapshot.publishMode) { _, _ in
             selectedAssetToken = nil
             showCompletionCard = false
-            photoPermissionDeniedState = false
-            saveFailureMessage = nil
+            store.invalidateTransientExportState()
         }
+        .onChange(of: store.snapshot.tripId) { _, _ in
+            selectedAssetToken = nil
+            showCompletionCard = false
+            copiedCaptionRecently = false
+            store.invalidateTransientExportState()
+        }
+        // Batch 0: Exclude system screenshots by default in the photo picker!
         .photosPicker(
             isPresented: $showPhotoPicker,
             selection: $selectedPhotoItems,
             maxSelectionCount: SurfaceStore.maxBatchImportCount,
-            matching: .images,
+            matching: .all(of: [.images, .not(.screenshots)]),
             photoLibrary: .shared()
         )
         .onChange(of: selectedPhotoItems) { _, newItems in
@@ -260,7 +339,6 @@ public struct FolioZeroRootView: View {
             .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showPrivacySheet, onDismiss: {
-            // Exiting privacy review MUST NOT send any request or mutate project title/anchor (Codex #8)
             pendingRemotePromptForAudit = nil
             pendingRemoteAnchorForAudit = nil
         }) {
@@ -282,6 +360,7 @@ public struct FolioZeroRootView: View {
                     _ = store.performOfflineRelayout(prompt: prompt, preserveLockedCover: true)
                 },
                 onTriggerExport: {
+                    guard !store.isReadOnlyDemoSession else { return }
                     triggerDirectSaveForCurrentMode(forceRepeatWrite: false)
                 },
                 onTestServerConnection: { url in
@@ -300,7 +379,6 @@ public struct FolioZeroRootView: View {
         }
         .sheet(item: $sharePayload) { payload in
             SystemShareSheetView(activityItems: payload.fileURLs) { completed in
-                // Canceling share NEVER marks the export as saved or published (Codex #10)
                 if completed {
                     presentToast("已完成分享")
                 }
@@ -309,10 +387,13 @@ public struct FolioZeroRootView: View {
         }
     }
 
-    // MARK: - State ①: Clean Empty Landing (First Launch with Zero Demo Confusion)
+    // MARK: - State ①: Live Real-Engine Showcase Gallery Home (Zero Empty Gray Boxes!)
 
-    private func emptyLandingView(metrics: FolioMetrics) -> some View {
-        VStack(spacing: 0) {
+    private func emptyLandingView(metrics: FolioMetrics, viewportHeight: CGFloat) -> some View {
+        let cardW = min(max(220, metrics.containerWidth * 0.68), min(286, (viewportHeight * 0.43) * 0.75))
+        let sidePad = max(metrics.horizontalMargin, (metrics.containerWidth - cardW) * 0.5)
+
+        return VStack(spacing: 0) {
             HStack {
                 HStack(spacing: 7) {
                     FolioBrandMark(size: 22, color: palette.brandWord)
@@ -335,63 +416,124 @@ public struct FolioZeroRootView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .frame(height: 52)
+            .frame(height: 50)
             .padding(.horizontal, metrics.horizontalMargin)
 
-            Spacer(minLength: 24)
-
-            VStack(spacing: 22) {
-                // Restrained gallery paper frames silhouette (zero cheesy icons)
-                HStack(spacing: 10) {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(palette.surface)
-                        .frame(width: 68, height: 88)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(palette.border, lineWidth: hairline)
-                        )
-                        .rotationEffect(.degrees(-4))
-
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(palette.surface)
-                        .frame(width: 82, height: 106)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(palette.copperAccent.opacity(0.65), lineWidth: 1.2)
-                        )
-                        .shadow(color: Color.black.opacity(resolvedIsDark ? 0.30 : 0.08), radius: 12, y: 5)
-
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(palette.surface)
-                        .frame(width: 68, height: 88)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(palette.border, lineWidth: hairline)
-                        )
-                        .rotationEffect(.degrees(4))
-                }
-                .accessibilityHidden(true)
-
-                VStack(spacing: 10) {
-                    Text("把一堆照片，变成一组能发的成片")
-                        .font(FolioFonts.chapterTitle())
+            // Surface any import failure cleanly on empty landing too!
+            if let banner = store.statusBanner {
+                HStack(spacing: 8) {
+                    Text(banner)
+                        .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(palette.primaryText)
-                        .multilineTextAlignment(.center)
-
-                    Text("选好照片，自动挑出最清楚的几张、排好顺序、统一色调。")
-                        .font(FolioFonts.secondary())
-                        .foregroundStyle(palette.secondaryText)
-                        .multilineTextAlignment(.center)
-                        .lineSpacing(3)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    Button {
+                        store.setStatusBanner(nil)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(palette.secondaryText)
+                            .frame(width: 30, height: 30)
+                    }
                 }
                 .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(palette.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(palette.copperStroke, lineWidth: hairline))
+                .padding(.horizontal, metrics.horizontalMargin)
+                .padding(.bottom, 6)
             }
-            .frame(maxWidth: metrics.contentWidth)
 
-            Spacer(minLength: 28)
+            VStack(spacing: 6) {
+                Text("好照片，该有自己的排法")
+                    .font(FolioFonts.chapterTitle())
+                    .foregroundStyle(palette.primaryText)
+                    .multilineTextAlignment(.center)
 
-            // Thumb-zone single solid 52pt CTA + quiet sample & privacy links
-            VStack(spacing: 14) {
+                Text("自动挑出最清楚的几张，按光线与画幅配好纸色与版式")
+                    .font(FolioFonts.secondary())
+                    .foregroundStyle(palette.secondaryText)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+            }
+            .padding(.horizontal, metrics.horizontalMargin)
+            .padding(.top, 8)
+            .padding(.bottom, 14)
+
+            // Live Real-Engine Showcase Gallery (3 contrasting collections rendered via EditorialPageSpec)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 16) {
+                    ForEach(Array(homeShowcaseCards.enumerated()), id: \.element.id) { idx, card in
+                        Button {
+                            FolioHaptics.selection()
+                            store.openReadOnlyDemoShowcase(kind: card.kind)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 10) {
+                                EditorialPageSpecCardView(
+                                    spec: card.coverSpec,
+                                    cardWidth: cardW,
+                                    monochromeAssets: card.monochromeAssets,
+                                    tier: .display,
+                                    isInteractive: false
+                                )
+
+                                HStack(alignment: .center, spacing: 6) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(card.kind.fullTitle)
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundStyle(palette.primaryText)
+                                            .lineLimit(1)
+                                        Text(card.kind.gallerySubtitle)
+                                            .font(.system(size: 11.5, weight: .regular))
+                                            .foregroundStyle(palette.secondaryText)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 4)
+                                    Text("示例")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3)
+                                        .background(palette.ghostButtonBg)
+                                        .foregroundStyle(palette.secondaryText)
+                                        .clipShape(Capsule())
+                                }
+                                .frame(width: cardW)
+                            }
+                        }
+                        .buttonStyle(FolioPhotoPressStyle())
+                        .scrollTransition(.interactive, axis: .horizontal) { content, phase in
+                            content
+                                .scaleEffect((reduceMotion || phase.isIdentity) ? 1.0 : 0.94)
+                                .opacity((reduceMotion || phase.isIdentity) ? 1.0 : 0.85)
+                        }
+                        .id(idx)
+                        .accessibilityLabel("查看示例：\(card.kind.fullTitle)，\(card.kind.gallerySubtitle)")
+                    }
+                }
+                .scrollTargetLayout()
+                .padding(.horizontal, sidePad)
+                .padding(.vertical, 4)
+            }
+            .scrollTargetBehavior(.viewAligned)
+            .scrollPosition(id: $activeHomeGalleryIndex)
+
+            // Subtle 3-dot gallery indicator
+            HStack(spacing: 6) {
+                ForEach(0..<homeShowcaseCards.count, id: \.self) { idx in
+                    let isCurrent = idx == (activeHomeGalleryIndex ?? 0)
+                    Capsule()
+                        .fill(isCurrent ? palette.copperAccent : palette.border)
+                        .frame(width: isCurrent ? 18 : 6, height: 4)
+                        .animation(.easeOut(duration: 0.18), value: activeHomeGalleryIndex)
+                }
+            }
+            .padding(.top, 10)
+
+            Spacer(minLength: 14)
+
+            // Thumb-zone 52pt CTA + quiet privacy reassurance
+            VStack(spacing: 10) {
                 Button {
                     FolioHaptics.selection()
                     openPhotoPicker(createNewProject: true)
@@ -406,15 +548,19 @@ public struct FolioZeroRootView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("选照片开始，单次最多选 100 张")
 
-                HStack(spacing: 18) {
+                HStack(spacing: 16) {
                     Button {
                         FolioHaptics.selection()
-                        store.openReadOnlyDemoShowcase()
+                        let currentIdx = activeHomeGalleryIndex ?? 0
+                        let kind = homeShowcaseCards.indices.contains(currentIdx)
+                            ? homeShowcaseCards[currentIdx].kind
+                            : .concreteAndSun
+                        store.openReadOnlyDemoShowcase(kind: kind)
                     } label: {
-                        Text("先看看示例")
-                            .font(.system(size: 13.5, weight: .medium))
+                        Text("进入当前示例")
+                            .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(palette.copperAccent)
-                            .frame(minHeight: 40)
+                            .frame(minHeight: 36)
                     }
                     .buttonStyle(.plain)
 
@@ -426,15 +572,15 @@ public struct FolioZeroRootView: View {
                         showPrivacySheet = true
                     } label: {
                         Text("照片只在你手机里 ›")
-                            .font(.system(size: 13, weight: .regular))
+                            .font(.system(size: 12.5, weight: .regular))
                             .foregroundStyle(palette.secondaryText)
-                            .frame(minHeight: 40)
+                            .frame(minHeight: 36)
                     }
                     .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, metrics.horizontalMargin)
-            .padding(.bottom, 16)
+            .padding(.bottom, 14)
             .frame(maxWidth: metrics.contentWidth + metrics.horizontalMargin * 2)
         }
     }
@@ -488,25 +634,35 @@ public struct FolioZeroRootView: View {
         }
     }
 
-    // MARK: - State ③: Streamlined Main Workspace (≤12 Tappable Items on Layer 0)
+    // MARK: - State ③: Adaptive Main Workspace
 
     private func mainWorkspaceView(metrics: FolioMetrics, viewportHeight: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            minimalTopBar(metrics: metrics)
-                .frame(height: 48)
+        let chromePalette = workspaceChromePalette
+        let paperPalette = DarkroomPalette(isDark: currentDNA.paperTheme.isDark)
+
+        return VStack(spacing: 0) {
+            minimalTopBar(metrics: metrics, chromePalette: chromePalette)
+                .frame(height: 46)
                 .padding(.horizontal, metrics.horizontalMargin)
 
-            // Quiet read-only demo banner (never confuses sample photos with user's own photos)
+            // Quiet 3-Showcase Quick-Switch Capsules (replaces warning-style copper demo banner!)
             if store.isReadOnlyDemoSession {
-                readOnlyDemoBanner
+                demoShowcaseQuickSwitchRow(chromePalette: chromePalette)
                     .padding(.horizontal, metrics.horizontalMargin)
                     .padding(.bottom, 6)
             }
 
-            // Quiet secondary format switcher (九宫格 / 轮播 / 长图)
-            quietFormatSegmentedRow
+            // Intent-driven format switcher (推荐画刊 / 朋友圈 / 长图)
+            quietFormatSegmentedRow(chromePalette: chromePalette)
                 .padding(.horizontal, metrics.horizontalMargin)
-                .padding(.bottom, 8)
+                .padding(.bottom, 6)
+
+            // Adaptive DNA badge + one-tap "换个感觉 ↻"
+            if !store.snapshot.eligibleFrames.isEmpty {
+                adaptiveDNAShuffleRow(chromePalette: chromePalette)
+                    .padding(.horizontal, metrics.horizontalMargin)
+                    .padding(.bottom, 6)
+            }
 
             ScrollViewReader { scrollProxy in
                 ScrollView(showsIndicators: false) {
@@ -515,7 +671,7 @@ public struct FolioZeroRootView: View {
                         case .momentsGrid:
                             MomentsGridView(
                                 store: store,
-                                palette: palette,
+                                palette: chromePalette,
                                 metrics: metrics,
                                 selectedAssetToken: $selectedAssetToken,
                                 isComparingOriginal: isComparingOriginal,
@@ -532,7 +688,7 @@ public struct FolioZeroRootView: View {
                         case .xiaohongshuCarousel:
                             EditorialCarouselView(
                                 store: store,
-                                palette: palette,
+                                palette: chromePalette,
                                 metrics: metrics,
                                 selectedAssetToken: $selectedAssetToken,
                                 isComparingOriginal: isComparingOriginal,
@@ -548,11 +704,18 @@ public struct FolioZeroRootView: View {
                             )
                         case .longFormZine:
                             VStack(spacing: 14) {
+                                if let preflight = longPosterPreflight, preflight.exceedsHardCeiling {
+                                    longPosterOverflowWarningCard(preflight: preflight, chromePalette: chromePalette)
+                                        .padding(.horizontal, metrics.horizontalMargin)
+                                }
+
                                 EditorialCanvasView(
                                     store: store,
-                                    palette: palette,
+                                    palette: paperPalette,
                                     metrics: metrics,
                                     viewportHeight: viewportHeight,
+                                    isComparingOriginal: isComparingOriginal,
+                                    disableParallax: false,
                                     onOpenDarkroom: { token in
                                         selectedAssetToken = token
                                     },
@@ -565,11 +728,15 @@ public struct FolioZeroRootView: View {
                                         }
                                     }
                                 )
+                                .padding(.vertical, 12)
+                                .background(Color(hex: currentDNA.paperTheme.canvasHex))
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .padding(.horizontal, 6)
 
                                 if !store.snapshot.eligibleFrames.isEmpty {
                                     OneTapStyleStripView(
                                         store: store,
-                                        palette: palette,
+                                        palette: chromePalette,
                                         onOpenFineTune: {
                                             if let token = store.snapshot.coverAssetToken ?? store.snapshot.eligibleFrames.first?.assetToken {
                                                 fineTuneTarget = FineTuneTargetItem(id: token, applyToGroupByDefault: true)
@@ -581,23 +748,25 @@ public struct FolioZeroRootView: View {
                             }
                         }
                     }
-                    .padding(.top, 4)
+                    .padding(.top, 2)
                     .padding(.bottom, 20)
                 }
+                // Batch 0: Bind folio_scroll coordinateSpace so parallax works properly!
+                .coordinateSpace(name: "folio_scroll")
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    bottomThumbZoneDock(metrics: metrics)
+                    bottomThumbZoneDock(metrics: metrics, chromePalette: chromePalette)
                         .padding(.horizontal, metrics.horizontalMargin)
                         .padding(.top, 8)
                         .padding(.bottom, 8)
                         .background(
                             VStack(spacing: 0) {
                                 LinearGradient(
-                                    colors: [palette.canvas.opacity(0), palette.canvas],
+                                    colors: [workspaceCanvasColor.opacity(0), workspaceCanvasColor],
                                     startPoint: .top,
                                     endPoint: .bottom
                                 )
                                 .frame(height: 12)
-                                palette.canvas
+                                workspaceCanvasColor
                             }
                             .ignoresSafeArea(edges: .bottom)
                         )
@@ -606,41 +775,61 @@ public struct FolioZeroRootView: View {
         }
     }
 
-    // MARK: - Minimal Top Bar (Only 2 Entries: "我的作品 ▾" & "…")
+    // MARK: - Minimal Top Bar
 
-    private func minimalTopBar(metrics: FolioMetrics) -> some View {
+    private func minimalTopBar(metrics: FolioMetrics, chromePalette: DarkroomPalette) -> some View {
         let unselectedCount = store.snapshot.culledFrames.count
-        let topTitle = store.isReadOnlyDemoSession ? "示例作品" : "我的作品"
+        let topTitle = store.isReadOnlyDemoSession ? "返回首页" : "我的作品"
 
         return HStack(spacing: 8) {
-            Button {
-                FolioHaptics.selection()
-                selectedAssetToken = nil
-                showProjectsSheet = true
-            } label: {
-                HStack(spacing: 6) {
-                    FolioBrandMark(size: 19, color: palette.brandWord)
-                    Text(topTitle)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(palette.primaryText)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(palette.secondaryText)
+            if store.isReadOnlyDemoSession {
+                Button {
+                    FolioHaptics.selection()
+                    selectedAssetToken = nil
+                    store.exitReadOnlyDemo()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text(store.projectSummaries.isEmpty ? topTitle : "回到我的作品")
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(chromePalette.primaryText)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+            } else {
+                Button {
+                    FolioHaptics.selection()
+                    selectedAssetToken = nil
+                    showProjectsSheet = true
+                } label: {
+                    HStack(spacing: 6) {
+                        FolioBrandMark(size: 19, color: chromePalette.brandWord)
+                        Text(topTitle)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(chromePalette.primaryText)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(chromePalette.secondaryText)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("切换或管理我的作品")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("切换或管理我的作品")
 
             Spacer(minLength: 8)
 
-            // Hold-to-compare original pill appears subtly ONLY when a non-original grade is active
+            // Hold-to-compare original pill (now works genuinely across Moments, Carousel, AND Long Zine!)
             if store.snapshot.hasAnyActiveColorGrade && selectedAssetToken == nil {
                 Image(systemName: "circle.lefthalf.filled")
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(isComparingOriginal ? palette.copperAccent : palette.secondaryText)
+                    .foregroundStyle(isComparingOriginal ? chromePalette.copperAccent : chromePalette.secondaryText)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
                     .onLongPressGesture(minimumDuration: 0.01, maximumDistance: 30, pressing: { pressing in
@@ -652,7 +841,6 @@ public struct FolioZeroRootView: View {
                     .accessibilityLabel("按住对比原图")
             }
 
-            // Quiet Layer 3 "…" menu (≥ 44×44pt hit target)
             Menu {
                 Button {
                     openPhotoPicker(createNewProject: false)
@@ -721,9 +909,9 @@ public struct FolioZeroRootView: View {
 
                 if !store.isReadOnlyDemoSession {
                     Button {
-                        store.openReadOnlyDemoShowcase()
+                        store.openReadOnlyDemoShowcase(kind: .concreteAndSun)
                     } label: {
-                        Label("看看示例", systemImage: "sparkles.rectangle.stack")
+                        Label("看看 3 组示例", systemImage: "sparkles.rectangle.stack")
                     }
                 } else {
                     Button {
@@ -735,7 +923,7 @@ public struct FolioZeroRootView: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(palette.primaryText)
+                    .foregroundStyle(chromePalette.primaryText)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
@@ -743,40 +931,46 @@ public struct FolioZeroRootView: View {
         }
     }
 
-    private var readOnlyDemoBanner: some View {
-        HStack(spacing: 8) {
-            Text("示例 · 这些不是你的照片")
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(palette.copperAccent)
-            Spacer()
-            if !store.projectSummaries.isEmpty {
-                Button("回到我的作品") {
+    // MARK: - Quiet 3-Showcase Quick-Switch Capsules (Zero Warning Chrome)
+
+    private func demoShowcaseQuickSwitchRow(chromePalette: DarkroomPalette) -> some View {
+        HStack(spacing: 6) {
+            ForEach(BuiltInFixtures.DemoShowcaseKind.allCases) { kind in
+                let isSelected = store.activeDemoShowcaseKind == kind
+                Button {
+                    guard store.activeDemoShowcaseKind != kind else { return }
                     FolioHaptics.selection()
-                    store.exitReadOnlyDemo()
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.36)) {
+                        store.openReadOnlyDemoShowcase(kind: kind)
+                    }
+                } label: {
+                    Text(kind.shortChipTitle)
+                        .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? chromePalette.primaryButtonFg : chromePalette.secondaryText)
+                        .padding(.horizontal, 11)
+                        .frame(maxWidth: .infinity, minHeight: 30)
+                        .background(isSelected ? chromePalette.primaryButtonBg : chromePalette.ghostButtonBg.opacity(0.65))
+                        .clipShape(Capsule())
                 }
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(palette.primaryText)
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(palette.copperFill)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(palette.copperStroke, lineWidth: hairline)
-        )
     }
 
-    private var quietFormatSegmentedRow: some View {
-        let momentsLabel = currentMomentsCells.count >= 9 ? "九宫格" : "单图"
-        return HStack(spacing: 4) {
-            ForEach(PublishMode.allCases) { mode in
+    // MARK: - Intent-Driven Format Switcher (画刊 / 朋友圈 / 长图)
+
+    private func quietFormatSegmentedRow(chromePalette: DarkroomPalette) -> some View {
+        HStack(spacing: 4) {
+            ForEach(orderedPublishModes) { mode in
                 let isSelected = store.snapshot.publishMode == mode
                 let label: String = switch mode {
-                case .momentsGrid: momentsLabel
-                case .xiaohongshuCarousel: "轮播"
-                case .longFormZine: "长图"
+                case .xiaohongshuCarousel:
+                    currentDNA.archetype == .galleryTriptychPlate ? "展板画刊" : "发小红书"
+                case .momentsGrid:
+                    "发朋友圈"
+                case .longFormZine:
+                    "长图"
                 }
                 Button {
                     guard store.snapshot.publishMode != mode else { return }
@@ -787,15 +981,15 @@ public struct FolioZeroRootView: View {
                 } label: {
                     Text(label)
                         .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? palette.primaryText : palette.secondaryText)
+                        .foregroundStyle(isSelected ? chromePalette.primaryText : chromePalette.secondaryText)
                         .frame(maxWidth: .infinity, minHeight: 34)
                         .background {
                             if isSelected {
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(palette.surface)
+                                    .fill(chromePalette.surface)
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .stroke(palette.border, lineWidth: hairline)
+                                            .stroke(chromePalette.border, lineWidth: hairline)
                                     )
                                     .matchedGeometryEffect(id: "quiet_mode_bg", in: modePillNamespace)
                             }
@@ -808,38 +1002,117 @@ public struct FolioZeroRootView: View {
             }
         }
         .padding(3)
-        .background(palette.ghostButtonBg.opacity(0.75))
+        .background(chromePalette.ghostButtonBg.opacity(0.75))
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
-    // MARK: - Bottom Thumb-Zone Dock (In-Place Swap Drawer OR 52pt Primary CTA + Inline Result/Denied Fallback)
+    // MARK: - Adaptive DNA Badge + One-Tap "换个感觉 ↻"
 
-    private func bottomThumbZoneDock(metrics: FolioMetrics) -> some View {
+    private func adaptiveDNAShuffleRow(chromePalette: DarkroomPalette) -> some View {
+        let dna = currentDNA
+        return HStack(spacing: 8) {
+            HStack(spacing: 5) {
+                Text("✦")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color(hex: dna.paperTheme.accentHex))
+                Text(dna.badgeTitle)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(chromePalette.secondaryText)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 6)
+
+            Button {
+                FolioHaptics.selection()
+                withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.36)) {
+                    let next = store.cycleAdaptiveArchetype()
+                    presentToast("已切换为「\(next.archetype.displayName)」")
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text("换个感觉")
+                        .font(.system(size: 12, weight: .semibold))
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10.5, weight: .semibold))
+                }
+                .foregroundStyle(chromePalette.copperAccent)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 28)
+                .background(chromePalette.copperFill)
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("换个感觉，切换另一种推荐版式")
+        }
+    }
+
+    // MARK: - Long Poster Preflight Overflow Warning
+
+    private func longPosterOverflowWarningCard(
+        preflight: DarkroomRenderer.LongPosterPreflight,
+        chromePalette: DarkroomPalette
+    ) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 14))
+                .foregroundStyle(chromePalette.copperAccent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("照片较多，长图预估超出安全高度上限")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(chromePalette.primaryText)
+                Text("建议改存 \(preflight.recommendedSlideCount) 页故事画刊，清晰不压缩")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(chromePalette.secondaryText)
+            }
+            Spacer(minLength: 4)
+            Button("切分页") {
+                FolioHaptics.selection()
+                store.setPublishMode(.xiaohongshuCarousel)
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .padding(.horizontal, 10)
+            .frame(minHeight: 32)
+            .background(chromePalette.primaryButtonBg)
+            .foregroundStyle(chromePalette.primaryButtonFg)
+            .clipShape(Capsule())
+        }
+        .padding(12)
+        .background(chromePalette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(chromePalette.copperStroke, lineWidth: hairline)
+        )
+    }
+
+    // MARK: - Bottom Thumb-Zone Dock
+
+    private func bottomThumbZoneDock(metrics: FolioMetrics, chromePalette: DarkroomPalette) -> some View {
         VStack(spacing: 8) {
             if let toastMessage {
                 HStack(spacing: 7) {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(palette.emeraldText)
+                        .foregroundStyle(chromePalette.emeraldText)
                     Text(toastMessage)
                         .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(palette.primaryText)
+                        .foregroundStyle(chromePalette.primaryText)
                         .lineLimit(1)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(palette.dockSurface)
+                .background(chromePalette.dockSurface)
                 .clipShape(Capsule())
-                .overlay(Capsule().stroke(palette.border, lineWidth: hairline))
+                .overlay(Capsule().stroke(chromePalette.border, lineWidth: hairline))
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            // Unified single undo banner (appears right above primary CTA without shifting buttons awkwardly)
             if let banner = store.statusBanner, selectedAssetToken == nil, !showCompletionCard {
                 HStack(spacing: 8) {
                     Text(banner)
                         .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(palette.primaryText)
+                        .foregroundStyle(chromePalette.primaryText)
                         .lineLimit(2)
                     Spacer(minLength: 4)
                     if store.canUndo, let undoLabel = store.lastUndoActionLabel {
@@ -848,7 +1121,7 @@ public struct FolioZeroRootView: View {
                             _ = store.undoLastAction()
                         }
                         .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(palette.copperAccent)
+                        .foregroundStyle(chromePalette.copperAccent)
                         .frame(minWidth: 44, minHeight: 36)
                     }
                     Button {
@@ -856,27 +1129,26 @@ public struct FolioZeroRootView: View {
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(palette.secondaryText)
+                            .foregroundStyle(chromePalette.secondaryText)
                             .frame(width: 34, height: 34)
                     }
                     .accessibilityLabel("关闭提示")
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(palette.dockSurface)
+                .background(chromePalette.dockSurface)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(palette.border, lineWidth: hairline)
+                        .stroke(chromePalette.border, lineWidth: hairline)
                 )
             }
 
             if let selectedToken = selectedAssetToken {
-                // Layer 1: In-place lightweight action & swap drawer
                 InPlaceTileActionDockView(
                     store: store,
                     assetToken: selectedToken,
-                    palette: palette,
+                    palette: chromePalette,
                     onFineTune: { token in
                         fineTuneTarget = FineTuneTargetItem(id: token, applyToGroupByDefault: false)
                     },
@@ -893,20 +1165,23 @@ public struct FolioZeroRootView: View {
                 )
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             } else {
-                // Permission-denied / error inline fallback card with REAL system share sheet (Codex #10)
-                if photoPermissionDeniedState || photoPermissionRestrictedMessage != nil || saveFailureMessage != nil {
-                    inlineNotSavedFallbackCard
+                if store.exportPermissionDenied
+                    || store.exportPermissionRestrictedMessage != nil
+                    || store.exportFailureMessage != nil
+                {
+                    inlineNotSavedFallbackCard(chromePalette: chromePalette)
                 }
 
-                // Confirmed save completion card with Share + Copy Caption + Order Thumbs (Codex #9)
-                if showCompletionCard, let bundle = latestExportBundle, store.hasAlreadySavedCurrentExport() {
-                    inlineSavedCompletionCard(bundle: bundle)
+                if showCompletionCard,
+                   let bundle = store.pendingShareBundle,
+                   bundle.binding == store.currentExportBindingKey,
+                   store.hasAlreadySavedCurrentExport()
+                {
+                    inlineSavedCompletionCard(bundle: bundle, chromePalette: chromePalette)
                 }
 
-                // Single 52pt high-contrast thumb-zone primary CTA
-                primaryThumbButton
+                primaryThumbButton(chromePalette: chromePalette)
 
-                // Quiet bottom secondary row (Privacy receipt + Add Photos)
                 HStack(spacing: 16) {
                     Button {
                         FolioHaptics.selection()
@@ -914,8 +1189,8 @@ public struct FolioZeroRootView: View {
                     } label: {
                         Text("照片只在你手机里 ›")
                             .font(.system(size: 12, weight: .regular))
-                            .foregroundStyle(palette.secondaryText)
-                            .frame(minHeight: 34)
+                            .foregroundStyle(chromePalette.secondaryText)
+                            .frame(minHeight: 32)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("privacy_zero_kb_pill")
@@ -933,8 +1208,8 @@ public struct FolioZeroRootView: View {
                                 Text("加照片")
                                     .font(.system(size: 12.5, weight: .medium))
                             }
-                            .foregroundStyle(palette.primaryText)
-                            .frame(minHeight: 34)
+                            .foregroundStyle(chromePalette.primaryText)
+                            .frame(minHeight: 32)
                         }
                         .buttonStyle(.plain)
                     }
@@ -944,7 +1219,7 @@ public struct FolioZeroRootView: View {
         .frame(maxWidth: metrics.contentWidth)
     }
 
-    // MARK: - Single 52pt Solid Primary CTA
+    // MARK: - Single 52pt Solid Primary CTA (Honest Deliverable Label)
 
     private var primaryButtonTitle: String {
         if store.isReadOnlyDemoSession {
@@ -957,16 +1232,24 @@ public struct FolioZeroRootView: View {
         switch store.snapshot.publishMode {
         case .momentsGrid:
             let count = currentMomentsCells.count
-            return alreadySaved ? "已存 \(count) 张单图 · 查看与分享" : "保存 \(count) 张单图"
+            return alreadySaved ? "已存 \(count) 张 · 查看与分享" : "保存 \(count) 张 · 发朋友圈"
         case .xiaohongshuCarousel:
-            let count = currentCarouselSlides.count
-            return alreadySaved ? "已存 \(count) 页 · 查看与分享" : "保存 \(count) 页"
+            let slides = currentCarouselSlides
+            if slides.count == 1, let first = slides.first, first.kind == .triptychPlate {
+                let plateName = first.frames.count == 2 ? "双联展板" : "三联展板"
+                return alreadySaved ? "已存 1 张\(plateName) · 查看与分享" : "保存 1 张\(plateName)"
+            }
+            let suffix = currentDNA.archetype == .cinemaDarkroom ? "页电影画刊" : "页画刊"
+            return alreadySaved ? "已存 \(slides.count) \(suffix) · 查看与分享" : "保存 \(slides.count) \(suffix)"
         case .longFormZine:
+            if let preflight = longPosterPreflight, preflight.exceedsHardCeiling {
+                return "长图过长 · 改存 \(preflight.recommendedSlideCount) 页画刊"
+            }
             return alreadySaved ? "已存 1 张长图 · 查看与分享" : "保存 1 张长图"
         }
     }
 
-    private var primaryThumbButton: some View {
+    private func primaryThumbButton(chromePalette: DarkroomPalette) -> some View {
         let alreadySaved = !store.isReadOnlyDemoSession && store.hasAlreadySavedCurrentExport()
         return Button {
             handlePrimaryButtonTap()
@@ -975,7 +1258,7 @@ public struct FolioZeroRootView: View {
                 if isSavingExport {
                     ProgressView()
                         .controlSize(.small)
-                        .tint(palette.primaryButtonFg)
+                        .tint(chromePalette.primaryButtonFg)
                 } else if alreadySaved {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 15, weight: .semibold))
@@ -985,12 +1268,12 @@ public struct FolioZeroRootView: View {
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, minHeight: 52)
-            .background(alreadySaved ? palette.emeraldFill : palette.primaryButtonBg)
-            .foregroundStyle(alreadySaved ? palette.emeraldText : palette.primaryButtonFg)
+            .background(alreadySaved ? chromePalette.emeraldFill : chromePalette.primaryButtonBg)
+            .foregroundStyle(alreadySaved ? chromePalette.emeraldText : chromePalette.primaryButtonFg)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(alreadySaved ? palette.emeraldStroke : Color.clear, lineWidth: 1.0)
+                    .stroke(alreadySaved ? chromePalette.emeraldStroke : Color.clear, lineWidth: 1.0)
             )
         }
         .buttonStyle(.plain)
@@ -999,7 +1282,6 @@ public struct FolioZeroRootView: View {
     }
 
     private func handlePrimaryButtonTap() {
-        // Prevent accidental double-tap right as PhotosPicker dismisses
         if Date() < importReturnGuardUntil {
             return
         }
@@ -1017,8 +1299,17 @@ public struct FolioZeroRootView: View {
             }
             return
         }
-        // Prevent accidental duplicate Photos write when this (revision, mode) was already saved!
-        if store.hasAlreadySavedCurrentExport(), latestExportBundle != nil {
+        // Long poster exceeds hard 24000px ceiling -> switch cleanly to paginated carousel instead of throwing
+        if store.snapshot.publishMode == .longFormZine,
+           let preflight = longPosterPreflight,
+           preflight.exceedsHardCeiling
+        {
+            FolioHaptics.selection()
+            store.setPublishMode(.xiaohongshuCarousel)
+            presentToast("已切换为 \(preflight.recommendedSlideCount) 页故事画刊")
+            return
+        }
+        if store.hasAlreadySavedCurrentExport(), store.validatedShareableFileURLs() != nil {
             FolioHaptics.selection()
             withAnimation(.easeOut(duration: 0.2)) {
                 showCompletionCard.toggle()
@@ -1028,18 +1319,18 @@ public struct FolioZeroRootView: View {
         triggerDirectSaveForCurrentMode(forceRepeatWrite: false)
     }
 
-    // MARK: - Inline Confirmed Save Completion Card (Share + Copy Caption + Order Thumbs + Guide)
+    // MARK: - Inline Confirmed Save Completion Card
 
-    private func inlineSavedCompletionCard(bundle: RenderedExportBundle) -> some View {
+    private func inlineSavedCompletionCard(bundle: RenderedExportBundle, chromePalette: DarkroomPalette) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(palette.emeraldText)
+                        .foregroundStyle(chromePalette.emeraldText)
                     Text("已存到系统相册 · \(bundle.itemCount) \(bundle.unitLabel)（尚未发布）")
                         .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(palette.primaryText)
+                        .foregroundStyle(chromePalette.primaryText)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
@@ -1049,18 +1340,17 @@ public struct FolioZeroRootView: View {
                     }
                 }
                 .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(palette.secondaryText)
+                .foregroundStyle(chromePalette.secondaryText)
                 .frame(minWidth: 40, minHeight: 32)
             }
 
-            // Ordered thumbnail strip so user can verify exact sequence in Photos
             if bundle.previewThumbURLs.count > 1 {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(Array(bundle.previewThumbURLs.enumerated()), id: \.offset) { idx, url in
                             ZStack(alignment: .topLeading) {
-                                if let img = UIImage(contentsOfFile: url.path) {
-                                    Image(uiImage: img)
+                                if let cg = LocalAssetStore.downsampleImage(at: url, maxPixelSize: 120) {
+                                    Image(uiImage: UIImage(cgImage: cg))
                                         .resizable()
                                         .scaledToFill()
                                         .frame(width: 42, height: 42)
@@ -1081,18 +1371,22 @@ public struct FolioZeroRootView: View {
                 }
             }
 
-            // Caption preview + "换一句"
             VStack(alignment: .leading, spacing: 5) {
                 Text(currentPreparedCaption)
                     .font(.system(size: 12.5))
-                    .foregroundStyle(palette.bodyText)
+                    .foregroundStyle(chromePalette.bodyText)
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
 
                 HStack(spacing: 8) {
                     Button {
                         FolioHaptics.selection()
-                        sharePayload = SharePayloadItem(fileURLs: bundle.fileURLs)
+                        // Double-verify ownership & on-disk file existence right before sharing
+                        if let verifiedURLs = store.validatedShareableFileURLs() {
+                            sharePayload = SharePayloadItem(fileURLs: verifiedURLs)
+                        } else {
+                            presentToast("文件已过期，请重新生成")
+                        }
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "square.and.arrow.up")
@@ -1101,8 +1395,8 @@ public struct FolioZeroRootView: View {
                                 .font(.system(size: 13.5, weight: .semibold))
                         }
                         .frame(maxWidth: .infinity, minHeight: 42)
-                        .background(palette.primaryButtonBg)
-                        .foregroundStyle(palette.primaryButtonFg)
+                        .background(chromePalette.primaryButtonBg)
+                        .foregroundStyle(chromePalette.primaryButtonFg)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -1121,8 +1415,8 @@ public struct FolioZeroRootView: View {
                         }
                         .padding(.horizontal, 12)
                         .frame(minHeight: 42)
-                        .background(copiedCaptionRecently ? palette.emeraldFill : palette.ghostButtonBg)
-                        .foregroundStyle(copiedCaptionRecently ? palette.emeraldText : palette.primaryText)
+                        .background(copiedCaptionRecently ? chromePalette.emeraldFill : chromePalette.ghostButtonBg)
+                        .foregroundStyle(copiedCaptionRecently ? chromePalette.emeraldText : chromePalette.primaryText)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -1134,7 +1428,7 @@ public struct FolioZeroRootView: View {
                             copiedCaptionRecently = false
                         }
                         .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(palette.copperAccent)
+                        .foregroundStyle(chromePalette.copperAccent)
                         .frame(minWidth: 44, minHeight: 42)
                     }
                 }
@@ -1143,62 +1437,66 @@ public struct FolioZeroRootView: View {
             HStack {
                 Text("打开微信或小红书，按顺序选刚存好的图")
                     .font(.system(size: 11.5))
-                    .foregroundStyle(palette.secondaryText)
+                    .foregroundStyle(chromePalette.secondaryText)
                 Spacer()
                 Button("再存一份") {
                     triggerDirectSaveForCurrentMode(forceRepeatWrite: true)
                 }
                 .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(palette.secondaryText)
+                .foregroundStyle(chromePalette.secondaryText)
             }
         }
         .padding(14)
-        .background(palette.dockSurface)
+        .background(chromePalette.dockSurface)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(palette.emeraldStroke, lineWidth: 1.0)
+                .stroke(chromePalette.emeraldStroke, lineWidth: 1.0)
         )
     }
 
-    // MARK: - Inline Permission-Denied / Failure Fallback Card (Fixes Codex #10 Empty Share Callback!)
+    // MARK: - Inline Permission-Denied / Failure Fallback Card (Strictly Guarded Against Stale Cross-Project Sharing!)
 
-    private var inlineNotSavedFallbackCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func inlineNotSavedFallbackCard(chromePalette: DarkroomPalette) -> some View {
+        let verifiedURLs = store.validatedShareableFileURLs()
+        let pendingBundle = (store.pendingShareBundle?.binding == store.currentExportBindingKey) ? store.pendingShareBundle : nil
+
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Image(systemName: "exclamationmark.circle.fill")
-                    .foregroundStyle(palette.copperAccent)
+                    .foregroundStyle(chromePalette.copperAccent)
                 Text("未存到系统相册")
                     .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(palette.primaryText)
+                    .foregroundStyle(chromePalette.primaryText)
                 Spacer()
                 Button {
-                    photoPermissionDeniedState = false
-                    photoPermissionRestrictedMessage = nil
-                    saveFailureMessage = nil
+                    store.invalidateTransientExportState()
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(palette.secondaryText)
+                        .foregroundStyle(chromePalette.secondaryText)
                         .frame(width: 32, height: 32)
                 }
             }
 
             Text(
-                photoPermissionRestrictedMessage
-                    ?? saveFailureMessage
+                store.exportPermissionRestrictedMessage
+                    ?? store.exportFailureMessage
                     ?? "尚未开启「仅添加照片」权限，成片已在本机生成，可以直接分享发出去，或去设置开启权限。"
             )
             .font(.system(size: 12))
-            .foregroundStyle(palette.secondaryText)
+            .foregroundStyle(chromePalette.secondaryText)
             .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 8) {
-                if let bundle = latestExportBundle, !bundle.fileURLs.isEmpty {
+                // CRITICAL ANTI-CROSS-CONTAMINATION GUARD:
+                // Only offer "直接分享成片" when THIS exact export task succeeded and its files exist on disk!
+                if let verifiedURLs, let bundle = pendingBundle {
                     Button {
                         FolioHaptics.selection()
-                        // Directly opens REAL UIActivityViewController with the generated files (never empty callback!)
-                        sharePayload = SharePayloadItem(fileURLs: bundle.fileURLs)
+                        if let rechecked = store.validatedShareableFileURLs() {
+                            sharePayload = SharePayloadItem(fileURLs: rechecked)
+                        }
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "square.and.arrow.up")
@@ -1206,14 +1504,14 @@ public struct FolioZeroRootView: View {
                                 .font(.system(size: 13.5, weight: .semibold))
                         }
                         .frame(maxWidth: .infinity, minHeight: 42)
-                        .background(palette.primaryButtonBg)
-                        .foregroundStyle(palette.primaryButtonFg)
+                        .background(chromePalette.primaryButtonBg)
+                        .foregroundStyle(chromePalette.primaryButtonFg)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
 
-                if photoPermissionDeniedState {
+                if store.exportPermissionDenied {
                     Button {
                         if let url = URL(string: UIApplication.openSettingsURLString) {
                             openURL(url)
@@ -1223,8 +1521,8 @@ public struct FolioZeroRootView: View {
                             .font(.system(size: 13, weight: .semibold))
                             .padding(.horizontal, 14)
                             .frame(minHeight: 42)
-                            .background(palette.ghostButtonBg)
-                            .foregroundStyle(palette.primaryText)
+                            .background(chromePalette.ghostButtonBg)
+                            .foregroundStyle(chromePalette.primaryText)
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -1232,11 +1530,11 @@ public struct FolioZeroRootView: View {
             }
         }
         .padding(14)
-        .background(palette.dockSurface)
+        .background(chromePalette.dockSurface)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(palette.copperStroke, lineWidth: 1.0)
+                .stroke(chromePalette.copperStroke, lineWidth: 1.0)
         )
     }
 
@@ -1326,7 +1624,7 @@ public struct FolioZeroRootView: View {
         }
     }
 
-    // MARK: - Busy Overlay (With Cancellable Streaming Import!)
+    // MARK: - Busy Overlay
 
     private var busyOverlay: some View {
         ZStack {
@@ -1369,7 +1667,7 @@ public struct FolioZeroRootView: View {
         }
     }
 
-    // MARK: - Actions: Direct Save Pipeline (Render -> Real Photos Write -> Confirm Haptic)
+    // MARK: - Actions: Direct Save Pipeline (Task-Bound, Paper-DNA-Decoupled, Zero Cross-Contamination)
 
     private func openPhotoPicker(createNewProject: Bool) {
         pendingImportCreatesNewProject = createNewProject
@@ -1378,19 +1676,20 @@ public struct FolioZeroRootView: View {
 
     private func triggerDirectSaveForCurrentMode(forceRepeatWrite: Bool) {
         guard !isSavingExport, !store.snapshot.eligibleFrames.isEmpty else { return }
-        if !forceRepeatWrite && store.hasAlreadySavedCurrentExport() {
+        if !forceRepeatWrite && store.hasAlreadySavedCurrentExport() && store.validatedShareableFileURLs() != nil {
             showCompletionCard = true
             return
         }
 
+        // Immediately clear any prior project's pending share bundle & errors!
+        let (taskID, binding) = store.beginExportTask()
         isSavingExport = true
-        photoPermissionDeniedState = false
-        photoPermissionRestrictedMessage = nil
-        saveFailureMessage = nil
+        showCompletionCard = false
+
         let mode = store.snapshot.publishMode
         let snap = store.snapshot
-        let isDark = resolvedIsDark
-        let revision = snap.projectRevision
+        let dna = snap.computedStyleDNA()
+        let paper = dna.paperTheme
 
         switch mode {
         case .momentsGrid:
@@ -1402,23 +1701,25 @@ public struct FolioZeroRootView: View {
                     let result = try DarkroomRenderer.shared.exportMomentsGridBatch(
                         cells: cells,
                         monochromeAssets: mono,
-                        isDarkTheme: isDark
+                        isDarkTheme: paper.isDark,
+                        paperTheme: paper,
+                        preserveNaturalAspectForSingle: cells.count == 1
                     )
                     let bundle = RenderedExportBundle(
-                        mode: .momentsGrid,
+                        id: taskID,
+                        binding: binding,
                         fileURLs: result.allFileURLs,
                         previewThumbURLs: result.allFileURLs,
                         itemCount: result.tiles.count,
-                        unitLabel: "张",
-                        projectRevision: revision
+                        unitLabel: "张"
                     )
                     await MainActor.run {
-                        self.writeExportBundleToPhotos(bundle)
+                        self.handleRenderedBundle(bundle, taskID: taskID)
                     }
                 } catch {
                     await MainActor.run {
                         self.isSavingExport = false
-                        self.saveFailureMessage = error.localizedDescription
+                        self.store.recordExportFailure(forTaskID: taskID, message: error.localizedDescription, clearPendingBundle: true)
                         FolioHaptics.notifyError()
                     }
                 }
@@ -1426,30 +1727,33 @@ public struct FolioZeroRootView: View {
 
         case .xiaohongshuCarousel:
             let slides = snap.plannedCarouselSlides()
-            exportProgressMessage = "正在生成 \(slides.count) 页卡片…"
+            let isTriptych = slides.count == 1 && slides.first?.kind == .triptychPlate
+            exportProgressMessage = isTriptych ? "正在生成展板成片…" : "正在生成 \(slides.count) 页画刊…"
             let mono = snap.monochromeAssets
             Task.detached(priority: .userInitiated) {
                 do {
                     let result = try DarkroomRenderer.shared.exportEditorialCarouselBatch(
                         slides: slides,
                         monochromeAssets: mono,
-                        isDarkTheme: isDark
+                        isDarkTheme: paper.isDark,
+                        styleDNA: dna
                     )
+                    let unit = isTriptych ? "张展板" : "页"
                     let bundle = RenderedExportBundle(
-                        mode: .xiaohongshuCarousel,
+                        id: taskID,
+                        binding: binding,
                         fileURLs: result.allFileURLs,
                         previewThumbURLs: result.allFileURLs,
                         itemCount: result.slides.count,
-                        unitLabel: "页",
-                        projectRevision: revision
+                        unitLabel: unit
                     )
                     await MainActor.run {
-                        self.writeExportBundleToPhotos(bundle)
+                        self.handleRenderedBundle(bundle, taskID: taskID)
                     }
                 } catch {
                     await MainActor.run {
                         self.isSavingExport = false
-                        self.saveFailureMessage = error.localizedDescription
+                        self.store.recordExportFailure(forTaskID: taskID, message: error.localizedDescription, clearPendingBundle: true)
                         FolioHaptics.notifyError()
                     }
                 }
@@ -1457,7 +1761,11 @@ public struct FolioZeroRootView: View {
 
         case .longFormZine:
             exportProgressMessage = "正在生成成品长图…"
-            let plan = DarkroomRenderer.PrintPlan.build(from: snap, isDarkTheme: isDark)
+            let plan = DarkroomRenderer.PrintPlan.build(
+                from: snap,
+                isDarkTheme: paper.isDark,
+                paperTheme: paper
+            )
             let heroProps = snap.components[snap.rootComponentId]?.props ?? [:]
             let config = DarkroomRenderer.ExportConfiguration(
                 title: heroProps["title"]?.stringValue ?? snap.title,
@@ -1466,27 +1774,27 @@ public struct FolioZeroRootView: View {
                 editorialNote: "",
                 paletteHexes: snap.palette,
                 frames: snap.frames,
-                isDarkTheme: isDark,
+                isDarkTheme: paper.isDark,
                 printPlan: plan
             )
             Task.detached(priority: .userInitiated) {
                 do {
                     let result = try DarkroomRenderer.shared.exportEditorialPoster2048(config: config)
                     let bundle = RenderedExportBundle(
-                        mode: .longFormZine,
+                        id: taskID,
+                        binding: binding,
                         fileURLs: [result.fileURL],
                         previewThumbURLs: [result.fileURL],
                         itemCount: 1,
-                        unitLabel: "张长图",
-                        projectRevision: revision
+                        unitLabel: "张长图"
                     )
                     await MainActor.run {
-                        self.writeExportBundleToPhotos(bundle)
+                        self.handleRenderedBundle(bundle, taskID: taskID)
                     }
                 } catch {
                     await MainActor.run {
                         self.isSavingExport = false
-                        self.saveFailureMessage = error.localizedDescription
+                        self.store.recordExportFailure(forTaskID: taskID, message: error.localizedDescription, clearPendingBundle: true)
                         FolioHaptics.notifyError()
                     }
                 }
@@ -1494,41 +1802,51 @@ public struct FolioZeroRootView: View {
         }
     }
 
-    /// Only celebrates with haptics & completion UI AFTER PHPhotoLibrary genuinely commits the write.
-    private func writeExportBundleToPhotos(_ bundle: RenderedExportBundle) {
-        latestExportBundle = bundle
+    /// Validates task ownership and on-disk existence before committing to Photos library.
+    private func handleRenderedBundle(_ bundle: RenderedExportBundle, taskID: UUID) {
+        guard store.acceptRenderedExportBundle(bundle, forTaskID: taskID) else {
+            // User switched project / mode / revision while rendering: discard silently
+            isSavingExport = false
+            return
+        }
         exportProgressMessage = "正在存入系统相册…"
 
         BatchPhotoKitSaver.save(
             fileURLs: bundle.fileURLs,
             onDenied: {
                 isSavingExport = false
-                photoPermissionDeniedState = true
+                store.recordExportPermissionOutcome(forTaskID: taskID, denied: true, restrictedMessage: nil)
                 showCompletionCard = false
                 FolioHaptics.notifyError()
             },
             onRestricted: { msg in
                 isSavingExport = false
-                photoPermissionRestrictedMessage = msg
+                store.recordExportPermissionOutcome(forTaskID: taskID, denied: false, restrictedMessage: msg)
                 showCompletionCard = false
                 FolioHaptics.notifyError()
             },
             onComplete: { res in
                 isSavingExport = false
+                guard store.activeExportTaskID == taskID,
+                      bundle.binding == store.currentExportBindingKey
+                else {
+                    return
+                }
                 switch res {
                 case .success(let savedCount):
-                    // Genuine confirmed write -> NOW celebrate!
-                    store.markExportSavedToPhotos(mode: bundle.mode, fileURLs: bundle.fileURLs, count: savedCount)
-                    photoPermissionDeniedState = false
-                    photoPermissionRestrictedMessage = nil
-                    saveFailureMessage = nil
+                    store.markExportSavedToPhotos(
+                        mode: bundle.mode,
+                        fileURLs: bundle.fileURLs,
+                        count: savedCount,
+                        expectedBinding: bundle.binding
+                    )
                     copiedCaptionRecently = false
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                         showCompletionCard = true
                     }
                     FolioHaptics.notifySuccess()
                 case .failure(let err):
-                    saveFailureMessage = err.localizedDescription
+                    store.recordExportFailure(forTaskID: taskID, message: err.localizedDescription, clearPendingBundle: false)
                     showCompletionCard = false
                     FolioHaptics.notifyError()
                 }
@@ -1536,7 +1854,7 @@ public struct FolioZeroRootView: View {
         )
     }
 
-    // MARK: - Streaming Photo Picker Loader (Up to 100 Photos, Cancellable, Guard Against Immediate Tap-Through)
+    // MARK: - Streaming Photo Picker Loader
 
     private func streamImportSelectedPhotos(_ items: [PhotosPickerItem], createNewProject: Bool) async {
         let capped = Array(items.prefix(SurfaceStore.maxBatchImportCount))
@@ -1575,12 +1893,11 @@ public struct FolioZeroRootView: View {
             createNewProject: createNewProject,
             externalFailedCount: failedCount
         )
-        // Brief guard so returning from PhotosPicker never accidentally taps Save on the first frame
         importReturnGuardUntil = Date().addingTimeInterval(0.40)
         selectedAssetToken = nil
     }
 
-    // MARK: - Long-Form Layout Apply (Never Mutates Anchor Before Remote Consent)
+    // MARK: - Long-Form Layout Apply
 
     private func applyLayoutStyleSelection() {
         guard !isRelayoutRunning else { return }
@@ -1597,9 +1914,6 @@ public struct FolioZeroRootView: View {
 
         let effectivePrompt = draftStyle.relayoutKeyword
         let eligibleCount = store.snapshot.eligibleFrames.count
-
-        // If user explicitly connected a remote server and count <= 60, request per-request ConsentGrant first
-        // WITHOUT mutating store.snapshot.narrativeAnchor before user confirms!
         if store.serverConnected && eligibleCount > 0 && eligibleCount <= 60 && !store.hasValidSessionConsent(editorialGoal: effectivePrompt) {
             showLayoutStyleSheet = false
             pendingRemotePromptForAudit = effectivePrompt
@@ -1731,40 +2045,50 @@ public struct FolioZeroRootView: View {
         }
     }
 
-    // MARK: - Launch Arguments (For Simulator Visual QA across All Required Screens)
+    // MARK: - Launch Arguments (For 1:1 Simulator Visual QA across All Required Screens)
 
     private func applyLaunchOverridesIfPresent() {
         let args = ProcessInfo.processInfo.arguments
         for arg in args {
-            if arg == "--folio-demo=1" {
-                store.openReadOnlyDemoShowcase()
+            if arg == "--folio-landing=1" {
+                if store.isReadOnlyDemoSession {
+                    store.exitReadOnlyDemo()
+                }
+            } else if arg == "--folio-showcase=concrete" {
+                store.openReadOnlyDemoShowcase(kind: .concreteAndSun)
+            } else if arg == "--folio-showcase=cinema" {
+                store.openReadOnlyDemoShowcase(kind: .rainyNightCinema)
+            } else if arg == "--folio-showcase=kyoto" {
+                store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk)
+            } else if arg == "--folio-demo=1" {
+                store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk)
             } else if arg == "--folio-mode=moments" {
-                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase() }
+                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
                 store.setPublishMode(.momentsGrid)
             } else if arg == "--folio-mode=carousel" {
-                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase() }
+                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
                 store.setPublishMode(.xiaohongshuCarousel)
             } else if arg == "--folio-mode=zine" {
-                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase() }
+                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
                 store.setPublishMode(.longFormZine)
             } else if arg == "--folio-theme=dark" {
                 store.setThemePreference(.dark)
             } else if arg == "--folio-theme=light" {
                 store.setThemePreference(.light)
             } else if arg == "--folio-select-slot=0" {
-                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase() }
+                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
                 if let firstToken = store.snapshot.plannedMomentsCells().first?.frame.assetToken {
                     selectedAssetToken = firstToken
                 }
             } else if arg == "--folio-open-projects=1" {
                 showProjectsSheet = true
             } else if arg == "--folio-sheet=cull" {
-                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase() }
+                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
                 showUnselectedPoolSheet = true
             } else if arg == "--folio-sheet=privacy" {
                 showPrivacySheet = true
             } else if arg == "--folio-open-darkroom=1" {
-                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase() }
+                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
                 if let token = store.snapshot.coverAssetToken ?? store.snapshot.eligibleFrames.first?.assetToken {
                     fineTuneTarget = FineTuneTargetItem(id: token, applyToGroupByDefault: true)
                 }
@@ -1787,7 +2111,7 @@ public struct FolioZeroRootView: View {
     }
 }
 
-// MARK: - Shared PhotoKit Add-Only Batch Save Helper (Zero Full-Library Read Permission)
+// MARK: - Shared PhotoKit Add-Only Batch Save Helper (Monotonic +1s CreationDate Ordering)
 
 @MainActor
 private enum BatchPhotoKitSaver {
@@ -1825,9 +2149,12 @@ private enum BatchPhotoKitSaver {
     }
 
     private static func writeBatch(fileURLs: [URL], onComplete: @escaping (Result<Int, Error>) -> Void) {
+        let baseDate = Date()
         PHPhotoLibrary.shared().performChanges({
-            for url in fileURLs {
+            for (idx, url) in fileURLs.enumerated() {
                 let req = PHAssetCreationRequest.forAsset()
+                // Increment creationDate by +1s per slide/tile so Photos Recents keeps exact 1 -> N reading order
+                req.creationDate = baseDate.addingTimeInterval(Double(idx))
                 req.addResource(with: .photo, fileURL: url, options: nil)
             }
         }) { success, error in

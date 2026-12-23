@@ -251,7 +251,8 @@ public struct FolioPhotoPressStyle: ButtonStyle {
     }
 }
 
-/// Memory-safe CoreImage-graded photo view with saliency-anchored framing and stale-frame protection.
+/// Memory-safe CoreImage-graded photo view with saliency-anchored framing, soft dominant-color placeholder,
+/// 0.18s smooth fade-in (eliminating black flashes), and stale-frame protection.
 public struct GradedPhotoView: View {
     public let assetToken: String
     public let grade: ManualGrade?
@@ -260,10 +261,12 @@ public struct GradedPhotoView: View {
     public let bypassGrade: Bool
     public let saliencyBox: SaliencyBox?
     public let contentMode: ContentMode
+    public let placeholderHex: String?
 
     @State private var renderedImage: UIImage?
     @State private var renderedToken: String?
     @State private var requestCounter: Int = 0
+    @State private var imageOpacity: Double = 0
 
     public init(
         assetToken: String,
@@ -272,7 +275,8 @@ public struct GradedPhotoView: View {
         tier: AssetRenderTier = .display,
         bypassGrade: Bool = false,
         saliencyBox: SaliencyBox? = nil,
-        contentMode: ContentMode = .fill
+        contentMode: ContentMode = .fill,
+        placeholderHex: String? = nil
     ) {
         self.assetToken = assetToken
         self.grade = grade
@@ -281,6 +285,14 @@ public struct GradedPhotoView: View {
         self.bypassGrade = bypassGrade
         self.saliencyBox = saliencyBox
         self.contentMode = contentMode
+        self.placeholderHex = placeholderHex
+    }
+
+    private var placeholderColor: Color {
+        if let hex = placeholderHex, PrivacyFirewall.isValidHexColor(hex) {
+            return Color(hex: hex).opacity(0.20)
+        }
+        return Color(hex: "#D8D2C8").opacity(0.26)
     }
 
     private var renderKey: String {
@@ -292,6 +304,9 @@ public struct GradedPhotoView: View {
     public var body: some View {
         GeometryReader { geo in
             ZStack {
+                Rectangle()
+                    .fill(placeholderColor)
+
                 if let renderedImage, renderedToken == assetToken {
                     if contentMode == .fill {
                         let offset = SaliencyCropGeometry.unitOffset(
@@ -305,20 +320,14 @@ public struct GradedPhotoView: View {
                             .offset(offset)
                             .frame(width: geo.size.width, height: geo.size.height)
                             .clipped()
+                            .opacity(imageOpacity)
                     } else {
                         Image(uiImage: renderedImage)
                             .resizable()
                             .scaledToFit()
                             .frame(width: geo.size.width, height: geo.size.height)
+                            .opacity(imageOpacity)
                     }
-                } else {
-                    Rectangle()
-                        .fill(Color(hex: "#18181B"))
-                        .overlay {
-                            Image(systemName: "photo")
-                                .font(.system(size: 16, weight: .light))
-                                .foregroundStyle(Color.white.opacity(0.24))
-                        }
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -327,6 +336,7 @@ public struct GradedPhotoView: View {
             if renderedToken != newToken {
                 renderedImage = nil
                 renderedToken = nil
+                imageOpacity = 0
             }
         }
         .task(id: renderKey) {
@@ -351,8 +361,17 @@ public struct GradedPhotoView: View {
 
             guard !Task.isCancelled, mySeq == requestCounter, token == assetToken else { return }
             if let image {
+                let wasSameToken = (renderedToken == token)
                 renderedImage = image
                 renderedToken = token
+                if wasSameToken {
+                    imageOpacity = 1.0
+                } else {
+                    imageOpacity = 0.0
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        imageOpacity = 1.0
+                    }
+                }
             }
         }
     }

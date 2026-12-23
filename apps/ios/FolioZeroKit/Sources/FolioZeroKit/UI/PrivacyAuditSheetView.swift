@@ -848,7 +848,7 @@ public struct PrivacyAuditSheetView: View {
                 }
             }
 
-            if !eligible.isEmpty {
+            if !eligible.isEmpty && !store.isReadOnlyDemoSession {
                 Button {
                     FolioHaptics.selection()
                     dismiss()
