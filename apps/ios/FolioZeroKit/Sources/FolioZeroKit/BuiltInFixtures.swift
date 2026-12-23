@@ -35,7 +35,7 @@ public enum BuiltInFixtures {
         public var gallerySubtitle: String {
             switch self {
             case .concreteAndSun: return "3 张合成 1 张 · 冷白三联展板"
-            case .rainyNightCinema: return "4 张宽银幕 · 自动深靛暗房电影"
+            case .rainyNightCinema: return "4 张宽银幕 · 自动深靛夜色电影"
             case .kyotoFullWalk: return "9 张精选 · 暖宣纸杂志画刊"
             }
         }

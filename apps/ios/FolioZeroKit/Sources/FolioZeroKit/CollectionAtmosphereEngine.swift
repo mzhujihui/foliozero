@@ -16,7 +16,7 @@ public enum AdaptivePresentationArchetype: String, Codable, Sendable, CaseIterab
     public var displayName: String {
         switch self {
         case .galleryTriptychPlate: return "极简展板"
-        case .cinemaDarkroom: return "暗房电影"
+        case .cinemaDarkroom: return "夜色电影"
         case .editorialZineDeck: return "杂志画刊"
         case .rhythmicMosaic: return "呼吸九宫"
         case .chapteredStory: return "章节故事"
@@ -381,7 +381,7 @@ public enum CollectionAtmosphereEngine {
                 return ("极简展板 · \(count) 张合图", "高留白画廊展板")
             }
         case .cinemaDarkroom:
-            return ("暗房电影 · \(count) 张宽银幕", "自动深靛夜纸")
+            return ("夜色电影 · \(count) 张宽银幕", "自动深靛夜纸")
         case .editorialZineDeck:
             return ("杂志画刊 · \(count) 张精选", "满幅 3:4 翻页")
         case .rhythmicMosaic:
