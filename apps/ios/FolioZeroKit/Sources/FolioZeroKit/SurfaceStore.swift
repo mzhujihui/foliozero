@@ -1,4 +1,157 @@
+import CoreGraphics
 import Foundation
+
+// MARK: - Streaming First-Frame Preview Models
+
+/// Lightweight per-slot state for interactive streaming preview while full batch registration & analysis run in background.
+public struct StreamingPreviewSlot: Identifiable, Sendable {
+    public let index: Int
+    public var id: Int { index }
+    public var previewImage: CGImage?
+    public var isFromFastLocalThumbnail: Bool
+    public var registeredToken: String?
+    public var deduplicated: Bool
+    public var failed: Bool
+
+    public init(
+        index: Int,
+        previewImage: CGImage? = nil,
+        isFromFastLocalThumbnail: Bool = false,
+        registeredToken: String? = nil,
+        deduplicated: Bool = false,
+        failed: Bool = false
+    ) {
+        self.index = index
+        self.previewImage = previewImage
+        self.isFromFastLocalThumbnail = isFromFastLocalThumbnail
+        self.registeredToken = registeredToken
+        self.deduplicated = deduplicated
+        self.failed = failed
+    }
+}
+
+/// Interactive temporary preview state shown during manual photo import without modifying the formal snapshot.
+public struct StreamingImportPreviewState: Sendable {
+    public enum Phase: String, Sendable, Equatable {
+        case loading
+        case analyzing
+        case finalizing
+    }
+
+    public let epoch: UInt64
+    public let totalCount: Int
+    public let targetTripId: String
+    public let isCreatingNewProject: Bool
+    public var loadedCount: Int
+    public var analyzedCount: Int
+    public var analyzableTotal: Int
+    public var failedCount: Int
+    public var deduplicatedCount: Int
+    public var firstArrivedIndex: Int?
+    public var slots: [StreamingPreviewSlot]
+    public var phase: Phase
+
+    public init(
+        epoch: UInt64,
+        totalCount: Int,
+        targetTripId: String,
+        isCreatingNewProject: Bool,
+        loadedCount: Int = 0,
+        analyzedCount: Int = 0,
+        analyzableTotal: Int = 0,
+        failedCount: Int = 0,
+        deduplicatedCount: Int = 0,
+        firstArrivedIndex: Int? = nil,
+        slots: [StreamingPreviewSlot],
+        phase: Phase = .loading
+    ) {
+        self.epoch = epoch
+        self.totalCount = totalCount
+        self.targetTripId = targetTripId
+        self.isCreatingNewProject = isCreatingNewProject
+        self.loadedCount = loadedCount
+        self.analyzedCount = analyzedCount
+        self.analyzableTotal = analyzableTotal
+        self.failedCount = failedCount
+        self.deduplicatedCount = deduplicatedCount
+        self.firstArrivedIndex = firstArrivedIndex
+        self.slots = slots
+        self.phase = phase
+    }
+
+    /// Plain-language live counter ("已读 x/N · 已分析 y/M").
+    public var progressCounterText: String {
+        let m = analyzableTotal > 0 ? analyzableTotal : totalCount
+        return "已读 \(loadedCount)/\(totalCount) · 已分析 \(analyzedCount)/\(m)"
+    }
+
+    public var hasAnyPreviewImage: Bool {
+        slots.contains { $0.previewImage != nil }
+    }
+}
+
+/// Asynchronous photo item source passed to `SurfaceStore.startStreamingImport`.
+/// Decouples PhotosPickerItem (UIKit) from testable core streaming logic while preserving original array index.
+public struct StreamingImportItemSource: Sendable {
+    public let originalIndex: Int
+    public let fileExtension: String
+    public let loadData: @Sendable () async -> Data?
+    public let loadFastLocalPreview: (@Sendable () async -> CGImage?)?
+
+    public init(
+        originalIndex: Int,
+        fileExtension: String = "jpg",
+        loadData: @escaping @Sendable () async -> Data?,
+        loadFastLocalPreview: (@Sendable () async -> CGImage?)? = nil
+    ) {
+        self.originalIndex = originalIndex
+        self.fileExtension = fileExtension
+        self.loadData = loadData
+        self.loadFastLocalPreview = loadFastLocalPreview
+    }
+}
+
+/// Non-MainActor single serial registration writer guarding LocalAssetStore writes, dedup & batch rollbacks.
+private actor StreamingRegistrationWriter {
+    private let assetStore: LocalAssetStore
+
+    init(assetStore: LocalAssetStore) {
+        self.assetStore = assetStore
+    }
+
+    func register(
+        data: Data,
+        tripId: String,
+        previewMaxPixelSize: Int,
+        onPreviewReady: (@Sendable (CGImage) -> Void)?
+    ) throws -> StreamingRegistrationResult {
+        try assetStore.registerStreamingImageData(
+            data,
+            tripId: tripId,
+            deduplicateByContentHash: true,
+            commitRegistryImmediately: false,
+            previewMaxPixelSize: previewMaxPixelSize,
+            onPreviewReady: onPreviewReady
+        )
+    }
+
+    func commitRegistry() throws {
+        try assetStore.commitRegistry()
+    }
+
+    func removeRegisteredAssets(_ tokens: [String], commitRegistry: Bool) {
+        assetStore.removeRegisteredAssets(for: tokens, commitRegistry: commitRegistry)
+    }
+
+    func prewarmDisplayImage(for token: String) {
+        _ = assetStore.loadDownsampledCGImage(for: token, tier: .display, cacheResult: true)
+    }
+
+    func loadPreviewImage(for token: String, maxPixelSize: Int) -> CGImage? {
+        guard let url = assetStore.fileURL(for: token) else { return nil }
+        return LocalAssetStore.downsampleImage(at: url, maxPixelSize: maxPixelSize)
+    }
+}
 
 // MARK: - Appearance & Fallback Error Models
 
@@ -510,6 +663,14 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
             metadataByToken: frameLocalMetadata
         )
     }
+
+    /// Reusable local-only L1 SceneBrief aggregating top-15 1,303-class Vision tags, people buckets, OCR & EXIF times.
+    public func localSceneBrief() -> CollectionSceneBrief {
+        OnDevicePhotoAnalyzer.buildCollectionSceneBrief(
+            frames: frames,
+            metadataByToken: frameLocalMetadata
+        )
+    }
 }
 
 public struct BatchValidationResult: Sendable, Equatable {
@@ -529,6 +690,7 @@ public final class SurfaceStore: ObservableObject {
     @Published public private(set) var lastAuditReport: PrivacyAuditReport
     @Published public private(set) var isBusy: Bool = false
     @Published public private(set) var busyMessage: String?
+    @Published public private(set) var streamingImportPreview: StreamingImportPreviewState?
     @Published public private(set) var statusBanner: String?
     @Published public private(set) var serverConnected: Bool = false
     @Published public private(set) var outboundState: OutboundTransmissionState = .localPreflight
@@ -573,13 +735,19 @@ public final class SurfaceStore: ObservableObject {
     private var gradeUndoStack: [GradeSyncRecord] = []
     private var importEpoch: UInt64 = 0
     private var activeImportTask: Task<Void, Never>?
+    private var pendingImportCleanupTask: Task<Void, Never>?
     private let baseDirectory: URL
     private let storageURL: URL
     private let projectsIndexURL: URL
     private let foliosDirectoryURL: URL
     private let stylePreferencesURL: URL
     private let assetStore: LocalAssetStore
+    private let registrationWriter: StreamingRegistrationWriter
     private let analyzer: OnDevicePhotoAnalyzer
+
+    public var currentImportEpoch: UInt64 { importEpoch }
+    public static let maxConcurrentImportItems = 2
+    public static let maxRetainedPreviewImages = 9
 
     /// Unified single undo stack exposed to the consumer UI (replaces conflicting layout vs grade undo stacks).
     public var canUndo: Bool { !undoStack.isEmpty }
@@ -619,6 +787,7 @@ public final class SurfaceStore: ObservableObject {
         startWithEmptyLandingWhenNoUserProject: Bool = false
     ) {
         self.assetStore = assetStore
+        self.registrationWriter = StreamingRegistrationWriter(assetStore: assetStore)
         self.analyzer = OnDevicePhotoAnalyzer(assetStore: assetStore)
 
         let resolvedLegacyURL: URL
@@ -984,6 +1153,10 @@ public final class SurfaceStore: ObservableObject {
         }
         importEpoch &+= 1
         activeImportTask?.cancel()
+        activeImportTask = nil
+        streamingImportPreview = nil
+        isBusy = false
+        busyMessage = nil
         undoStack.removeAll()
         gradeUndoStack.removeAll()
         invalidateRemoteSession()
@@ -1006,6 +1179,10 @@ public final class SurfaceStore: ObservableObject {
         case .loaded(var loaded):
             importEpoch &+= 1
             activeImportTask?.cancel()
+            activeImportTask = nil
+            streamingImportPreview = nil
+            isBusy = false
+            busyMessage = nil
             undoStack.removeAll()
             gradeUndoStack.removeAll()
             invalidateRemoteSession()
@@ -1040,6 +1217,15 @@ public final class SurfaceStore: ObservableObject {
     public func deleteProject(projectId: String) -> Bool {
         guard !BuiltInFixtures.isBuiltInDemoTripId(projectId) else { return false }
 
+        if snapshot.tripId == projectId || streamingImportPreview?.targetTripId == projectId {
+            importEpoch &+= 1
+            activeImportTask?.cancel()
+            activeImportTask = nil
+            streamingImportPreview = nil
+            isBusy = false
+            busyMessage = nil
+        }
+
         // Collect tokens owned by the deleted project before removing its directory
         var candidateTokensToClean: Set<String> = []
         if snapshot.tripId == projectId {
@@ -1060,7 +1246,7 @@ public final class SurfaceStore: ObservableObject {
             try? FileManager.default.removeItem(at: dir)
         }
 
-        // Remove only working copies not referenced by any surviving project
+        // Remove only working copies not referenced by any surviving project in one atomic batch commit
         if !candidateTokensToClean.isEmpty {
             var survivingTokens: Set<String> = []
             for summary in projectSummaries {
@@ -1070,8 +1256,11 @@ public final class SurfaceStore: ObservableObject {
                     survivingTokens.formUnion(other.frames.map(\.assetToken))
                 }
             }
-            for token in candidateTokensToClean where !survivingTokens.contains(token) && !token.hasPrefix("asset://\(LocalAssetStore.builtInTripId)/") {
-                assetStore.removeRegisteredAsset(for: token)
+            let orphanTokens = candidateTokensToClean.filter {
+                !survivingTokens.contains($0) && !$0.hasPrefix("asset://\(LocalAssetStore.builtInTripId)/")
+            }
+            if !orphanTokens.isEmpty {
+                assetStore.removeRegisteredAssets(for: Array(orphanTokens), commitRegistry: true)
             }
         }
         let nextActiveId: String? = (snapshot.tripId == projectId) ? projectSummaries.first?.projectId : (isViewingEmptyLanding || isReadOnlyDemoSession ? projectSummaries.first?.projectId : snapshot.tripId)
@@ -1121,7 +1310,7 @@ public final class SurfaceStore: ObservableObject {
         openReadOnlyDemoShowcase(kind: .kyotoFullWalk)
     }
 
-    /// Cycles to the next suitable adaptive presentation archetype ("换个感觉 ↻") without complex dialogs.
+    /// Cycles to the next distinct visual aesthetic feel ("换个感觉 ↻") while strictly preserving `publishMode`.
     @discardableResult
     public func cycleAdaptiveArchetype() -> CollectionStyleDNA {
         let currentDNA = snapshot.computedStyleDNA()
@@ -1129,14 +1318,12 @@ public final class SurfaceStore: ObservableObject {
         return setAdaptiveArchetype(nextArchetype)
     }
 
+    /// Sets the visual aesthetic feel ("换个感觉") ONLY — strictly decoupled from `publishMode`.
+    /// Top segmented control owns publishing format (Moments / 3:4 / Long-Form); this method NEVER changes it.
     @discardableResult
     public func setAdaptiveArchetype(_ archetype: AdaptivePresentationArchetype) -> CollectionStyleDNA {
         snapshot.preferredAdaptiveArchetype = archetype
         let nextDNA = snapshot.computedStyleDNA()
-        // Align publishMode with the selected archetype so screen and export always match 1:1
-        if snapshot.publishMode != nextDNA.recommendedPublishMode {
-            snapshot.publishMode = nextDNA.recommendedPublishMode
-        }
         snapshot.projectRevision &+= 1
         mutationGeneration += 1
         invalidateTransientExportState()
@@ -2292,14 +2479,35 @@ public final class SurfaceStore: ObservableObject {
         busyMessage = busy ? message : nil
     }
 
-    /// Cancels any ongoing photo import; late results from previous epochs are silently discarded.
+    /// Cancels any ongoing photo import; late results from previous epochs are silently discarded
+    /// and any newly created unreferenced assets from that batch are rolled back in one atomic commit.
     public func cancelOngoingImport() {
         importEpoch &+= 1
         activeImportTask?.cancel()
         activeImportTask = nil
+        streamingImportPreview = nil
         isBusy = false
         busyMessage = nil
         statusBanner = "已取消导入，当前作品未改动"
+    }
+
+    /// Loads an evicted preview slot on demand from its registered working copy (for large batches > 9 items).
+    public func loadOnDemandPreviewImage(forSlotIndex index: Int) async -> CGImage? {
+        guard let preview = streamingImportPreview,
+              index >= 0, index < preview.slots.count
+        else {
+            return nil
+        }
+        if let cached = preview.slots[index].previewImage {
+            return cached
+        }
+        guard let token = preview.slots[index].registeredToken else { return nil }
+        let expectedEpoch = preview.epoch
+        let img = await registrationWriter.loadPreviewImage(for: token, maxPixelSize: 384)
+        if let img, streamingImportPreview?.epoch == expectedEpoch {
+            applyPreviewImage(img, at: index, epoch: expectedEpoch, isFastLocalThumbnail: false, focusIndex: index)
+        }
+        return img
     }
 
     public func importPhotoDataBatch(
@@ -2314,26 +2522,49 @@ public final class SurfaceStore: ObservableObject {
         )
     }
 
-    /// Streams up to 100 photos one-by-one into Display P3 2048px working copies with SHA-256 deduplication,
-    /// committing the asset registry in a single atomic write at the end of the batch.
+    /// Streams up to 100 photos through the off-main-actor serial registration writer with SHA-256 deduplication,
+    /// immediate 384px first-frame previews, and a single atomic asset-registry commit.
     public func importStreamingPhotoBatch(
         items: [(data: Data, fileExtension: String)],
         createNewProject: Bool = false,
         externalFailedCount: Int = 0
     ) async {
         guard !items.isEmpty else { return }
-        let cappedItems = Array(items.prefix(Self.maxBatchImportCount))
+        let sources = items.prefix(Self.maxBatchImportCount).enumerated().map { idx, item in
+            let dataCopy = item.data
+            return StreamingImportItemSource(
+                originalIndex: idx,
+                fileExtension: item.fileExtension,
+                loadData: { dataCopy }
+            )
+        }
+        let task = startStreamingImport(
+            sources: sources,
+            createNewProject: createNewProject,
+            externalFailedCount: externalFailedCount
+        )
+        await task.value
+    }
+
+    /// Starts a bounded-concurrency (max 2 in-flight) streaming photo import with immediate interactive preview,
+    /// epoch binding before the first read, off-main-actor serial asset registration, and atomic rollback on cancel.
+    @discardableResult
+    public func startStreamingImport(
+        sources: [StreamingImportItemSource],
+        createNewProject: Bool = false,
+        externalFailedCount: Int = 0,
+        onPreviewEmitted: (@Sendable (_ index: Int, _ image: CGImage) -> Void)? = nil
+    ) -> Task<Void, Never> {
+        let cappedSources = Array(sources.prefix(Self.maxBatchImportCount))
+        guard !cappedSources.isEmpty else {
+            return Task {}
+        }
+
+        // Advance epoch and bind activeImportTask BEFORE reading the very first photo!
         importEpoch &+= 1
         let myEpoch = importEpoch
-
-        isBusy = true
-        busyMessage = "正在整理选中的 \(cappedItems.count) 张照片…"
-        defer {
-            if myEpoch == importEpoch {
-                isBusy = false
-                busyMessage = nil
-            }
-        }
+        let previousTask = activeImportTask
+        previousTask?.cancel()
 
         let shouldStartFreshProject = createNewProject
             || isViewingEmptyLanding
@@ -2356,163 +2587,441 @@ public final class SurfaceStore: ObservableObject {
         }
 
         let existingTokenSet = shouldStartFreshProject ? Set<String>() : Set(snapshot.frames.map(\.assetToken))
-        var newTokens: [String] = []
-        var newlyCreatedTokens: [String] = []
-        var deduplicatedCount = 0
-        var failedCount = externalFailedCount
+        let existingNonBuiltIn = shouldStartFreshProject ? [] : snapshot.frames
 
-        let rollbackNewlyCreatedAssets: () -> Void = { [assetStore] in
-            for token in newlyCreatedTokens {
-                assetStore.removeRegisteredAsset(for: token)
+        let initialSlots = cappedSources.map { StreamingPreviewSlot(index: $0.originalIndex) }
+        streamingImportPreview = StreamingImportPreviewState(
+            epoch: myEpoch,
+            totalCount: cappedSources.count,
+            targetTripId: targetTripId,
+            isCreatingNewProject: shouldStartFreshProject,
+            slots: initialSlots,
+            phase: .loading
+        )
+        isBusy = true
+        busyMessage = "已读 0/\(cappedSources.count) · 已分析 0/\(cappedSources.count)"
+
+        let writer = self.registrationWriter
+        let analyzerRef = self.analyzer
+        let priorCleanup = self.pendingImportCleanupTask
+
+        let task = Task { [weak self] in
+            // Wait for any previous cancelled import to finish its single in-flight registration & batch rollback
+            // so writes to the same target project are strictly serialized.
+            if let priorCleanup {
+                await priorCleanup.value
             }
-            newlyCreatedTokens.removeAll()
-        }
 
-        for (index, item) in cappedItems.enumerated() {
-            if Task.isCancelled || myEpoch != importEpoch {
-                rollbackNewlyCreatedAssets()
+            guard let self else { return }
+            guard !Task.isCancelled, self.importEpoch == myEpoch else {
+                self.finishImportSessionIfCurrent(epoch: myEpoch)
                 return
             }
-            busyMessage = "正在读取 \(index + 1)/\(cappedItems.count)…"
-            do {
-                let reg = try assetStore.registerStreamingImageData(
-                    item.data,
-                    tripId: targetTripId,
-                    commitRegistryImmediately: false
-                )
-                if reg.deduplicated && (existingTokenSet.contains(reg.token) || newTokens.contains(reg.token)) {
-                    deduplicatedCount += 1
-                } else if !newTokens.contains(reg.token) && !existingTokenSet.contains(reg.token) {
-                    newTokens.append(reg.token)
-                    if !reg.deduplicated {
+
+            struct SlotOutcome: Sendable {
+                let originalIndex: Int
+                let result: StreamingRegistrationResult?
+                let failed: Bool
+            }
+
+            var outcomesByIndex: [Int: SlotOutcome] = [:]
+            var newlyCreatedTokens: [String] = []
+            var newlyCreatedSet = Set<String>()
+            var loadedSoFar = 0
+            var failedCount = externalFailedCount
+
+            let scheduleBatchRollback: ([String]) -> Void = { tokensToClean in
+                guard !tokensToClean.isEmpty else { return }
+                let cleanupTask = Task {
+                    await writer.removeRegisteredAssets(tokensToClean, commitRegistry: true)
+                }
+                self.pendingImportCleanupTask = cleanupTask
+            }
+
+            // Sliding window of AT MOST 2 in-flight items (data transfer + serial background registration).
+            // Large Data buffers are released immediately as each item finishes registering.
+            await withTaskGroup(of: SlotOutcome.self) { group in
+                var nextSourcePos = 0
+
+                func enqueueNext() {
+                    guard nextSourcePos < cappedSources.count, !Task.isCancelled else { return }
+                    let source = cappedSources[nextSourcePos]
+                    nextSourcePos += 1
+                    group.addTask {
+                        if Task.isCancelled {
+                            return SlotOutcome(originalIndex: source.originalIndex, result: nil, failed: false)
+                        }
+
+                        // Optional zero-prompt fast local 384px thumbnail race (only when existing permission + itemIdentifier)
+                        var fastPreviewTask: Task<Void, Never>?
+                        if let fastLoader = source.loadFastLocalPreview {
+                            let deliverFastPreview: @Sendable (CGImage) -> Void = { [weak self] cg in
+                                Task { @MainActor [weak self] in
+                                    self?.applyPreviewImage(
+                                        cg,
+                                        at: source.originalIndex,
+                                        epoch: myEpoch,
+                                        isFastLocalThumbnail: true
+                                    )
+                                }
+                            }
+                            fastPreviewTask = Task {
+                                guard let cg = await fastLoader(), !Task.isCancelled else { return }
+                                deliverFastPreview(cg)
+                            }
+                        }
+
+                        guard let data = await source.loadData(), !data.isEmpty, !Task.isCancelled else {
+                            fastPreviewTask?.cancel()
+                            return SlotOutcome(originalIndex: source.originalIndex, result: nil, failed: !Task.isCancelled)
+                        }
+
+                        do {
+                            let reg = try await writer.register(
+                                data: data,
+                                tripId: targetTripId,
+                                previewMaxPixelSize: 384,
+                                onPreviewReady: { [weak self] previewCG in
+                                    onPreviewEmitted?(source.originalIndex, previewCG)
+                                    Task { @MainActor [weak self] in
+                                        self?.applyPreviewImage(
+                                            previewCG,
+                                            at: source.originalIndex,
+                                            epoch: myEpoch,
+                                            isFastLocalThumbnail: false
+                                        )
+                                    }
+                                }
+                            )
+                            fastPreviewTask?.cancel()
+                            return SlotOutcome(originalIndex: source.originalIndex, result: reg, failed: false)
+                        } catch {
+                            fastPreviewTask?.cancel()
+                            return SlotOutcome(originalIndex: source.originalIndex, result: nil, failed: true)
+                        }
+                    }
+                }
+
+                let initialWindow = min(Self.maxConcurrentImportItems, cappedSources.count)
+                for _ in 0..<initialWindow {
+                    enqueueNext()
+                }
+
+                while let outcome = await group.next() {
+                    // Always track newly created tokens even if cancellation arrived mid-item so nothing leaks on disk!
+                    if let reg = outcome.result,
+                       !reg.deduplicated,
+                       !existingTokenSet.contains(reg.token),
+                       newlyCreatedSet.insert(reg.token).inserted
+                    {
                         newlyCreatedTokens.append(reg.token)
                     }
-                } else {
-                    deduplicatedCount += 1
+
+                    if Task.isCancelled || self.importEpoch != myEpoch {
+                        group.cancelAll()
+                        continue
+                    }
+
+                    outcomesByIndex[outcome.originalIndex] = outcome
+                    if outcome.failed {
+                        failedCount += 1
+                    } else if outcome.result != nil {
+                        loadedSoFar += 1
+                    }
+
+                    self.recordSlotRegistrationProgress(
+                        slotIndex: outcome.originalIndex,
+                        result: outcome.result,
+                        failed: outcome.failed,
+                        loadedCount: loadedSoFar,
+                        failedCount: failedCount,
+                        epoch: myEpoch
+                    )
+
+                    enqueueNext()
                 }
-            } catch {
-                failedCount += 1
             }
-        }
 
-        guard !Task.isCancelled, myEpoch == importEpoch else {
-            rollbackNewlyCreatedAssets()
-            return
-        }
-
-        if !newTokens.isEmpty {
-            do {
-                try assetStore.commitRegistry()
-            } catch {
-                rollbackNewlyCreatedAssets()
-                statusBanner = "保存本机照片索引失败，当前作品保持不变"
+            guard !Task.isCancelled, self.importEpoch == myEpoch else {
+                scheduleBatchRollback(newlyCreatedTokens)
+                self.finishImportSessionIfCurrent(epoch: myEpoch)
                 return
             }
-        }
 
-        guard !newTokens.isEmpty else {
-            if deduplicatedCount > 0 && failedCount == 0 {
-                statusBanner = "这 \(deduplicatedCount) 张照片已经在这组里了"
+            // Reconstruct token list strictly in ORIGINAL picker array order; duplicates keep earliest position.
+            var newTokens: [String] = []
+            var seenBatchTokens = Set<String>()
+            var deduplicatedCount = 0
+
+            for source in cappedSources {
+                guard let outcome = outcomesByIndex[source.originalIndex],
+                      let reg = outcome.result
+                else {
+                    continue
+                }
+                if existingTokenSet.contains(reg.token) || !seenBatchTokens.insert(reg.token).inserted {
+                    deduplicatedCount += 1
+                } else {
+                    newTokens.append(reg.token)
+                }
+            }
+
+            if !newTokens.isEmpty {
+                do {
+                    try await writer.commitRegistry()
+                } catch {
+                    scheduleBatchRollback(newlyCreatedTokens)
+                    if self.importEpoch == myEpoch {
+                        self.statusBanner = "保存本机照片索引失败，当前作品保持不变"
+                    }
+                    self.finishImportSessionIfCurrent(epoch: myEpoch)
+                    return
+                }
+            }
+
+            guard !Task.isCancelled, self.importEpoch == myEpoch else {
+                scheduleBatchRollback(newlyCreatedTokens)
+                self.finishImportSessionIfCurrent(epoch: myEpoch)
+                return
+            }
+
+            guard !newTokens.isEmpty else {
+                if self.importEpoch == myEpoch {
+                    if deduplicatedCount > 0 && failedCount == 0 {
+                        self.statusBanner = "这 \(deduplicatedCount) 张照片已经在这组里了"
+                    } else {
+                        self.statusBanner = "所选的 \(cappedSources.count + externalFailedCount) 张照片都无法读取，原作品保持不变"
+                    }
+                }
+                self.finishImportSessionIfCurrent(epoch: myEpoch)
+                return
+            }
+
+            self.transitionPreviewToAnalyzing(analyzableTotal: newTokens.count, deduplicatedCount: deduplicatedCount, epoch: myEpoch)
+
+            let startingStop = existingNonBuiltIn.count + 1
+            let analysis = await analyzerRef.analyzeBatch(
+                assetTokens: newTokens,
+                startingStopIndex: existingNonBuiltIn.isEmpty ? 1 : startingStop,
+                existingFrames: existingNonBuiltIn,
+                onProgress: { [weak self] completed, total, _ in
+                    Task { @MainActor [weak self] in
+                        self?.updateAnalysisProgress(completed: completed, total: total, epoch: myEpoch)
+                    }
+                }
+            )
+
+            guard !Task.isCancelled, self.importEpoch == myEpoch else {
+                scheduleBatchRollback(newlyCreatedTokens)
+                self.finishImportSessionIfCurrent(epoch: myEpoch)
+                return
+            }
+
+            // Target-project consistency check for append mode (never commit into a switched/deleted project)
+            if !shouldStartFreshProject && self.snapshot.tripId != targetTripId {
+                scheduleBatchRollback(newlyCreatedTokens)
+                self.finishImportSessionIfCurrent(epoch: myEpoch)
+                return
+            }
+
+            // Batch-remove only newly created tokens that unexpectedly failed downstream decoding
+            let decodedTokens = Set(analysis.frames.map(\.assetToken))
+            let failedDownstreamTokens = newTokens.filter { !decodedTokens.contains($0) }
+            failedCount += failedDownstreamTokens.count
+            let failedNewTokensToDelete = failedDownstreamTokens.filter { newlyCreatedSet.contains($0) }
+            if !failedNewTokensToDelete.isEmpty {
+                await writer.removeRegisteredAssets(failedNewTokensToDelete, commitRegistry: true)
+            }
+
+            // Critical invariant: if ALL imports fail to decode, keep the original work 100% intact
+            guard !analysis.frames.isEmpty else {
+                let remainingNew = newlyCreatedTokens.filter { !failedNewTokensToDelete.contains($0) }
+                scheduleBatchRollback(remainingNew)
+                if self.importEpoch == myEpoch {
+                    self.statusBanner = "所选的 \(cappedSources.count + externalFailedCount) 张照片都无法读取，原作品保持不变"
+                }
+                self.finishImportSessionIfCurrent(epoch: myEpoch)
+                return
+            }
+
+            // Pre-warm the cover/first eligible frame's display image before dismissing preview to avoid blank flash
+            if let prewarmToken = analysis.frames.first(where: { !$0.isCulled })?.assetToken ?? analysis.frames.first?.assetToken {
+                await writer.prewarmDisplayImage(for: prewarmToken)
+            }
+
+            guard !Task.isCancelled, self.importEpoch == myEpoch else {
+                scheduleBatchRollback(newlyCreatedTokens)
+                self.finishImportSessionIfCurrent(epoch: myEpoch)
+                return
+            }
+
+            if !shouldStartFreshProject && self.snapshot.tripId != targetTripId {
+                scheduleBatchRollback(newlyCreatedTokens)
+                self.finishImportSessionIfCurrent(epoch: myEpoch)
+                return
+            }
+
+            if !shouldStartFreshProject {
+                self.pushUndoSnapshot(kind: .importBatch, label: "撤销加照片")
             } else {
-                statusBanner = "所选的 \(cappedItems.count + externalFailedCount) 张照片都无法读取，原作品保持不变"
+                self.undoStack.removeAll()
             }
-            return
-        }
+            self.gradeUndoStack.removeAll()
+            self.invalidateRemoteSession()
+            self.corruptedArchiveError = nil
+            self.corruptedArchiveURL = nil
 
-        busyMessage = "正在挑出最清楚的几张…"
-        let existingNonBuiltIn = shouldStartFreshProject ? [] : snapshot.frames
-        let startingStop = existingNonBuiltIn.count + 1
-        let analysis = await analyzer.analyzeBatch(
-            assetTokens: newTokens,
-            startingStopIndex: existingNonBuiltIn.isEmpty ? 1 : startingStop,
-            existingFrames: existingNonBuiltIn
-        )
+            if shouldStartFreshProject {
+                let initialPalette = OnDevicePhotoAnalyzer.aggregateDominantPalette(from: analysis.frames.filter { !$0.isCulled })
+                let initialDNA = CollectionAtmosphereEngine.analyze(
+                    frames: analysis.frames,
+                    localMetadata: analysis.localMetadataByToken,
+                    paletteHexes: initialPalette,
+                    isBuiltInDemo: false
+                )
+                let newSnap = FolioSnapshot(
+                    tripId: targetTripId,
+                    threadId: "thread_\(targetTripId)",
+                    surfaceId: "surf_\(targetTripId)",
+                    title: "这组照片",
+                    narrativeAnchor: nil,
+                    narrativeStyle: .editorialClassic,
+                    publishMode: initialDNA.recommendedPublishMode,
+                    frames: analysis.frames,
+                    palette: initialPalette,
+                    themePreference: self.snapshot.themePreference,
+                    serverBaseURL: self.snapshot.serverBaseURL,
+                    userLockedCoverToken: nil,
+                    frameLocalMetadata: analysis.localMetadataByToken,
+                    projectRevision: 1
+                )
+                self.snapshot = newSnap
+                self.isViewingEmptyLanding = false
+                self.isReadOnlyDemoSession = false
+            } else {
+                // Preserve all existing user decisions: locked cover, manual grades, culled frames, Moments & Carousel orders.
+                let priorMomentsOrder = self.snapshot.activeMomentsOrder.isEmpty
+                    ? self.snapshot.plannedMomentsCells().map(\.frame.assetToken)
+                    : self.snapshot.activeMomentsOrder
+                let priorCarouselOrder = self.snapshot.activeCarouselOrder
 
-        guard !Task.isCancelled, myEpoch == importEpoch else {
-            rollbackNewlyCreatedAssets()
-            return
-        }
-
-        // Remove any registered files that unexpectedly failed downstream decoding
-        let decodedTokens = Set(analysis.frames.map(\.assetToken))
-        for token in newTokens where !decodedTokens.contains(token) {
-            assetStore.removeRegisteredAsset(for: token)
-            failedCount += 1
-        }
-
-        // Critical invariant: if ALL imports fail to decode, keep the original work 100% intact
-        guard !analysis.frames.isEmpty else {
-            rollbackNewlyCreatedAssets()
-            statusBanner = "所选的 \(cappedItems.count + externalFailedCount) 张照片都无法读取，原作品保持不变"
-            return
-        }
-
-        if !shouldStartFreshProject {
-            pushUndoSnapshot(kind: .importBatch, label: "撤销加照片")
-        } else {
-            undoStack.removeAll()
-        }
-        gradeUndoStack.removeAll()
-        invalidateRemoteSession()
-        corruptedArchiveError = nil
-        corruptedArchiveURL = nil
-
-        if shouldStartFreshProject {
-            let initialPalette = OnDevicePhotoAnalyzer.aggregateDominantPalette(from: analysis.frames.filter { !$0.isCulled })
-            let initialDNA = CollectionAtmosphereEngine.analyze(
-                frames: analysis.frames,
-                localMetadata: analysis.localMetadataByToken,
-                paletteHexes: initialPalette,
-                isBuiltInDemo: false
-            )
-            let newSnap = FolioSnapshot(
-                tripId: targetTripId,
-                threadId: "thread_\(targetTripId)",
-                surfaceId: "surf_\(targetTripId)",
-                title: "这组照片",
-                narrativeAnchor: nil,
-                narrativeStyle: .editorialClassic,
-                publishMode: initialDNA.recommendedPublishMode,
-                frames: analysis.frames,
-                palette: initialPalette,
-                themePreference: snapshot.themePreference,
-                serverBaseURL: snapshot.serverBaseURL,
-                userLockedCoverToken: nil,
-                frameLocalMetadata: analysis.localMetadataByToken,
-                projectRevision: 1
-            )
-            snapshot = newSnap
-            isViewingEmptyLanding = false
-            isReadOnlyDemoSession = false
-        } else {
-            // Preserve all existing user decisions: locked cover, manual grades, culled frames, Moments & Carousel orders.
-            // If Carousel had no custom order, keep it empty so new frames automatically participate without 9-slot truncation!
-            let priorMomentsOrder = snapshot.activeMomentsOrder.isEmpty
-                ? snapshot.plannedMomentsCells().map(\.frame.assetToken)
-                : snapshot.activeMomentsOrder
-            let priorCarouselOrder = snapshot.activeCarouselOrder
-
-            snapshot.frames.append(contentsOf: analysis.frames)
-            for (token, meta) in analysis.localMetadataByToken {
-                snapshot.frameLocalMetadata[token] = meta
+                self.snapshot.frames.append(contentsOf: analysis.frames)
+                for (token, meta) in analysis.localMetadataByToken {
+                    self.snapshot.frameLocalMetadata[token] = meta
+                }
+                self.snapshot.activeMomentsOrder = priorMomentsOrder
+                self.snapshot.activeCarouselOrder = priorCarouselOrder
+                self.snapshot.projectRevision &+= 1
             }
-            snapshot.activeMomentsOrder = priorMomentsOrder
-            snapshot.activeCarouselOrder = priorCarouselOrder
-            snapshot.projectRevision &+= 1
+            self.invalidateTransientExportState()
+
+            self.snapshot.palette = OnDevicePhotoAnalyzer.aggregateDominantPalette(from: self.snapshot.eligibleFrames)
+            self.rebuildEditorialSurfaceFromFrames(narrativeStyle: self.snapshot.narrativeStyle)
+            self.persistToDisk()
+
+            let decodedCount = analysis.frames.count
+            let folded = analysis.duplicateCount + analysis.blurryCount + analysis.utilityCount
+            var parts: [String] = ["已读好 \(decodedCount) 张"]
+            if folded > 0 { parts.append("\(folded) 张放入备选") }
+            if deduplicatedCount > 0 { parts.append("\(deduplicatedCount) 张重复已跳过") }
+            if failedCount > 0 { parts.append("\(failedCount) 张无法读取") }
+            self.statusBanner = parts.joined(separator: " · ")
+
+            self.finishImportSessionIfCurrent(epoch: myEpoch)
         }
-        invalidateTransientExportState()
 
-        snapshot.palette = OnDevicePhotoAnalyzer.aggregateDominantPalette(from: snapshot.eligibleFrames)
-        rebuildEditorialSurfaceFromFrames(narrativeStyle: snapshot.narrativeStyle)
-        persistToDisk()
+        activeImportTask = task
+        return task
+    }
 
-        let decodedCount = analysis.frames.count
-        let folded = analysis.duplicateCount + analysis.blurryCount + analysis.utilityCount
-        var parts: [String] = ["已读好 \(decodedCount) 张"]
-        if folded > 0 { parts.append("\(folded) 张放入备选") }
-        if deduplicatedCount > 0 { parts.append("\(deduplicatedCount) 张重复已跳过") }
-        if failedCount > 0 { parts.append("\(failedCount) 张无法读取") }
-        statusBanner = parts.joined(separator: " · ")
+    /// Waits for any pending rollback cleanup from a cancelled import (helpful in deterministic tests).
+    public func waitForPendingImportCleanup() async {
+        await pendingImportCleanupTask?.value
+    }
+
+    private func applyPreviewImage(
+        _ image: CGImage,
+        at originalIndex: Int,
+        epoch: UInt64,
+        isFastLocalThumbnail: Bool,
+        focusIndex: Int? = nil
+    ) {
+        guard epoch == importEpoch, var preview = streamingImportPreview, preview.epoch == epoch else { return }
+        guard let pos = preview.slots.firstIndex(where: { $0.index == originalIndex }) else { return }
+
+        // A late fast local thumbnail MUST NEVER overwrite a real 2048->384 working preview
+        if isFastLocalThumbnail && preview.slots[pos].previewImage != nil && !preview.slots[pos].isFromFastLocalThumbnail {
+            return
+        }
+
+        preview.slots[pos].previewImage = image
+        preview.slots[pos].isFromFastLocalThumbnail = isFastLocalThumbnail
+        if preview.firstArrivedIndex == nil {
+            preview.firstArrivedIndex = originalIndex
+        }
+
+        // Enforce memory ceiling of maxRetainedPreviewImages (9) by evicting furthest already-registered slots
+        let retainedPositions = preview.slots.indices.filter { preview.slots[$0].previewImage != nil }
+        if retainedPositions.count > Self.maxRetainedPreviewImages {
+            let anchor = focusIndex ?? pos
+            let evictable = retainedPositions
+                .filter { $0 != pos && preview.slots[$0].registeredToken != nil }
+                .sorted { abs($0 - anchor) > abs($1 - anchor) }
+            let excess = retainedPositions.count - Self.maxRetainedPreviewImages
+            for idx in evictable.prefix(excess) {
+                preview.slots[idx].previewImage = nil
+            }
+        }
+
+        streamingImportPreview = preview
+    }
+
+    private func recordSlotRegistrationProgress(
+        slotIndex: Int,
+        result: StreamingRegistrationResult?,
+        failed: Bool,
+        loadedCount: Int,
+        failedCount: Int,
+        epoch: UInt64
+    ) {
+        guard epoch == importEpoch, var preview = streamingImportPreview, preview.epoch == epoch else { return }
+        if let pos = preview.slots.firstIndex(where: { $0.index == slotIndex }) {
+            preview.slots[pos].registeredToken = result?.token
+            preview.slots[pos].deduplicated = result?.deduplicated ?? false
+            preview.slots[pos].failed = failed
+        }
+        preview.loadedCount = loadedCount
+        preview.failedCount = failedCount
+        streamingImportPreview = preview
+        busyMessage = preview.progressCounterText
+    }
+
+    private func transitionPreviewToAnalyzing(analyzableTotal: Int, deduplicatedCount: Int, epoch: UInt64) {
+        guard epoch == importEpoch, var preview = streamingImportPreview, preview.epoch == epoch else { return }
+        preview.phase = .analyzing
+        preview.analyzableTotal = analyzableTotal
+        preview.deduplicatedCount = deduplicatedCount
+        streamingImportPreview = preview
+        busyMessage = preview.progressCounterText
+    }
+
+    private func updateAnalysisProgress(completed: Int, total: Int, epoch: UInt64) {
+        guard epoch == importEpoch, var preview = streamingImportPreview, preview.epoch == epoch else { return }
+        preview.analyzedCount = completed
+        preview.analyzableTotal = total
+        if completed >= total {
+            preview.phase = .finalizing
+        }
+        streamingImportPreview = preview
+        busyMessage = preview.progressCounterText
+    }
+
+    private func finishImportSessionIfCurrent(epoch: UInt64) {
+        guard epoch == importEpoch else { return }
+        activeImportTask = nil
+        streamingImportPreview = nil
+        isBusy = false
+        busyMessage = nil
     }
 
     // MARK: - Offline Patch-in-Place Relayout (Strict Protocol Transaction)

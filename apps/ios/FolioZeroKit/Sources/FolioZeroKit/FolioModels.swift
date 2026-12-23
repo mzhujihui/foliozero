@@ -656,9 +656,132 @@ public struct LockedAssetRecord: Codable, Sendable, Equatable {
     }
 }
 
+/// Real Vision taxonomy label with confidence from Apple's 1,303-class VNClassifyImageRequest.
+/// Stored strictly in local metadata / L1 SceneBrief and never added to wire SemanticFrame schema.
+public struct ClassifiedSceneTag: Codable, Sendable, Equatable {
+    public var identifier: String
+    public var confidence: Double
+
+    public init(identifier: String, confidence: Double) {
+        self.identifier = identifier
+        self.confidence = confidence
+    }
+}
+
+/// Coarse people-count bucket derived strictly from on-device face detection count (0 / 1 / 2-3 / 4+).
+public enum PeopleCountBucket: String, Codable, Sendable, Equatable, CaseIterable {
+    case none = "0"
+    case solo = "1"
+    case smallGroup = "2-3"
+    case crowd = "4+"
+
+    public init(faceCount: Int) {
+        switch faceCount {
+        case ...0: self = .none
+        case 1: self = .solo
+        case 2...3: self = .smallGroup
+        default: self = .crowd
+        }
+    }
+
+    public var displayLabel: String {
+        switch self {
+        case .none: return "无人入画"
+        case .solo: return "单人"
+        case .smallGroup: return "2-3 人同行"
+        case .crowd: return "4 人以上合影"
+        }
+    }
+}
+
+/// Local-only L1 SceneBrief for a single frame (top-15 real Vision tags + people bucket + sanitized OCR + EXIF time).
+/// Consumed locally by future Solution C art-director or offline fallback without violating the 0-pixel wire contract.
+public struct FrameSceneBrief: Codable, Sendable, Equatable {
+    public var assetToken: String
+    public var topLabels: [ClassifiedSceneTag]
+    public var peopleCountBucket: PeopleCountBucket
+    public var detectedFaceCount: Int
+    public var ocrKeywords: [String]
+    public var capturedTimeBucket: String?
+    public var sceneCategory: SceneCategory
+    public var aspectRatio: Double
+    public var orientation: FrameOrientation
+
+    public init(
+        assetToken: String,
+        topLabels: [ClassifiedSceneTag],
+        peopleCountBucket: PeopleCountBucket,
+        detectedFaceCount: Int,
+        ocrKeywords: [String],
+        capturedTimeBucket: String?,
+        sceneCategory: SceneCategory,
+        aspectRatio: Double,
+        orientation: FrameOrientation
+    ) {
+        self.assetToken = assetToken
+        self.topLabels = topLabels
+        self.peopleCountBucket = peopleCountBucket
+        self.detectedFaceCount = detectedFaceCount
+        self.ocrKeywords = ocrKeywords
+        self.capturedTimeBucket = capturedTimeBucket
+        self.sceneCategory = sceneCategory
+        self.aspectRatio = aspectRatio
+        self.orientation = orientation
+    }
+}
+
+/// Aggregated collection-level L1 SceneBrief (local-only, zero raw pixels, zero PII/GPS).
+public struct CollectionSceneBrief: Codable, Sendable, Equatable {
+    public var frameCount: Int
+    public var topAggregatedLabels: [ClassifiedSceneTag]
+    public var peopleDistribution: [String: Int]
+    public var maxPeopleBucket: PeopleCountBucket
+    public var ocrKeywords: [String]
+    public var timeBuckets: [String]
+    public var frames: [FrameSceneBrief]
+
+    public init(
+        frameCount: Int,
+        topAggregatedLabels: [ClassifiedSceneTag],
+        peopleDistribution: [String: Int],
+        maxPeopleBucket: PeopleCountBucket,
+        ocrKeywords: [String],
+        timeBuckets: [String],
+        frames: [FrameSceneBrief]
+    ) {
+        self.frameCount = frameCount
+        self.topAggregatedLabels = topAggregatedLabels
+        self.peopleDistribution = peopleDistribution
+        self.maxPeopleBucket = maxPeopleBucket
+        self.ocrKeywords = ocrKeywords
+        self.timeBuckets = timeBuckets
+        self.frames = frames
+    }
+
+    /// Plain-text structured L1 summary ready for local creative fallback or future Solution C art-director prompt.
+    public var promptSummaryText: String {
+        var lines: [String] = []
+        lines.append("frames: \(frameCount)")
+        if !topAggregatedLabels.isEmpty {
+            let tagList = topAggregatedLabels.prefix(15).map {
+                String(format: "%@(%.2f)", $0.identifier, $0.confidence)
+            }.joined(separator: ", ")
+            lines.append("scene_labels: \(tagList)")
+        }
+        lines.append("people_peak: \(maxPeopleBucket.rawValue) (\(maxPeopleBucket.displayLabel))")
+        if !ocrKeywords.isEmpty {
+            lines.append("ocr_keywords: \(ocrKeywords.joined(separator: ", "))")
+        }
+        if !timeBuckets.isEmpty {
+            lines.append("time_buckets: \(timeBuckets.joined(separator: ", "))")
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
 /// Local-only on-device metadata stored inside FolioSnapshot, never serialized into OutboundPrivacyPayload.
 /// Keeps wire schema 100% unchanged while preserving true EXIF capture time, utility flags, face quality,
-/// and plain-language explainable selection / exclusion reasons.
+/// rich 1,303-class Vision tags, people buckets, L1 SceneBrief, and plain-language explainable selection / exclusion reasons.
 public struct FrameLocalMetadata: Codable, Sendable, Equatable {
     public var capturedTimestamp: TimeInterval?
     public var hasReliableCaptureTime: Bool
@@ -668,6 +791,10 @@ public struct FrameLocalMetadata: Codable, Sendable, Equatable {
     public var eyesOpenDetected: Bool?
     public var selectionReason: String?
     public var cullReasonTag: String?
+    public var classifiedTags: [ClassifiedSceneTag]?
+    public var detectedFaceCount: Int?
+    public var peopleCountBucket: PeopleCountBucket?
+    public var sceneBrief: FrameSceneBrief?
 
     public init(
         capturedTimestamp: TimeInterval? = nil,
@@ -677,7 +804,11 @@ public struct FrameLocalMetadata: Codable, Sendable, Equatable {
         primaryFaceAreaRatio: Double? = nil,
         eyesOpenDetected: Bool? = nil,
         selectionReason: String? = nil,
-        cullReasonTag: String? = nil
+        cullReasonTag: String? = nil,
+        classifiedTags: [ClassifiedSceneTag]? = nil,
+        detectedFaceCount: Int? = nil,
+        peopleCountBucket: PeopleCountBucket? = nil,
+        sceneBrief: FrameSceneBrief? = nil
     ) {
         self.capturedTimestamp = capturedTimestamp
         self.hasReliableCaptureTime = hasReliableCaptureTime
@@ -687,6 +818,10 @@ public struct FrameLocalMetadata: Codable, Sendable, Equatable {
         self.eyesOpenDetected = eyesOpenDetected
         self.selectionReason = selectionReason
         self.cullReasonTag = cullReasonTag
+        self.classifiedTags = classifiedTags
+        self.detectedFaceCount = detectedFaceCount
+        self.peopleCountBucket = peopleCountBucket
+        self.sceneBrief = sceneBrief
     }
 
     public var capturedDate: Date? {

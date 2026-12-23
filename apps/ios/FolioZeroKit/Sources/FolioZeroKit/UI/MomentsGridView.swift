@@ -47,6 +47,14 @@ public struct MomentsGridView: View {
         1.0 / max(1.0, displayScale)
     }
 
+    private var dna: CollectionStyleDNA {
+        store.snapshot.computedStyleDNA()
+    }
+
+    private var paper: AmbientPaperTheme {
+        dna.paperTheme
+    }
+
     private var cells: [MomentsGridCell] {
         store.snapshot.plannedMomentsCells()
     }
@@ -159,18 +167,23 @@ public struct MomentsGridView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: - Quiet Compact Header
+    // MARK: - Quiet Compact Header (Reflects Active Visual Mood Typography & Ink)
 
     private var compactHeaderRow: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        let style = dna.archetype.frameStyle
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(headerTitle)
-                .font(FolioFonts.chapterTitle())
-                .foregroundStyle(palette.primaryText)
+                .font(
+                    style == .polaroidCard || style == .cinemaLetterbox
+                        ? .system(size: 18, weight: .semibold, design: .monospaced)
+                        : FolioFonts.chapterTitle()
+                )
+                .foregroundStyle(Color(hex: paper.primaryInkHex))
                 .lineLimit(1)
 
             Text("· \(cells.count) 张")
                 .font(FolioFonts.secondary())
-                .foregroundStyle(palette.secondaryText)
+                .foregroundStyle(Color(hex: paper.secondaryInkHex))
                 .lineLimit(1)
 
             Spacer(minLength: 4)
@@ -180,43 +193,95 @@ public struct MomentsGridView: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(palette.copperFill)
-                    .foregroundStyle(palette.copperAccent)
+                    .background(Color(hex: paper.accentHex).opacity(0.16))
+                    .foregroundStyle(Color(hex: paper.accentHex))
                     .clipShape(Capsule())
             }
         }
     }
 
-    // MARK: - Clean Borderless Adaptive 1–9 Grid (Natural Ratio for 1 Photo, Zero Outer Chrome)
+    // MARK: - Ambient Mood-Styled Adaptive 1–9 Grid (Distinct Paper, Framing & Rhythm per Visual Feel)
 
     private var adaptiveGridPlate: some View {
+        let style = dna.archetype.frameStyle
         let rows = MomentsGridLayoutSpec.rowDistribution(for: cells.count)
-        let gap: CGFloat = 5
-        let plateWidth = max(240, metrics.contentWidth)
+        let matPadding: CGFloat = switch style {
+        case .galleryMat, .celadonJournal: 14
+        case .polaroidCard: 12
+        case .newsprintRule, .cinemaLetterbox, .walnutDarkroom: 11
+        case .clean: 8
+        }
+        let gap: CGFloat = switch style {
+        case .galleryMat, .celadonJournal: 8
+        case .polaroidCard: 9
+        case .newsprintRule: 4
+        case .cinemaLetterbox, .walnutDarkroom: 6
+        case .clean: 5
+        }
+        let plateWidth = max(220, metrics.contentWidth - matPadding * 2)
         let maxCols = max(1, rows.map(\.count).max() ?? 1)
         let tileSide = floor((plateWidth - gap * CGFloat(maxCols - 1)) / CGFloat(maxCols))
+        let outerCornerRadius: CGFloat = (style == .newsprintRule || style == .galleryMat) ? 2 : 10
 
-        return Group {
-            if cells.count == 1, let solo = cells.first {
-                soloNaturalPlate(cell: solo, maxWidth: plateWidth)
-            } else {
-                VStack(alignment: .leading, spacing: gap) {
-                    ForEach(Array(rows.enumerated()), id: \.offset) { _, rowIndices in
-                        HStack(spacing: gap) {
-                            ForEach(rowIndices, id: \.self) { slotIdx in
-                                if slotIdx < cells.count {
-                                    gridTile(cell: cells[slotIdx], side: tileSide)
+        return VStack(alignment: .leading, spacing: style == .newsprintRule ? 8 : 10) {
+            if style == .newsprintRule {
+                VStack(spacing: 2.5) {
+                    Rectangle().fill(Color(hex: paper.primaryInkHex)).frame(height: 1.5)
+                    Rectangle().fill(Color(hex: paper.primaryInkHex)).frame(height: hairline)
+                }
+            }
+
+            Group {
+                if cells.count == 1, let solo = cells.first {
+                    soloNaturalPlate(cell: solo, maxWidth: plateWidth)
+                } else {
+                    VStack(alignment: .leading, spacing: gap) {
+                        ForEach(Array(rows.enumerated()), id: \.offset) { _, rowIndices in
+                            HStack(spacing: gap) {
+                                ForEach(rowIndices, id: \.self) { slotIdx in
+                                    if slotIdx < cells.count {
+                                        gridTile(cell: cells[slotIdx], side: tileSide)
+                                    }
                                 }
-                            }
-                            if rowIndices.count < maxCols {
-                                Spacer(minLength: 0)
+                                if rowIndices.count < maxCols {
+                                    Spacer(minLength: 0)
+                                }
                             }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if style == .polaroidCard || style == .newsprintRule || style == .cinemaLetterbox || style == .walnutDarkroom {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(Color(hex: paper.accentHex))
+                        .frame(width: 6, height: 6)
+                    Text(dna.archetype.displayName)
+                        .font(.system(size: 11, weight: .semibold, design: style == .polaroidCard || style == .cinemaLetterbox ? .monospaced : .serif))
+                        .foregroundStyle(Color(hex: paper.secondaryInkHex))
+                    Spacer(minLength: 4)
+                    HStack(spacing: 3) {
+                        ForEach(Array(dna.primaryPaletteHexes.prefix(4).enumerated()), id: \.offset) { _, hex in
+                            Rectangle()
+                                .fill(Color(hex: hex))
+                                .frame(width: 10, height: 4)
+                        }
+                    }
+                }
+                .padding(.top, style == .polaroidCard ? 6 : 2)
             }
         }
+        .padding(.horizontal, matPadding)
+        .padding(.top, matPadding)
+        .padding(.bottom, style == .polaroidCard ? matPadding + 10 : matPadding)
+        .background(Color(hex: paper.canvasHex))
+        .clipShape(RoundedRectangle(cornerRadius: outerCornerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: outerCornerRadius, style: .continuous)
+                .stroke(Color(hex: paper.borderHex), lineWidth: style == .galleryMat || style == .celadonJournal ? 1.0 : hairline)
+        )
     }
 
     /// 1 photo renders at its authentic aspect ratio (never forcefully square-cropped).
@@ -260,6 +325,15 @@ public struct MomentsGridView: View {
         let isSelected = (selectedAssetToken == frame.assetToken)
         let hasActiveSelection = (selectedAssetToken != nil)
 
+        let style = dna.archetype.frameStyle
+        let tileRadius: CGFloat = switch style {
+        case .newsprintRule, .galleryMat: 0
+        case .polaroidCard: 2
+        case .celadonJournal: 6
+        case .clean, .cinemaLetterbox, .walnutDarkroom: 3
+        }
+        let accentColor = Color(hex: paper.accentHex)
+
         return Button {
             FolioHaptics.selection()
             withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.26, dampingFraction: 0.86)) {
@@ -282,18 +356,22 @@ public struct MomentsGridView: View {
                 // Quiet pin indicator ONLY when selected or explicitly user-pinned
                 if isSelected || (frame.locked && store.snapshot.userLockedCoverToken == frame.assetToken) {
                     Circle()
-                        .fill(palette.copperAccent)
+                        .fill(accentColor)
                         .frame(width: 7, height: 7)
-                        .overlay(Circle().stroke(palette.surface, lineWidth: 1.5))
+                        .overlay(Circle().stroke(Color(hex: paper.surfaceHex), lineWidth: 1.5))
                         .padding(6)
                 }
             }
             .frame(width: side, height: side)
-            .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-            // Pure borderless photo in idle state; copper frame appears ONLY on active selection
+            .padding(style == .polaroidCard ? 2.5 : 0)
+            .background(style == .polaroidCard ? Color(hex: paper.surfaceHex) : Color.clear)
+            .clipShape(RoundedRectangle(cornerRadius: tileRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .stroke(isSelected ? palette.copperAccent : Color.clear, lineWidth: isSelected ? 2.0 : 0)
+                RoundedRectangle(cornerRadius: tileRadius, style: .continuous)
+                    .stroke(
+                        isSelected ? accentColor : (style == .polaroidCard || style == .newsprintRule ? Color(hex: paper.borderHex) : Color.clear),
+                        lineWidth: isSelected ? 2.0 : (style == .polaroidCard || style == .newsprintRule ? hairline : 0)
+                    )
             )
             .opacity(hasActiveSelection && !isSelected ? 0.72 : 1.0)
         }

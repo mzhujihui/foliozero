@@ -3,29 +3,36 @@ import Foundation
 
 // MARK: - Adaptive Presentation Archetype & Ambient Paper Theme
 
-/// Five distinct, 100% exportable presentation archetypes chosen deterministically from collection DNA.
+/// Distinct, 100% exportable visual aesthetic directions decoupled from PublishMode.
+/// Switching aesthetic feel NEVER alters the user's chosen publish format (Moments / 3:4 / Long-Form).
 public enum AdaptivePresentationArchetype: String, Codable, Sendable, CaseIterable, Identifiable {
     case galleryTriptychPlate = "gallery_triptych_plate"
     case cinemaDarkroom = "cinema_darkroom"
     case editorialZineDeck = "editorial_zine_deck"
     case rhythmicMosaic = "rhythmic_mosaic"
     case chapteredStory = "chaptered_story"
+    case polaroidScrapbook = "polaroid_scrapbook"
+    case monoGalleryPress = "mono_gallery_press"
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
-        case .galleryTriptychPlate: return "极简展板"
+        case .galleryTriptychPlate: return "冷雾画廊"
         case .cinemaDarkroom: return "夜色电影"
-        case .editorialZineDeck: return "杂志画刊"
-        case .rhythmicMosaic: return "呼吸九宫"
-        case .chapteredStory: return "章节故事"
+        case .editorialZineDeck: return "暖纸画刊"
+        case .rhythmicMosaic: return "清雅手账"
+        case .chapteredStory: return "胡桃暗房"
+        case .polaroidScrapbook: return "拍立得手贴"
+        case .monoGalleryPress: return "复古报刊"
         }
     }
 
+    /// Initial suggested publish format ONLY when creating a brand-new project from scratch.
+    /// NEVER enforced when cycling visual feel ("换个感觉").
     public var defaultPublishMode: PublishMode {
         switch self {
-        case .galleryTriptychPlate, .cinemaDarkroom, .editorialZineDeck:
+        case .galleryTriptychPlate, .cinemaDarkroom, .editorialZineDeck, .polaroidScrapbook, .monoGalleryPress:
             return .xiaohongshuCarousel
         case .rhythmicMosaic:
             return .momentsGrid
@@ -33,6 +40,30 @@ public enum AdaptivePresentationArchetype: String, Codable, Sendable, CaseIterab
             return .longFormZine
         }
     }
+
+    /// Framing & graphic rhythm shared 1:1 between SwiftUI preview and CoreGraphics export.
+    public var frameStyle: EditorialFrameStyle {
+        switch self {
+        case .galleryTriptychPlate: return .galleryMat
+        case .cinemaDarkroom: return .cinemaLetterbox
+        case .editorialZineDeck: return .clean
+        case .rhythmicMosaic: return .celadonJournal
+        case .chapteredStory: return .walnutDarkroom
+        case .polaroidScrapbook: return .polaroidCard
+        case .monoGalleryPress: return .newsprintRule
+        }
+    }
+}
+
+/// Visual framing & graphic language shared identically across SwiftUI preview and DarkroomRenderer export.
+public enum EditorialFrameStyle: String, Codable, Sendable, Equatable {
+    case clean
+    case galleryMat
+    case cinemaLetterbox
+    case celadonJournal
+    case walnutDarkroom
+    case polaroidCard
+    case newsprintRule
 }
 
 /// Paper and ink theme decoupled from the device system appearance.
@@ -127,6 +158,38 @@ public struct AmbientPaperTheme: Codable, Sendable, Equatable {
         secondaryInkHex: "#AEA69B",
         accentHex: "#E8B57C"
     )
+
+    public static let creamPolaroidStock = AmbientPaperTheme(
+        themeKey: "cream_polaroid_stock",
+        isDark: false,
+        canvasHex: "#FAF6EE",
+        surfaceHex: "#FFFFFF",
+        borderHex: "#DDD4C4",
+        primaryInkHex: "#1E1A16",
+        secondaryInkHex: "#5A5147",
+        accentHex: "#B8422E"
+    )
+
+    public static let archivalNewsprint = AmbientPaperTheme(
+        themeKey: "archival_newsprint",
+        isDark: false,
+        canvasHex: "#EFECE6",
+        surfaceHex: "#F8F6F1",
+        borderHex: "#C5C0B6",
+        primaryInkHex: "#141414",
+        secondaryInkHex: "#4A4945",
+        accentHex: "#9E2A2B"
+    )
+
+    public static let allCuratedThemes: [AmbientPaperTheme] = [
+        .coolMistGallery,
+        .deepIndigoDarkroom,
+        .warmRicePaper,
+        .celadonWashi,
+        .warmWalnutDarkroom,
+        .creamPolaroidStock,
+        .archivalNewsprint,
+    ]
 }
 
 /// Complete deterministic collection DNA shared between SwiftUI preview and DarkroomRenderer export.
@@ -253,20 +316,21 @@ public enum CollectionAtmosphereEngine {
         // 2. Ambient paper theme derived strictly from collection tone & archetype (never system UI appearance)
         let paperTheme = resolvePaperTheme(
             archetype: activeArchetype,
+            isExplicitOverride: overrideArchetype != nil,
             frames: eligible,
             paletteHexes: resolvedPalette,
             nightRatio: nightRatio,
             highKeyRatio: highKeyRatio
         )
 
-        // 3. Curated 2-3 shuffle variants tailored to this collection
+        // 3. Curated visually contrasting aesthetic directions (decoupled from publishMode!)
         let shuffleVariants = buildShuffleVariants(
             detected: detectedArchetype,
             active: activeArchetype,
             count: count
         )
 
-        // 4. Concise human-friendly badge copy
+        // 4. Concise human-friendly visual mood badge copy
         let (badgeTitle, badgeSubtitle) = buildBadgeCopy(
             archetype: activeArchetype,
             count: count,
@@ -276,7 +340,7 @@ public enum CollectionAtmosphereEngine {
         return CollectionStyleDNA(
             archetype: activeArchetype,
             paperTheme: paperTheme,
-            recommendedPublishMode: activeArchetype.defaultPublishMode,
+            recommendedPublishMode: detectedArchetype.defaultPublishMode,
             shuffleVariants: shuffleVariants,
             badgeTitle: badgeTitle,
             badgeSubtitle: badgeSubtitle,
@@ -286,16 +350,30 @@ public enum CollectionAtmosphereEngine {
 
     private static func resolvePaperTheme(
         archetype: AdaptivePresentationArchetype,
+        isExplicitOverride: Bool,
         frames: [SemanticFrame],
         paletteHexes: [String],
         nightRatio: Double,
         highKeyRatio: Double
     ) -> AmbientPaperTheme {
+        // When user explicitly cycles "换个感觉", every direction maps to its own signature paper & ink
+        // so tapping "换个感觉" inside the same publishMode ALWAYS yields a visibly distinct visual mood.
+        if isExplicitOverride {
+            switch archetype {
+            case .galleryTriptychPlate: return .coolMistGallery
+            case .cinemaDarkroom: return .deepIndigoDarkroom
+            case .editorialZineDeck: return .warmRicePaper
+            case .rhythmicMosaic: return .celadonWashi
+            case .chapteredStory: return .warmWalnutDarkroom
+            case .polaroidScrapbook: return .creamPolaroidStock
+            case .monoGalleryPress: return .archivalNewsprint
+            }
+        }
+
         let dominantHue = extractRepresentativeHSL(from: paletteHexes)
 
         switch archetype {
         case .cinemaDarkroom:
-            // Blue / cool night tones -> deep indigo darkroom; warm-only dark -> warm walnut darkroom
             let hasCoolNight = frames.contains { frame in
                 frame.dominantPalette.contains { hex in
                     if let hsl = hexToHSL(hex) {
@@ -324,7 +402,28 @@ public enum CollectionAtmosphereEngine {
             }
             return .warmRicePaper
 
-        case .editorialZineDeck, .rhythmicMosaic, .chapteredStory:
+        case .polaroidScrapbook:
+            return .creamPolaroidStock
+
+        case .monoGalleryPress:
+            return .archivalNewsprint
+
+        case .chapteredStory:
+            if nightRatio >= 0.35 {
+                return .warmWalnutDarkroom
+            }
+            return .warmRicePaper
+
+        case .rhythmicMosaic:
+            if nightRatio >= 0.50 {
+                return .deepIndigoDarkroom
+            }
+            if let hsl = dominantHue, hsl.h >= 85 && hsl.h <= 160 && hsl.s >= 0.16 {
+                return .celadonWashi
+            }
+            return .warmRicePaper
+
+        case .editorialZineDeck:
             if nightRatio >= 0.50 {
                 return .deepIndigoDarkroom
             }
@@ -345,20 +444,22 @@ public enum CollectionAtmosphereEngine {
         active: AdaptivePresentationArchetype,
         count: Int
     ) -> [AdaptivePresentationArchetype] {
-        var variants: [AdaptivePresentationArchetype]
-        switch detected {
-        case .galleryTriptychPlate:
-            variants = [.galleryTriptychPlate, .editorialZineDeck, .cinemaDarkroom]
-        case .cinemaDarkroom:
-            variants = [.cinemaDarkroom, .editorialZineDeck, .galleryTriptychPlate]
-        case .editorialZineDeck:
-            variants = count >= 6
-                ? [.editorialZineDeck, .rhythmicMosaic, .cinemaDarkroom]
-                : [.editorialZineDeck, .galleryTriptychPlate, .cinemaDarkroom]
-        case .rhythmicMosaic:
-            variants = [.rhythmicMosaic, .editorialZineDeck, .chapteredStory]
-        case .chapteredStory:
-            variants = [.chapteredStory, .editorialZineDeck, .rhythmicMosaic]
+        _ = count
+        // Ordered to maximize consecutive visual contrast (paper tone, light/dark, framing, typography)
+        // within ANY single publishMode — never proxying format changes!
+        let contrastRing: [AdaptivePresentationArchetype] = [
+            .editorialZineDeck,     // warm rice paper + classic serif editorial
+            .cinemaDarkroom,        // deep indigo darkroom + amber monospace
+            .polaroidScrapbook,     // cream archival Polaroid mat + vermilion stamp
+            .monoGalleryPress,      // archival newsprint + double hairline press rules
+            .rhythmicMosaic,        // celadon washi + moss ink journal
+            .chapteredStory,        // warm walnut darkroom + toasted gold
+            .galleryTriptychPlate,  // cool mist gallery + slate minimalism
+        ]
+
+        var variants: [AdaptivePresentationArchetype] = [detected]
+        for candidate in contrastRing where !variants.contains(candidate) {
+            variants.append(candidate)
         }
         if !variants.contains(active) {
             variants.insert(active, at: 0)
@@ -373,25 +474,25 @@ public enum CollectionAtmosphereEngine {
     ) -> (String, String) {
         switch archetype {
         case .galleryTriptychPlate:
-            if count == 2 {
-                return ("极简展板 · 2 张合成 1 张", "双联留白装裱")
-            } else if count == 3 {
-                return ("极简展板 · 3 张合成 1 张", "竖版三联装裱")
-            } else {
-                return ("极简展板 · \(count) 张合图", "高留白画廊展板")
+            if (2...4).contains(count) {
+                return ("冷雾画廊 · 高留白展板", "冷雾白纸与细线装裱")
             }
+            return ("冷雾画廊 · 极简白墙", "高留白冷调展陈")
         case .cinemaDarkroom:
-            return ("夜色电影 · \(count) 张宽银幕", "自动深靛夜纸")
+            return ("夜色电影 · 深靛暗房", "宽银幕与琥珀时间码")
         case .editorialZineDeck:
-            return ("杂志画刊 · \(count) 张精选", "满幅 3:4 翻页")
+            return ("暖纸画刊 · 经典衬线", "温润米纸杂志节奏")
         case .rhythmicMosaic:
-            let shown = min(9, count)
-            return ("呼吸九宫 · \(shown) 张时间序", "自然节奏排布")
+            return ("清雅手账 · 青瓷和纸", "松弛留白与柔和绿墨")
         case .chapteredStory:
             if chaptersCount >= 2 {
-                return ("章节故事 · \(chaptersCount) 个时段", "\(count) 张按时间分章")
+                return ("胡桃暗房 · \(chaptersCount) 段光影", "暖木深底与鎏金字阶")
             }
-            return ("章节故事 · \(count) 张精选", "叙事画卷")
+            return ("胡桃暗房 · 暖木深底", "沉静暗调与鎏金点缀")
+        case .polaroidScrapbook:
+            return ("拍立得手贴 · 厚底相纸", "奶油卡纸与朱红印章")
+        case .monoGalleryPress:
+            return ("复古报刊 · 排印细线", "报刊灰纸与双线版头")
         }
     }
 
@@ -586,6 +687,7 @@ public struct EditorialPageSpec: Sendable, Equatable {
     public let slideId: String
     public let kind: EditorialCarouselSlide.Kind
     public let paperTheme: AmbientPaperTheme
+    public let frameStyle: EditorialFrameStyle
     public let photoSlots: [EditorialPhotoSlotSpec]
     public let textSlots: [EditorialTextSlotSpec]
     public let paletteBar: EditorialPaletteBarSpec?
@@ -594,6 +696,7 @@ public struct EditorialPageSpec: Sendable, Equatable {
         slideId: String,
         kind: EditorialCarouselSlide.Kind,
         paperTheme: AmbientPaperTheme,
+        frameStyle: EditorialFrameStyle = .clean,
         photoSlots: [EditorialPhotoSlotSpec],
         textSlots: [EditorialTextSlotSpec],
         paletteBar: EditorialPaletteBarSpec? = nil
@@ -601,6 +704,7 @@ public struct EditorialPageSpec: Sendable, Equatable {
         self.slideId = slideId
         self.kind = kind
         self.paperTheme = paperTheme
+        self.frameStyle = frameStyle
         self.photoSlots = photoSlots
         self.textSlots = textSlots
         self.paletteBar = paletteBar
@@ -611,9 +715,233 @@ public struct EditorialPageSpec: Sendable, Equatable {
         dna: CollectionStyleDNA
     ) -> EditorialPageSpec {
         let paper = dna.paperTheme
+        let style = dna.archetype.frameStyle
         var photos: [EditorialPhotoSlotSpec] = []
         var texts: [EditorialTextSlotSpec] = []
         var paletteBar: EditorialPaletteBarSpec?
+
+        // Polaroid Scrapbook & Archival Newsprint & Celadon Journal & Walnut Darkroom custom 3:4 geometry
+        if slide.kind != .triptychPlate && slide.kind != .cinemaWide {
+            if style == .polaroidCard, let hero = slide.frames.first {
+                // Polaroid thick-chin archival card centered on cream stock
+                if slide.frames.count >= 2 {
+                    photos.append(EditorialPhotoSlotSpec(
+                        slotIndex: 0,
+                        frame: slide.frames[0],
+                        normalizedRect: NormalizedRect(x: 0.11, y: 0.095, width: 0.78, height: 0.34),
+                        contentFit: .aspectFillSaliency
+                    ))
+                    photos.append(EditorialPhotoSlotSpec(
+                        slotIndex: 1,
+                        frame: slide.frames[1],
+                        normalizedRect: NormalizedRect(x: 0.11, y: 0.455, width: 0.78, height: 0.34),
+                        contentFit: .aspectFillSaliency
+                    ))
+                } else {
+                    photos.append(EditorialPhotoSlotSpec(
+                        slotIndex: 0,
+                        frame: hero,
+                        normalizedRect: NormalizedRect(x: 0.11, y: 0.105, width: 0.78, height: 0.61),
+                        contentFit: .aspectFillSaliency
+                    ))
+                }
+
+                texts.append(EditorialTextSlotSpec(
+                    role: .title,
+                    text: slide.title,
+                    normalizedRect: NormalizedRect(x: 0.11, y: 0.822, width: 0.56, height: 0.055),
+                    fontSizeAt1200: 44,
+                    lineHeightAt1200: 54,
+                    trackingAt1200: 0.8,
+                    isSerif: true,
+                    alignment: .leading,
+                    maxLines: 1
+                ))
+
+                let stampText = slide.subtitle ?? slide.issueLabel
+                if !stampText.isEmpty {
+                    texts.append(EditorialTextSlotSpec(
+                        role: .timecode,
+                        text: stampText,
+                        normalizedRect: NormalizedRect(x: 0.68, y: 0.832, width: 0.21, height: 0.036),
+                        fontSizeAt1200: 22,
+                        lineHeightAt1200: 30,
+                        trackingAt1200: 1.4,
+                        isMonospaced: true,
+                        alignment: .trailing,
+                        usesAccentColor: true,
+                        maxLines: 1
+                    ))
+                }
+
+                if !slide.caption.isEmpty {
+                    texts.append(EditorialTextSlotSpec(
+                        role: .caption,
+                        text: slide.caption,
+                        normalizedRect: NormalizedRect(x: 0.11, y: 0.885, width: 0.78, height: 0.055),
+                        fontSizeAt1200: 25,
+                        lineHeightAt1200: 34,
+                        trackingAt1200: 0.5,
+                        isMonospaced: true,
+                        alignment: .leading,
+                        usesSecondaryColor: true,
+                        maxLines: 2
+                    ))
+                }
+
+                return EditorialPageSpec(
+                    slideId: slide.id,
+                    kind: slide.kind,
+                    paperTheme: paper,
+                    frameStyle: style,
+                    photoSlots: photos,
+                    textSlots: texts,
+                    paletteBar: nil
+                )
+            }
+
+            if style == .newsprintRule, let hero = slide.frames.first {
+                // Archival newsprint masthead at top + framed plate below + crisp centered footer caption
+                texts.append(EditorialTextSlotSpec(
+                    role: .issueLabel,
+                    text: slide.subtitle ?? slide.issueLabel,
+                    normalizedRect: NormalizedRect(x: 0.065, y: 0.045, width: 0.87, height: 0.028),
+                    fontSizeAt1200: 22,
+                    lineHeightAt1200: 28,
+                    trackingAt1200: 2.2,
+                    isMonospaced: true,
+                    alignment: .center,
+                    usesAccentColor: true,
+                    maxLines: 1
+                ))
+
+                texts.append(EditorialTextSlotSpec(
+                    role: .title,
+                    text: slide.title,
+                    normalizedRect: NormalizedRect(x: 0.065, y: 0.082, width: 0.87, height: 0.075),
+                    fontSizeAt1200: 58,
+                    lineHeightAt1200: 70,
+                    trackingAt1200: 1.4,
+                    isSerif: true,
+                    alignment: .center,
+                    maxLines: 1
+                ))
+
+                if slide.frames.count >= 2 {
+                    photos.append(EditorialPhotoSlotSpec(
+                        slotIndex: 0,
+                        frame: slide.frames[0],
+                        normalizedRect: NormalizedRect(x: 0.065, y: 0.185, width: 0.425, height: 0.65),
+                        contentFit: .aspectFillSaliency
+                    ))
+                    photos.append(EditorialPhotoSlotSpec(
+                        slotIndex: 1,
+                        frame: slide.frames[1],
+                        normalizedRect: NormalizedRect(x: 0.51, y: 0.185, width: 0.425, height: 0.65),
+                        contentFit: .aspectFillSaliency
+                    ))
+                } else {
+                    photos.append(EditorialPhotoSlotSpec(
+                        slotIndex: 0,
+                        frame: hero,
+                        normalizedRect: NormalizedRect(x: 0.065, y: 0.185, width: 0.87, height: 0.65),
+                        contentFit: .aspectFillSaliency
+                    ))
+                }
+
+                if !slide.caption.isEmpty {
+                    texts.append(EditorialTextSlotSpec(
+                        role: .caption,
+                        text: slide.caption,
+                        normalizedRect: NormalizedRect(x: 0.085, y: 0.865, width: 0.83, height: 0.075),
+                        fontSizeAt1200: 26,
+                        lineHeightAt1200: 36,
+                        trackingAt1200: 0.6,
+                        isSerif: true,
+                        alignment: .center,
+                        usesSecondaryColor: true,
+                        maxLines: 2
+                    ))
+                }
+
+                return EditorialPageSpec(
+                    slideId: slide.id,
+                    kind: slide.kind,
+                    paperTheme: paper,
+                    frameStyle: style,
+                    photoSlots: photos,
+                    textSlots: texts,
+                    paletteBar: nil
+                )
+            }
+
+            if style == .celadonJournal, let hero = slide.frames.first {
+                // Airy centered Japanese washi journal with extra horizontal whitespace and centered quiet title
+                if slide.frames.count >= 2 {
+                    photos.append(EditorialPhotoSlotSpec(
+                        slotIndex: 0,
+                        frame: slide.frames[0],
+                        normalizedRect: NormalizedRect(x: 0.10, y: 0.08, width: 0.80, height: 0.345),
+                        contentFit: .aspectFillSaliency
+                    ))
+                    photos.append(EditorialPhotoSlotSpec(
+                        slotIndex: 1,
+                        frame: slide.frames[1],
+                        normalizedRect: NormalizedRect(x: 0.10, y: 0.445, width: 0.80, height: 0.345),
+                        contentFit: .aspectFillSaliency
+                    ))
+                } else {
+                    photos.append(EditorialPhotoSlotSpec(
+                        slotIndex: 0,
+                        frame: hero,
+                        normalizedRect: NormalizedRect(x: 0.10, y: 0.09, width: 0.80, height: 0.68),
+                        contentFit: .aspectFillSaliency
+                    ))
+                }
+
+                texts.append(EditorialTextSlotSpec(
+                    role: .title,
+                    text: slide.title,
+                    normalizedRect: NormalizedRect(x: 0.10, y: 0.815, width: 0.80, height: 0.056),
+                    fontSizeAt1200: 46,
+                    lineHeightAt1200: 56,
+                    trackingAt1200: 1.6,
+                    isSerif: true,
+                    alignment: .center,
+                    maxLines: 1
+                ))
+
+                let sub = slide.caption.isEmpty ? (slide.subtitle ?? slide.issueLabel) : slide.caption
+                if !sub.isEmpty {
+                    texts.append(EditorialTextSlotSpec(
+                        role: .caption,
+                        text: sub,
+                        normalizedRect: NormalizedRect(x: 0.12, y: 0.878, width: 0.76, height: 0.055),
+                        fontSizeAt1200: 24,
+                        lineHeightAt1200: 34,
+                        trackingAt1200: 0.8,
+                        alignment: .center,
+                        usesSecondaryColor: true,
+                        maxLines: 2
+                    ))
+                }
+
+                return EditorialPageSpec(
+                    slideId: slide.id,
+                    kind: slide.kind,
+                    paperTheme: paper,
+                    frameStyle: style,
+                    photoSlots: photos,
+                    textSlots: texts,
+                    paletteBar: slide.pageIndex == 1
+                        ? EditorialPaletteBarSpec(
+                            normalizedRect: NormalizedRect(x: 0.38, y: 0.945, width: 0.24, height: 0.009),
+                            hexes: Array(slide.paletteHexes.prefix(5))
+                        )
+                        : nil
+                )
+            }
+        }
 
         switch slide.kind {
         case .triptychPlate:
@@ -1011,6 +1339,7 @@ public struct EditorialPageSpec: Sendable, Equatable {
             slideId: slide.id,
             kind: slide.kind,
             paperTheme: paper,
+            frameStyle: style,
             photoSlots: photos,
             textSlots: texts,
             paletteBar: paletteBar

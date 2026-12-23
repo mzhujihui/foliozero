@@ -88,7 +88,8 @@ public final class OnDevicePhotoAnalyzer: Sendable {
     public func analyzeBatch(
         assetTokens: [String],
         startingStopIndex: Int = 1,
-        existingFrames: [SemanticFrame] = []
+        existingFrames: [SemanticFrame] = [],
+        onProgress: (@Sendable (_ completed: Int, _ total: Int, _ latestToken: String) -> Void)? = nil
     ) async -> BatchAnalysisResult {
         struct RawEntry {
             let token: String
@@ -99,6 +100,9 @@ public final class OnDevicePhotoAnalyzer: Sendable {
 
         var rawEntries: [RawEntry] = []
         var failedDecodeCount = 0
+        let totalCount = assetTokens.count
+        var processedCount = 0
+        var lastProgressEmitTime: CFAbsoluteTime = 0
 
         for (offset, token) in assetTokens.enumerated() {
             if Task.isCancelled { break }
@@ -110,6 +114,14 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             }
             guard let cgImage else {
                 failedDecodeCount += 1
+                processedCount += 1
+                if let onProgress {
+                    let now = CFAbsoluteTimeGetCurrent()
+                    if processedCount == 1 || processedCount == totalCount || (now - lastProgressEmitTime) >= 0.10 {
+                        lastProgressEmitTime = now
+                        onProgress(processedCount, totalCount, token)
+                    }
+                }
                 continue
             }
             let analyzed = await analyzeSingleDetailed(
@@ -124,6 +136,26 @@ public final class OnDevicePhotoAnalyzer: Sendable {
                 frame: analyzed.frame,
                 metadata: analyzed.metadata
             ))
+            processedCount += 1
+            if let onProgress {
+                let now = CFAbsoluteTimeGetCurrent()
+                if processedCount == 1 || processedCount == totalCount || (now - lastProgressEmitTime) >= 0.10 {
+                    lastProgressEmitTime = now
+                    onProgress(processedCount, totalCount, token)
+                }
+            }
+        }
+
+        if Task.isCancelled {
+            return BatchAnalysisResult(
+                frames: [],
+                localMetadataByToken: [:],
+                aggregatedPalette: Self.aggregateDominantPalette(from: existingFrames.filter { !$0.isCulled }),
+                duplicateCount: 0,
+                blurryCount: 0,
+                utilityCount: 0,
+                failedDecodeCount: failedDecodeCount
+            )
         }
 
         // Near-duplicate clustering via VNFeaturePrintObservation distance
@@ -348,12 +380,25 @@ public final class OnDevicePhotoAnalyzer: Sendable {
 
         let tags = visionOutput.tags.isEmpty
             ? Self.fallbackTags(for: sceneCategory, orientation: orientation)
-            : Array(visionOutput.tags.prefix(6))
+            : Array(visionOutput.tags.prefix(12))
 
         // 7. Real EXIF capture time only — NEVER fabricate a time bucket from scene category
         let hasReliableCaptureTime = (captureDate != nil)
         let timeBucket: String = captureDate.map { Self.coarseTimeBucket(from: $0) } ?? Self.unknownTimeBucket
         let stopLabel = String(format: "第 %02d 张 · %@", stopNumber, sceneCategory.displayName)
+        let peopleBucket = PeopleCountBucket(faceCount: visionOutput.detectedFaceCount)
+
+        let sceneBrief = FrameSceneBrief(
+            assetToken: assetToken,
+            topLabels: visionOutput.classifiedTags,
+            peopleCountBucket: peopleBucket,
+            detectedFaceCount: visionOutput.detectedFaceCount,
+            ocrKeywords: visionOutput.ambientKeywords,
+            capturedTimeBucket: hasReliableCaptureTime ? timeBucket : nil,
+            sceneCategory: sceneCategory,
+            aspectRatio: ratio,
+            orientation: orientation
+        )
 
         let frame = SemanticFrame(
             assetToken: assetToken,
@@ -387,10 +432,112 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             primaryFaceAreaRatio: visionOutput.primaryFaceAreaRatio,
             eyesOpenDetected: visionOutput.eyesOpenDetected,
             selectionReason: nil,
-            cullReasonTag: isUtility ? "是截图 / 文档" : nil
+            cullReasonTag: isUtility ? "是截图 / 文档" : nil,
+            classifiedTags: visionOutput.classifiedTags,
+            detectedFaceCount: visionOutput.detectedFaceCount,
+            peopleCountBucket: peopleBucket,
+            sceneBrief: sceneBrief
         )
 
         return (frame, metadata, visionOutput.featurePrint)
+    }
+
+    /// Aggregates per-frame L1 SceneBriefs into a reusable collection-level L1 SceneBrief (local-only, zero raw pixels).
+    public static func buildCollectionSceneBrief(
+        frames: [SemanticFrame],
+        metadataByToken: [String: FrameLocalMetadata]
+    ) -> CollectionSceneBrief {
+        let eligible = frames.filter { !$0.isCulled }
+        let targetFrames = eligible.isEmpty ? frames : eligible
+
+        var labelScoreSum: [String: Double] = [:]
+        var labelHitCount: [String: Int] = [:]
+        var peopleDist: [String: Int] = [:]
+        var maxFaceCount = 0
+        var ocrSeen = Set<String>()
+        var ocrList: [String] = []
+        var timeSeen = Set<String>()
+        var timeList: [String] = []
+        var frameBriefs: [FrameSceneBrief] = []
+
+        for frame in targetFrames {
+            let meta = metadataByToken[frame.assetToken]
+            let brief: FrameSceneBrief = {
+                if let existing = meta?.sceneBrief {
+                    return existing
+                }
+                let fallbackClassified = meta?.classifiedTags ?? frame.semanticTags.prefix(15).map {
+                    ClassifiedSceneTag(identifier: $0, confidence: 0.5)
+                }
+                let faceCount = meta?.detectedFaceCount ?? ((frame.containsPortrait == true) ? 1 : 0)
+                let bucket = meta?.peopleCountBucket ?? PeopleCountBucket(faceCount: faceCount)
+                let reliableTime = (meta?.hasReliableCaptureTime == true && frame.capturedTimeBucket != Self.unknownTimeBucket)
+                    ? frame.capturedTimeBucket
+                    : nil
+                return FrameSceneBrief(
+                    assetToken: frame.assetToken,
+                    topLabels: fallbackClassified,
+                    peopleCountBucket: bucket,
+                    detectedFaceCount: faceCount,
+                    ocrKeywords: frame.ambientKeywords ?? [],
+                    capturedTimeBucket: reliableTime,
+                    sceneCategory: frame.sceneCategory,
+                    aspectRatio: frame.aspectRatio,
+                    orientation: frame.orientation
+                )
+            }()
+
+            frameBriefs.append(brief)
+            for tag in brief.topLabels {
+                labelScoreSum[tag.identifier, default: 0] += tag.confidence
+                labelHitCount[tag.identifier, default: 0] += 1
+            }
+            peopleDist[brief.peopleCountBucket.rawValue, default: 0] += 1
+            if brief.detectedFaceCount > maxFaceCount {
+                maxFaceCount = brief.detectedFaceCount
+            }
+            for kw in brief.ocrKeywords {
+                let key = kw.lowercased()
+                if ocrSeen.insert(key).inserted {
+                    ocrList.append(kw)
+                }
+            }
+            if let tb = brief.capturedTimeBucket, !tb.isEmpty, timeSeen.insert(tb).inserted {
+                timeList.append(tb)
+            }
+        }
+
+        let denom = Double(max(1, frameBriefs.count))
+        let topAggregated: [ClassifiedSceneTag] = labelScoreSum
+            .map { id, totalConf in
+                let hits = labelHitCount[id] ?? 1
+                // Balance peak relevance and cross-frame consistency
+                let avgHitConf = totalConf / Double(max(1, hits))
+                let prevalence = Double(hits) / denom
+                let weighted = min(1.0, avgHitConf * 0.65 + prevalence * 0.35)
+                return ClassifiedSceneTag(
+                    identifier: id,
+                    confidence: GradingEngine.roundTo(weighted, decimals: 3)
+                )
+            }
+            .sorted { a, b in
+                if abs(a.confidence - b.confidence) > 0.0005 {
+                    return a.confidence > b.confidence
+                }
+                return a.identifier < b.identifier
+            }
+            .prefix(15)
+            .map { $0 }
+
+        return CollectionSceneBrief(
+            frameCount: frameBriefs.count,
+            topAggregatedLabels: topAggregated,
+            peopleDistribution: peopleDist,
+            maxPeopleBucket: PeopleCountBucket(faceCount: maxFaceCount),
+            ocrKeywords: Array(ocrList.prefix(16)),
+            timeBuckets: timeList,
+            frames: frameBriefs
+        )
     }
 
     private static func clusterCandidateScore(frame: SemanticFrame, metadata: FrameLocalMetadata) -> Double {
@@ -570,6 +717,8 @@ public final class OnDevicePhotoAnalyzer: Sendable {
     private struct VisionAnalysisOutput {
         var saliencyBox: SaliencyBox
         var tags: [String]
+        var classifiedTags: [ClassifiedSceneTag]
+        var detectedFaceCount: Int
         var featurePrint: VNFeaturePrintObservation?
         var containsPrimaryPortrait: Bool
         var primaryFaceAreaRatio: Double?
@@ -624,17 +773,27 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             saliencyBox = SaliencyBox(x: 0.18, y: 0.16, width: 0.64, height: 0.68)
         }
 
-        let tags: [String] = (classifyReq.results ?? [])
-            .filter { $0.confidence >= 0.18 }
-            .prefix(8)
-            .map { observation in
-                observation.identifier
-                    .lowercased()
-                    .replacingOccurrences(of: " ", with: "_")
-                    .prefix(32)
+        // Preserve top-15 high-confidence real labels from Apple's 1,303-class VNClassifyImageRequest taxonomy
+        let classifiedTags: [ClassifiedSceneTag] = (classifyReq.results ?? [])
+            .filter { $0.confidence >= 0.15 }
+            .sorted { $0.confidence > $1.confidence }
+            .compactMap { observation -> ClassifiedSceneTag? in
+                let normalized = String(
+                    observation.identifier
+                        .lowercased()
+                        .replacingOccurrences(of: " ", with: "_")
+                        .prefix(32)
+                )
+                guard !normalized.isEmpty else { return nil }
+                return ClassifiedSceneTag(
+                    identifier: normalized,
+                    confidence: GradingEngine.roundTo(Double(observation.confidence), decimals: 3)
+                )
             }
-            .map(String.init)
-            .filter { !$0.isEmpty }
+            .prefix(15)
+            .map { $0 }
+
+        let tags: [String] = classifiedTags.map(\.identifier)
 
         let featurePrint = featureReq.results?.first
 
@@ -683,6 +842,8 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         return VisionAnalysisOutput(
             saliencyBox: saliencyBox,
             tags: tags,
+            classifiedTags: classifiedTags,
+            detectedFaceCount: faceObservations.count,
             featurePrint: featurePrint,
             containsPrimaryPortrait: containsPrimaryPortrait,
             primaryFaceAreaRatio: maxAreaRatio > 0 ? GradingEngine.roundTo(maxAreaRatio, decimals: 3) : nil,
@@ -1041,33 +1202,55 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         return result
     }
 
-    // MARK: - Scene Classification Heuristics
+    // MARK: - Scene Classification Heuristics (Aligned with Real 1,303-Class Apple Vision Taxonomy)
 
-    private static func inferSceneCategory(
+    /// Real Apple VNClassifyImageRequest identifiers that reliably indicate night lighting.
+    private static let realNightTaxonomyTags: Set<String> = [
+        "night_sky", "lantern", "fireworks", "sparkler",
+    ]
+
+    /// Real Apple VNClassifyImageRequest identifiers that reliably indicate indoor spaces.
+    private static let realIndoorTaxonomyTags: Set<String> = [
+        "dining_room", "living_room", "bedroom", "bathroom", "kitchen",
+        "restaurant", "museum", "aquarium", "office", "classroom",
+        "library", "auditorium", "bar", "bakery", "lobby", "hallway",
+        "gym", "studio", "grocery_store", "shop", "store",
+    ]
+
+    public static func inferSceneCategory(
         tags: [String],
         containsPrimaryPortrait: Bool,
         averageLuminance: Double,
         warmthRatio: Double,
         darkPixelFraction: Double
     ) -> SceneCategory {
-        let joined = tags.joined(separator: " ")
+        let normalizedTagSet = Set(tags.map { $0.lowercased().replacingOccurrences(of: " ", with: "_") })
 
-        // Only primary portraits (large enough foreground face) classify as .portrait;
-        // distant passersby no longer hijack street/landscape photos.
-        if containsPrimaryPortrait || joined.contains("portrait") {
+        // 1. Primary portraits rely strictly on real face detection (area/edge thresholds), never dead "portrait" tag strings.
+        if containsPrimaryPortrait {
             return .portrait
         }
-        if averageLuminance < 0.34 || darkPixelFraction > 0.45 || joined.contains("night") || joined.contains("lantern") || joined.contains("neon") || joined.contains("bokeh") {
+
+        // 2. Night scenes: genuine low luminance / high dark fraction or real Vision night identifiers.
+        if averageLuminance < 0.34
+            || darkPixelFraction > 0.45
+            || !normalizedTagSet.isDisjoint(with: realNightTaxonomyTags)
+        {
             return .nightScene
         }
-        if (warmthRatio > 1.24 && averageLuminance >= 0.30 && averageLuminance <= 0.68)
-            || joined.contains("sunset") || joined.contains("sunrise") || joined.contains("coffee") || joined.contains("cafe")
-        {
+
+        // 3. Golden hour: genuine warm optical lighting only (never misclassifying `coffee` or dead `sunset`/`cafe` tags).
+        if warmthRatio > 1.24 && averageLuminance >= 0.30 && averageLuminance <= 0.68 {
             return .goldenHour
         }
-        if joined.contains("indoor") || joined.contains("room") || joined.contains("interior") {
+
+        // 4. Indoor scenes: match real Apple Vision indoor identifiers (e.g. `dining_room`, `restaurant`, `museum`).
+        if !normalizedTagSet.isDisjoint(with: realIndoorTaxonomyTags)
+            || normalizedTagSet.contains(where: { $0.hasSuffix("_room") })
+        {
             return .indoor
         }
+
         return .daylight
     }
 

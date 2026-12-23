@@ -149,12 +149,16 @@ public final class LocalAssetStore: @unchecked Sendable {
     /// Streams a single imported photo to disk as a <=2048px Display P3 JPEG working copy,
     /// deduplicating by SHA-256 content hash within the target project scope.
     /// Set `commitRegistryImmediately = false` during batch imports and call `commitRegistry()` once at the end.
+    /// When `onPreviewReady` is supplied, emits a <=`previewMaxPixelSize` (default 384px) CGImage directly from
+    /// the oriented 2048px working bitmap BEFORE JPEG encoding starts, cutting first-frame display latency dramatically.
     public func registerStreamingImageData(
         _ data: Data,
         tripId: String = "local_roll_01",
         deduplicateByContentHash: Bool = true,
         commitRegistryImmediately: Bool = false,
-        maxWorkingPixelSize: Int = AssetRenderTier.export.rawValue
+        maxWorkingPixelSize: Int = AssetRenderTier.export.rawValue,
+        previewMaxPixelSize: Int = 384,
+        onPreviewReady: (@Sendable (CGImage) -> Void)? = nil
     ) throws -> StreamingRegistrationResult {
         guard !data.isEmpty else {
             throw AssetStoreError.decodeFailed
@@ -165,32 +169,61 @@ public final class LocalAssetStore: @unchecked Sendable {
 
         if deduplicateByContentHash {
             lock.lock()
-            if let existingToken = sha256ToToken[dedupKey],
-               let existingURL = tokenToFileURL[existingToken],
-               FileManager.default.fileExists(atPath: existingURL.path)
-            {
-                lock.unlock()
+            let existing: (token: String, url: URL)? = {
+                if let existingToken = sha256ToToken[dedupKey],
+                   let existingURL = tokenToFileURL[existingToken],
+                   FileManager.default.fileExists(atPath: existingURL.path)
+                {
+                    return (existingToken, existingURL)
+                }
+                return nil
+            }()
+            lock.unlock()
+
+            if let existing {
+                if let onPreviewReady,
+                   let thumb = Self.downsampleImage(at: existing.url, maxPixelSize: previewMaxPixelSize)
+                {
+                    onPreviewReady(thumb)
+                }
                 return StreamingRegistrationResult(
-                    token: existingToken,
+                    token: existing.token,
                     deduplicated: true,
                     contentHash: contentHash
                 )
             }
-            lock.unlock()
         }
 
         // Extract authentic EXIF capture date before transcoding working copy
         let exifDate = Self.extractCaptureDate(from: data)
 
-        // Downsample and re-encode inside an autoreleasepool into a Display P3 2048px working copy
+        // Downsample -> immediately emit 384px preview from oriented workingCG -> re-encode 2048px Display P3 JPEG
         let workingBytes: Data = try autoreleasepool {
             guard let workingCG = Self.downsampleImage(data: data, maxPixelSize: maxWorkingPixelSize) else {
                 throw AssetStoreError.decodeFailed
+            }
+            if let onPreviewReady,
+               let previewCG = Self.scaleDownCGImage(workingCG, maxPixelSize: previewMaxPixelSize)
+            {
+                onPreviewReady(previewCG)
             }
             return try Self.encodeDisplayP3WorkingJPEG(from: workingCG, captureDate: exifDate)
         }
 
         lock.lock()
+        // Re-check dedup inside registration lock to guarantee no duplicate insertion even under concurrent callers
+        if deduplicateByContentHash,
+           let existingToken = sha256ToToken[dedupKey],
+           let existingURL = tokenToFileURL[existingToken],
+           FileManager.default.fileExists(atPath: existingURL.path)
+        {
+            lock.unlock()
+            return StreamingRegistrationResult(
+                token: existingToken,
+                deduplicated: true,
+                contentHash: contentHash
+            )
+        }
         let seq = nextSequenceNumber
         nextSequenceNumber += 1
         let frameId = String(format: "frame_%04d", seq)
@@ -201,7 +234,25 @@ public final class LocalAssetStore: @unchecked Sendable {
         try FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
         try workingBytes.write(to: fileURL, options: [.atomic])
 
+        var duplicateFileToDelete: URL?
         lock.lock()
+        if deduplicateByContentHash,
+           let existingToken = sha256ToToken[dedupKey],
+           let existingURL = tokenToFileURL[existingToken],
+           FileManager.default.fileExists(atPath: existingURL.path)
+        {
+            lock.unlock()
+            duplicateFileToDelete = fileURL
+            if let duplicateFileToDelete {
+                try? FileManager.default.removeItem(at: duplicateFileToDelete)
+            }
+            return StreamingRegistrationResult(
+                token: existingToken,
+                deduplicated: true,
+                contentHash: contentHash
+            )
+        }
+
         tokenToFileURL[token] = fileURL
         sha256ToToken[dedupKey] = token
         if let exifDate {
@@ -266,18 +317,64 @@ public final class LocalAssetStore: @unchecked Sendable {
     }
 
     public func removeRegisteredAsset(for assetToken: String) {
+        removeRegisteredAssets(for: [assetToken], commitRegistry: true)
+    }
+
+    /// Removes a batch of registered assets in a single lock acquisition and commits the registry at most once,
+    /// avoiding O(n^2) disk rewrites during import cancellation or project deletion.
+    public func removeRegisteredAssets(for assetTokens: [String], commitRegistry: Bool = true) {
+        let tokenSet = Set(assetTokens)
+        guard !tokenSet.isEmpty else { return }
+
+        var urlsToDelete: [URL] = []
         lock.lock()
-        let url = tokenToFileURL.removeValue(forKey: assetToken)
-        captureTimestamps.removeValue(forKey: assetToken)
-        sha256ToToken = sha256ToToken.filter { $0.value != assetToken }
-        if url != nil {
+        for token in tokenSet {
+            if let url = tokenToFileURL.removeValue(forKey: token) {
+                urlsToDelete.append(url)
+            }
+            captureTimestamps.removeValue(forKey: token)
+        }
+        if !urlsToDelete.isEmpty {
+            sha256ToToken = sha256ToToken.filter { !tokenSet.contains($0.value) }
             registryDirty = true
-            try? saveRegistryToDiskLocked()
+            if commitRegistry {
+                try? saveRegistryToDiskLocked()
+            }
         }
         lock.unlock()
-        if let url {
+
+        for url in urlsToDelete {
             try? FileManager.default.removeItem(at: url)
         }
+    }
+
+    /// Scales an already-decoded, orientation-normalized CGImage down to `maxPixelSize` for instant preview display.
+    public static func scaleDownCGImage(_ image: CGImage, maxPixelSize: Int) -> CGImage? {
+        let srcW = image.width
+        let srcH = image.height
+        guard srcW > 0, srcH > 0, maxPixelSize > 0 else { return nil }
+        let longest = max(srcW, srcH)
+        if longest <= maxPixelSize {
+            return image
+        }
+        let scale = CGFloat(maxPixelSize) / CGFloat(longest)
+        let dstW = max(1, Int((CGFloat(srcW) * scale).rounded()))
+        let dstH = max(1, Int((CGFloat(srcH) * scale).rounded()))
+        let colorSpace = image.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: dstW,
+            height: dstH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else {
+            return nil
+        }
+        ctx.interpolationQuality = .medium
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: dstW, height: dstH))
+        return ctx.makeImage()
     }
 
     /// Encodes a downsampled CGImage into a high-quality Display P3 JPEG working copy, preserving EXIF DateTimeOriginal.

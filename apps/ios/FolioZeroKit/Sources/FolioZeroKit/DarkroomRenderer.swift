@@ -1698,6 +1698,51 @@ public final class DarkroomRenderer: @unchecked Sendable {
                     ctx.setFillColor(bgColor)
                     ctx.fill(CGRect(x: 0, y: 0, width: cardW, height: cardH))
 
+                    // 0. Optional archetype-specific graphic frame backdrop (matches SwiftUI EditorialPageSpecCardView 1:1)
+                    let borderCG = Self.cgColor(fromHex: paper.borderHex)
+                    let surfaceCG = Self.cgColor(fromHex: paper.surfaceHex)
+                    switch spec.frameStyle {
+                    case .polaroidCard:
+                        let cardRect = CGRect(
+                            x: canvasSize.width * 0.065,
+                            y: canvasSize.height * 0.06,
+                            width: canvasSize.width * 0.87,
+                            height: canvasSize.height * 0.895
+                        )
+                        ctx.setFillColor(surfaceCG)
+                        ctx.fill(cardRect)
+                        ctx.setStrokeColor(borderCG)
+                        ctx.setLineWidth(2.0)
+                        ctx.stroke(cardRect)
+                    case .newsprintRule:
+                        let topRuleY = canvasSize.height * 0.165
+                        let bottomRuleY = canvasSize.height * 0.85
+                        ctx.setStrokeColor(primaryInk)
+                        ctx.setLineWidth(3.0)
+                        ctx.move(to: CGPoint(x: canvasSize.width * 0.065, y: topRuleY))
+                        ctx.addLine(to: CGPoint(x: canvasSize.width * 0.935, y: topRuleY))
+                        ctx.strokePath()
+                        ctx.setLineWidth(1.5)
+                        ctx.move(to: CGPoint(x: canvasSize.width * 0.065, y: topRuleY + 7))
+                        ctx.addLine(to: CGPoint(x: canvasSize.width * 0.935, y: topRuleY + 7))
+                        ctx.strokePath()
+                        ctx.move(to: CGPoint(x: canvasSize.width * 0.065, y: bottomRuleY))
+                        ctx.addLine(to: CGPoint(x: canvasSize.width * 0.935, y: bottomRuleY))
+                        ctx.strokePath()
+                    case .celadonJournal, .galleryMat, .walnutDarkroom:
+                        let insetRect = CGRect(
+                            x: canvasSize.width * 0.032,
+                            y: canvasSize.height * 0.025,
+                            width: canvasSize.width * 0.936,
+                            height: canvasSize.height * 0.95
+                        )
+                        ctx.setStrokeColor(borderCG)
+                        ctx.setLineWidth(1.5)
+                        ctx.stroke(insetRect)
+                    case .clean, .cinemaLetterbox:
+                        break
+                    }
+
                     // 1. Draw every photo slot at exact PageSpec normalized coordinates
                     for slot in spec.photoSlots {
                         let pixelRect = slot.normalizedRect.resolvedRect(in: canvasSize)

@@ -188,7 +188,7 @@ public struct FolioZeroRootView: View {
     }
 
     private var preferredScheme: ColorScheme? {
-        if !store.isViewingEmptyLanding && currentDNA.archetype == .cinemaDarkroom && store.snapshot.publishMode != .momentsGrid {
+        if !store.isViewingEmptyLanding && currentDNA.paperTheme.isDark {
             return .dark
         }
         switch store.snapshot.themePreference {
@@ -203,23 +203,23 @@ public struct FolioZeroRootView: View {
         store.snapshot.computedStyleDNA()
     }
 
-    /// App shell palette (chrome controls follow system/user appearance; cinema darkroom elevates canvas naturally).
+    /// App shell palette (chrome controls follow system/user appearance; darkroom feels elevate canvas naturally).
     private var palette: DarkroomPalette {
         DarkroomPalette(isDark: resolvedIsDark)
     }
 
-    /// Ambient workspace background gently tinted by collection DNA when viewing cinema darkroom,
+    /// Ambient workspace background gently tinted by collection DNA when viewing darkroom visual feels,
     /// while keeping chrome legible in both light & dark modes.
     private var workspaceCanvasColor: Color {
-        if !store.isViewingEmptyLanding && currentDNA.archetype == .cinemaDarkroom && store.snapshot.publishMode != .momentsGrid {
+        if !store.isViewingEmptyLanding && currentDNA.paperTheme.isDark {
             return Color(hex: currentDNA.paperTheme.canvasHex)
         }
         return palette.canvas
     }
 
-    /// Chrome palette used inside workspace when darkroom cinema canvas takes over in light system mode.
+    /// Chrome palette used inside workspace when darkroom canvas takes over in light system mode.
     private var workspaceChromePalette: DarkroomPalette {
-        if !store.isViewingEmptyLanding && currentDNA.archetype == .cinemaDarkroom && store.snapshot.publishMode != .momentsGrid {
+        if !store.isViewingEmptyLanding && currentDNA.paperTheme.isDark {
             return DarkroomPalette(isDark: true)
         }
         return palette
@@ -317,6 +317,22 @@ public struct FolioZeroRootView: View {
                             store.cancelOngoingImport()
                         }
                     )
+                } else if let streamingPreview = store.streamingImportPreview, !isSavingExport {
+                    StreamingImportPreviewOverlay(
+                        preview: streamingPreview,
+                        palette: palette,
+                        onRequestEvictedImage: { idx in
+                            Task {
+                                _ = await store.loadOnDemandPreviewImage(forSlotIndex: idx)
+                            }
+                        },
+                        onCancel: {
+                            FolioHaptics.selection()
+                            photoLoadTask?.cancel()
+                            photoLoadTask = nil
+                            store.cancelOngoingImport()
+                        }
+                    )
                 } else if store.isBusy || isSavingExport {
                     busyOverlay
                 }
@@ -373,10 +389,7 @@ public struct FolioZeroRootView: View {
             let createNew = pendingImportCreatesNewProject
             let itemsSnapshot = newItems
             selectedPhotoItems = []
-            photoLoadTask?.cancel()
-            photoLoadTask = Task {
-                await streamImportSelectedPhotos(itemsSnapshot, createNewProject: createNew)
-            }
+            startManualPhotoImport(itemsSnapshot, createNewProject: createNew)
         }
         .fullScreenCover(item: $fineTuneTarget) { item in
             DarkroomGradingDeckView(
@@ -442,10 +455,7 @@ public struct FolioZeroRootView: View {
                 hairline: hairline,
                 onConfirmItems: { items in
                     let createNew = pendingImportCreatesNewProject
-                    photoLoadTask?.cancel()
-                    photoLoadTask = Task {
-                        await streamImportSelectedPhotos(items, createNewProject: createNew)
-                    }
+                    startManualPhotoImport(items, createNewProject: createNew)
                 }
             )
             .preferredColorScheme(preferredScheme)
@@ -1192,7 +1202,7 @@ public struct FolioZeroRootView: View {
                 let isSelected = store.snapshot.publishMode == mode
                 let label: String = switch mode {
                 case .xiaohongshuCarousel:
-                    currentDNA.archetype == .galleryTriptychPlate ? "展板画刊" : "发小红书"
+                    "发小红书"
                 case .momentsGrid:
                     "发朋友圈"
                 case .longFormZine:
@@ -2097,47 +2107,92 @@ public struct FolioZeroRootView: View {
         )
     }
 
-    // MARK: - Streaming Photo Picker Loader
+    // MARK: - Streaming Photo Picker Loader (Fast First-Frame <=0.5s, Bounded Concurrency <=2, Epoch-Safe)
 
-    private func streamImportSelectedPhotos(_ items: [PhotosPickerItem], createNewProject: Bool) async {
+    private func startManualPhotoImport(_ items: [PhotosPickerItem], createNewProject: Bool) {
         let capped = Array(items.prefix(SurfaceStore.maxBatchImportCount))
-        store.setBusyState(true, message: "正在读取 1/\(capped.count)…")
-        var loaded: [(data: Data, fileExtension: String)] = []
-        var failedCount = 0
+        guard !capped.isEmpty else { return }
 
-        for (idx, item) in capped.enumerated() {
-            if Task.isCancelled {
-                store.setBusyState(false)
-                return
-            }
-            store.setBusyState(true, message: "正在读取 \(idx + 1)/\(capped.count)…")
-            if let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty {
-                let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
-                loaded.append((data: data, fileExtension: ext))
-            } else {
-                failedCount += 1
-            }
+        // Passive read-only check of existing Photos permission — NEVER triggers a new permission prompt!
+        let authStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        let canFastProbeLocalLibrary = (authStatus == .authorized || authStatus == .limited)
+
+        let sources: [StreamingImportItemSource] = capped.enumerated().map { idx, item in
+            let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+            let fastPreview: (@Sendable () async -> CGImage?)? = {
+                guard canFastProbeLocalLibrary,
+                      let localId = item.itemIdentifier,
+                      !localId.isEmpty
+                else {
+                    return nil
+                }
+                return {
+                    await Self.fetchFastLocalPreview384(localIdentifier: localId)
+                }
+            }()
+            return StreamingImportItemSource(
+                originalIndex: idx,
+                fileExtension: ext,
+                loadData: {
+                    (try? await item.loadTransferable(type: Data.self))
+                },
+                loadFastLocalPreview: fastPreview
+            )
         }
 
-        guard !Task.isCancelled else {
-            store.setBusyState(false)
-            return
-        }
-
-        if loaded.isEmpty {
-            store.setBusyState(false)
-            store.setStatusBanner("未能读取所选的 \(failedCount) 张照片，原作品保持不变")
-            FolioHaptics.notifyError()
-            return
-        }
-
-        await store.importStreamingPhotoBatch(
-            items: loaded,
-            createNewProject: createNewProject,
-            externalFailedCount: failedCount
+        photoLoadTask?.cancel()
+        let task = store.startStreamingImport(
+            sources: sources,
+            createNewProject: createNewProject
         )
-        importReturnGuardUntil = Date().addingTimeInterval(0.40)
-        selectedAssetToken = nil
+        let startedEpoch = store.currentImportEpoch
+        photoLoadTask = Task {
+            await task.value
+            await MainActor.run {
+                guard store.currentImportEpoch == startedEpoch else { return }
+                importReturnGuardUntil = Date().addingTimeInterval(0.40)
+                selectedAssetToken = nil
+            }
+        }
+    }
+
+    /// Passive fast-path 384px local thumbnail fetch using existing read permission only (no iCloud network, no prompt).
+    private static func fetchFastLocalPreview384(localIdentifier: String) async -> CGImage? {
+        let assets = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
+        guard let asset = assets.firstObject else { return nil }
+
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .fastFormat
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = false
+        options.isSynchronous = false
+
+        return await withCheckedContinuation { continuation in
+            let resumeLock = NSLock()
+            var resumed = false
+            PHImageManager.default().requestImage(
+                for: asset,
+                targetSize: CGSize(width: 384, height: 384),
+                contentMode: .aspectFill,
+                options: options
+            ) { image, info in
+                let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+                let isCancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
+                let hasError = info?[PHImageErrorKey] != nil
+                let isCloud = (info?[PHImageResultIsInCloudKey] as? Bool) ?? false
+                let cg = image?.cgImage
+
+                if isDegraded && cg == nil && !isCancelled && !hasError && !isCloud {
+                    return
+                }
+
+                resumeLock.lock()
+                defer { resumeLock.unlock() }
+                guard !resumed else { return }
+                resumed = true
+                continuation.resume(returning: (isCancelled || hasError) ? nil : cg)
+            }
+        }
     }
 
     // MARK: - Long-Form Layout Apply
@@ -2417,6 +2472,236 @@ private enum BatchPhotoKitSaver {
                 }
             }
         }
+    }
+}
+
+// MARK: - Lightweight Interactive First-Frame Streaming Preview Overlay
+
+private struct StreamingImportPreviewOverlay: View {
+    let preview: StreamingImportPreviewState
+    let palette: DarkroomPalette
+    let onRequestEvictedImage: (Int) -> Void
+    let onCancel: () -> Void
+
+    @State private var activeSlotIndex: Int?
+    @State private var inspectedSlotIndex: Int?
+    @State private var hasAutoFocusedFirstArrived: Bool = false
+
+    private var focusedIndex: Int {
+        if let active = activeSlotIndex, active >= 0, active < preview.slots.count {
+            return active
+        }
+        if let first = preview.firstArrivedIndex, first >= 0, first < preview.slots.count {
+            return first
+        }
+        return 0
+    }
+
+    var body: some View {
+        ZStack {
+            palette.canvas
+                .ignoresSafeArea()
+
+            VStack(spacing: 14) {
+                // Header: Live counter ("已读 x/N · 已分析 y/M") + always-responsive Cancel button
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(palette.copperAccent)
+                            Text(preview.progressCounterText)
+                                .font(.system(size: 14, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(palette.primaryText)
+                                .lineLimit(1)
+                        }
+                        Text(preview.phase == .analyzing || preview.phase == .finalizing
+                            ? "正在挑出最清楚的几张，完成后自动排版"
+                            : "已可滑动和点开查看，原作品不会被覆盖")
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.secondaryText)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    Button("取消") {
+                        onCancel()
+                    }
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(palette.copperAccent)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 36)
+                    .background(palette.copperFill)
+                    .clipShape(Capsule())
+                    .accessibilityLabel("取消导入")
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 12)
+
+                // Swipeable interactive preview stage (shows first real 384px photo immediately)
+                GeometryReader { geo in
+                    let cardWidth = min(geo.size.width - 44, 348)
+                    let cardHeight = min(geo.size.height - 16, cardWidth * 1.25)
+                    let sidePad = max(20, (geo.size.width - cardWidth) * 0.5)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(spacing: 14) {
+                            ForEach(preview.slots) { slot in
+                                previewSlotCard(slot: slot, width: cardWidth, height: cardHeight)
+                                    .id(slot.index)
+                                    .onAppear {
+                                        if slot.previewImage == nil && slot.registeredToken != nil {
+                                            onRequestEvictedImage(slot.index)
+                                        }
+                                    }
+                            }
+                        }
+                        .scrollTargetLayout()
+                        .padding(.horizontal, sidePad)
+                        .padding(.vertical, 6)
+                    }
+                    .scrollTargetBehavior(.viewAligned)
+                    .scrollPosition(id: $activeSlotIndex)
+                }
+
+                // Bottom slot filmstrip strip for quick tapping in original picker order
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 8) {
+                        ForEach(preview.slots) { slot in
+                            let isCurrent = slot.index == focusedIndex
+                            Button {
+                                activeSlotIndex = slot.index
+                            } label: {
+                                ZStack {
+                                    if let cg = slot.previewImage {
+                                        Image(uiImage: UIImage(cgImage: cg))
+                                            .resizable()
+                                            .scaledToFill()
+                                    } else {
+                                        Rectangle()
+                                            .fill(palette.surface)
+                                            .overlay(
+                                                Text("\(slot.index + 1)")
+                                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                                    .foregroundStyle(palette.secondaryText)
+                                            )
+                                    }
+                                }
+                                .frame(width: 48, height: 48)
+                                .clipped()
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .stroke(isCurrent ? palette.copperAccent : palette.border, lineWidth: isCurrent ? 2 : 0.75)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                }
+                .frame(height: 54)
+                .padding(.bottom, 16)
+            }
+
+            // Lightweight tap-to-inspect lightbox
+            if let inspectIdx = inspectedSlotIndex,
+               inspectIdx >= 0, inspectIdx < preview.slots.count,
+               let cg = preview.slots[inspectIdx].previewImage
+            {
+                ZStack(alignment: .topTrailing) {
+                    Color.black.opacity(0.92)
+                        .ignoresSafeArea()
+                        .onTapGesture { inspectedSlotIndex = nil }
+
+                    Image(uiImage: UIImage(cgImage: cg))
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(18)
+                        .onTapGesture { inspectedSlotIndex = nil }
+
+                    Button {
+                        inspectedSlotIndex = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 28))
+                            .foregroundStyle(Color.white.opacity(0.88))
+                            .padding(20)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .onChange(of: preview.firstArrivedIndex) { _, newFirst in
+            if !hasAutoFocusedFirstArrived, let idx = newFirst {
+                hasAutoFocusedFirstArrived = true
+                activeSlotIndex = idx
+            }
+        }
+    }
+
+    private func previewSlotCard(slot: StreamingPreviewSlot, width: CGFloat, height: CGFloat) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            if let cg = slot.previewImage {
+                Image(uiImage: UIImage(cgImage: cg))
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: width, height: height)
+                    .clipped()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        inspectedSlotIndex = slot.index
+                    }
+            } else {
+                VStack(spacing: 10) {
+                    if slot.failed {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.system(size: 24, weight: .light))
+                            .foregroundStyle(palette.secondaryText)
+                        Text("第 \(slot.index + 1) 张无法读取")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(palette.secondaryText)
+                    } else {
+                        ProgressView()
+                            .tint(palette.copperAccent)
+                        Text("正在读取第 \(slot.index + 1) 张…")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                }
+                .frame(width: width, height: height)
+                .background(palette.surface)
+            }
+
+            HStack(spacing: 6) {
+                Text(String(format: "%02d / %02d", slot.index + 1, preview.totalCount))
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Color.white)
+                if slot.deduplicated {
+                    Text("已存在")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Color(hex: "#F6C383"))
+                } else if slot.previewImage != nil {
+                    Text("点开查看")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.8))
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.black.opacity(0.55))
+            .clipShape(Capsule())
+            .padding(12)
+        }
+        .frame(width: width, height: height)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(palette.border, lineWidth: 0.75)
+        )
     }
 }
 #endif

@@ -56,6 +56,52 @@ public struct EditorialPageSpecCardView: View {
         ZStack(alignment: .topLeading) {
             Color(hex: paper.canvasHex)
 
+            // 0. Archetype-specific graphic frame backdrop (1:1 parity with DarkroomRenderer export)
+            switch spec.frameStyle {
+            case .polaroidCard:
+                let cardRect = CGRect(
+                    x: canvasSize.width * 0.065,
+                    y: canvasSize.height * 0.06,
+                    width: canvasSize.width * 0.87,
+                    height: canvasSize.height * 0.895
+                )
+                Rectangle()
+                    .fill(Color(hex: paper.surfaceHex))
+                    .overlay(Rectangle().stroke(Color(hex: paper.borderHex), lineWidth: max(hairline, 1.5 * scale)))
+                    .shadow(color: Color.black.opacity(0.08), radius: 6 * scale, y: 3 * scale)
+                    .frame(width: cardRect.width, height: cardRect.height)
+                    .position(x: cardRect.midX, y: cardRect.midY)
+            case .newsprintRule:
+                let topRuleY = canvasSize.height * 0.165
+                let bottomRuleY = canvasSize.height * 0.85
+                let ruleW = canvasSize.width * 0.87
+                Rectangle()
+                    .fill(Color(hex: paper.primaryInkHex))
+                    .frame(width: ruleW, height: max(1.2, 3.0 * scale))
+                    .position(x: canvasSize.width * 0.5, y: topRuleY)
+                Rectangle()
+                    .fill(Color(hex: paper.primaryInkHex))
+                    .frame(width: ruleW, height: max(hairline, 1.5 * scale))
+                    .position(x: canvasSize.width * 0.5, y: topRuleY + max(2.5, 7.0 * scale))
+                Rectangle()
+                    .fill(Color(hex: paper.primaryInkHex))
+                    .frame(width: ruleW, height: max(hairline, 1.5 * scale))
+                    .position(x: canvasSize.width * 0.5, y: bottomRuleY)
+            case .celadonJournal, .galleryMat, .walnutDarkroom:
+                let insetRect = CGRect(
+                    x: canvasSize.width * 0.032,
+                    y: canvasSize.height * 0.025,
+                    width: canvasSize.width * 0.936,
+                    height: canvasSize.height * 0.95
+                )
+                Rectangle()
+                    .stroke(Color(hex: paper.borderHex), lineWidth: max(hairline, 1.5 * scale))
+                    .frame(width: insetRect.width, height: insetRect.height)
+                    .position(x: insetRect.midX, y: insetRect.midY)
+            case .clean, .cinemaLetterbox:
+                EmptyView()
+            }
+
             // 1. Photo slots at exact normalized PageSpec coordinates
             ForEach(spec.photoSlots) { slot in
                 let rect = slot.normalizedRect.resolvedRect(in: canvasSize)
