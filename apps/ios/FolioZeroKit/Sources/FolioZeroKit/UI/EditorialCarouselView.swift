@@ -230,7 +230,7 @@ public struct EditorialCarouselView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 11) {
             if let alert = store.fallbackAlert {
                 FallbackErrorCardView(alert: alert, palette: palette) {
                     store.dismissFallbackAlert()
@@ -341,7 +341,9 @@ public struct EditorialCarouselView: View {
     // MARK: - Large-Scale 84% Screen-Width Paging Deck (Same PageSpec as Export)
 
     private var carouselDeck: some View {
-        let cardWidth = min(metrics.containerWidth * 0.84, 368)
+        let cardWidth: CGFloat = slides.count == 1
+            ? min(metrics.containerWidth * 0.82, 356)
+            : min(metrics.containerWidth * 0.74, 316)
         let sidePad = max(metrics.horizontalMargin, (metrics.containerWidth - cardWidth) * 0.5)
         let currentDNA = dna
 
