@@ -1,0 +1,2086 @@
+{
+ "schema": "foliozero.artboard-pack/1.0",
+ "scene": {
+  "id": "checkin",
+  "title": "网红打卡点",
+  "honesty": "两张照片都没有招牌文字，所以不写店名、地名、城市；地点与时间一律 bind 到 user.place / exif；光线只写「低角度暖色斜阳」，不猜几点。"
+ },
+ "assets": {
+  "asset://checkin/arch": {
+   "file": "scene-checkin-arch.jpg",
+   "pixelSize": [
+    864,
+    1152
+   ],
+   "originalPixelSize": [
+    3024,
+    4032
+   ],
+   "faces": [
+    {
+     "box": [
+      0.338,
+      0.5434,
+      0.0255,
+      0.0226
+     ],
+     "kind": "human",
+     "minor": true,
+     "note": "店内吧台前顾客"
+    },
+    {
+     "box": [
+      0.368,
+      0.5434,
+      0.0231,
+      0.0208
+     ],
+     "kind": "human",
+     "minor": true,
+     "note": "店内吧台前顾客"
+    },
+    {
+     "box": [
+      0.5208,
+      0.5234,
+      0.0255,
+      0.0226
+     ],
+     "kind": "human",
+     "minor": true,
+     "note": "店内咖啡师"
+    }
+   ],
+   "salient": [
+    {
+     "label": "黑框通高拱窗",
+     "box": [
+      0.3032,
+      0.1979,
+      0.2894,
+      0.5903
+     ]
+    },
+    {
+     "label": "石盆橄榄树",
+     "box": [
+      0.544,
+      0.269,
+      0.456,
+      0.599
+     ]
+    }
+   ],
+   "observed": [
+    "街角一栋圆柱形清水混凝土建筑，墙面布满规则的模板孔圆点",
+    "通高拱形落地窗配黑色细框，里面是咖啡馆：球形吊灯、咖啡机、吧台、两位顾客和一位咖啡师",
+    "门右侧一棵种在粗陶石盆里的橄榄树；低角度暖色斜阳，墙上有树影",
+    "左侧是窄街、自行车、电线杆和电线；画面里没有任何招牌文字，因此不写店名或地名"
+   ]
+  },
+  "asset://checkin/portrait": {
+   "file": "scene-checkin-portrait.jpg",
+   "pixelSize": [
+    864,
+    1152
+   ],
+   "originalPixelSize": [
+    3024,
+    4032
+   ],
+   "faces": [
+    {
+     "box": [
+      0.4144,
+      0.2274,
+      0.1968,
+      0.1823
+     ],
+     "kind": "human",
+     "note": "卷发女生，侧望窗外"
+    }
+   ],
+   "salient": [
+    {
+     "label": "冰拿铁与可颂",
+     "box": [
+      0.2199,
+      0.6293,
+      0.4861,
+      0.2083
+     ]
+    },
+    {
+     "label": "人物",
+     "box": [
+      0.1157,
+      0.1823,
+      0.8102,
+      0.6076
+     ]
+    }
+   ],
+   "observed": [
+    "窗边阳光座位，女生穿亚麻衬衫配白色背心，长卷发，望向窗外",
+    "洞石圆桌上一杯分层的冰拿铁、一盘可颂和一块亚麻餐巾",
+    "米色墙面、白色窗框、窗外绿植，右侧木椅与盆栽"
+   ]
+  }
+ },
+ "documents": [
+  {
+   "schema": "foliozero.artboard/1.0",
+   "id": "checkin-guide",
+   "direction": {
+    "title": "打卡攻略卡",
+    "voice": "有用 · 好收藏",
+    "concept": "一张干净的打卡攻略：两张照片标好机位，手绘一张街角机位示意图，信息栏写光线、必拍、点单；地点和时间交给设备回填，「已打卡」橄榄绿圆章收尾。",
+    "why": "街角圆柱混凝土 + 黑框拱窗 + 石盆橄榄树是非常明确的「机位」，窗边那张又给了同款冰拿铁和可颂。小红书上「有用」的内容最会被收藏；照片里没有招牌，所以地点留给用户填。",
+    "axes": {
+     "layout": "左大图右小图 + 信息栏",
+     "palette": "混凝土灰 + 橄榄绿 + 斜阳橙",
+     "type": "宋体标题 + 苹方正文",
+     "material": "无纹理卡片",
+     "density": "dense",
+     "voice": "攻略口吻"
+    }
+   },
+   "canvas": {
+    "width": 1200,
+    "height": 1600,
+    "publishMode": "carousel34",
+    "background": "paper",
+    "safeInset": 48
+   },
+   "designSystem": {
+    "palette": {
+     "paper": "#F4F1EA",
+     "card": "#FBFAF7",
+     "ink": "#23221F",
+     "muted": "#5E5A52",
+     "concrete": "#9A968F",
+     "slab": "#E3DFD7",
+     "slab2": "#CFCAC1",
+     "road": "#E0DBD0",
+     "line": "#D6D0C4",
+     "olive": "color(display-p3 0.36 0.42 0.22)",
+     "sunA": "color(display-p3 0.95 0.62 0.25 / 0.45)",
+     "cream": "#FBF8F1"
+    },
+    "fonts": {
+     "kicker": {
+      "family": "AvenirNextCondensed",
+      "weight": "semibold",
+      "size": 22,
+      "letterSpacing": 8,
+      "fill": "olive"
+     },
+     "title": {
+      "family": "SongtiSC",
+      "weight": "bold",
+      "size": 62,
+      "fill": "ink"
+     },
+     "lead": {
+      "family": "PingFangSC",
+      "weight": "light",
+      "size": 28,
+      "letterSpacing": 2,
+      "fill": "muted"
+     },
+     "badge": {
+      "family": "PingFangSC",
+      "weight": "medium",
+      "size": 22,
+      "fill": "cream"
+     },
+     "key": {
+      "family": "PingFangSC",
+      "weight": "semibold",
+      "size": 28,
+      "fill": "olive"
+     },
+     "body": {
+      "family": "PingFangSC",
+      "weight": "regular",
+      "size": 28,
+      "fill": "ink"
+     },
+     "mapTitle": {
+      "family": "PingFangSC",
+      "weight": "medium",
+      "size": 18,
+      "letterSpacing": 2,
+      "fill": "muted"
+     },
+     "mapLabel": {
+      "family": "Menlo",
+      "weight": "bold",
+      "size": 16,
+      "fill": "ink"
+     },
+     "stamp": {
+      "family": "PingFangSC",
+      "weight": "semibold",
+      "size": 34,
+      "fill": "olive"
+     },
+     "stampS": {
+      "family": "AvenirNextCondensed",
+      "weight": "bold",
+      "size": 16,
+      "letterSpacing": 4,
+      "fill": "olive"
+     },
+     "tags": {
+      "family": "PingFangSC",
+      "weight": "regular",
+      "size": 22,
+      "fill": "muted"
+     }
+    },
+    "symbols": {
+     "sun": {
+      "type": "group",
+      "children": [
+       {
+        "type": "ellipse",
+        "cx": 0,
+        "cy": 0,
+        "rx": 8,
+        "ry": 8,
+        "fill": "currentColor"
+       },
+       {
+        "type": "path",
+        "d": "M11 0 L17 0 M7.8 7.8 L12 12 M0 11 L0 17 M-7.8 7.8 L-12 12 M-11 0 L-17 0 M-7.8 -7.8 L-12 -12 M0 -11 L0 -17 M7.8 -7.8 L12 -12",
+        "stroke": "currentColor",
+        "strokeWidth": 3,
+        "fill": "none",
+        "cap": "round"
+       }
+      ]
+     },
+     "cam": {
+      "type": "group",
+      "children": [
+       {
+        "type": "rect",
+        "x": -17,
+        "y": -11,
+        "w": 34,
+        "h": 24,
+        "r": 5,
+        "fill": "currentColor"
+       },
+       {
+        "type": "rect",
+        "x": -7,
+        "y": -16,
+        "w": 14,
+        "h": 6,
+        "r": 2,
+        "fill": "currentColor"
+       },
+       {
+        "type": "ellipse",
+        "cx": 0,
+        "cy": 1,
+        "rx": 7,
+        "ry": 7,
+        "fill": "#FFFFFF"
+       }
+      ]
+     },
+     "cup": {
+      "type": "group",
+      "children": [
+       {
+        "type": "path",
+        "d": "M-13 -14 L13 -14 L10 16 L-10 16 Z",
+        "fill": "currentColor"
+       },
+       {
+        "type": "rect",
+        "x": -15,
+        "y": -18,
+        "w": 30,
+        "h": 6,
+        "r": 2,
+        "fill": "currentColor"
+       }
+      ]
+     },
+     "pin": {
+      "type": "group",
+      "children": [
+       {
+        "type": "path",
+        "d": "M0 18 C-6 8 -14 2 -14 -6 C-14 -14 -8 -19 0 -19 C8 -19 14 -14 14 -6 C14 2 6 8 0 18 Z",
+        "fill": "currentColor"
+       },
+       {
+        "type": "ellipse",
+        "cx": 0,
+        "cy": -6,
+        "rx": 5,
+        "ry": 5,
+        "fill": "#FFFFFF"
+       }
+      ]
+     },
+     "clock": {
+      "type": "group",
+      "children": [
+       {
+        "type": "ellipse",
+        "cx": 0,
+        "cy": 0,
+        "rx": 16,
+        "ry": 16,
+        "stroke": "currentColor",
+        "strokeWidth": 3.5,
+        "fill": "none"
+       },
+       {
+        "type": "path",
+        "d": "M0 -9 L0 1 L8 5",
+        "stroke": "currentColor",
+        "strokeWidth": 3.5,
+        "fill": "none",
+        "cap": "round",
+        "join": "round"
+       }
+      ]
+     }
+    },
+    "textures": []
+   },
+   "nodes": [
+    {
+     "type": "text",
+     "x": 70,
+     "y": 60,
+     "w": 760,
+     "h": 34,
+     "text": "CHECK-IN NOTE · 打卡攻略",
+     "style": "kicker"
+    },
+    {
+     "type": "text",
+     "x": 70,
+     "y": 100,
+     "w": 1060,
+     "h": 86,
+     "text": "藏在清水混凝土里的拱窗咖啡馆",
+     "style": "title",
+     "role": "headline"
+    },
+    {
+     "type": "text",
+     "x": 70,
+     "y": 190,
+     "w": 1060,
+     "h": 40,
+     "text": "两个机位，一杯冰拿铁，一段斜阳。",
+     "style": "lead"
+    },
+    {
+     "type": "photo",
+     "id": "arch",
+     "asset": "asset://checkin/arch",
+     "role": "hero",
+     "x": 70,
+     "y": 252,
+     "w": 640,
+     "h": 853,
+     "mask": {
+      "shape": "roundedRect",
+      "radius": 24
+     },
+     "cropIntent": "salientCenter",
+     "grade": {
+      "temperature": 120,
+      "contrast": 1.03
+     }
+    },
+    {
+     "type": "text",
+     "x": 98,
+     "y": 1036,
+     "w": 300,
+     "h": 40,
+     "text": "机位 01 · 街角仰拍拱窗",
+     "style": "badge",
+     "badge": {
+      "fill": "ink",
+      "padX": 16,
+      "padY": 8,
+      "radius": 999
+     }
+    },
+    {
+     "type": "photo",
+     "id": "portrait",
+     "asset": "asset://checkin/portrait",
+     "role": "support",
+     "x": 740,
+     "y": 252,
+     "w": 390,
+     "h": 520,
+     "mask": {
+      "shape": "roundedRect",
+      "radius": 24
+     },
+     "cropIntent": "keepAllFaces",
+     "grade": {
+      "temperature": 120
+     }
+    },
+    {
+     "type": "text",
+     "x": 762,
+     "y": 706,
+     "w": 260,
+     "h": 40,
+     "text": "机位 02 · 窗边座位",
+     "style": "badge",
+     "badge": {
+      "fill": "ink",
+      "padX": 16,
+      "padY": 8,
+      "radius": 999
+     }
+    },
+    {
+     "type": "rect",
+     "x": 740,
+     "y": 800,
+     "w": 390,
+     "h": 305,
+     "r": 20,
+     "fill": "card",
+     "stroke": "line",
+     "strokeWidth": 2
+    },
+    {
+     "type": "rect",
+     "x": 740,
+     "y": 1030,
+     "w": 390,
+     "h": 52,
+     "fill": "road"
+    },
+    {
+     "type": "line",
+     "x1": 752,
+     "y1": 1056,
+     "x2": 1118,
+     "y2": 1056,
+     "stroke": "card",
+     "strokeWidth": 3,
+     "dash": [
+      14,
+      10
+     ]
+    },
+    {
+     "type": "rect",
+     "x": 780,
+     "y": 800,
+     "w": 50,
+     "h": 230,
+     "fill": "road"
+    },
+    {
+     "type": "rect",
+     "x": 960,
+     "y": 846,
+     "w": 154,
+     "h": 176,
+     "fill": "slab",
+     "stroke": "concrete",
+     "strokeWidth": 2
+    },
+    {
+     "type": "ellipse",
+     "cx": 935,
+     "cy": 944,
+     "rx": 70,
+     "ry": 70,
+     "fill": "slab2",
+     "stroke": "concrete",
+     "strokeWidth": 2
+    },
+    {
+     "type": "path",
+     "d": "M878 978 Q884 1000 902 1010",
+     "stroke": "ink",
+     "strokeWidth": 7,
+     "fill": "none",
+     "cap": "round"
+    },
+    {
+     "type": "ellipse",
+     "cx": 1022,
+     "cy": 1006,
+     "rx": 13,
+     "ry": 13,
+     "fill": "olive"
+    },
+    {
+     "type": "path",
+     "d": "M850 1062 L884 1000 L912 1024 Z",
+     "fill": "sunA"
+    },
+    {
+     "type": "ellipse",
+     "cx": 850,
+     "cy": 1062,
+     "rx": 9,
+     "ry": 9,
+     "fill": "ink"
+    },
+    {
+     "type": "text",
+     "x": 800,
+     "y": 1066,
+     "w": 60,
+     "h": 24,
+     "text": "01",
+     "style": "mapLabel"
+    },
+    {
+     "type": "path",
+     "d": "M930 930 L884 960 L902 984 Z",
+     "fill": "sunA"
+    },
+    {
+     "type": "ellipse",
+     "cx": 930,
+     "cy": 930,
+     "rx": 8,
+     "ry": 8,
+     "fill": "ink"
+    },
+    {
+     "type": "text",
+     "x": 938,
+     "y": 904,
+     "w": 60,
+     "h": 24,
+     "text": "02",
+     "style": "mapLabel"
+    },
+    {
+     "type": "text",
+     "x": 846,
+     "y": 812,
+     "w": 200,
+     "h": 28,
+     "text": "机位示意",
+     "style": "mapTitle"
+    },
+    {
+     "type": "path",
+     "d": "M1100 816 L1110 846 L1100 840 L1090 846 Z",
+     "fill": "ink"
+    },
+    {
+     "type": "text",
+     "x": 1086,
+     "y": 848,
+     "w": 30,
+     "h": 22,
+     "text": "N",
+     "style": "mapLabel",
+     "align": "center"
+    },
+    {
+     "type": "use",
+     "symbol": "sun",
+     "x": 88,
+     "y": 1162,
+     "color": "olive"
+    },
+    {
+     "type": "text",
+     "x": 124,
+     "y": 1140,
+     "w": 110,
+     "h": 44,
+     "text": "光线",
+     "style": "key"
+    },
+    {
+     "type": "text",
+     "x": 240,
+     "y": 1140,
+     "w": 640,
+     "h": 44,
+     "text": "低角度暖色斜阳，墙上落着橄榄树影",
+     "style": "body"
+    },
+    {
+     "type": "line",
+     "x1": 70,
+     "y1": 1192,
+     "x2": 880,
+     "y2": 1192,
+     "stroke": "line",
+     "strokeWidth": 1.5
+    },
+    {
+     "type": "use",
+     "symbol": "cam",
+     "x": 88,
+     "y": 1222,
+     "color": "olive"
+    },
+    {
+     "type": "text",
+     "x": 124,
+     "y": 1200,
+     "w": 110,
+     "h": 44,
+     "text": "必拍",
+     "style": "key"
+    },
+    {
+     "type": "text",
+     "x": 240,
+     "y": 1200,
+     "w": 640,
+     "h": 44,
+     "text": "圆柱清水混凝土 + 黑框拱窗 + 石盆橄榄树",
+     "style": "body"
+    },
+    {
+     "type": "line",
+     "x1": 70,
+     "y1": 1252,
+     "x2": 880,
+     "y2": 1252,
+     "stroke": "line",
+     "strokeWidth": 1.5
+    },
+    {
+     "type": "use",
+     "symbol": "cup",
+     "x": 88,
+     "y": 1282,
+     "color": "olive"
+    },
+    {
+     "type": "text",
+     "x": 124,
+     "y": 1260,
+     "w": 110,
+     "h": 44,
+     "text": "点单",
+     "style": "key"
+    },
+    {
+     "type": "text",
+     "x": 240,
+     "y": 1260,
+     "w": 640,
+     "h": 44,
+     "text": "冰拿铁 + 可颂（照片同款）",
+     "style": "body"
+    },
+    {
+     "type": "line",
+     "x1": 70,
+     "y1": 1312,
+     "x2": 880,
+     "y2": 1312,
+     "stroke": "line",
+     "strokeWidth": 1.5
+    },
+    {
+     "type": "use",
+     "symbol": "pin",
+     "x": 88,
+     "y": 1342,
+     "color": "olive"
+    },
+    {
+     "type": "text",
+     "x": 124,
+     "y": 1320,
+     "w": 110,
+     "h": 44,
+     "text": "地点",
+     "style": "key"
+    },
+    {
+     "type": "text",
+     "x": 254,
+     "y": 1322,
+     "w": 180,
+     "h": 40,
+     "text": "待填写",
+     "style": "body",
+     "bind": {
+      "key": "user.place"
+     },
+     "badge": {
+      "fill": "paper",
+      "stroke": "olive",
+      "strokeWidth": 2,
+      "padX": 14,
+      "padY": 4,
+      "radius": 999
+     }
+    },
+    {
+     "type": "line",
+     "x1": 70,
+     "y1": 1372,
+     "x2": 880,
+     "y2": 1372,
+     "stroke": "line",
+     "strokeWidth": 1.5
+    },
+    {
+     "type": "use",
+     "symbol": "clock",
+     "x": 88,
+     "y": 1402,
+     "color": "olive"
+    },
+    {
+     "type": "text",
+     "x": 124,
+     "y": 1380,
+     "w": 110,
+     "h": 44,
+     "text": "时间",
+     "style": "key"
+    },
+    {
+     "type": "text",
+     "x": 240,
+     "y": 1380,
+     "w": 640,
+     "h": 44,
+     "text": "以照片时间为准",
+     "style": "body",
+     "bind": {
+      "key": "exif.time",
+      "format": "HH:mm"
+     }
+    },
+    {
+     "type": "line",
+     "x1": 70,
+     "y1": 1432,
+     "x2": 880,
+     "y2": 1432,
+     "stroke": "line",
+     "strokeWidth": 1.5
+    },
+    {
+     "type": "group",
+     "x": 1010,
+     "y": 1300,
+     "rotate": -12,
+     "opacity": 0.92,
+     "children": [
+      {
+       "type": "ellipse",
+       "cx": 0,
+       "cy": 0,
+       "rx": 96,
+       "ry": 96,
+       "stroke": "olive",
+       "strokeWidth": 6,
+       "fill": "none"
+      },
+      {
+       "type": "ellipse",
+       "cx": 0,
+       "cy": 0,
+       "rx": 82,
+       "ry": 82,
+       "stroke": "olive",
+       "strokeWidth": 2,
+       "fill": "none",
+       "dash": [
+        4,
+        5
+       ]
+      },
+      {
+       "type": "path",
+       "d": "M-44 -22 L-14 8 L46 -52",
+       "stroke": "olive",
+       "strokeWidth": 10,
+       "fill": "none",
+       "cap": "round",
+       "join": "round"
+      },
+      {
+       "type": "text",
+       "x": -80,
+       "y": 12,
+       "w": 160,
+       "h": 48,
+       "text": "已打卡",
+       "style": "stamp",
+       "align": "center"
+      },
+      {
+       "type": "text",
+       "x": -80,
+       "y": 56,
+       "w": 160,
+       "h": 22,
+       "text": "CHECKED IN",
+       "style": "stampS",
+       "align": "center"
+      }
+     ]
+    },
+    {
+     "type": "text",
+     "x": 70,
+     "y": 1470,
+     "w": 820,
+     "h": 32,
+     "text": "#拱窗  #清水混凝土  #冰拿铁  #可颂",
+     "style": "tags"
+    },
+    {
+     "type": "line",
+     "x1": 70,
+     "y1": 1530,
+     "x2": 1130,
+     "y2": 1530,
+     "stroke": "ink",
+     "strokeWidth": 3
+    },
+    {
+     "type": "text",
+     "x": 70,
+     "y": 1540,
+     "w": 1060,
+     "h": 32,
+     "text": "SAVE FOR LATER · 收藏了就会去",
+     "style": "kicker",
+     "align": "end"
+    }
+   ],
+   "post": {
+    "caption": "拱窗、混凝土、橄榄树，再加一杯冰拿铁：两个机位都给你标好了，地点见评论。",
+    "hashtags": [
+     "#打卡",
+     "#拱窗",
+     "#清水混凝土",
+     "#冰拿铁"
+    ]
+   }
+  },
+  {
+   "schema": "foliozero.artboard/1.0",
+   "id": "checkin-cover",
+   "direction": {
+    "title": "COVER STAR 杂志封面",
+    "voice": "高级 · 松弛",
+    "concept": "人物满版做杂志封面：Didot 大刊头「LINEN」压在头顶，抠图层让发梢盖住刊头；封面导语放在墙面和桌面这两块干净区域，右下角一枚条码标价「一杯冰拿铁」。",
+    "why": "窗边那张是标准的封面构图：人物居中偏上、侧光柔和、背景是干净的米色墙；她穿亚麻衬衫，所以刊名就叫 LINEN。普通人自己做不出这种杂志感，是最直接的「哇」点。",
+    "axes": {
+     "layout": "满版人物 + 刊头 + 导语",
+     "palette": "米色墙 + 浓缩咖啡棕",
+     "type": "Didot 刊头 + 宋体导语",
+     "material": "无纹理 · 照片即背景",
+     "density": "airy",
+     "voice": "杂志导语"
+    }
+   },
+   "canvas": {
+    "width": 1200,
+    "height": 1600,
+    "publishMode": "carousel34",
+    "background": "espresso",
+    "safeInset": 40
+   },
+   "designSystem": {
+    "palette": {
+     "espresso": "#2F2118",
+     "cream": "#FBF6EC",
+     "terracotta": "color(display-p3 0.62 0.27 0.16)"
+    },
+    "fonts": {
+     "masthead": {
+      "family": "Didot",
+      "weight": "bold",
+      "size": 250,
+      "letterSpacing": -4,
+      "lineHeight": 1.0,
+      "fill": "espresso"
+     },
+     "badge": {
+      "family": "PingFangSC",
+      "weight": "medium",
+      "size": 22,
+      "letterSpacing": 2,
+      "fill": "cream"
+     },
+     "kicker": {
+      "family": "AvenirNextCondensed",
+      "weight": "bold",
+      "size": 22,
+      "letterSpacing": 6,
+      "fill": "espresso"
+     },
+     "coverline": {
+      "family": "SongtiSC",
+      "weight": "bold",
+      "size": 44,
+      "letterSpacing": 4,
+      "lineHeight": 1.3,
+      "fill": "espresso"
+     },
+     "small": {
+      "family": "PingFangSC",
+      "weight": "regular",
+      "size": 22,
+      "letterSpacing": 2,
+      "lineHeight": 1.3,
+      "fill": "espresso"
+     },
+     "big": {
+      "family": "SongtiSC",
+      "weight": "black",
+      "size": 64,
+      "fill": "espresso"
+     },
+     "body": {
+      "family": "PingFangSC",
+      "weight": "regular",
+      "size": 26,
+      "fill": "espresso"
+     },
+     "mono": {
+      "family": "Menlo",
+      "weight": "regular",
+      "size": 16,
+      "fill": "espresso"
+     }
+    },
+    "textures": []
+   },
+   "nodes": [
+    {
+     "type": "photo",
+     "id": "portrait",
+     "asset": "asset://checkin/portrait",
+     "role": "hero",
+     "x": 0,
+     "y": 0,
+     "w": 1200,
+     "h": 1600,
+     "cropIntent": "keepAllFaces",
+     "grade": {
+      "temperature": 150,
+      "contrast": 1.03
+     }
+    },
+    {
+     "type": "text",
+     "x": 300,
+     "y": 16,
+     "w": 860,
+     "h": 292,
+     "text": "LINEN",
+     "style": "masthead",
+     "align": "end",
+     "role": "headline"
+    },
+    {
+     "type": "photo",
+     "id": "portrait-matte",
+     "asset": "asset://checkin/portrait",
+     "role": "hero",
+     "x": 0,
+     "y": 0,
+     "w": 1200,
+     "h": 1600,
+     "cropIntent": "keepAllFaces",
+     "grade": {
+      "temperature": 150,
+      "contrast": 1.03
+     },
+     "matte": "person"
+    },
+    {
+     "type": "text",
+     "x": 44,
+     "y": 40,
+     "w": 300,
+     "h": 40,
+     "text": "VOL.01 · 午后特辑",
+     "style": "badge",
+     "badge": {
+      "fill": "espresso",
+      "padX": 16,
+      "padY": 8,
+      "radius": 6
+     }
+    },
+    {
+     "type": "text",
+     "x": 800,
+     "y": 322,
+     "w": 200,
+     "h": 34,
+     "text": "COVER STAR",
+     "style": "kicker"
+    },
+    {
+     "type": "text",
+     "x": 866,
+     "y": 376,
+     "w": 124,
+     "h": 300,
+     "text": "窗边的人\n和她的冰拿铁",
+     "style": "coverline",
+     "writingMode": "vertical-rl"
+    },
+    {
+     "type": "line",
+     "x1": 846,
+     "y1": 380,
+     "x2": 846,
+     "y2": 520,
+     "stroke": "espresso",
+     "strokeWidth": 2
+    },
+    {
+     "type": "text",
+     "x": 40,
+     "y": 1328,
+     "w": 600,
+     "h": 92,
+     "text": "慢一点，也没关系",
+     "style": "big",
+     "role": "headline"
+    },
+    {
+     "type": "text",
+     "x": 40,
+     "y": 1424,
+     "w": 560,
+     "h": 40,
+     "text": "一杯冰拿铁 + 一个可颂，就是一整个下午。",
+     "style": "body"
+    },
+    {
+     "type": "rect",
+     "x": 952,
+     "y": 1424,
+     "w": 200,
+     "h": 132,
+     "r": 4,
+     "fill": "#FFFFFF"
+    },
+    {
+     "type": "rect",
+     "x": 968,
+     "y": 1440,
+     "w": 3,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 973,
+     "y": 1440,
+     "w": 1,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 976,
+     "y": 1440,
+     "w": 4,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 981,
+     "y": 1440,
+     "w": 2,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 986,
+     "y": 1440,
+     "w": 1,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 988,
+     "y": 1440,
+     "w": 3,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 993,
+     "y": 1440,
+     "w": 4,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 998,
+     "y": 1440,
+     "w": 1,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1001,
+     "y": 1440,
+     "w": 3,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1005,
+     "y": 1440,
+     "w": 2,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1009,
+     "y": 1440,
+     "w": 1,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1014,
+     "y": 1440,
+     "w": 2,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1017,
+     "y": 1440,
+     "w": 3,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1021,
+     "y": 1440,
+     "w": 1,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1024,
+     "y": 1440,
+     "w": 4,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1030,
+     "y": 1440,
+     "w": 1,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1034,
+     "y": 1440,
+     "w": 2,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1037,
+     "y": 1440,
+     "w": 1,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1041,
+     "y": 1440,
+     "w": 2,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1045,
+     "y": 1440,
+     "w": 1,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1050,
+     "y": 1440,
+     "w": 1,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1053,
+     "y": 1440,
+     "w": 3,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1057,
+     "y": 1440,
+     "w": 2,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1060,
+     "y": 1440,
+     "w": 3,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1065,
+     "y": 1440,
+     "w": 1,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1068,
+     "y": 1440,
+     "w": 4,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1073,
+     "y": 1440,
+     "w": 1,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1077,
+     "y": 1440,
+     "w": 2,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1080,
+     "y": 1440,
+     "w": 2,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1085,
+     "y": 1440,
+     "w": 1,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "rect",
+     "x": 1088,
+     "y": 1440,
+     "w": 1,
+     "h": 64,
+     "fill": "espresso"
+    },
+    {
+     "type": "text",
+     "x": 964,
+     "y": 1510,
+     "w": 176,
+     "h": 30,
+     "text": "¥ 一杯冰拿铁",
+     "style": "mono",
+     "align": "center"
+    }
+   ],
+   "post": {
+    "caption": "本期封面：窗边的人。慢一点，也没关系。",
+    "hashtags": [
+     "#咖啡馆",
+     "#杂志封面",
+     "#冰拿铁",
+     "#可颂"
+    ]
+   }
+  },
+  {
+   "schema": "foliozero.artboard/1.0",
+   "id": "checkin-blueprint",
+   "direction": {
+    "title": "立面研究 · 建筑图纸",
+    "voice": "理性 · 极客",
+    "concept": "把打卡照当成建筑立面图来「审图」：坐标纸、双线图框、尺寸线、带字母的引线标注、细部圆形索引、光线分析小图，最后是一张写着「比例 1 : 心情」的图签。",
+    "why": "那栋楼的语言本身就很建筑：圆柱体量、模板孔、通高拱窗、低角度斜阳下的树影；窗边那张的冰拿铁 + 可颂刚好做一枚细部索引。给喜欢建筑的朋友看，会心一笑又显得懂行。",
+    "axes": {
+     "layout": "图纸版式 + 引线标注",
+     "palette": "描图纸 + 墨蓝 + 安全橙",
+     "type": "窄体无衬线 + 苹方细体",
+     "material": "坐标纸网格",
+     "density": "dense",
+     "voice": "建筑师冷幽默"
+    }
+   },
+   "canvas": {
+    "width": 1200,
+    "height": 1600,
+    "publishMode": "carousel34",
+    "background": "paper",
+    "safeInset": 52
+   },
+   "designSystem": {
+    "palette": {
+     "paper": "#EEEDE8",
+     "grid": "#D9D8D1",
+     "ink": "#1E2A38",
+     "accent": "color(display-p3 0.86 0.3 0.12)",
+     "accentInk": "color(display-p3 0.7 0.2 0.05)",
+     "concrete": "#A7A39C",
+     "shadow": "#C9C6BF",
+     "muted": "#4C5663"
+    },
+    "fonts": {
+     "kicker": {
+      "family": "AvenirNextCondensed",
+      "weight": "semibold",
+      "size": 26,
+      "letterSpacing": 8,
+      "fill": "ink"
+     },
+     "title": {
+      "family": "SongtiSC",
+      "weight": "bold",
+      "size": 60,
+      "letterSpacing": 6,
+      "fill": "ink"
+     },
+     "dim": {
+      "family": "PingFangSC",
+      "weight": "medium",
+      "size": 18,
+      "letterSpacing": 2,
+      "fill": "accentInk"
+     },
+     "key": {
+      "family": "AvenirNextCondensed",
+      "weight": "bold",
+      "size": 22,
+      "fill": "#FFFFFF"
+     },
+     "label": {
+      "family": "PingFangSC",
+      "weight": "regular",
+      "size": 23,
+      "fill": "ink"
+     },
+     "note": {
+      "family": "PingFangSC",
+      "weight": "light",
+      "size": 24,
+      "lineHeight": 1.4,
+      "fill": "ink"
+     },
+     "tbKey": {
+      "family": "AvenirNextCondensed",
+      "weight": "medium",
+      "size": 18,
+      "letterSpacing": 2,
+      "fill": "muted"
+     },
+     "tbVal": {
+      "family": "PingFangSC",
+      "weight": "medium",
+      "size": 22,
+      "fill": "ink"
+     },
+     "foot": {
+      "family": "PingFangSC",
+      "weight": "light",
+      "size": 20,
+      "lineHeight": 1.4,
+      "fill": "muted"
+     }
+    },
+    "textures": [
+     {
+      "kind": "paperFiber",
+      "intensity": 0.16,
+      "layer": "under",
+      "seed": 21
+     }
+    ]
+   },
+   "nodes": [
+    {
+     "type": "path",
+     "d": "M80 52 L80 1548 M120 52 L120 1548 M160 52 L160 1548 M200 52 L200 1548 M240 52 L240 1548 M280 52 L280 1548 M320 52 L320 1548 M360 52 L360 1548 M400 52 L400 1548 M440 52 L440 1548 M480 52 L480 1548 M520 52 L520 1548 M560 52 L560 1548 M600 52 L600 1548 M640 52 L640 1548 M680 52 L680 1548 M720 52 L720 1548 M760 52 L760 1548 M800 52 L800 1548 M840 52 L840 1548 M880 52 L880 1548 M920 52 L920 1548 M960 52 L960 1548 M1000 52 L1000 1548 M1040 52 L1040 1548 M1080 52 L1080 1548 M1120 52 L1120 1548 M52 80 L1148 80 M52 120 L1148 120 M52 160 L1148 160 M52 200 L1148 200 M52 240 L1148 240 M52 280 L1148 280 M52 320 L1148 320 M52 360 L1148 360 M52 400 L1148 400 M52 440 L1148 440 M52 480 L1148 480 M52 520 L1148 520 M52 560 L1148 560 M52 600 L1148 600 M52 640 L1148 640 M52 680 L1148 680 M52 720 L1148 720 M52 760 L1148 760 M52 800 L1148 800 M52 840 L1148 840 M52 880 L1148 880 M52 920 L1148 920 M52 960 L1148 960 M52 1000 L1148 1000 M52 1040 L1148 1040 M52 1080 L1148 1080 M52 1120 L1148 1120 M52 1160 L1148 1160 M52 1200 L1148 1200 M52 1240 L1148 1240 M52 1280 L1148 1280 M52 1320 L1148 1320 M52 1360 L1148 1360 M52 1400 L1148 1400 M52 1440 L1148 1440 M52 1480 L1148 1480 M52 1520 L1148 1520",
+     "stroke": "grid",
+     "strokeWidth": 1,
+     "fill": "none"
+    },
+    {
+     "type": "rect",
+     "x": 40,
+     "y": 40,
+     "w": 1120,
+     "h": 1520,
+     "stroke": "ink",
+     "strokeWidth": 3,
+     "fill": "none"
+    },
+    {
+     "type": "rect",
+     "x": 52,
+     "y": 52,
+     "w": 1096,
+     "h": 1496,
+     "stroke": "ink",
+     "strokeWidth": 1,
+     "fill": "none"
+    },
+    {
+     "type": "text",
+     "x": 80,
+     "y": 74,
+     "w": 800,
+     "h": 40,
+     "text": "ELEVATION STUDY · 立面研究",
+     "style": "kicker"
+    },
+    {
+     "type": "text",
+     "x": 80,
+     "y": 116,
+     "w": 900,
+     "h": 84,
+     "text": "圆柱 · 拱窗 · 橄榄树",
+     "style": "title",
+     "role": "headline"
+    },
+    {
+     "type": "rect",
+     "x": 150,
+     "y": 240,
+     "w": 600,
+     "h": 800,
+     "fill": "paper"
+    },
+    {
+     "type": "photo",
+     "id": "arch",
+     "asset": "asset://checkin/arch",
+     "role": "hero",
+     "x": 150,
+     "y": 240,
+     "w": 600,
+     "h": 800,
+     "cropIntent": "salientCenter",
+     "stroke": "ink",
+     "strokeWidth": 2,
+     "grade": {
+      "saturation": 0.82,
+      "contrast": 1.06
+     }
+    },
+    {
+     "type": "path",
+     "d": "M150 214 L750 214 M150 202 L150 226 M750 202 L750 226 M142 222 L158 206 M742 222 L758 206",
+     "stroke": "accent",
+     "strokeWidth": 2,
+     "fill": "none"
+    },
+    {
+     "type": "text",
+     "x": 380,
+     "y": 201,
+     "w": 140,
+     "h": 27,
+     "text": "W · 街角",
+     "style": "dim",
+     "align": "center",
+     "badge": {
+      "fill": "paper",
+      "padX": 8,
+      "padY": 2,
+      "radius": 2
+     }
+    },
+    {
+     "type": "path",
+     "d": "M116 240 L116 1040 M104 240 L128 240 M104 1040 L128 1040 M108 248 L124 232 M108 1048 L124 1032",
+     "stroke": "accent",
+     "strokeWidth": 2,
+     "fill": "none"
+    },
+    {
+     "type": "text",
+     "x": 70,
+     "y": 560,
+     "w": 36,
+     "h": 160,
+     "text": "一层通高",
+     "style": "dim",
+     "writingMode": "vertical-rl",
+     "align": "center"
+    },
+    {
+     "type": "path",
+     "d": "M600 292 L770 280 L800 280",
+     "stroke": "accent",
+     "strokeWidth": 2,
+     "fill": "none"
+    },
+    {
+     "type": "ellipse",
+     "cx": 600,
+     "cy": 292,
+     "rx": 7,
+     "ry": 7,
+     "fill": "accent",
+     "stroke": "#FFFFFF",
+     "strokeWidth": 2
+    },
+    {
+     "type": "ellipse",
+     "cx": 822,
+     "cy": 280,
+     "rx": 18,
+     "ry": 18,
+     "fill": "accentInk"
+    },
+    {
+     "type": "text",
+     "x": 804,
+     "y": 264,
+     "w": 36,
+     "h": 32,
+     "text": "C",
+     "style": "key",
+     "align": "center",
+     "vAlign": "middle"
+    },
+    {
+     "type": "text",
+     "x": 852,
+     "y": 260,
+     "w": 286,
+     "h": 40,
+     "text": "模板孔 · 规则排布的圆点",
+     "style": "label"
+    },
+    {
+     "type": "path",
+     "d": "M300 400 L770 360 L800 360",
+     "stroke": "accent",
+     "strokeWidth": 2,
+     "fill": "none"
+    },
+    {
+     "type": "ellipse",
+     "cx": 300,
+     "cy": 400,
+     "rx": 7,
+     "ry": 7,
+     "fill": "accent",
+     "stroke": "#FFFFFF",
+     "strokeWidth": 2
+    },
+    {
+     "type": "ellipse",
+     "cx": 822,
+     "cy": 360,
+     "rx": 18,
+     "ry": 18,
+     "fill": "accentInk"
+    },
+    {
+     "type": "text",
+     "x": 804,
+     "y": 344,
+     "w": 36,
+     "h": 32,
+     "text": "A",
+     "style": "key",
+     "align": "center",
+     "vAlign": "middle"
+    },
+    {
+     "type": "text",
+     "x": 852,
+     "y": 340,
+     "w": 286,
+     "h": 40,
+     "text": "圆柱体量 · 清水混凝土",
+     "style": "label"
+    },
+    {
+     "type": "path",
+     "d": "M430 470 L770 460 L800 460",
+     "stroke": "accent",
+     "strokeWidth": 2,
+     "fill": "none"
+    },
+    {
+     "type": "ellipse",
+     "cx": 430,
+     "cy": 470,
+     "rx": 7,
+     "ry": 7,
+     "fill": "accent",
+     "stroke": "#FFFFFF",
+     "strokeWidth": 2
+    },
+    {
+     "type": "ellipse",
+     "cx": 822,
+     "cy": 460,
+     "rx": 18,
+     "ry": 18,
+     "fill": "accentInk"
+    },
+    {
+     "type": "text",
+     "x": 804,
+     "y": 444,
+     "w": 36,
+     "h": 32,
+     "text": "B",
+     "style": "key",
+     "align": "center",
+     "vAlign": "middle"
+    },
+    {
+     "type": "text",
+     "x": 852,
+     "y": 440,
+     "w": 286,
+     "h": 40,
+     "text": "拱窗 · 黑色细框通高玻璃",
+     "style": "label"
+    },
+    {
+     "type": "path",
+     "d": "M240 752 L770 740 L800 740",
+     "stroke": "accent",
+     "strokeWidth": 2,
+     "fill": "none"
+    },
+    {
+     "type": "ellipse",
+     "cx": 240,
+     "cy": 752,
+     "rx": 7,
+     "ry": 7,
+     "fill": "accent",
+     "stroke": "#FFFFFF",
+     "strokeWidth": 2
+    },
+    {
+     "type": "ellipse",
+     "cx": 822,
+     "cy": 740,
+     "rx": 18,
+     "ry": 18,
+     "fill": "accentInk"
+    },
+    {
+     "type": "text",
+     "x": 804,
+     "y": 724,
+     "w": 36,
+     "h": 32,
+     "text": "E",
+     "style": "key",
+     "align": "center",
+     "vAlign": "middle"
+    },
+    {
+     "type": "text",
+     "x": 852,
+     "y": 720,
+     "w": 286,
+     "h": 40,
+     "text": "街角 · 自行车与电线杆",
+     "style": "label"
+    },
+    {
+     "type": "path",
+     "d": "M606 872 L770 860 L800 860",
+     "stroke": "accent",
+     "strokeWidth": 2,
+     "fill": "none"
+    },
+    {
+     "type": "ellipse",
+     "cx": 606,
+     "cy": 872,
+     "rx": 7,
+     "ry": 7,
+     "fill": "accent",
+     "stroke": "#FFFFFF",
+     "strokeWidth": 2
+    },
+    {
+     "type": "ellipse",
+     "cx": 822,
+     "cy": 860,
+     "rx": 18,
+     "ry": 18,
+     "fill": "accentInk"
+    },
+    {
+     "type": "text",
+     "x": 804,
+     "y": 844,
+     "w": 36,
+     "h": 32,
+     "text": "D",
+     "style": "key",
+     "align": "center",
+     "vAlign": "middle"
+    },
+    {
+     "type": "text",
+     "x": 852,
+     "y": 840,
+     "w": 286,
+     "h": 40,
+     "text": "橄榄树 · 粗陶石盆",
+     "style": "label"
+    },
+    {
+     "type": "photo",
+     "id": "detail",
+     "asset": "asset://checkin/portrait",
+     "role": "detail",
+     "x": 820,
+     "y": 960,
+     "w": 280,
+     "h": 280,
+     "mask": {
+      "shape": "circle"
+     },
+     "cropIntent": "salientCenter",
+     "focus": {
+      "x": 0.462,
+      "y": 0.733
+     },
+     "zoom": 2.0,
+     "grade": {
+      "saturation": 0.85
+     }
+    },
+    {
+     "type": "ellipse",
+     "cx": 960,
+     "cy": 1100,
+     "rx": 150,
+     "ry": 150,
+     "stroke": "ink",
+     "strokeWidth": 2,
+     "fill": "none"
+    },
+    {
+     "type": "path",
+     "d": "M960 936 L960 958 M960 1242 L960 1264 M796 1100 L818 1100 M1102 1100 L1124 1100",
+     "stroke": "ink",
+     "strokeWidth": 2,
+     "fill": "none"
+    },
+    {
+     "type": "text",
+     "x": 800,
+     "y": 1270,
+     "w": 320,
+     "h": 34,
+     "text": "细部 D-1 · 冰拿铁 + 可颂",
+     "style": "label",
+     "align": "center"
+    },
+    {
+     "type": "text",
+     "x": 80,
+     "y": 1084,
+     "w": 520,
+     "h": 37,
+     "text": "SUN STUDY · 光线分析",
+     "style": "kicker"
+    },
+    {
+     "type": "line",
+     "x1": 90,
+     "y1": 1290,
+     "x2": 600,
+     "y2": 1290,
+     "stroke": "ink",
+     "strokeWidth": 2
+    },
+    {
+     "type": "rect",
+     "x": 300,
+     "y": 1170,
+     "w": 90,
+     "h": 120,
+     "r": 4,
+     "fill": "concrete"
+    },
+    {
+     "type": "path",
+     "d": "M300 1290 L390 1290 L180 1340 L110 1340 Z",
+     "fill": "shadow"
+    },
+    {
+     "type": "ellipse",
+     "cx": 540,
+     "cy": 1150,
+     "rx": 22,
+     "ry": 22,
+     "fill": "accent"
+    },
+    {
+     "type": "line",
+     "x1": 518,
+     "y1": 1160,
+     "x2": 396,
+     "y2": 1214,
+     "stroke": "accent",
+     "strokeWidth": 2,
+     "dash": [
+      8,
+      6
+     ]
+    },
+    {
+     "type": "text",
+     "x": 90,
+     "y": 1352,
+     "w": 510,
+     "h": 70,
+     "text": "低角度斜阳 → 长影\n树影落在弧形墙面上",
+     "style": "note"
+    },
+    {
+     "type": "rect",
+     "x": 640,
+     "y": 1330,
+     "w": 480,
+     "h": 200,
+     "fill": "paper",
+     "stroke": "ink",
+     "strokeWidth": 2
+    },
+    {
+     "type": "text",
+     "x": 652,
+     "y": 1336,
+     "w": 170,
+     "h": 30,
+     "text": "项目 PROJECT",
+     "style": "tbKey"
+    },
+    {
+     "type": "text",
+     "x": 840,
+     "y": 1334,
+     "w": 270,
+     "h": 32,
+     "text": "一次打卡",
+     "style": "tbVal"
+    },
+    {
+     "type": "line",
+     "x1": 640,
+     "y1": 1370,
+     "x2": 1120,
+     "y2": 1370,
+     "stroke": "ink",
+     "strokeWidth": 1
+    },
+    {
+     "type": "text",
+     "x": 652,
+     "y": 1376,
+     "w": 170,
+     "h": 30,
+     "text": "地点 SITE",
+     "style": "tbKey"
+    },
+    {
+     "type": "text",
+     "x": 840,
+     "y": 1374,
+     "w": 270,
+     "h": 32,
+     "text": "待填写",
+     "style": "tbVal",
+     "bind": {
+      "key": "user.place"
+     }
+    },
+    {
+     "type": "line",
+     "x1": 640,
+     "y1": 1410,
+     "x2": 1120,
+     "y2": 1410,
+     "stroke": "ink",
+     "strokeWidth": 1
+    },
+    {
+     "type": "text",
+     "x": 652,
+     "y": 1416,
+     "w": 170,
+     "h": 30,
+     "text": "日期 DATE",
+     "style": "tbKey"
+    },
+    {
+     "type": "text",
+     "x": 840,
+     "y": 1414,
+     "w": 270,
+     "h": 32,
+     "text": "照片时间",
+     "style": "tbVal",
+     "bind": {
+      "key": "exif.date",
+      "format": "yyyy.MM.dd"
+     }
+    },
+    {
+     "type": "line",
+     "x1": 640,
+     "y1": 1450,
+     "x2": 1120,
+     "y2": 1450,
+     "stroke": "ink",
+     "strokeWidth": 1
+    },
+    {
+     "type": "text",
+     "x": 652,
+     "y": 1456,
+     "w": 170,
+     "h": 30,
+     "text": "图号 SHEET",
+     "style": "tbKey"
+    },
+    {
+     "type": "text",
+     "x": 840,
+     "y": 1454,
+     "w": 270,
+     "h": 32,
+     "text": "A-01",
+     "style": "tbVal"
+    },
+    {
+     "type": "line",
+     "x1": 640,
+     "y1": 1490,
+     "x2": 1120,
+     "y2": 1490,
+     "stroke": "ink",
+     "strokeWidth": 1
+    },
+    {
+     "type": "text",
+     "x": 652,
+     "y": 1496,
+     "w": 170,
+     "h": 30,
+     "text": "比例 SCALE",
+     "style": "tbKey"
+    },
+    {
+     "type": "text",
+     "x": 840,
+     "y": 1494,
+     "w": 270,
+     "h": 32,
+     "text": "1 : 心情",
+     "style": "tbVal"
+    },
+    {
+     "type": "line",
+     "x1": 830,
+     "y1": 1330,
+     "x2": 830,
+     "y2": 1530,
+     "stroke": "ink",
+     "strokeWidth": 1
+    },
+    {
+     "type": "text",
+     "x": 80,
+     "y": 1470,
+     "w": 520,
+     "h": 60,
+     "text": "注：本图仅供打卡参考，\n尺寸以现场为准。",
+     "style": "foot"
+    }
+   ],
+   "post": {
+    "caption": "审图意见：圆柱、拱窗、橄榄树，比例 1 : 心情，通过。",
+    "hashtags": [
+     "#建筑",
+     "#清水混凝土",
+     "#拱窗",
+     "#打卡"
+    ]
+   }
+  }
+ ]
+}

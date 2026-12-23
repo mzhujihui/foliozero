@@ -1,0 +1,2253 @@
+{
+ "schema": "foliozero.artboard-pack/1.0",
+ "scene": {
+  "id": "dinner",
+  "title": "朋友聚餐",
+  "honesty": "只写画面里看得见的：鸳鸯锅、肥牛卷、酥肉、烤串、毛豆、蘸料四碟、啤酒与冰饮、葡萄酒、4 位主角；照片无 EXIF / 店名，时间地点一律不写或走 bind 占位。"
+ },
+ "assets": {
+  "asset://dinner/food": {
+   "file": "scene-dinner-food.jpg",
+   "pixelSize": [
+    1152,
+    864
+   ],
+   "originalPixelSize": [
+    4032,
+    3024
+   ],
+   "faces": [],
+   "salient": [
+    {
+     "label": "鸳鸯锅与碰杯（主体并集）",
+     "box": [
+      0.224,
+      0.284,
+      0.566,
+      0.584
+     ]
+    },
+    {
+     "label": "鸳鸯锅（红汤/清汤）",
+     "box": [
+      0.224,
+      0.284,
+      0.497,
+      0.376
+     ]
+    },
+    {
+     "label": "啤酒与冰饮碰杯",
+     "box": [
+      0.499,
+      0.509,
+      0.291,
+      0.359
+     ]
+    }
+   ],
+   "observed": [
+    "俯拍火锅桌，正中是不锈钢鸳鸯锅：左半红汤（干辣椒、莲藕片），右半清汤（香菇、口蘑、青菜、玉米段）",
+    "两只手在锅前碰杯：一杯带冰块的深色冰饮，一杯啤酒",
+    "两只木托盘装大理石纹肥牛卷；左侧木盘一份酥肉；右上黑石板与右下各一份烤串",
+    "一碗毛豆、一碗白菜、一盒饺子状小食；蘸料四碟：麻酱、红油、蒜末葱花、香菜",
+    "画面里没有任何人脸，只有拿筷子的手；没有菜单、店名或时间信息"
+   ]
+  },
+  "asset://dinner/group": {
+   "file": "scene-dinner-group.jpg",
+   "pixelSize": [
+    1152,
+    864
+   ],
+   "originalPixelSize": [
+    4032,
+    3024
+   ],
+   "faces": [
+    {
+     "box": [
+      0.1519,
+      0.3032,
+      0.1059,
+      0.1736
+     ],
+     "kind": "human",
+     "note": "左一 · 米白麻花毛衣女生"
+    },
+    {
+     "box": [
+      0.3194,
+      0.2569,
+      0.1146,
+      0.1736
+     ],
+     "kind": "human",
+     "note": "左二 · 藏青西装男生"
+    },
+    {
+     "box": [
+      0.612,
+      0.2986,
+      0.0972,
+      0.1678
+     ],
+     "kind": "human",
+     "note": "右二 · 墨绿毛衣女生"
+    },
+    {
+     "box": [
+      0.7708,
+      0.2755,
+      0.1302,
+      0.1794
+     ],
+     "kind": "human",
+     "note": "右一 · 深色衬衫男生"
+    },
+    {
+     "box": [
+      0.9392,
+      0.3241,
+      0.0391,
+      0.0694
+     ],
+     "kind": "human",
+     "minor": true,
+     "note": "背景路人"
+    },
+    {
+     "box": [
+      0.7361,
+      0.3299,
+      0.0391,
+      0.0637
+     ],
+     "kind": "human",
+     "minor": true,
+     "note": "背景路人"
+    }
+   ],
+   "salient": [
+    {
+     "label": "四人碰杯",
+     "box": [
+      0.13,
+      0.22,
+      0.78,
+      0.55
+     ]
+    }
+   ],
+   "observed": [
+    "四位朋友围着木桌大笑碰杯：白葡萄酒、红葡萄酒、啤酒色饮品",
+    "暖色小酒馆：木墙、爱迪生灯泡吊灯、串灯、吧台酒架、窗外夜色光斑",
+    "桌上有黄铜无线小台灯、一瓶白葡萄酒、几碟小份菜（烤肉、炖菜、沙拉）、刀叉与筷子"
+   ]
+  }
+ },
+ "documents": [
+  {
+   "schema": "foliozero.artboard/1.0",
+   "id": "dinner-receipt",
+   "direction": {
+    "title": "今晚的小票",
+    "voice": "自嘲 · 仪式感",
+    "concept": "把一桌火锅打印成一张热敏小票：菜是逐行的「商品」，合影是最后的「合计」，红章盖上「已吃饱」。",
+    "why": "俯拍里能数清每一盘：两盘肥牛、两份烤串、一份酥肉、一口鸳鸯锅和两只碰杯的手；合影四个人笑到眯眼。小票是所有人都看得懂的梗，评论区会接龙报菜名。",
+    "axes": {
+     "layout": "单列长条纸带",
+     "palette": "热敏白 + 黑 + 印章红",
+     "type": "等宽 + 苹方",
+     "material": "热敏纸锯齿撕口",
+     "density": "dense",
+     "voice": "自嘲记账"
+    }
+   },
+   "canvas": {
+    "width": 1200,
+    "height": 1600,
+    "publishMode": "carousel34",
+    "background": "table",
+    "safeInset": 40
+   },
+   "designSystem": {
+    "palette": {
+     "table": "#2B1E16",
+     "paper": "#F5F2EA",
+     "ink": "#262320",
+     "faint": "#686258",
+     "stamp": "color(display-p3 0.82 0.12 0.1)"
+    },
+    "fonts": {
+     "title": {
+      "family": "PingFangSC",
+      "weight": "semibold",
+      "size": 66,
+      "letterSpacing": 16,
+      "fill": "ink"
+     },
+     "mono": {
+      "family": "Menlo",
+      "weight": "regular",
+      "size": 24,
+      "letterSpacing": 1,
+      "fill": "ink"
+     },
+     "item": {
+      "family": "PingFangSC",
+      "weight": "regular",
+      "size": 28,
+      "letterSpacing": 1,
+      "fill": "ink"
+     },
+     "itemB": {
+      "family": "PingFangSC",
+      "weight": "semibold",
+      "size": 30,
+      "fill": "ink"
+     },
+     "total": {
+      "family": "PingFangSC",
+      "weight": "semibold",
+      "size": 44,
+      "letterSpacing": 4,
+      "fill": "ink"
+     },
+     "hand": {
+      "family": "KaitiSC",
+      "weight": "black",
+      "size": 50,
+      "fill": "stamp"
+     },
+     "stampSmall": {
+      "family": "Menlo",
+      "weight": "bold",
+      "size": 15,
+      "letterSpacing": 3,
+      "fill": "stamp"
+     }
+    },
+    "symbols": {
+     "stamp": {
+      "type": "group",
+      "children": [
+       {
+        "type": "ellipse",
+        "cx": 0,
+        "cy": 0,
+        "rx": 92,
+        "ry": 92,
+        "stroke": "stamp",
+        "strokeWidth": 7
+       },
+       {
+        "type": "ellipse",
+        "cx": 0,
+        "cy": 0,
+        "rx": 78,
+        "ry": 78,
+        "stroke": "stamp",
+        "strokeWidth": 2.5
+       },
+       {
+        "type": "text",
+        "x": -80,
+        "y": -40,
+        "w": 160,
+        "h": 69,
+        "text": "已吃饱",
+        "style": "hand",
+        "align": "center",
+        "role": "decor"
+       },
+       {
+        "type": "text",
+        "x": -70,
+        "y": 24,
+        "w": 140,
+        "h": 23,
+        "text": "FULL · 今晚",
+        "style": "stampSmall",
+        "align": "center",
+        "role": "decor"
+       },
+       {
+        "type": "path",
+        "d": "M-58 -11 L-55.6 -5.2 L-49.4 -4.8 L-54.2 -0.8 L-52.7 5.3 L-58 2 L-63.3 5.3 L-61.8 -0.8 L-66.6 -4.8 L-60.4 -5.2 Z",
+        "fill": "stamp"
+       },
+       {
+        "type": "path",
+        "d": "M58 -11 L60.4 -5.2 L66.6 -4.8 L61.8 -0.8 L63.3 5.3 L58 2 L52.7 5.3 L54.2 -0.8 L49.4 -4.8 L55.6 -5.2 Z",
+        "fill": "stamp"
+       }
+      ]
+     }
+    },
+    "textures": [
+     {
+      "kind": "linen",
+      "intensity": 0.35,
+      "scale": 6,
+      "color": "#000000",
+      "layer": "under"
+     }
+    ]
+   },
+   "nodes": [
+    {
+     "type": "path",
+     "id": "receipt",
+     "d": "M180 64 L204 76 L228 64 L252 76 L276 64 L300 76 L324 64 L348 76 L372 64 L396 76 L420 64 L444 76 L468 64 L492 76 L516 64 L540 76 L564 64 L588 76 L612 64 L636 76 L660 64 L684 76 L708 64 L732 76 L756 64 L780 76 L804 64 L828 76 L852 64 L876 76 L900 64 L924 76 L948 64 L972 76 L996 64 L1020 76 L1020 1536 L996 1548 L972 1536 L948 1548 L924 1536 L900 1548 L876 1536 L852 1548 L828 1536 L804 1548 L780 1536 L756 1548 L732 1536 L708 1548 L684 1536 L660 1548 L636 1536 L612 1548 L588 1536 L564 1548 L540 1536 L516 1548 L492 1536 L468 1548 L444 1536 L420 1548 L396 1536 L372 1548 L348 1536 L324 1548 L300 1536 L276 1548 L252 1536 L228 1548 L204 1536 L180 1548 Z",
+     "fill": "paper",
+     "shadow": {
+      "dx": 0,
+      "dy": 22,
+      "blur": 44,
+      "color": "#000000",
+      "opacity": 0.5
+     },
+     "texture": {
+      "kind": "paperFiber",
+      "intensity": 0.35,
+      "seed": 7
+     }
+    },
+    {
+     "type": "text",
+     "x": 230,
+     "y": 100,
+     "w": 740,
+     "h": 91,
+     "text": "今晚的小票",
+     "style": "title",
+     "align": "center",
+     "role": "headline"
+    },
+    {
+     "type": "text",
+     "x": 230,
+     "y": 192,
+     "w": 740,
+     "h": 34,
+     "text": "FRIENDS' TABLE · 4 PAX · CHEERS ×2",
+     "style": "mono",
+     "align": "center"
+    },
+    {
+     "type": "line",
+     "x1": 230,
+     "y1": 244,
+     "x2": 970,
+     "y2": 244,
+     "stroke": "ink",
+     "strokeWidth": 2,
+     "dash": [
+      10,
+      8
+     ]
+    },
+    {
+     "type": "photo",
+     "id": "food",
+     "asset": "asset://dinner/food",
+     "role": "hero",
+     "x": 230,
+     "y": 262,
+     "w": 740,
+     "h": 400,
+     "cropIntent": "salientCenter",
+     "grade": {
+      "saturation": 0,
+      "contrast": 1.12,
+      "fade": 0.1
+     }
+    },
+    {
+     "type": "text",
+     "x": 230,
+     "y": 672,
+     "w": 740,
+     "h": 32,
+     "text": "IMG_01    鸳鸯锅 · 红汤 | 清汤",
+     "style": "mono",
+     "size": 22,
+     "fill": "faint"
+    },
+    {
+     "type": "line",
+     "x1": 230,
+     "y1": 716,
+     "x2": 970,
+     "y2": 716,
+     "stroke": "ink",
+     "strokeWidth": 2,
+     "dash": [
+      10,
+      8
+     ]
+    },
+    {
+     "type": "text",
+     "x": 230,
+     "y": 732,
+     "w": 440,
+     "h": 40,
+     "text": "鸳鸯锅 ×1",
+     "style": "item"
+    },
+    {
+     "type": "text",
+     "x": 750,
+     "y": 732,
+     "w": 220,
+     "h": 40,
+     "text": "红白都要",
+     "style": "item",
+     "align": "end"
+    },
+    {
+     "type": "line",
+     "x1": 382.9,
+     "y1": 758,
+     "x2": 830,
+     "y2": 758,
+     "stroke": "faint",
+     "strokeWidth": 3,
+     "dash": [
+      0.1,
+      9
+     ],
+     "cap": "round"
+    },
+    {
+     "type": "text",
+     "x": 230,
+     "y": 774,
+     "w": 440,
+     "h": 40,
+     "text": "肥牛卷 ×2",
+     "style": "item"
+    },
+    {
+     "type": "text",
+     "x": 750,
+     "y": 774,
+     "w": 220,
+     "h": 40,
+     "text": "秒空",
+     "style": "item",
+     "align": "end"
+    },
+    {
+     "type": "line",
+     "x1": 382.9,
+     "y1": 800,
+     "x2": 830,
+     "y2": 800,
+     "stroke": "faint",
+     "strokeWidth": 3,
+     "dash": [
+      0.1,
+      9
+     ],
+     "cap": "round"
+    },
+    {
+     "type": "text",
+     "x": 230,
+     "y": 816,
+     "w": 440,
+     "h": 40,
+     "text": "酥肉 ×1",
+     "style": "item"
+    },
+    {
+     "type": "text",
+     "x": 750,
+     "y": 816,
+     "w": 220,
+     "h": 40,
+     "text": "先吃为敬",
+     "style": "item",
+     "align": "end"
+    },
+    {
+     "type": "line",
+     "x1": 353.9,
+     "y1": 842,
+     "x2": 830,
+     "y2": 842,
+     "stroke": "faint",
+     "strokeWidth": 3,
+     "dash": [
+      0.1,
+      9
+     ],
+     "cap": "round"
+    },
+    {
+     "type": "text",
+     "x": 230,
+     "y": 858,
+     "w": 440,
+     "h": 40,
+     "text": "烤串 ×2",
+     "style": "item"
+    },
+    {
+     "type": "text",
+     "x": 750,
+     "y": 858,
+     "w": 220,
+     "h": 40,
+     "text": "抢光了",
+     "style": "item",
+     "align": "end"
+    },
+    {
+     "type": "line",
+     "x1": 353.9,
+     "y1": 884,
+     "x2": 830,
+     "y2": 884,
+     "stroke": "faint",
+     "strokeWidth": 3,
+     "dash": [
+      0.1,
+      9
+     ],
+     "cap": "round"
+    },
+    {
+     "type": "text",
+     "x": 230,
+     "y": 900,
+     "w": 440,
+     "h": 40,
+     "text": "毛豆 · 青菜 · 玉米",
+     "style": "item"
+    },
+    {
+     "type": "text",
+     "x": 750,
+     "y": 900,
+     "w": 220,
+     "h": 40,
+     "text": "顺手",
+     "style": "item",
+     "align": "end"
+    },
+    {
+     "type": "line",
+     "x1": 517.7,
+     "y1": 926,
+     "x2": 830,
+     "y2": 926,
+     "stroke": "faint",
+     "strokeWidth": 3,
+     "dash": [
+      0.1,
+      9
+     ],
+     "cap": "round"
+    },
+    {
+     "type": "text",
+     "x": 230,
+     "y": 942,
+     "w": 440,
+     "h": 40,
+     "text": "啤酒 + 冰饮 ×2",
+     "style": "item"
+    },
+    {
+     "type": "text",
+     "x": 750,
+     "y": 942,
+     "w": 220,
+     "h": 40,
+     "text": "碰了",
+     "style": "item",
+     "align": "end"
+    },
+    {
+     "type": "line",
+     "x1": 459.7,
+     "y1": 968,
+     "x2": 830,
+     "y2": 968,
+     "stroke": "faint",
+     "strokeWidth": 3,
+     "dash": [
+      0.1,
+      9
+     ],
+     "cap": "round"
+    },
+    {
+     "type": "line",
+     "x1": 230,
+     "y1": 998,
+     "x2": 970,
+     "y2": 998,
+     "stroke": "ink",
+     "strokeWidth": 2,
+     "dash": [
+      10,
+      8
+     ]
+    },
+    {
+     "type": "photo",
+     "id": "group",
+     "asset": "asset://dinner/group",
+     "role": "support",
+     "x": 230,
+     "y": 1014,
+     "w": 740,
+     "h": 300,
+     "cropIntent": "keepAllFaces",
+     "grade": {
+      "saturation": 0,
+      "contrast": 1.1,
+      "fade": 0.08
+     }
+    },
+    {
+     "type": "text",
+     "x": 230,
+     "y": 1328,
+     "w": 400,
+     "h": 43,
+     "text": "合影 ×1",
+     "style": "itemB"
+    },
+    {
+     "type": "text",
+     "x": 750,
+     "y": 1328,
+     "w": 220,
+     "h": 43,
+     "text": "无价",
+     "style": "itemB",
+     "align": "end"
+    },
+    {
+     "type": "line",
+     "x1": 380,
+     "y1": 1354,
+     "x2": 860,
+     "y2": 1354,
+     "stroke": "faint",
+     "strokeWidth": 3,
+     "dash": [
+      0.1,
+      9
+     ],
+     "cap": "round"
+    },
+    {
+     "type": "text",
+     "x": 230,
+     "y": 1374,
+     "w": 300,
+     "h": 61,
+     "text": "合计",
+     "style": "total"
+    },
+    {
+     "type": "text",
+     "x": 650,
+     "y": 1374,
+     "w": 320,
+     "h": 61,
+     "text": "今晚很值",
+     "style": "total",
+     "align": "end"
+    },
+    {
+     "type": "line",
+     "x1": 230,
+     "y1": 1444,
+     "x2": 970,
+     "y2": 1444,
+     "stroke": "ink",
+     "strokeWidth": 2,
+     "dash": [
+      10,
+      8
+     ]
+    },
+    {
+     "type": "rect",
+     "x": 366,
+     "y": 1456,
+     "w": 4,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 373,
+     "y": 1456,
+     "w": 2,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 380,
+     "y": 1456,
+     "w": 6,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 388,
+     "y": 1456,
+     "w": 2,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 393,
+     "y": 1456,
+     "w": 4,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 401,
+     "y": 1456,
+     "w": 2,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 409,
+     "y": 1456,
+     "w": 3,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 414,
+     "y": 1456,
+     "w": 5,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 422,
+     "y": 1456,
+     "w": 2,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 426,
+     "y": 1456,
+     "w": 6,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 436,
+     "y": 1456,
+     "w": 3,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 442,
+     "y": 1456,
+     "w": 2,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 449,
+     "y": 1456,
+     "w": 4,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 455,
+     "y": 1456,
+     "w": 2,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 463,
+     "y": 1456,
+     "w": 3,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 469,
+     "y": 1456,
+     "w": 5,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 476,
+     "y": 1456,
+     "w": 2,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 482,
+     "y": 1456,
+     "w": 6,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 491,
+     "y": 1456,
+     "w": 2,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 495,
+     "y": 1456,
+     "w": 4,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 504,
+     "y": 1456,
+     "w": 3,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 509,
+     "y": 1456,
+     "w": 6,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 517,
+     "y": 1456,
+     "w": 3,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 524,
+     "y": 1456,
+     "w": 2,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 531,
+     "y": 1456,
+     "w": 3,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 537,
+     "y": 1456,
+     "w": 2,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 545,
+     "y": 1456,
+     "w": 4,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 551,
+     "y": 1456,
+     "w": 3,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 559,
+     "y": 1456,
+     "w": 2,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 563,
+     "y": 1456,
+     "w": 4,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 570,
+     "y": 1456,
+     "w": 6,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 578,
+     "y": 1456,
+     "w": 3,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 583,
+     "y": 1456,
+     "w": 5,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 592,
+     "y": 1456,
+     "w": 2,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 597,
+     "y": 1456,
+     "w": 6,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 605,
+     "y": 1456,
+     "w": 4,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 612,
+     "y": 1456,
+     "w": 2,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 619,
+     "y": 1456,
+     "w": 3,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 624,
+     "y": 1456,
+     "w": 4,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 634,
+     "y": 1456,
+     "w": 2,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 639,
+     "y": 1456,
+     "w": 5,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 646,
+     "y": 1456,
+     "w": 3,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 653,
+     "y": 1456,
+     "w": 2,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "rect",
+     "x": 661,
+     "y": 1456,
+     "w": 3,
+     "h": 40,
+     "fill": "ink"
+    },
+    {
+     "type": "text",
+     "x": 230,
+     "y": 1500,
+     "w": 740,
+     "h": 29,
+     "text": "谢谢光临 · 下次还约",
+     "style": "mono",
+     "size": 20,
+     "align": "center",
+     "letterSpacing": 6
+    },
+    {
+     "type": "ellipse",
+     "cx": 922,
+     "cy": 1349,
+     "rx": 58,
+     "ry": 30,
+     "stroke": "stamp",
+     "strokeWidth": 4,
+     "rotate": -6,
+     "role": "decor",
+     "opacity": 0.9
+    },
+    {
+     "type": "use",
+     "symbol": "stamp",
+     "x": 716,
+     "y": 880,
+     "rotate": -14,
+     "opacity": 0.88,
+     "blend": "multiply"
+    }
+   ],
+   "post": {
+    "caption": "这单不报销，但回忆免单。肥牛两盘秒空，合影一张无价。",
+    "hashtags": [
+     "#朋友聚餐",
+     "#火锅",
+     "#今晚的小票"
+    ]
+   }
+  },
+  {
+   "schema": "foliozero.artboard/1.0",
+   "id": "dinner-menu",
+   "direction": {
+    "title": "主厨推荐 · 本店招牌：我们",
+    "voice": "温柔体面",
+    "concept": "做成一张深绿烫金的餐厅菜单：合影是封面「招牌菜」，鸳鸯锅裁成圆形「今日例汤」，真实点过的菜逐行打星。",
+    "why": "合影里四个人在暖光木桌边举杯，像餐厅宣传照；俯拍的鸳鸯锅正好是一个圆。把朋友当招牌菜，温情又体面，发给长辈同事也不尴尬。",
+    "axes": {
+     "layout": "封面大图 + 下半菜单双栏",
+     "palette": "墨绿 + 烫金 + 酒红",
+     "type": "宋体 + Didot 斜体",
+     "material": "亚麻布纹菜单卡",
+     "density": "balanced",
+     "voice": "体面温情"
+    }
+   },
+   "canvas": {
+    "width": 1200,
+    "height": 1600,
+    "publishMode": "carousel34",
+    "background": "forest",
+    "safeInset": 56
+   },
+   "designSystem": {
+    "palette": {
+     "forest": "#1C2620",
+     "gold": "color(display-p3 0.86 0.72 0.44)",
+     "cream": "#F1E8D6",
+     "muted": "#C2B593",
+     "wine": "color(display-p3 0.56 0.12 0.15)"
+    },
+    "fonts": {
+     "kicker": {
+      "family": "Didot",
+      "weight": "regular",
+      "italic": true,
+      "size": 32,
+      "letterSpacing": 2,
+      "fill": "gold"
+     },
+     "title": {
+      "family": "SongtiSC",
+      "weight": "black",
+      "size": 108,
+      "letterSpacing": 24,
+      "fill": "cream"
+     },
+     "sub": {
+      "family": "SongtiSC",
+      "weight": "regular",
+      "size": 28,
+      "letterSpacing": 8,
+      "fill": "muted"
+     },
+     "ribbon": {
+      "family": "AvenirNextCondensed",
+      "weight": "semibold",
+      "size": 24,
+      "letterSpacing": 5,
+      "fill": "cream"
+     },
+     "seal": {
+      "family": "SongtiSC",
+      "weight": "bold",
+      "size": 30,
+      "fill": "cream"
+     },
+     "small": {
+      "family": "AvenirNextCondensed",
+      "weight": "medium",
+      "size": 24,
+      "letterSpacing": 8,
+      "fill": "gold"
+     },
+     "item": {
+      "family": "SongtiSC",
+      "weight": "bold",
+      "size": 34,
+      "letterSpacing": 2,
+      "fill": "cream"
+     },
+     "stars": {
+      "family": "Georgia",
+      "weight": "regular",
+      "size": 26,
+      "letterSpacing": 2,
+      "fill": "gold"
+     },
+     "note": {
+      "family": "KaitiSC",
+      "weight": "regular",
+      "size": 26,
+      "fill": "muted"
+     },
+     "foot": {
+      "family": "KaitiSC",
+      "weight": "bold",
+      "size": 30,
+      "fill": "cream"
+     }
+    },
+    "symbols": {
+     "corner": {
+      "type": "group",
+      "children": [
+       {
+        "type": "path",
+        "d": "M14 0 L28 14 L14 28 L0 14 Z",
+        "fill": "gold"
+       },
+       {
+        "type": "line",
+        "x1": 34,
+        "y1": 14,
+        "x2": 120,
+        "y2": 14,
+        "stroke": "gold",
+        "strokeWidth": 1.5
+       },
+       {
+        "type": "line",
+        "x1": 14,
+        "y1": 34,
+        "x2": 14,
+        "y2": 120,
+        "stroke": "gold",
+        "strokeWidth": 1.5
+       },
+       {
+        "type": "ellipse",
+        "cx": 128,
+        "cy": 14,
+        "rx": 3,
+        "ry": 3,
+        "fill": "gold"
+       },
+       {
+        "type": "ellipse",
+        "cx": 14,
+        "cy": 128,
+        "rx": 3,
+        "ry": 3,
+        "fill": "gold"
+       }
+      ]
+     }
+    },
+    "textures": [
+     {
+      "kind": "linen",
+      "intensity": 0.3,
+      "scale": 5,
+      "color": "#000000",
+      "layer": "under"
+     }
+    ]
+   },
+   "nodes": [
+    {
+     "type": "rect",
+     "x": 40,
+     "y": 40,
+     "w": 1120,
+     "h": 1520,
+     "stroke": "gold",
+     "strokeWidth": 2.5,
+     "fill": "none"
+    },
+    {
+     "type": "rect",
+     "x": 56,
+     "y": 56,
+     "w": 1088,
+     "h": 1488,
+     "stroke": "gold",
+     "strokeWidth": 1,
+     "fill": "none"
+    },
+    {
+     "type": "use",
+     "symbol": "corner",
+     "x": 56,
+     "y": 56,
+     "rotate": 0
+    },
+    {
+     "type": "use",
+     "symbol": "corner",
+     "x": 1144,
+     "y": 56,
+     "rotate": 90
+    },
+    {
+     "type": "use",
+     "symbol": "corner",
+     "x": 1144,
+     "y": 1544,
+     "rotate": 180
+    },
+    {
+     "type": "use",
+     "symbol": "corner",
+     "x": 56,
+     "y": 1544,
+     "rotate": -90
+    },
+    {
+     "type": "text",
+     "x": 100,
+     "y": 92,
+     "w": 1000,
+     "h": 42,
+     "text": "Chef's Recommendation",
+     "style": "kicker",
+     "align": "center"
+    },
+    {
+     "type": "text",
+     "x": 100,
+     "y": 138,
+     "w": 1000,
+     "h": 147,
+     "text": "本店招牌",
+     "style": "title",
+     "align": "center",
+     "role": "headline"
+    },
+    {
+     "type": "text",
+     "x": 100,
+     "y": 272,
+     "w": 1000,
+     "h": 40,
+     "text": "— 我们四个 · 今晚限定 —",
+     "style": "sub",
+     "align": "center"
+    },
+    {
+     "type": "photo",
+     "id": "group",
+     "asset": "asset://dinner/group",
+     "role": "hero",
+     "x": 100,
+     "y": 330,
+     "w": 1000,
+     "h": 620,
+     "mask": {
+      "shape": "roundedRect",
+      "radius": 8
+     },
+     "cropIntent": "keepAllFaces",
+     "stroke": "gold",
+     "strokeWidth": 2,
+     "grade": {
+      "temperature": 200,
+      "contrast": 1.04
+     },
+     "shadow": {
+      "dx": 0,
+      "dy": 16,
+      "blur": 36,
+      "color": "#000000",
+      "opacity": 0.45
+     }
+    },
+    {
+     "type": "path",
+     "d": "M100 360 L372 360 L348 385 L372 410 L100 410 Z",
+     "fill": "wine"
+    },
+    {
+     "type": "text",
+     "x": 118,
+     "y": 366,
+     "w": 236,
+     "h": 38,
+     "text": "CHEF'S SPECIAL",
+     "style": "ribbon"
+    },
+    {
+     "type": "ellipse",
+     "cx": 1052,
+     "cy": 360,
+     "rx": 50,
+     "ry": 50,
+     "fill": "wine",
+     "shadow": {
+      "dx": 0,
+      "dy": 6,
+      "blur": 10,
+      "color": "#000000",
+      "opacity": 0.4
+     }
+    },
+    {
+     "type": "ellipse",
+     "cx": 1052,
+     "cy": 360,
+     "rx": 40,
+     "ry": 40,
+     "stroke": "gold",
+     "strokeWidth": 1.5,
+     "fill": "none",
+     "dash": [
+      3,
+      4
+     ]
+    },
+    {
+     "type": "text",
+     "x": 1012,
+     "y": 340,
+     "w": 80,
+     "h": 43,
+     "text": "肆位",
+     "style": "seal",
+     "align": "center"
+    },
+    {
+     "type": "text",
+     "x": 100,
+     "y": 984,
+     "w": 540,
+     "h": 35,
+     "text": "MENU  ·  菜单",
+     "style": "small"
+    },
+    {
+     "type": "line",
+     "x1": 100,
+     "y1": 1030,
+     "x2": 640,
+     "y2": 1030,
+     "stroke": "gold",
+     "strokeWidth": 1.5
+    },
+    {
+     "type": "text",
+     "x": 100,
+     "y": 1048,
+     "w": 380,
+     "h": 48,
+     "text": "鸳鸯锅",
+     "style": "item"
+    },
+    {
+     "type": "text",
+     "x": 470,
+     "y": 1052,
+     "w": 170,
+     "h": 35,
+     "text": "★★★★★",
+     "style": "stars",
+     "align": "end"
+    },
+    {
+     "type": "line",
+     "x1": 222,
+     "y1": 1076,
+     "x2": 486,
+     "y2": 1076,
+     "stroke": "gold",
+     "strokeWidth": 2.5,
+     "dash": [
+      0.1,
+      8
+     ],
+     "cap": "round",
+     "opacity": 0.8
+    },
+    {
+     "type": "text",
+     "x": 100,
+     "y": 1092,
+     "w": 540,
+     "h": 37,
+     "text": "红汤清汤各占一半，谁也不用将就",
+     "style": "note"
+    },
+    {
+     "type": "text",
+     "x": 100,
+     "y": 1132,
+     "w": 380,
+     "h": 48,
+     "text": "雪花肥牛",
+     "style": "item"
+    },
+    {
+     "type": "text",
+     "x": 470,
+     "y": 1136,
+     "w": 170,
+     "h": 35,
+     "text": "★★★★★",
+     "style": "stars",
+     "align": "end"
+    },
+    {
+     "type": "line",
+     "x1": 258,
+     "y1": 1160,
+     "x2": 486,
+     "y2": 1160,
+     "stroke": "gold",
+     "strokeWidth": 2.5,
+     "dash": [
+      0.1,
+      8
+     ],
+     "cap": "round",
+     "opacity": 0.8
+    },
+    {
+     "type": "text",
+     "x": 100,
+     "y": 1176,
+     "w": 540,
+     "h": 37,
+     "text": "两盘，下锅即空",
+     "style": "note"
+    },
+    {
+     "type": "text",
+     "x": 100,
+     "y": 1216,
+     "w": 380,
+     "h": 48,
+     "text": "酥肉 · 烤串",
+     "style": "item"
+    },
+    {
+     "type": "text",
+     "x": 470,
+     "y": 1220,
+     "w": 170,
+     "h": 35,
+     "text": "★★★★☆",
+     "style": "stars",
+     "align": "end"
+    },
+    {
+     "type": "line",
+     "x1": 312,
+     "y1": 1244,
+     "x2": 486,
+     "y2": 1244,
+     "stroke": "gold",
+     "strokeWidth": 2.5,
+     "dash": [
+      0.1,
+      8
+     ],
+     "cap": "round",
+     "opacity": 0.8
+    },
+    {
+     "type": "text",
+     "x": 100,
+     "y": 1260,
+     "w": 540,
+     "h": 37,
+     "text": "锅还没开就吃完了",
+     "style": "note"
+    },
+    {
+     "type": "text",
+     "x": 100,
+     "y": 1300,
+     "w": 380,
+     "h": 48,
+     "text": "蘸料四碟",
+     "style": "item"
+    },
+    {
+     "type": "text",
+     "x": 470,
+     "y": 1304,
+     "w": 170,
+     "h": 35,
+     "text": "★★★★☆",
+     "style": "stars",
+     "align": "end"
+    },
+    {
+     "type": "line",
+     "x1": 258,
+     "y1": 1328,
+     "x2": 486,
+     "y2": 1328,
+     "stroke": "gold",
+     "strokeWidth": 2.5,
+     "dash": [
+      0.1,
+      8
+     ],
+     "cap": "round",
+     "opacity": 0.8
+    },
+    {
+     "type": "text",
+     "x": 100,
+     "y": 1344,
+     "w": 540,
+     "h": 37,
+     "text": "麻酱 / 红油 / 蒜末葱花 / 香菜",
+     "style": "note"
+    },
+    {
+     "type": "text",
+     "x": 100,
+     "y": 1384,
+     "w": 380,
+     "h": 48,
+     "text": "葡萄酒 · 啤酒",
+     "style": "item"
+    },
+    {
+     "type": "text",
+     "x": 470,
+     "y": 1388,
+     "w": 170,
+     "h": 35,
+     "text": "★★★★★",
+     "style": "stars",
+     "align": "end"
+    },
+    {
+     "type": "line",
+     "x1": 348,
+     "y1": 1412,
+     "x2": 486,
+     "y2": 1412,
+     "stroke": "gold",
+     "strokeWidth": 2.5,
+     "dash": [
+      0.1,
+      8
+     ],
+     "cap": "round",
+     "opacity": 0.8
+    },
+    {
+     "type": "text",
+     "x": 100,
+     "y": 1428,
+     "w": 540,
+     "h": 37,
+     "text": "碰杯无数次，没人数",
+     "style": "note"
+    },
+    {
+     "type": "photo",
+     "id": "pot",
+     "asset": "asset://dinner/food",
+     "role": "detail",
+     "x": 680,
+     "y": 1040,
+     "w": 400,
+     "h": 400,
+     "mask": {
+      "shape": "circle"
+     },
+     "cropIntent": "salientCenter",
+     "focus": {
+      "x": 0.472,
+      "y": 0.47
+     },
+     "zoom": 1.45,
+     "grade": {
+      "temperature": 150,
+      "saturation": 1.05
+     }
+    },
+    {
+     "type": "ellipse",
+     "cx": 880,
+     "cy": 1240,
+     "rx": 212,
+     "ry": 212,
+     "stroke": "gold",
+     "strokeWidth": 2,
+     "fill": "none"
+    },
+    {
+     "type": "ellipse",
+     "cx": 880,
+     "cy": 1240,
+     "rx": 224,
+     "ry": 224,
+     "stroke": "gold",
+     "strokeWidth": 1,
+     "fill": "none",
+     "dash": [
+      2,
+      6
+     ]
+    },
+    {
+     "type": "text",
+     "x": 680,
+     "y": 1474,
+     "w": 400,
+     "h": 37,
+     "text": "今日例汤 · 鸳鸯锅",
+     "style": "note",
+     "align": "center"
+    },
+    {
+     "type": "text",
+     "x": 100,
+     "y": 1478,
+     "w": 540,
+     "h": 43,
+     "text": "本店不接受预约，只接受想你了。",
+     "style": "foot"
+    }
+   ],
+   "post": {
+    "caption": "今晚的招牌菜不是锅，是我们四个。",
+    "hashtags": [
+     "#朋友聚餐",
+     "#本店招牌",
+     "#鸳鸯锅"
+    ]
+   }
+  },
+  {
+   "schema": "foliozero.artboard/1.0",
+   "id": "dinner-fridge",
+   "direction": {
+    "title": "冰箱门上的拍立得",
+    "voice": "亲昵 · 碎碎念",
+    "concept": "一扇冰箱门：合影是最大的拍立得，鸳鸯锅是第二张；胶带、磁贴、标签机字条和一张「下周还约？」便利贴，全是生活现场。",
+    "why": "合影的暖光和举杯动作很像会被洗出来贴在冰箱上的那张；鸳鸯锅一半红一半白，正好写成「跟我们一样，谁也不用将就」。最像「我们」，朋友会存成群相册封面。",
+    "axes": {
+     "layout": "错落拼贴",
+     "palette": "冰箱白 + 胶带彩",
+     "type": "楷体手写 + 标签机等宽",
+     "material": "拍立得相纸 + 和纸胶带",
+     "density": "balanced",
+     "voice": "朋友间碎碎念"
+    }
+   },
+   "canvas": {
+    "width": 1200,
+    "height": 1600,
+    "publishMode": "carousel34",
+    "background": "enamel",
+    "safeInset": 40
+   },
+   "designSystem": {
+    "palette": {
+     "enamelTop": "#F1F3EF",
+     "enamelBottom": "#D9E0DA",
+     "polaroid": "#FBFAF6",
+     "ink": "#2A2A2A",
+     "marker": "color(display-p3 0.85 0.16 0.16)",
+     "sticky": "color(display-p3 0.99 0.88 0.42)",
+     "tapeA": "color(display-p3 0.98 0.78 0.36 / 0.78)",
+     "tapeB": "color(display-p3 0.55 0.8 0.86 / 0.78)",
+     "tapeC": "color(display-p3 0.96 0.62 0.68 / 0.8)",
+     "dymo": "#151515",
+     "dymoText": "#F2F2F2",
+     "magRed": "color(display-p3 0.88 0.2 0.18)"
+    },
+    "gradients": {
+     "enamel": {
+      "type": "linearGradient",
+      "x1": 0,
+      "y1": 0,
+      "x2": 0.3,
+      "y2": 1,
+      "stops": [
+       {
+        "offset": 0,
+        "color": "enamelTop"
+       },
+       {
+        "offset": 1,
+        "color": "enamelBottom"
+       }
+      ]
+     },
+     "chrome": {
+      "type": "linearGradient",
+      "x1": 0,
+      "y1": 0,
+      "x2": 1,
+      "y2": 0,
+      "stops": [
+       {
+        "offset": 0,
+        "color": "#AEB6B1"
+       },
+       {
+        "offset": 0.45,
+        "color": "#F7F9F8"
+       },
+       {
+        "offset": 1,
+        "color": "#9FA8A2"
+       }
+      ]
+     },
+     "magBlue": {
+      "type": "linearGradient",
+      "x1": 0,
+      "y1": 0,
+      "x2": 1,
+      "y2": 1,
+      "stops": [
+       {
+        "offset": 0,
+        "color": "color(display-p3 0.35 0.6 0.95)"
+       },
+       {
+        "offset": 1,
+        "color": "color(display-p3 0.15 0.35 0.75)"
+       }
+      ]
+     },
+     "magYellow": {
+      "type": "linearGradient",
+      "x1": 0,
+      "y1": 0,
+      "x2": 1,
+      "y2": 1,
+      "stops": [
+       {
+        "offset": 0,
+        "color": "color(display-p3 1 0.85 0.3)"
+       },
+       {
+        "offset": 1,
+        "color": "color(display-p3 0.92 0.62 0.12)"
+       }
+      ]
+     }
+    },
+    "fonts": {
+     "hand": {
+      "family": "KaitiSC",
+      "weight": "black",
+      "size": 48,
+      "fill": "ink"
+     },
+     "handBig": {
+      "family": "KaitiSC",
+      "weight": "black",
+      "size": 54,
+      "fill": "ink"
+     },
+     "handM": {
+      "family": "KaitiSC",
+      "weight": "bold",
+      "size": 38,
+      "fill": "ink"
+     },
+     "handM2": {
+      "family": "KaitiSC",
+      "weight": "black",
+      "size": 40,
+      "fill": "ink"
+     },
+     "handS": {
+      "family": "KaitiSC",
+      "weight": "regular",
+      "size": 28,
+      "fill": "ink"
+     },
+     "dymo": {
+      "family": "Menlo",
+      "weight": "bold",
+      "size": 28,
+      "letterSpacing": 4,
+      "fill": "dymoText"
+     }
+    },
+    "symbols": {
+     "tape": {
+      "type": "path",
+      "d": "M-105 -28 L105 -28 L109 -22.9 L105 -17.8 L109 -12.7 L105 -7.6 L109 -2.5 L105 2.5 L109 7.6 L105 12.7 L109 17.8 L105 22.9 L109 28 L-105 28 L-105 22.9 L-109 17.8 L-105 12.7 L-109 7.6 L-105 2.5 L-109 -2.5 L-105 -7.6 L-109 -12.7 L-105 -17.8 L-109 -22.9 Z",
+      "fill": "currentColor"
+     },
+     "magnet": {
+      "type": "group",
+      "children": [
+       {
+        "type": "ellipse",
+        "cx": 0,
+        "cy": 0,
+        "rx": 30,
+        "ry": 30,
+        "fill": "currentColor",
+        "shadow": {
+         "dx": 0,
+         "dy": 6,
+         "blur": 10,
+         "color": "#000000",
+         "opacity": 0.35
+        }
+       },
+       {
+        "type": "ellipse",
+        "cx": -9,
+        "cy": -10,
+        "rx": 10,
+        "ry": 7,
+        "fill": "#FFFFFF",
+        "opacity": 0.45,
+        "rotate": -30
+       }
+      ]
+     }
+    },
+    "textures": [
+     {
+      "kind": "filmGrain",
+      "intensity": 0.18,
+      "layer": "under",
+      "seed": 11
+     }
+    ]
+   },
+   "nodes": [
+    {
+     "type": "rect",
+     "x": 1132,
+     "y": 250,
+     "w": 28,
+     "h": 1100,
+     "r": 14,
+     "fill": "chrome",
+     "shadow": {
+      "dx": -4,
+      "dy": 6,
+      "blur": 14,
+      "color": "#000000",
+      "opacity": 0.25
+     }
+    },
+    {
+     "type": "group",
+     "x": 560,
+     "y": 462,
+     "rotate": -4,
+     "children": [
+      {
+       "type": "photo",
+       "id": "group",
+       "asset": "asset://dinner/group",
+       "role": "hero",
+       "x": -390,
+       "y": -370,
+       "w": 780,
+       "h": 740,
+       "mask": {
+        "shape": "polaroid",
+        "border": 34,
+        "bottom": 172,
+        "frameFill": "polaroid"
+       },
+       "cropIntent": "keepAllFaces",
+       "grade": {
+        "temperature": 350,
+        "fade": 0.06,
+        "saturation": 1.05
+       },
+       "shadow": {
+        "dx": 0,
+        "dy": 14,
+        "blur": 30,
+        "color": "#000000",
+        "opacity": 0.28
+       }
+      },
+      {
+       "type": "text",
+       "x": -350,
+       "y": 200,
+       "w": 700,
+       "h": 67,
+       "text": "碰杯！谁的杯子最满？",
+       "style": "hand",
+       "align": "center"
+      },
+      {
+       "type": "text",
+       "x": -350,
+       "y": 272,
+       "w": 700,
+       "h": 40,
+       "text": "—— 笑得最大声的那一桌",
+       "style": "handS",
+       "align": "center"
+      },
+      {
+       "type": "use",
+       "symbol": "tape",
+       "x": -380,
+       "y": -362,
+       "rotate": -38,
+       "color": "tapeA"
+      },
+      {
+       "type": "use",
+       "symbol": "tape",
+       "x": 380,
+       "y": -362,
+       "rotate": 38,
+       "color": "tapeB"
+      }
+     ]
+    },
+    {
+     "type": "path",
+     "d": "M1030 887 C994 863 1003 833 1016.5 833 C1027 833 1030 843.5 1030 848 C1030 843.5 1033 833 1043.5 833 C1057 833 1066 863 1030 887 Z",
+     "stroke": "marker",
+     "strokeWidth": 5,
+     "fill": "none",
+     "join": "round",
+     "rotate": 12
+    },
+    {
+     "type": "group",
+     "x": 110,
+     "y": 892,
+     "rotate": -2,
+     "children": [
+      {
+       "type": "rect",
+       "x": 0,
+       "y": 0,
+       "w": 470,
+       "h": 58,
+       "r": 6,
+       "fill": "dymo",
+       "shadow": {
+        "dx": 0,
+        "dy": 4,
+        "blur": 8,
+        "color": "#000000",
+        "opacity": 0.3
+       }
+      },
+      {
+       "type": "text",
+       "x": 18,
+       "y": 10,
+       "w": 434,
+       "h": 40,
+       "text": "本周冰箱门 · 最佳合影",
+       "style": "dymo",
+       "align": "center"
+      }
+     ]
+    },
+    {
+     "type": "group",
+     "x": 280,
+     "y": 1190,
+     "rotate": -4,
+     "children": [
+      {
+       "type": "rect",
+       "x": -190,
+       "y": -190,
+       "w": 380,
+       "h": 380,
+       "fill": "sticky",
+       "shadow": {
+        "dx": 0,
+        "dy": 12,
+        "blur": 22,
+        "color": "#000000",
+        "opacity": 0.22
+       }
+      },
+      {
+       "type": "text",
+       "x": -160,
+       "y": -150,
+       "w": 320,
+       "h": 75,
+       "text": "下周还约？",
+       "style": "handBig"
+      },
+      {
+       "type": "rect",
+       "x": -150,
+       "y": -50,
+       "w": 36,
+       "h": 36,
+       "r": 4,
+       "stroke": "ink",
+       "strokeWidth": 3,
+       "fill": "none"
+      },
+      {
+       "type": "text",
+       "x": -96,
+       "y": -54,
+       "w": 250,
+       "h": 53,
+       "text": "约",
+       "style": "handM"
+      },
+      {
+       "type": "rect",
+       "x": -150,
+       "y": 14,
+       "w": 36,
+       "h": 36,
+       "r": 4,
+       "stroke": "ink",
+       "strokeWidth": 3,
+       "fill": "none"
+      },
+      {
+       "type": "path",
+       "d": "M-146 30 L-132 46 L-104 4",
+       "stroke": "marker",
+       "strokeWidth": 6,
+       "fill": "none",
+       "cap": "round",
+       "join": "round"
+      },
+      {
+       "type": "text",
+       "x": -96,
+       "y": 10,
+       "w": 250,
+       "h": 53,
+       "text": "必须约",
+       "style": "handM"
+      },
+      {
+       "type": "rect",
+       "x": -150,
+       "y": 78,
+       "w": 36,
+       "h": 36,
+       "r": 4,
+       "stroke": "ink",
+       "strokeWidth": 3,
+       "fill": "none"
+      },
+      {
+       "type": "text",
+       "x": -96,
+       "y": 74,
+       "w": 250,
+       "h": 53,
+       "text": "我请客",
+       "style": "handM"
+      },
+      {
+       "type": "line",
+       "x1": -100,
+       "y1": 99,
+       "x2": 30,
+       "y2": 95,
+       "stroke": "marker",
+       "strokeWidth": 4,
+       "cap": "round"
+      },
+      {
+       "type": "text",
+       "x": -96,
+       "y": 124,
+       "w": 250,
+       "h": 40,
+       "text": "（划掉）",
+       "style": "handS"
+      }
+     ]
+    },
+    {
+     "type": "use",
+     "symbol": "magnet",
+     "x": 280,
+     "y": 1008,
+     "color": "magRed"
+    },
+    {
+     "type": "group",
+     "x": 800,
+     "y": 1196,
+     "rotate": 6,
+     "children": [
+      {
+       "type": "photo",
+       "id": "food",
+       "asset": "asset://dinner/food",
+       "role": "support",
+       "x": -270,
+       "y": -270,
+       "w": 540,
+       "h": 540,
+       "mask": {
+        "shape": "polaroid",
+        "border": 26,
+        "bottom": 148,
+        "frameFill": "polaroid"
+       },
+       "cropIntent": "salientCenter",
+       "grade": {
+        "temperature": 300,
+        "fade": 0.06
+       },
+       "shadow": {
+        "dx": 0,
+        "dy": 12,
+        "blur": 26,
+        "color": "#000000",
+        "opacity": 0.28
+       }
+      },
+      {
+       "type": "text",
+       "x": -244,
+       "y": 134,
+       "w": 488,
+       "h": 56,
+       "text": "左边辣，右边不辣",
+       "style": "handM2",
+       "align": "center"
+      },
+      {
+       "type": "text",
+       "x": -244,
+       "y": 186,
+       "w": 488,
+       "h": 40,
+       "text": "—— 跟我们一样，谁也不用将就",
+       "style": "handS",
+       "align": "center"
+      },
+      {
+       "type": "use",
+       "symbol": "tape",
+       "x": 0,
+       "y": -268,
+       "rotate": -3,
+       "color": "tapeC"
+      }
+     ]
+    },
+    {
+     "type": "use",
+     "symbol": "magnet",
+     "x": 1060,
+     "y": 120,
+     "color": "magBlue"
+    },
+    {
+     "type": "use",
+     "symbol": "magnet",
+     "x": 140,
+     "y": 1500,
+     "color": "magYellow"
+    }
+   ],
+   "post": {
+    "caption": "冰箱门已更新：本周最佳合影 + 一口鸳鸯锅。下周还约？必须约。",
+    "hashtags": [
+     "#朋友聚餐",
+     "#拍立得",
+     "#冰箱门"
+    ]
+   }
+  }
+ ]
+}

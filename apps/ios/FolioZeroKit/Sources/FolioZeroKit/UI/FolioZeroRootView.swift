@@ -115,6 +115,7 @@ public struct FolioZeroRootView: View {
     // Home live showcase gallery models (computed once from bundled assets)
     @State private var homeShowcaseCards: [HomeShowcaseCardModel] = HomeShowcaseCardModel.buildAll()
     @State private var activeHomeGalleryIndex: Int? = 0
+    @State private var activeArtboardPack: ArtboardPack?
 
     // Quiet auto-dismissing toast
     @State private var toastMessage: String?
@@ -391,6 +392,9 @@ public struct FolioZeroRootView: View {
             selectedPhotoItems = []
             startManualPhotoImport(itemsSnapshot, createNewProject: createNew)
         }
+        .fullScreenCover(item: $activeArtboardPack) { pack in
+            ArtboardShowcaseView(pack: pack, palette: palette)
+        }
         .fullScreenCover(item: $fineTuneTarget) { item in
             DarkroomGradingDeckView(
                 store: store,
@@ -652,6 +656,16 @@ public struct FolioZeroRootView: View {
                         .padding(.horizontal, metrics.horizontalMargin)
                         .padding(.top, 2)
                     }
+
+                    // Scheme C Freeform Artboard Gallery: 4 living scenes × 3 contrasting directions (Native Core Graphics / Display P3)
+                    ArtboardHomeGallerySection(
+                        palette: palette,
+                        horizontalMargin: metrics.horizontalMargin,
+                        hairline: hairline,
+                        onSelectPack: { pack in
+                            activeArtboardPack = pack
+                        }
+                    )
 
                     // Live Real-Engine Showcase Gallery (3 contrasting collections rendered via EditorialPageSpec)
                     VStack(alignment: .leading, spacing: 8) {

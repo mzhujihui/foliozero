@@ -1,0 +1,1638 @@
+{
+ "schema": "foliozero.artboard-pack/1.0",
+ "scene": {
+  "id": "park",
+  "title": "游乐场",
+  "honesty": "项目名只写画面里看得见的：过山车、摩天轮、旋转木马、棉花糖、三角旗、条纹帐篷；不写乐园名称；日期走 exif.date 绑定；人群与车厢乘客的小脸也受保护。"
+ },
+ "assets": {
+  "asset://park/coaster": {
+   "file": "scene-park-coaster.jpg",
+   "pixelSize": [
+    864,
+    1152
+   ],
+   "originalPixelSize": [
+    3024,
+    4032
+   ],
+   "faces": [
+    {
+     "box": [
+      0.3819,
+      0.2413,
+      0.2836,
+      0.0911
+     ],
+     "kind": "human",
+     "minor": true,
+     "note": "过山车车厢里的乘客（多张小脸合并）"
+    },
+    {
+     "box": [
+      0.0,
+      0.7248,
+      1.0,
+      0.0825
+     ],
+     "kind": "human",
+     "minor": true,
+     "note": "地面人群脸部带（多张小脸合并）"
+    }
+   ],
+   "salient": [
+    {
+     "label": "红色回环轨道 + 满载车厢 + 摩天轮",
+     "box": [
+      0.0,
+      0.0,
+      1.0,
+      0.72
+     ]
+    },
+    {
+     "label": "粉彩吊舱摩天轮",
+     "box": [
+      0.6192,
+      0.3342,
+      0.3299,
+      0.3863
+     ]
+    },
+    {
+     "label": "满载的过山车车厢",
+     "box": [
+      0.3819,
+      0.2413,
+      0.2836,
+      0.0911
+     ]
+    }
+   ],
+   "observed": [
+    "晴天蓝天白云，红色回环过山车轨道配白色支柱，一列坐满乘客的车厢正在爬坡",
+    "右侧是粉、薄荷绿、鹅黄吊舱的摩天轮，绿色支架",
+    "红黄条纹帐篷摊位、彩色三角旗串、路灯；地面是拥挤的游客，有人举着粉色棉花糖、有人抬手指向过山车"
+   ]
+  },
+  "asset://park/twilight": {
+   "file": "scene-park-twilight.jpg",
+   "pixelSize": [
+    864,
+    1152
+   ],
+   "originalPixelSize": [
+    3024,
+    4032
+   ],
+   "faces": [
+    {
+     "box": [
+      0.4745,
+      0.2865,
+      0.1968,
+      0.1997
+     ],
+     "kind": "human",
+     "note": "长卷发女生，正对镜头大笑"
+    }
+   ],
+   "salient": [
+    {
+     "label": "人物与棉花糖",
+     "box": [
+      0.1215,
+      0.2604,
+      0.6944,
+      0.7378
+     ]
+    },
+    {
+     "label": "旋转木马金色灯顶",
+     "box": [
+      0.0,
+      0.0,
+      0.78,
+      0.35
+     ]
+    }
+   ],
+   "observed": [
+    "蓝调时刻，深蓝天空；身后是亮满灯泡的金色旋转木马（雕花顶棚、木马）",
+    "女生穿燕麦色粗针开衫、黑色内搭，手举一大团粉色棉花糖，笑得露齿",
+    "右侧远处有串灯和其他游乐设施"
+   ]
+  }
+ },
+ "documents": [
+  {
+   "schema": "foliozero.artboard/1.0",
+   "id": "park-ticket",
+   "direction": {
+    "title": "ADMIT ONE 入场票根",
+    "voice": "纪念 · 收藏感",
+    "concept": "一张厚卡纸游乐园门票：顶部是红黄条纹帐篷垂边，票面是过山车 + 摩天轮，撕线齿孔下是夜场副券，右下角打了一个星形检票孔。",
+    "why": "白天那张里红色回环、满载车厢、彩色三角旗和红黄条纹帐篷全都在；夜里那张她举着棉花糖站在亮灯的旋转木马前。一日券把「白天到天黑」串成一张能夹进日记本的纪念票。",
+    "axes": {
+     "layout": "竖版票身 + 副券",
+     "palette": "天空蓝 + 帐篷红黄",
+     "type": "窄体无衬线 + 苹方粗体",
+     "material": "厚卡纸 + 齿孔撕线",
+     "density": "balanced",
+     "voice": "收藏纪念"
+    }
+   },
+   "canvas": {
+    "width": 1200,
+    "height": 1600,
+    "publishMode": "carousel34",
+    "background": "sky",
+    "safeInset": 40
+   },
+   "designSystem": {
+    "palette": {
+     "cream": "#FFF7E8",
+     "ink": "#1F2430",
+     "ink2": "#4A5060",
+     "red": "color(display-p3 0.86 0.14 0.17)",
+     "yellow": "color(display-p3 1 0.8 0.22)",
+     "mint": "color(display-p3 0.5 0.85 0.72)",
+     "pink": "color(display-p3 1 0.6 0.74)",
+     "blue": "color(display-p3 0.2 0.45 0.9)",
+     "orange": "color(display-p3 1 0.55 0.2)",
+     "string": "#F4F1EA",
+     "hole": "color(display-p3 0.4 0.64 0.92)",
+     "redInk": "color(display-p3 0.74 0.09 0.12)"
+    },
+    "gradients": {
+     "sky": {
+      "type": "linearGradient",
+      "x1": 0,
+      "y1": 0,
+      "x2": 0,
+      "y2": 1,
+      "stops": [
+       {
+        "offset": 0,
+        "color": "color(display-p3 0.2 0.48 0.88)"
+       },
+       {
+        "offset": 1,
+        "color": "color(display-p3 0.6 0.8 0.97)"
+       }
+      ]
+     }
+    },
+    "fonts": {
+     "admit": {
+      "family": "AvenirNextCondensed",
+      "weight": "heavy",
+      "size": 42,
+      "letterSpacing": 10,
+      "fill": "red"
+     },
+     "title": {
+      "family": "PingFangSC",
+      "weight": "semibold",
+      "size": 84,
+      "letterSpacing": 12,
+      "fill": "ink"
+     },
+     "sub": {
+      "family": "PingFangSC",
+      "weight": "regular",
+      "size": 30,
+      "letterSpacing": 3,
+      "fill": "ink2"
+     },
+     "small": {
+      "family": "AvenirNextCondensed",
+      "weight": "semibold",
+      "size": 24,
+      "letterSpacing": 6,
+      "fill": "redInk"
+     },
+     "stubTitle": {
+      "family": "AvenirNextCondensed",
+      "weight": "bold",
+      "size": 34,
+      "letterSpacing": 3,
+      "fill": "redInk"
+     },
+     "body": {
+      "family": "PingFangSC",
+      "weight": "regular",
+      "size": 28,
+      "lineHeight": 1.5,
+      "fill": "ink"
+     },
+     "mono": {
+      "family": "Menlo",
+      "weight": "regular",
+      "size": 22,
+      "letterSpacing": 2,
+      "fill": "ink2"
+     },
+     "tiny": {
+      "family": "PingFangSC",
+      "weight": "medium",
+      "size": 16,
+      "fill": "ink2"
+     }
+    },
+    "textures": []
+   },
+   "nodes": [
+    {
+     "type": "path",
+     "d": "M-20 64 Q600 214 1220 64",
+     "stroke": "string",
+     "strokeWidth": 3,
+     "fill": "none"
+    },
+    {
+     "type": "path",
+     "d": "M-6.6 74.1 L53.4 74.1 L23.4 146.1 Z",
+     "fill": "red",
+     "rotate": 13
+    },
+    {
+     "type": "path",
+     "d": "M75.2 91.2 L135.2 91.2 L105.2 163.2 Z",
+     "fill": "yellow",
+     "rotate": 11.2
+    },
+    {
+     "type": "path",
+     "d": "M157.1 105.7 L217.1 105.7 L187.1 177.7 Z",
+     "fill": "mint",
+     "rotate": 9.3
+    },
+    {
+     "type": "path",
+     "d": "M238.9 117.6 L298.9 117.6 L268.9 189.6 Z",
+     "fill": "pink",
+     "rotate": 7.5
+    },
+    {
+     "type": "path",
+     "d": "M320.8 126.9 L380.8 126.9 L350.8 198.9 Z",
+     "fill": "blue",
+     "rotate": 5.6
+    },
+    {
+     "type": "path",
+     "d": "M402.6 133.5 L462.6 133.5 L432.6 205.5 Z",
+     "fill": "orange",
+     "rotate": 3.8
+    },
+    {
+     "type": "path",
+     "d": "M484.4 137.6 L544.4 137.6 L514.4 209.6 Z",
+     "fill": "red",
+     "rotate": 1.9
+    },
+    {
+     "type": "path",
+     "d": "M566.3 139 L626.3 139 L596.3 211 Z",
+     "fill": "yellow",
+     "rotate": 0.1
+    },
+    {
+     "type": "path",
+     "d": "M648.1 137.8 L708.1 137.8 L678.1 209.8 Z",
+     "fill": "mint",
+     "rotate": -1.8
+    },
+    {
+     "type": "path",
+     "d": "M730 134 L790 134 L760 206 Z",
+     "fill": "pink",
+     "rotate": -3.6
+    },
+    {
+     "type": "path",
+     "d": "M811.8 127.6 L871.8 127.6 L841.8 199.6 Z",
+     "fill": "blue",
+     "rotate": -5.5
+    },
+    {
+     "type": "path",
+     "d": "M893.6 118.6 L953.6 118.6 L923.6 190.6 Z",
+     "fill": "orange",
+     "rotate": -7.3
+    },
+    {
+     "type": "path",
+     "d": "M975.5 106.9 L1035.5 106.9 L1005.5 178.9 Z",
+     "fill": "red",
+     "rotate": -9.2
+    },
+    {
+     "type": "path",
+     "d": "M1057.3 92.7 L1117.3 92.7 L1087.3 164.7 Z",
+     "fill": "yellow",
+     "rotate": -11
+    },
+    {
+     "type": "path",
+     "d": "M1139.2 75.8 L1199.2 75.8 L1169.2 147.8 Z",
+     "fill": "mint",
+     "rotate": -12.9
+    },
+    {
+     "type": "rect",
+     "x": 40,
+     "y": 420,
+     "w": 22,
+     "h": 12,
+     "r": 2,
+     "fill": "yellow",
+     "rotate": 20
+    },
+    {
+     "type": "rect",
+     "x": 1146,
+     "y": 380,
+     "w": 22,
+     "h": 12,
+     "r": 2,
+     "fill": "pink",
+     "rotate": -30
+    },
+    {
+     "type": "rect",
+     "x": 60,
+     "y": 860,
+     "w": 22,
+     "h": 12,
+     "r": 2,
+     "fill": "mint",
+     "rotate": 45
+    },
+    {
+     "type": "rect",
+     "x": 1130,
+     "y": 760,
+     "w": 22,
+     "h": 12,
+     "r": 2,
+     "fill": "red",
+     "rotate": 15
+    },
+    {
+     "type": "rect",
+     "x": 36,
+     "y": 1260,
+     "w": 22,
+     "h": 12,
+     "r": 2,
+     "fill": "orange",
+     "rotate": -20
+    },
+    {
+     "type": "rect",
+     "x": 1150,
+     "y": 1180,
+     "w": 22,
+     "h": 12,
+     "r": 2,
+     "fill": "yellow",
+     "rotate": 35
+    },
+    {
+     "type": "rect",
+     "x": 70,
+     "y": 1560,
+     "w": 22,
+     "h": 12,
+     "r": 2,
+     "fill": "blue",
+     "rotate": 10
+    },
+    {
+     "type": "rect",
+     "x": 1120,
+     "y": 1540,
+     "w": 22,
+     "h": 12,
+     "r": 2,
+     "fill": "mint",
+     "rotate": -40
+    },
+    {
+     "type": "path",
+     "id": "ticket",
+     "d": "M138 190 L1062 190 Q1090 190 1090 218 L1090 1140 C1073.4 1140 1060 1153.4 1060 1170 C1060 1186.6 1073.4 1200 1090 1200 L1090 1462 Q1090 1490 1062 1490 L138 1490 Q110 1490 110 1462 L110 1200 C126.6 1200 140 1186.6 140 1170 C140 1153.4 126.6 1140 110 1140 L110 218 Q110 190 138 190 Z",
+     "fill": "cream",
+     "shadow": {
+      "dx": 0,
+      "dy": 24,
+      "blur": 40,
+      "color": "#0B2A55",
+      "opacity": 0.45
+     },
+     "texture": {
+      "kind": "paperFiber",
+      "intensity": 0.22,
+      "seed": 5
+     }
+    },
+    {
+     "type": "path",
+     "d": "M138 190 L1062 190 Q1090 190 1090 218 L1090 262 L110 262 L110 218 Q110 190 138 190 Z",
+     "fill": "yellow"
+    },
+    {
+     "type": "rect",
+     "x": 150,
+     "y": 190,
+     "w": 39,
+     "h": 72,
+     "fill": "red"
+    },
+    {
+     "type": "rect",
+     "x": 228,
+     "y": 190,
+     "w": 39,
+     "h": 72,
+     "fill": "red"
+    },
+    {
+     "type": "rect",
+     "x": 306,
+     "y": 190,
+     "w": 39,
+     "h": 72,
+     "fill": "red"
+    },
+    {
+     "type": "rect",
+     "x": 384,
+     "y": 190,
+     "w": 39,
+     "h": 72,
+     "fill": "red"
+    },
+    {
+     "type": "rect",
+     "x": 462,
+     "y": 190,
+     "w": 39,
+     "h": 72,
+     "fill": "red"
+    },
+    {
+     "type": "rect",
+     "x": 540,
+     "y": 190,
+     "w": 39,
+     "h": 72,
+     "fill": "red"
+    },
+    {
+     "type": "rect",
+     "x": 618,
+     "y": 190,
+     "w": 39,
+     "h": 72,
+     "fill": "red"
+    },
+    {
+     "type": "rect",
+     "x": 696,
+     "y": 190,
+     "w": 39,
+     "h": 72,
+     "fill": "red"
+    },
+    {
+     "type": "rect",
+     "x": 774,
+     "y": 190,
+     "w": 39,
+     "h": 72,
+     "fill": "red"
+    },
+    {
+     "type": "rect",
+     "x": 852,
+     "y": 190,
+     "w": 39,
+     "h": 72,
+     "fill": "red"
+    },
+    {
+     "type": "rect",
+     "x": 930,
+     "y": 190,
+     "w": 39,
+     "h": 72,
+     "fill": "red"
+    },
+    {
+     "type": "rect",
+     "x": 1008,
+     "y": 190,
+     "w": 39,
+     "h": 72,
+     "fill": "red"
+    },
+    {
+     "type": "path",
+     "d": "M110 262 Q145 296 180 262 Z",
+     "fill": "red"
+    },
+    {
+     "type": "path",
+     "d": "M180 262 Q215 296 250 262 Z",
+     "fill": "yellow"
+    },
+    {
+     "type": "path",
+     "d": "M250 262 Q285 296 320 262 Z",
+     "fill": "red"
+    },
+    {
+     "type": "path",
+     "d": "M320 262 Q355 296 390 262 Z",
+     "fill": "yellow"
+    },
+    {
+     "type": "path",
+     "d": "M390 262 Q425 296 460 262 Z",
+     "fill": "red"
+    },
+    {
+     "type": "path",
+     "d": "M460 262 Q495 296 530 262 Z",
+     "fill": "yellow"
+    },
+    {
+     "type": "path",
+     "d": "M530 262 Q565 296 600 262 Z",
+     "fill": "red"
+    },
+    {
+     "type": "path",
+     "d": "M600 262 Q635 296 670 262 Z",
+     "fill": "yellow"
+    },
+    {
+     "type": "path",
+     "d": "M670 262 Q705 296 740 262 Z",
+     "fill": "red"
+    },
+    {
+     "type": "path",
+     "d": "M740 262 Q775 296 810 262 Z",
+     "fill": "yellow"
+    },
+    {
+     "type": "path",
+     "d": "M810 262 Q845 296 880 262 Z",
+     "fill": "red"
+    },
+    {
+     "type": "path",
+     "d": "M880 262 Q915 296 950 262 Z",
+     "fill": "yellow"
+    },
+    {
+     "type": "path",
+     "d": "M950 262 Q985 296 1020 262 Z",
+     "fill": "red"
+    },
+    {
+     "type": "path",
+     "d": "M1020 262 Q1055 296 1090 262 Z",
+     "fill": "yellow"
+    },
+    {
+     "type": "text",
+     "x": 160,
+     "y": 306,
+     "w": 880,
+     "h": 55,
+     "text": "★  ADMIT ONE  ★",
+     "style": "admit",
+     "align": "center"
+    },
+    {
+     "type": "photo",
+     "id": "coaster",
+     "asset": "asset://park/coaster",
+     "role": "hero",
+     "x": 160,
+     "y": 364,
+     "w": 880,
+     "h": 560,
+     "mask": {
+      "shape": "roundedRect",
+      "radius": 18
+     },
+     "cropIntent": "salientCenter",
+     "focus": {
+      "x": 0.5,
+      "y": 0.41
+     },
+     "grade": {
+      "saturation": 1.08,
+      "contrast": 1.04
+     }
+    },
+    {
+     "type": "text",
+     "x": 160,
+     "y": 940,
+     "w": 880,
+     "h": 115,
+     "text": "游乐园一日券",
+     "style": "title",
+     "align": "center",
+     "role": "headline"
+    },
+    {
+     "type": "text",
+     "x": 160,
+     "y": 1048,
+     "w": 880,
+     "h": 43,
+     "text": "过山车 · 摩天轮 · 旋转木马 · 棉花糖",
+     "style": "sub",
+     "align": "center"
+    },
+    {
+     "type": "text",
+     "x": 160,
+     "y": 1104,
+     "w": 880,
+     "h": 35,
+     "text": "VALID ALL DAY · 从白天玩到亮灯",
+     "style": "small",
+     "align": "center"
+    },
+    {
+     "type": "line",
+     "x1": 156,
+     "y1": 1170,
+     "x2": 1046,
+     "y2": 1170,
+     "stroke": "hole",
+     "strokeWidth": 12,
+     "dash": [
+      0.1,
+      22
+     ],
+     "cap": "round"
+    },
+    {
+     "type": "photo",
+     "id": "twilight",
+     "asset": "asset://park/twilight",
+     "role": "support",
+     "x": 160,
+     "y": 1208,
+     "w": 210,
+     "h": 248,
+     "mask": {
+      "shape": "roundedRect",
+      "radius": 14
+     },
+     "cropIntent": "keepAllFaces",
+     "zoom": 2
+    },
+    {
+     "type": "text",
+     "x": 400,
+     "y": 1206,
+     "w": 560,
+     "h": 48,
+     "text": "NIGHT PASS · 夜场副券",
+     "style": "stubTitle"
+    },
+    {
+     "type": "text",
+     "x": 400,
+     "y": 1260,
+     "w": 560,
+     "h": 90,
+     "text": "天黑以后，旋转木马的灯全亮了。\n棉花糖 ×1，比脸还大。",
+     "style": "body"
+    },
+    {
+     "type": "text",
+     "x": 400,
+     "y": 1392,
+     "w": 260,
+     "h": 32,
+     "text": "No. 000001",
+     "style": "mono"
+    },
+    {
+     "type": "text",
+     "x": 660,
+     "y": 1392,
+     "w": 380,
+     "h": 32,
+     "text": "日期 · 待读取",
+     "style": "mono",
+     "align": "end",
+     "bind": {
+      "key": "exif.date",
+      "format": "yyyy.MM.dd"
+     }
+    },
+    {
+     "type": "path",
+     "d": "M1010 1262 L1017.1 1280.3 L1036.6 1281.3 L1021.4 1293.7 L1026.5 1312.7 L1010 1302 L993.5 1312.7 L998.6 1293.7 L983.4 1281.3 L1002.9 1280.3 Z",
+     "fill": "hole"
+    },
+    {
+     "type": "text",
+     "x": 966,
+     "y": 1326,
+     "w": 90,
+     "h": 24,
+     "text": "已检票",
+     "style": "tiny",
+     "align": "center"
+    }
+   ],
+   "post": {
+    "caption": "从过山车玩到旋转木马亮灯，这张票我要夹进日记本。",
+    "hashtags": [
+     "#游乐园",
+     "#过山车",
+     "#旋转木马"
+    ]
+   }
+  },
+  {
+   "schema": "foliozero.artboard/1.0",
+   "id": "park-comic",
+   "direction": {
+    "title": "童年漫画分镜",
+    "voice": "夸张 · 好笑",
+    "concept": "一页三格漫画：过山车做斜切大格配速度线和破框拟声词，摩天轮做窄格，夜里举棉花糖的她做主角格，对话气泡自动躲开她的脸。",
+    "why": "白天的过山车正在爬坡、车厢坐满人，夜里她举着比脸还大的棉花糖大笑——天然的「白天 → 天黑」两幕剧。漫画分镜让普通游客照自带剧情，一看就想笑。",
+    "axes": {
+     "layout": "斜切三格分镜",
+     "palette": "纸白 + 墨黑 + 漫画黄",
+     "type": "粗黑体拟声词 + 描边",
+     "material": "网点纸",
+     "density": "dense",
+     "voice": "夸张自黑"
+    }
+   },
+   "canvas": {
+    "width": 1200,
+    "height": 1600,
+    "publishMode": "carousel34",
+    "background": "paper",
+    "safeInset": 40
+   },
+   "designSystem": {
+    "palette": {
+     "paper": "#FFFDF4",
+     "ink": "#141414",
+     "yellow": "color(display-p3 1 0.86 0.18)",
+     "red": "color(display-p3 0.9 0.15 0.15)",
+     "white": "#FFFFFF"
+    },
+    "fonts": {
+     "title": {
+      "family": "PingFangSC",
+      "weight": "semibold",
+      "size": 80,
+      "letterSpacing": 4,
+      "fill": "ink"
+     },
+     "episode": {
+      "family": "Futura",
+      "weight": "bold",
+      "size": 60,
+      "fill": "red"
+     },
+     "sfx": {
+      "family": "PingFangSC",
+      "weight": "semibold",
+      "size": 104,
+      "letterSpacing": -2,
+      "fill": "yellow"
+     },
+     "sfx2": {
+      "family": "PingFangSC",
+      "weight": "semibold",
+      "size": 72,
+      "fill": "white"
+     },
+     "caption": {
+      "family": "PingFangSC",
+      "weight": "semibold",
+      "size": 28,
+      "fill": "ink"
+     },
+     "bubble": {
+      "family": "PingFangSC",
+      "weight": "semibold",
+      "size": 42,
+      "fill": "ink"
+     }
+    },
+    "textures": [
+     {
+      "kind": "halftone",
+      "intensity": 0.16,
+      "scale": 11,
+      "color": "#141414",
+      "layer": "under"
+     }
+    ]
+   },
+   "nodes": [
+    {
+     "type": "rect",
+     "x": 50,
+     "y": 62,
+     "w": 560,
+     "h": 80,
+     "fill": "yellow",
+     "rotate": -1.5
+    },
+    {
+     "type": "text",
+     "x": 66,
+     "y": 48,
+     "w": 640,
+     "h": 110,
+     "text": "游乐园大冒险",
+     "style": "title",
+     "role": "headline"
+    },
+    {
+     "type": "text",
+     "x": 800,
+     "y": 62,
+     "w": 340,
+     "h": 84,
+     "text": "第 1 话",
+     "style": "episode",
+     "align": "end"
+    },
+    {
+     "type": "group",
+     "clip": "M60 170 L1140 170 L1140 800 L60 900 Z",
+     "children": [
+      {
+       "type": "photo",
+       "id": "coaster",
+       "asset": "asset://park/coaster",
+       "role": "hero",
+       "x": 60,
+       "y": 170,
+       "w": 1080,
+       "h": 730,
+       "cropIntent": "salientCenter",
+       "grade": {
+        "saturation": 1.12,
+        "contrast": 1.08
+       }
+      },
+      {
+       "type": "line",
+       "x1": 675.6,
+       "y1": 104.9,
+       "x2": 752,
+       "y2": -328.5,
+       "stroke": "#FFFFFF",
+       "strokeWidth": 3.0,
+       "opacity": 0.75,
+       "cap": "round"
+      },
+      {
+       "type": "line",
+       "x1": 724.2,
+       "y1": 117.4,
+       "x2": 867.4,
+       "y2": -298.6,
+       "stroke": "#FFFFFF",
+       "strokeWidth": 4.5,
+       "opacity": 0.75,
+       "cap": "round"
+      },
+      {
+       "type": "line",
+       "x1": 770.2,
+       "y1": 137.5,
+       "x2": 976.8,
+       "y2": -251,
+       "stroke": "#FFFFFF",
+       "strokeWidth": 6.0,
+       "opacity": 0.75,
+       "cap": "round"
+      },
+      {
+       "type": "line",
+       "x1": 812.6,
+       "y1": 164.4,
+       "x2": 1077.4,
+       "y2": -187,
+       "stroke": "#FFFFFF",
+       "strokeWidth": 3.0,
+       "opacity": 0.75,
+       "cap": "round"
+      },
+      {
+       "type": "line",
+       "x1": 850.2,
+       "y1": 197.7,
+       "x2": 1166.7,
+       "y2": -107.9,
+       "stroke": "#FFFFFF",
+       "strokeWidth": 4.5,
+       "opacity": 0.75,
+       "cap": "round"
+      },
+      {
+       "type": "line",
+       "x1": 882.1,
+       "y1": 236.5,
+       "x2": 1242.6,
+       "y2": -15.9,
+       "stroke": "#FFFFFF",
+       "strokeWidth": 6.0,
+       "opacity": 0.75,
+       "cap": "round"
+      },
+      {
+       "type": "line",
+       "x1": 907.6,
+       "y1": 279.7,
+       "x2": 1303.1,
+       "y2": 86.8,
+       "stroke": "#FFFFFF",
+       "strokeWidth": 3.0,
+       "opacity": 0.75,
+       "cap": "round"
+      },
+      {
+       "type": "line",
+       "x1": 926,
+       "y1": 326.4,
+       "x2": 1346.8,
+       "y2": 197.8,
+       "stroke": "#FFFFFF",
+       "strokeWidth": 4.5,
+       "opacity": 0.75,
+       "cap": "round"
+      },
+      {
+       "type": "line",
+       "x1": 936.9,
+       "y1": 375.5,
+       "x2": 1372.6,
+       "y2": 314.2,
+       "stroke": "#FFFFFF",
+       "strokeWidth": 6.0,
+       "opacity": 0.75,
+       "cap": "round"
+      }
+     ]
+    },
+    {
+     "type": "group",
+     "clip": "M60 914 L506 872.7 L456 1560 L60 1560 Z",
+     "children": [
+      {
+       "type": "photo",
+       "id": "wheel",
+       "asset": "asset://park/coaster",
+       "role": "detail",
+       "x": 60,
+       "y": 860,
+       "w": 460,
+       "h": 700,
+       "cropIntent": "salientCenter",
+       "focus": {
+        "x": 0.784,
+        "y": 0.44
+       },
+       "zoom": 1.8,
+       "grade": {
+        "saturation": 1.12,
+        "contrast": 1.08
+       }
+      }
+     ]
+    },
+    {
+     "type": "group",
+     "clip": "M520 871.4 L1140 814 L1140 1560 L470 1560 Z",
+     "children": [
+      {
+       "type": "photo",
+       "id": "twilight",
+       "asset": "asset://park/twilight",
+       "role": "hero",
+       "x": 450,
+       "y": 800,
+       "w": 690,
+       "h": 760,
+       "cropIntent": "keepAllFaces",
+       "grade": {
+        "saturation": 1.08,
+        "contrast": 1.06
+       }
+      }
+     ]
+    },
+    {
+     "type": "path",
+     "d": "M60 170 L1140 170 L1140 800 L60 900 Z",
+     "stroke": "ink",
+     "strokeWidth": 7,
+     "fill": "none",
+     "join": "miter"
+    },
+    {
+     "type": "path",
+     "d": "M520 871.4 L1140 814 L1140 1560 L470 1560 Z",
+     "stroke": "ink",
+     "strokeWidth": 7,
+     "fill": "none",
+     "join": "miter"
+    },
+    {
+     "type": "path",
+     "d": "M60 914 L506 872.7 L456 1560 L60 1560 Z",
+     "stroke": "ink",
+     "strokeWidth": 7,
+     "fill": "none",
+     "join": "miter"
+    },
+    {
+     "type": "text",
+     "x": 90,
+     "y": 196,
+     "w": 690,
+     "h": 150,
+     "text": "啊啊啊啊！",
+     "style": "sfx",
+     "rotate": -8,
+     "stroke": {
+      "color": "ink",
+      "width": 7
+     },
+     "role": "headline"
+    },
+    {
+     "type": "rect",
+     "x": 80,
+     "y": 788,
+     "w": 360,
+     "h": 58,
+     "fill": "yellow",
+     "stroke": "ink",
+     "strokeWidth": 3
+    },
+    {
+     "type": "text",
+     "x": 96,
+     "y": 792,
+     "w": 330,
+     "h": 50,
+     "text": "白天 · 先挑最刺激的",
+     "style": "caption"
+    },
+    {
+     "type": "rect",
+     "x": 76,
+     "y": 1488,
+     "w": 300,
+     "h": 58,
+     "fill": "yellow",
+     "stroke": "ink",
+     "strokeWidth": 3
+    },
+    {
+     "type": "text",
+     "x": 90,
+     "y": 1492,
+     "w": 280,
+     "h": 50,
+     "text": "天还亮着 · 摩天轮",
+     "style": "caption"
+    },
+    {
+     "type": "rect",
+     "x": 806,
+     "y": 1484,
+     "w": 314,
+     "h": 58,
+     "fill": "yellow",
+     "stroke": "ink",
+     "strokeWidth": 3
+    },
+    {
+     "type": "text",
+     "x": 820,
+     "y": 1488,
+     "w": 290,
+     "h": 50,
+     "text": "天黑以后 · 灯全亮了",
+     "style": "caption"
+    },
+    {
+     "type": "path",
+     "id": "bubble",
+     "d": "M608 896 L1052 896 Q1100 896 1100 944 L1100 960 Q1100 1008 1052 1008 L736 1008 L720 1026 L676 1008 L608 1008 Q560 1008 560 960 L560 944 Q560 896 608 896 Z",
+     "fill": "#FFFFFF",
+     "stroke": "ink",
+     "strokeWidth": 4,
+     "join": "round"
+    },
+    {
+     "type": "text",
+     "x": 584,
+     "y": 918,
+     "w": 492,
+     "h": 66,
+     "text": "棉花糖比我脸还大！",
+     "style": "bubble",
+     "align": "center"
+    },
+    {
+     "type": "text",
+     "x": 84,
+     "y": 1140,
+     "w": 380,
+     "h": 110,
+     "text": "转啊转～",
+     "style": "sfx2",
+     "rotate": 10,
+     "stroke": {
+      "color": "ink",
+      "width": 5
+     }
+    }
+   ],
+   "post": {
+    "caption": "第 1 话：白天被过山车吓到尖叫，天黑以后被棉花糖治愈。",
+    "hashtags": [
+     "#游乐园",
+     "#漫画分镜",
+     "#棉花糖"
+    ]
+   }
+  },
+  {
+   "schema": "foliozero.artboard/1.0",
+   "id": "park-postcard",
+   "direction": {
+    "title": "今天允许自己当小孩",
+    "voice": "温柔 · 治愈",
+    "concept": "蓝调时刻寄出的一张明信片：她和棉花糖做正面，白天的摩天轮被裁成一枚齿孔邮票，银色邮戳盖着「夜场」，竖排宋体大字写在天边。",
+    "why": "夜景照片的天空是很纯的蓝调，身后旋转木马的灯泡一颗颗亮着，人和棉花糖都在笑；白天那张的粉彩摩天轮刚好够做一枚邮票。情绪价值高，适合直接发给一起去的人。",
+    "axes": {
+     "layout": "倾斜卡片 + 竖排标题",
+     "palette": "蓝调深蓝 + 灯泡金 + 棉花糖粉",
+     "type": "宋体竖排 + 楷体手写 + Didot",
+     "material": "明信片卡纸 + 邮票齿孔",
+     "density": "airy",
+     "voice": "温柔寄语"
+    }
+   },
+   "canvas": {
+    "width": 1200,
+    "height": 1600,
+    "publishMode": "carousel34",
+    "background": "dusk",
+    "safeInset": 40
+   },
+   "designSystem": {
+    "palette": {
+     "wire": "#2E3354",
+     "gold": "color(display-p3 1 0.8 0.45)",
+     "glow": "color(display-p3 1 0.78 0.4 / 0.28)",
+     "cream": "#F6EEDC",
+     "card": "#FBF7EF",
+     "ink": "#2A2633",
+     "post": "#EFE7DA",
+     "pink": "color(display-p3 1 0.58 0.74)"
+    },
+    "gradients": {
+     "dusk": {
+      "type": "linearGradient",
+      "x1": 0,
+      "y1": 0,
+      "x2": 0,
+      "y2": 1,
+      "stops": [
+       {
+        "offset": 0,
+        "color": "#0E1736"
+       },
+       {
+        "offset": 0.6,
+        "color": "color(display-p3 0.15 0.2 0.46)"
+       },
+       {
+        "offset": 1,
+        "color": "color(display-p3 0.3 0.2 0.44)"
+       }
+      ]
+     }
+    },
+    "fonts": {
+     "vtitle": {
+      "family": "SongtiSC",
+      "weight": "black",
+      "size": 88,
+      "letterSpacing": 14,
+      "fill": "cream"
+     },
+     "hand": {
+      "family": "KaitiSC",
+      "weight": "bold",
+      "size": 36,
+      "fill": "ink"
+     },
+     "pm": {
+      "family": "SongtiSC",
+      "weight": "bold",
+      "size": 30,
+      "fill": "post"
+     },
+     "pmTiny": {
+      "family": "Menlo",
+      "weight": "regular",
+      "size": 14,
+      "fill": "post"
+     },
+     "line": {
+      "family": "KaitiSC",
+      "weight": "bold",
+      "size": 40,
+      "fill": "cream"
+     },
+     "latin": {
+      "family": "Didot",
+      "weight": "regular",
+      "italic": true,
+      "size": 28,
+      "letterSpacing": 6,
+      "fill": "gold"
+     }
+    },
+    "symbols": {
+     "bulb": {
+      "type": "group",
+      "children": [
+       {
+        "type": "line",
+        "x1": 0,
+        "y1": 0,
+        "x2": 0,
+        "y2": 12,
+        "stroke": "wire",
+        "strokeWidth": 2
+       },
+       {
+        "type": "ellipse",
+        "cx": 0,
+        "cy": 24,
+        "rx": 22,
+        "ry": 22,
+        "fill": "glow",
+        "blend": "screen"
+       },
+       {
+        "type": "ellipse",
+        "cx": 0,
+        "cy": 24,
+        "rx": 10,
+        "ry": 12,
+        "fill": "gold"
+       },
+       {
+        "type": "ellipse",
+        "cx": -3,
+        "cy": 20,
+        "rx": 3,
+        "ry": 4,
+        "fill": "#FFFFFF",
+        "opacity": 0.8
+       }
+      ]
+     }
+    },
+    "textures": [
+     {
+      "kind": "filmGrain",
+      "intensity": 0.12,
+      "layer": "over",
+      "seed": 4
+     }
+    ]
+   },
+   "nodes": [
+    {
+     "type": "path",
+     "d": "M-20 60 Q600 236 1220 60",
+     "stroke": "wire",
+     "strokeWidth": 3,
+     "fill": "none"
+    },
+    {
+     "type": "use",
+     "symbol": "bulb",
+     "x": 42,
+     "y": 76.7
+    },
+    {
+     "type": "use",
+     "symbol": "bulb",
+     "x": 135,
+     "y": 98.5
+    },
+    {
+     "type": "use",
+     "symbol": "bulb",
+     "x": 228,
+     "y": 116.3
+    },
+    {
+     "type": "use",
+     "symbol": "bulb",
+     "x": 321,
+     "y": 130.2
+    },
+    {
+     "type": "use",
+     "symbol": "bulb",
+     "x": 414,
+     "y": 140.1
+    },
+    {
+     "type": "use",
+     "symbol": "bulb",
+     "x": 507,
+     "y": 146
+    },
+    {
+     "type": "use",
+     "symbol": "bulb",
+     "x": 600,
+     "y": 148
+    },
+    {
+     "type": "use",
+     "symbol": "bulb",
+     "x": 693,
+     "y": 146
+    },
+    {
+     "type": "use",
+     "symbol": "bulb",
+     "x": 786,
+     "y": 140.1
+    },
+    {
+     "type": "use",
+     "symbol": "bulb",
+     "x": 879,
+     "y": 130.2
+    },
+    {
+     "type": "use",
+     "symbol": "bulb",
+     "x": 972,
+     "y": 116.3
+    },
+    {
+     "type": "use",
+     "symbol": "bulb",
+     "x": 1065,
+     "y": 98.5
+    },
+    {
+     "type": "use",
+     "symbol": "bulb",
+     "x": 1158,
+     "y": 76.7
+    },
+    {
+     "type": "text",
+     "x": 52,
+     "y": 330,
+     "w": 136,
+     "h": 960,
+     "text": "今天允许自己当小孩",
+     "style": "vtitle",
+     "writingMode": "vertical-rl",
+     "role": "headline"
+    },
+    {
+     "type": "group",
+     "x": 660,
+     "y": 820,
+     "rotate": -3,
+     "children": [
+      {
+       "type": "rect",
+       "x": -410,
+       "y": -560,
+       "w": 820,
+       "h": 1120,
+       "fill": "card",
+       "shadow": {
+        "dx": 0,
+        "dy": 26,
+        "blur": 50,
+        "color": "#05081A",
+        "opacity": 0.6
+       },
+       "texture": {
+        "kind": "paperFiber",
+        "intensity": 0.15,
+        "seed": 9
+       }
+      },
+      {
+       "type": "photo",
+       "id": "twilight",
+       "asset": "asset://park/twilight",
+       "role": "hero",
+       "x": -380,
+       "y": -530,
+       "w": 760,
+       "h": 1013,
+       "cropIntent": "keepAllFaces",
+       "grade": {
+        "contrast": 1.04,
+        "saturation": 1.04
+       }
+      },
+      {
+       "type": "photo",
+       "id": "stamp",
+       "asset": "asset://park/coaster",
+       "role": "detail",
+       "x": 168,
+       "y": -506,
+       "w": 184,
+       "h": 222,
+       "mask": {
+        "shape": "stampNotch",
+        "notch": 8,
+        "step": 22,
+        "border": 14,
+        "frameFill": "card"
+       },
+       "cropIntent": "salientCenter",
+       "focus": {
+        "x": 0.784,
+        "y": 0.52
+       },
+       "zoom": 2.4,
+       "shadow": {
+        "dx": 0,
+        "dy": 4,
+        "blur": 8,
+        "color": "#000000",
+        "opacity": 0.35
+       }
+      },
+      {
+       "type": "group",
+       "x": 262,
+       "y": -250,
+       "rotate": -12,
+       "opacity": 0.85,
+       "children": [
+        {
+         "type": "ellipse",
+         "cx": 0,
+         "cy": 0,
+         "rx": 70,
+         "ry": 70,
+         "stroke": "post",
+         "strokeWidth": 3,
+         "fill": "none"
+        },
+        {
+         "type": "ellipse",
+         "cx": 0,
+         "cy": 0,
+         "rx": 56,
+         "ry": 56,
+         "stroke": "post",
+         "strokeWidth": 1.5,
+         "fill": "none"
+        },
+        {
+         "type": "text",
+         "x": -50,
+         "y": -36,
+         "w": 100,
+         "h": 44,
+         "text": "夜场",
+         "style": "pm",
+         "align": "center",
+         "role": "decor"
+        },
+        {
+         "type": "text",
+         "x": -50,
+         "y": 8,
+         "w": 100,
+         "h": 22,
+         "text": "待读取",
+         "style": "pmTiny",
+         "align": "center",
+         "role": "decor",
+         "bind": {
+          "key": "exif.date",
+          "format": "MM.dd"
+         }
+        },
+        {
+         "type": "path",
+         "d": "M78 -30 Q88 -38 98 -30 Q108 -22 118 -30 Q128 -38 138 -30 Q148 -22 158 -30 Q168 -38 178 -30 Q188 -22 198 -30 Q199 -38 200 -30 M78 -10 Q88 -18 98 -10 Q108 -2 118 -10 Q128 -18 138 -10 Q148 -2 158 -10 Q168 -18 178 -10 Q188 -2 198 -10 Q199 -18 200 -10 M78 10 Q88 2 98 10 Q108 18 118 10 Q128 2 138 10 Q148 18 158 10 Q168 2 178 10 Q188 18 198 10 Q199 2 200 10 M78 30 Q88 22 98 30 Q108 38 118 30 Q128 22 138 30 Q148 38 158 30 Q168 22 178 30 Q188 38 198 30 Q199 22 200 30",
+         "stroke": "post",
+         "strokeWidth": 3,
+         "fill": "none",
+         "cap": "round"
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "x": -380,
+       "y": 494,
+       "w": 700,
+       "h": 56,
+       "text": "To：一起去的你 —— 下次还来。",
+       "style": "hand"
+      },
+      {
+       "type": "path",
+       "d": "M356 536.4 C336.8 523.6 341.6 507.6 348.8 507.6 C354.4 507.6 356 513.2 356 515.6 C356 513.2 357.6 507.6 363.2 507.6 C370.4 507.6 375.2 523.6 356 536.4 Z",
+       "fill": "pink"
+      }
+     ]
+    },
+    {
+     "type": "text",
+     "x": 240,
+     "y": 1430,
+     "w": 880,
+     "h": 56,
+     "text": "棉花糖 · 旋转木马 · 灯一盏一盏亮起来",
+     "style": "line",
+     "align": "center"
+    },
+    {
+     "type": "text",
+     "x": 240,
+     "y": 1500,
+     "w": 880,
+     "h": 40,
+     "text": "POSTCARD FROM THE BLUE HOUR",
+     "style": "latin",
+     "align": "center"
+    },
+    {
+     "type": "path",
+     "d": "M1128 282 L1131.8 296.2 L1146 300 L1131.8 303.8 L1128 318 L1124.2 303.8 L1110 300 L1124.2 296.2 Z",
+     "fill": "gold"
+    },
+    {
+     "type": "path",
+     "d": "M1150 1186 L1153 1197 L1164 1200 L1153 1203 L1150 1214 L1147 1203 L1136 1200 L1147 1197 Z",
+     "fill": "gold"
+    },
+    {
+     "type": "path",
+     "d": "M120 1424 L123.4 1436.6 L136 1440 L123.4 1443.4 L120 1456 L116.6 1443.4 L104 1440 L116.6 1436.6 Z",
+     "fill": "gold"
+    },
+    {
+     "type": "path",
+     "d": "M210 240 L212.1 247.9 L220 250 L212.1 252.1 L210 260 L207.9 252.1 L200 250 L207.9 247.9 Z",
+     "fill": "gold"
+    }
+   ],
+   "post": {
+    "caption": "今天允许自己当小孩：一团棉花糖，一圈旋转木马，灯一盏一盏亮起来。",
+    "hashtags": [
+     "#游乐园",
+     "#蓝调时刻",
+     "#棉花糖"
+    ]
+   }
+  }
+ ]
+}
