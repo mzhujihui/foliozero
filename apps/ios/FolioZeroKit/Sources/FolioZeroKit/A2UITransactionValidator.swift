@@ -1175,18 +1175,30 @@ extension SurfaceStore {
         requireConsentGrant: Bool = false
     ) async throws -> BatchValidationResult {
         let expectedRev = snapshot.projectRevision
+        let trimmedPrompt = prompt?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveGoal = (trimmedPrompt?.isEmpty == false)
+            ? trimmedPrompt!
+            : "按画面语义自由现画零印画报，不套固定模板，严格保留已钉住的主角照片与调色参数"
+        let resolvedGrant = consentGrant ?? activeConsentGrant
         let payload = buildOutboundPrivacyPayload(
-            editorialGoal: prompt ?? "按画面语义编排零印画报，严格保留已钉住的主角照片与调色参数",
-            confirmedOverride: snapshot.userConfirmedAudit
+            editorialGoal: effectiveGoal,
+            confirmedOverride: snapshot.userConfirmedAudit || (resolvedGrant != nil)
         )
+        let activeArtboardRunId: String? = (
+            director.backendKind == .remoteBYOK
+            && hasActiveVerifiedRemoteSessionForCurrentHost
+            && snapshot.curatedArtboardDocument != nil
+            && (trimmedPrompt?.isEmpty == false)
+        ) ? verifiedRemoteRunId : nil
+
         let input = ArtboardDirectorInput(
             snapshot: snapshot,
             sceneBrief: snapshot.localSceneBrief(),
             outboundPayload: payload,
-            userPrompt: prompt,
+            userPrompt: effectiveGoal,
             serverBaseURL: snapshot.serverBaseURL,
-            existingRunId: director.backendKind == .remoteBYOK ? verifiedRemoteRunId : nil,
-            consentGrant: consentGrant ?? activeConsentGrant,
+            existingRunId: activeArtboardRunId,
+            consentGrant: resolvedGrant,
             requireConsentGrant: requireConsentGrant
         )
 
@@ -1212,7 +1224,8 @@ extension SurfaceStore {
             )
         }
         if result.committed {
-            statusBanner = "已由\(output.backend.displayName)更新画报"
+            let concept = snapshot.curatedArtboardDocument?.direction.concept ?? output.backend.displayName
+            statusBanner = "已自由现画 · \(concept)"
         }
         return result
     }

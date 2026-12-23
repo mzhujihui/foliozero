@@ -109,6 +109,9 @@ extension FolioZeroRootView {
                                 },
                                 onShowToast: { msg in
                                     presentToast(msg)
+                                },
+                                onRequestArtboardAIDirect: { prompt in
+                                    requestArtboardAIDirect(prompt: prompt)
                                 }
                             )
                         case .momentsGrid:

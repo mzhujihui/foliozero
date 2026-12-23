@@ -11,9 +11,9 @@ import {
   undoGradePlan,
 } from "../../../scripts/checks/grading-engine.mjs";
 import {
-  projectArtboardDocument,
-  projectArtboardRelayoutPatches,
-} from "./artboard-projector.js";
+  computeArtboardRFC6902Patches,
+  normalizeAndVerifyFreeformArtboard,
+} from "./artboard-schema.js";
 import {
   A2UI_NAMESPACE,
   ARTBOARD_NAMESPACE,
@@ -342,7 +342,7 @@ export function createApp(deps: ServerDeps = {}) {
           curator.curateArtboardStream?.bind(curator) ??
           fallbackArtboardCurator.curateArtboardStream.bind(fallbackArtboardCurator);
 
-        const plan = await artboardStreamFn(
+        const outcome = await artboardStreamFn(
           fw.payload,
           {
             onReasoningChunk: async (chunk) => {
@@ -380,16 +380,31 @@ export function createApp(deps: ServerDeps = {}) {
         const firstLockedEntry = [...rec.lockedAssets.entries()].find(
           ([, info]) => info.role === "cover",
         );
-        const projected = projectArtboardDocument(
-          rec.payload,
-          plan,
-          firstLockedEntry ? { assetToken: firstLockedEntry[0], record: firstLockedEntry[1] } : null,
-        );
 
-        rec.coverAssetToken = projected.coverAssetToken;
-        rec.artboardArchetype = projected.archetype;
-        rec.artboardPaperTheme = projected.paperTheme;
-        rec.artboardDocument = projected.document;
+        let verifiedDoc: Record<string, unknown> | null = null;
+        let heroAssetToken: string | null = null;
+        let layoutConcept = "empty";
+        let paletteConcept = "empty";
+
+        if (!outcome.emptyState && outcome.rawDocument) {
+          const verified = normalizeAndVerifyFreeformArtboard(
+            outcome.rawDocument,
+            rec.payload,
+            firstLockedEntry
+              ? { assetToken: firstLockedEntry[0], record: firstLockedEntry[1] }
+              : null,
+          );
+          verifiedDoc = verified.document;
+          heroAssetToken = verified.heroAssetToken;
+          const axes = (verifiedDoc.direction as Record<string, any> | undefined)?.axes;
+          layoutConcept = String(axes?.layout ?? "freeform");
+          paletteConcept = String(axes?.palette ?? "custom");
+        }
+
+        rec.coverAssetToken = heroAssetToken;
+        rec.artboardLayoutConcept = layoutConcept;
+        rec.artboardPaletteConcept = paletteConcept;
+        rec.artboardDocument = verifiedDoc;
 
         await emit({
           type: "STATE_SNAPSHOT",
@@ -397,24 +412,24 @@ export function createApp(deps: ServerDeps = {}) {
             tripId: rec.payload.tripId,
             surfaceId,
             status: "projecting",
-            artboardArchetype: projected.archetype,
-            artboardPaperTheme: projected.paperTheme,
-            emptyState: projected.emptyState,
+            artboardLayoutConcept: layoutConcept,
+            artboardPaletteConcept: paletteConcept,
+            emptyState: outcome.emptyState || !verifiedDoc,
             eligibleCount: fw.audit.eligibleFrameCount,
             culledCount: fw.audit.culledFrameCount,
-            coverAssetToken: projected.coverAssetToken,
+            coverAssetToken: heroAssetToken,
             lockedAssets: serializeLockedAssets(rec),
           },
         });
 
-        if (projected.document) {
+        if (verifiedDoc) {
           await emit({
             type: "CUSTOM",
             name: ARTBOARD_NAMESPACE,
             value: {
               updateArtboard: {
                 surfaceId,
-                document: projected.document,
+                document: verifiedDoc,
               },
             },
           });
@@ -422,7 +437,13 @@ export function createApp(deps: ServerDeps = {}) {
 
         await emit({
           type: "STATE_DELTA",
-          delta: [{ op: "replace", path: "/status", value: projected.emptyState ? "empty" : "ready" }],
+          delta: [
+            {
+              op: "replace",
+              path: "/status",
+              value: outcome.emptyState || !verifiedDoc ? "empty" : "ready",
+            },
+          ],
         });
 
         rec.status = "finished";
@@ -738,43 +759,48 @@ export function createApp(deps: ServerDeps = {}) {
         curator.relayoutArtboard?.bind(curator) ??
         fallbackArtboardCurator.relayoutArtboard.bind(fallbackArtboardCurator);
 
-      const relayoutPlan = await relayoutFn({
+      const relayoutOutcome = await relayoutFn({
         tripId: rec.payload.tripId,
         prompt,
-        currentArchetype: rec.artboardArchetype ?? "thisMoment",
-        currentPaperTheme: rec.artboardPaperTheme ?? "warmWashi",
+        currentDocument: rec.artboardDocument ?? null,
         narrativeAnchor: rec.payload.narrativeAnchor,
         lockedCoverToken: lockedCover ? rec.coverAssetToken : null,
         lockedManualGrade: lockedCover?.manualGrade,
         eligibleFrames: eligible,
       });
 
-      const projectedPatch = projectArtboardRelayoutPatches(
+      const verified = normalizeAndVerifyFreeformArtboard(
+        relayoutOutcome.rawDocument,
         rec.payload,
-        rec.coverAssetToken,
-        lockedCover,
-        relayoutPlan,
+        lockedCover ? { assetToken: rec.coverAssetToken, record: lockedCover } : null,
       );
 
-      const hadExistingArtboard = Boolean(rec.artboardDocument);
-      rec.artboardArchetype = projectedPatch.archetype;
-      rec.artboardPaperTheme = projectedPatch.paperTheme;
-      rec.artboardDocument = projectedPatch.document;
+      const prevDoc = rec.artboardDocument ?? null;
+      const hadExistingArtboard = Boolean(prevDoc);
+      const patches = computeArtboardRFC6902Patches(prevDoc, verified.document);
+      const axes = (verified.document.direction as Record<string, any> | undefined)?.axes;
+      const layoutConcept = String(axes?.layout ?? "freeform");
+      const paletteConcept = String(axes?.palette ?? "custom");
+
+      rec.coverAssetToken = verified.heroAssetToken;
+      rec.artboardLayoutConcept = layoutConcept;
+      rec.artboardPaletteConcept = paletteConcept;
+      rec.artboardDocument = verified.document;
 
       const emitted: AgUiEvent[] = [];
       emitted.push(
         store.appendEvent(rec, {
           type: "CUSTOM",
           name: REASONING_NAMESPACE,
-          value: { delta: relayoutPlan.reasoningSummary },
+          value: { delta: relayoutOutcome.reasoningSummary },
         }),
       );
       emitted.push(
         store.appendEvent(rec, {
           type: "STATE_DELTA",
           delta: [
-            { op: "replace", path: "/artboardArchetype", value: projectedPatch.archetype },
-            { op: "replace", path: "/artboardPaperTheme", value: projectedPatch.paperTheme },
+            { op: "replace", path: "/artboardLayoutConcept", value: layoutConcept },
+            { op: "replace", path: "/artboardPaletteConcept", value: paletteConcept },
           ],
         }),
       );
@@ -786,13 +812,13 @@ export function createApp(deps: ServerDeps = {}) {
             ? {
                 patchArtboard: {
                   surfaceId: rec.surfaceId,
-                  patches: projectedPatch.patches,
+                  patches,
                 },
               }
             : {
                 updateArtboard: {
                   surfaceId: rec.surfaceId,
-                  document: projectedPatch.document,
+                  document: verified.document,
                 },
               },
         }),
@@ -802,13 +828,13 @@ export function createApp(deps: ServerDeps = {}) {
         ok: true,
         runId,
         surfaceId: rec.surfaceId,
-        archetype: projectedPatch.archetype,
-        paperTheme: projectedPatch.paperTheme,
-        preservedCoverToken: projectedPatch.preservedCoverToken,
-        preservedManualGrade: projectedPatch.preservedManualGrade,
-        assistantSummary: relayoutPlan.assistantSummary,
-        document: projectedPatch.document,
-        patches: projectedPatch.patches,
+        layoutConcept,
+        paletteConcept,
+        preservedCoverToken: lockedCover ? rec.coverAssetToken : verified.heroAssetToken,
+        preservedManualGrade: lockedCover?.manualGrade ?? null,
+        assistantSummary: relayoutOutcome.assistantSummary,
+        document: verified.document,
+        patches,
         events: emitted,
       });
     }

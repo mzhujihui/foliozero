@@ -399,11 +399,18 @@ public struct PrivacyAuditSheetView: View {
     // MARK: - Pending Remote Send Approval Card (Single-Use SHA-256 Byte-Bound ConsentGrant)
 
     private func pendingRemoteApprovalCard(prompt: String, report: PrivacyAuditReport) -> some View {
-        let isRelayoutAction = store.hasActiveVerifiedRemoteSessionForCurrentHost
+        let isArtboardMode = (store.snapshot.publishMode == .artboardPoster)
+        let isRelayoutAction = isArtboardMode
+            ? (store.hasActiveVerifiedRemoteSessionForCurrentHost && store.snapshot.curatedArtboardDocument != nil)
+            : store.hasActiveVerifiedRemoteSessionForCurrentHost
+        let actionId = isArtboardMode
+            ? (isRelayoutAction ? "relayout_artboard" : "curate_artboard_stream")
+            : (isRelayoutAction ? "relayout_narrative" : "curate_stream")
         let actionValidation = PrivacyFirewall.encodeAndValidateRelayoutAction(
             threadId: store.snapshot.threadId,
             surfaceId: store.snapshot.surfaceId,
             prompt: prompt,
+            actionId: isArtboardMode ? "relayout_artboard" : "relayout_narrative",
             userConfirmed: true
         )
         let inspection = preflightInspection
@@ -417,7 +424,6 @@ public struct PrivacyAuditSheetView: View {
         let digestPreview: String? = {
             let wireData = isRelayoutAction ? actionValidation.data : inspection.data
             guard let wireData else { return nil }
-            let actionId = isRelayoutAction ? "relayout_narrative" : "curate_stream"
             return String(PrivacyFirewall.computeConsentDigest(
                 host: store.normalizedServerHost,
                 actionId: actionId,
@@ -426,9 +432,13 @@ public struct PrivacyAuditSheetView: View {
         }()
 
         return VStack(alignment: .leading, spacing: 12) {
-            Text(isRelayoutAction ? "即将发送本次排版指令" : "即将向远端排版服务发送文字描述")
-                .font(FolioFonts.action())
-                .foregroundStyle(palette.primaryText)
+            Text(
+                isArtboardMode
+                    ? (isRelayoutAction ? "即将发送自由画报改稿指令" : "即将向大模型发送零原图摘要 · 自由现画画报")
+                    : (isRelayoutAction ? "即将发送本次排版指令" : "即将向远端排版服务发送文字描述")
+            )
+            .font(FolioFonts.action())
+            .foregroundStyle(palette.primaryText)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("目标地址：\(store.normalizedServerHost)")
@@ -466,7 +476,6 @@ public struct PrivacyAuditSheetView: View {
 
                 Button {
                     FolioHaptics.lightImpact()
-                    let actionId = isRelayoutAction ? "relayout_narrative" : "curate_stream"
                     _ = store.grantSessionConsent(editorialGoal: prompt, actionId: actionId)
                     dismiss()
                     onApproveRemoteSend?(prompt)

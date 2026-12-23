@@ -37,6 +37,7 @@ public struct RealPhotoArtboardStageView: View {
     public let onOpenUnselectedPool: () -> Void
     public let onSwitchToCarousel: () -> Void
     public let onShowToast: (String) -> Void
+    public let onRequestArtboardAIDirect: ((String?) -> Void)?
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -62,11 +63,14 @@ public struct RealPhotoArtboardStageView: View {
     @State private var heroGuardBanner: String?
     @State private var heroGuardTask: Task<Void, Never>?
 
-    // Cooperative editing UI state
+    // Cooperative editing & Free-Form AI Art Director UI state
     @State private var showSwapTray: Bool = false
     @State private var editingTextSession: EditableTextSession?
     @State private var editingDraftText: String = ""
     @State private var pendingNoteSwap: PendingNoteSwapPrompt?
+    @State private var showAIDirectorSheet: Bool = false
+    @State private var aiPromptDraft: String = ""
+    @State private var aiPromptError: String?
 
     public init(
         store: SurfaceStore,
@@ -77,7 +81,8 @@ public struct RealPhotoArtboardStageView: View {
         onOpenFineTune: @escaping (String) -> Void,
         onOpenUnselectedPool: @escaping () -> Void,
         onSwitchToCarousel: @escaping () -> Void,
-        onShowToast: @escaping (String) -> Void
+        onShowToast: @escaping (String) -> Void,
+        onRequestArtboardAIDirect: ((String?) -> Void)? = nil
     ) {
         self.store = store
         self.palette = palette
@@ -88,6 +93,7 @@ public struct RealPhotoArtboardStageView: View {
         self.onOpenUnselectedPool = onOpenUnselectedPool
         self.onSwitchToCarousel = onSwitchToCarousel
         self.onShowToast = onShowToast
+        self.onRequestArtboardAIDirect = onRequestArtboardAIDirect
     }
 
     private var hairline: CGFloat {
@@ -108,7 +114,10 @@ public struct RealPhotoArtboardStageView: View {
             let mono = store.snapshot.monochromeAssets.contains(f.assetToken) ? 1 : 0
             return "\(f.assetToken):\(mono):\(g.tempDeltaK):\(Int(g.contrast * 100)):\(Int(g.fade * 100)):\(Int((g.exposureEv ?? 0) * 100))"
         }.joined(separator: ",")
-        return "\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|\(store.snapshot.userLockedCoverToken ?? "")|\(draft.draftSignature)|\(framesPart)"
+        let curatedPart = store.snapshot.curatedArtboardDocument.map {
+            "\($0.id):\($0.direction.title):\($0.designSystem.palette["paper"] ?? ""):\($0.nodes.count)"
+        } ?? "offline"
+        return "\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|\(store.snapshot.userLockedCoverToken ?? "")|\(curatedPart)|\(draft.draftSignature)|\(framesPart)"
     }
 
     private var activePhotoRects: [String: CGRect] {
@@ -200,6 +209,12 @@ public struct RealPhotoArtboardStageView: View {
             inlineTextEditorSheet(session: session)
                 .preferredColorScheme(palette.isDark ? .dark : .light)
                 .presentationDetents([.height(230)])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showAIDirectorSheet) {
+            freeformAIDirectorPromptSheet
+                .preferredColorScheme(palette.isDark ? .dark : .light)
+                .presentationDetents([.height(340), .medium])
                 .presentationDragIndicator(.visible)
         }
         .confirmationDialog(
@@ -480,44 +495,74 @@ public struct RealPhotoArtboardStageView: View {
 
     private var narrativeControlsRow: some View {
         let scene = detectedScene
+        let curatedDoc = store.snapshot.curatedArtboardDocument
+        let isCuratedActive = (curatedDoc != nil)
+
         return VStack(alignment: .leading, spacing: 6) {
-            if let badge = scene.badgeText {
-                HStack(spacing: 6) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(palette.copperAccent)
-                    Text(badge)
+            // Top bar: Free-Form LLM Artboard Composer status & entry (zero preset scene ceiling!)
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(palette.copperAccent)
+                if let doc = curatedDoc {
+                    Text("AI 现画 · \(doc.direction.concept)")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(palette.primaryText)
+                        .lineLimit(1)
+                } else {
+                    Text(scene.badgeText ?? "无网离线速排 · 连大模型可按任意构图自由现画")
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(palette.secondaryText)
                         .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if draft.layoutKind != scene.recommendedLayout {
-                        Button {
-                            FolioHaptics.selection()
-                            let hasPinnedHero = (store.snapshot.userLockedCoverToken != nil)
-                            withAnimation(reduceMotion ? .none : .spring(response: 0.30, dampingFraction: 0.85)) {
-                                store.setArtboardLayoutKind(scene.recommendedLayout)
-                            }
-                            if hasPinnedHero {
-                                triggerHeroGuardPulse()
-                            }
-                        } label: {
-                            Text("切回「\(scene.recommendedLayout.displayTitle)」")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(palette.copperAccent)
-                        }
-                        .buttonStyle(.plain)
-                    }
                 }
-                .padding(.horizontal, 4)
+                Spacer(minLength: 4)
+                Button {
+                    FolioHaptics.selection()
+                    aiPromptError = nil
+                    showAIDirectorSheet = true
+                } label: {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: "wand.and.stars")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(isCuratedActive ? "换个想法重画" : "AI 自由现画")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .foregroundStyle(palette.copperAccent)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("artboard_ai_freeform_button")
             }
+            .padding(.horizontal, 4)
 
             HStack(spacing: 7) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
+                        // Active Free-Form AI pill when LLM-authored ArtboardDocument is live
+                        if let doc = curatedDoc {
+                            Button {
+                                FolioHaptics.selection()
+                                aiPromptError = nil
+                                showAIDirectorSheet = true
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text("✦")
+                                        .font(.system(size: 10, weight: .bold))
+                                    Text(doc.direction.concept.count > 9 ? "AI 自由版" : doc.direction.concept)
+                                        .font(.system(size: 13, weight: .semibold))
+                                }
+                                .foregroundStyle(palette.primaryButtonFg)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 34)
+                                .background(palette.primaryButtonBg)
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        // Offline zero-network starter layouts (strictly airplane-mode / instant local fallbacks)
                         ForEach(orderedLayoutKinds) { kind in
-                            let isSelected = draft.layoutKind == kind
-                            let isRecommended = (scene.kind != .general && scene.recommendedLayout == kind)
+                            let isSelected = (!isCuratedActive && draft.layoutKind == kind)
+                            let isRecommended = (!isCuratedActive && scene.kind != .general && scene.recommendedLayout == kind)
                             Button {
                                 guard !isSelected else { return }
                                 FolioHaptics.selection()
@@ -554,7 +599,7 @@ public struct RealPhotoArtboardStageView: View {
                     .padding(.vertical, 1)
                 }
 
-                // Quick paper/ink tone shift (never mutates PublishMode!)
+                // Quick paper/ink tone shift (mutates free-form curated palette in-place when active!)
                 Button {
                     FolioHaptics.selection()
                     let hasPinnedHero = (store.snapshot.userLockedCoverToken != nil)
@@ -596,6 +641,109 @@ public struct RealPhotoArtboardStageView: View {
                 .buttonStyle(.plain)
             }
         }
+    }
+
+    private var freeformAIDirectorPromptSheet: some View {
+        let inspirationChips: [String] = [
+            "滑雪海拔档案 · 右上竖排宋体",
+            "Livehouse 演出票根 · 暗调粗黑",
+            "展览图录单页 · 大留白不对称",
+            "胶片接触印相 · 手帐注脚"
+        ]
+        return NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("不套固定场景模板——大模型直接用画布原语（18 款字体、横竖排、蒙版、矢量线与实采色卡）现画一版，本机 R1–R4 物理引擎兜底防压脸与对比度。")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(palette.secondaryText)
+                    .lineSpacing(2)
+
+                TextField("说说想要的感觉（留空则让大模型读懂画面自由发挥）", text: $aiPromptDraft)
+                    .font(.system(size: 15))
+                    .foregroundStyle(palette.primaryText)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 46)
+                    .background(palette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(palette.copperStroke, lineWidth: 1)
+                    )
+                    .submitLabel(.go)
+                    .onSubmit {
+                        submitFreeformAIDirectorPrompt()
+                    }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 7) {
+                        ForEach(inspirationChips, id: \.self) { chip in
+                            Button {
+                                FolioHaptics.selection()
+                                aiPromptDraft = chip
+                                aiPromptError = nil
+                            } label: {
+                                Text(chip)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(palette.primaryText)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .background(palette.ghostButtonBg)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                if let aiPromptError {
+                    Text(aiPromptError)
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.dangerText)
+                }
+
+                Button {
+                    submitFreeformAIDirectorPrompt()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "wand.and.stars")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text(aiPromptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "读懂画面 · 自由现画" : "按这个想法现画")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .background(palette.primaryButtonBg)
+                    .foregroundStyle(palette.primaryButtonFg)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Spacer(minLength: 0)
+            }
+            .padding(18)
+            .background(palette.canvas.ignoresSafeArea())
+            .navigationTitle("AI 自由现画")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") { showAIDirectorSheet = false }
+                        .foregroundStyle(palette.secondaryText)
+                }
+            }
+        }
+    }
+
+    private func submitFreeformAIDirectorPrompt() {
+        let trimmed = aiPromptDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            let errs = PrivacyFirewall.validateSensitiveText(trimmed, fieldLabel: "prompt", maxLength: 160)
+            if !errs.isEmpty {
+                aiPromptError = "想法限 160 字以内，且请勿输入手机号、邮箱、链接或经纬度"
+                FolioHaptics.notifyError()
+                return
+            }
+        }
+        aiPromptError = nil
+        showAIDirectorSheet = false
+        onRequestArtboardAIDirect?(trimmed.isEmpty ? nil : trimmed)
     }
 
     // MARK: - 3A. Compact Active-Photo Quick Tray (1-Tap Photo Selection + Visual Hero Pin)

@@ -332,10 +332,37 @@ extension SurfaceStore {
         outboundState = .localPreflight
     }
 
-    /// Issues a single-use cryptographic ConsentGrant bound to the exact JSON bytes of the current outbound payload.
+    /// Issues a single-use cryptographic ConsentGrant bound to the exact JSON bytes of the current outbound payload or upstream action.
     @discardableResult
     public func grantSessionConsent(editorialGoal: String?, actionId: String = "curate_stream") -> ConsentGrant? {
         snapshot.userConfirmedAudit = true
+        if actionId == "relayout_narrative" || actionId == "relayout_artboard" {
+            let prompt = (editorialGoal?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? editorialGoal!.trimmingCharacters(in: .whitespacesAndNewlines)
+                : "按画面语义自由现画零印画报，不套固定模板，严格保留已钉住的主角照片与调色参数"
+            let (wireData, violations) = PrivacyFirewall.encodeAndValidateRelayoutAction(
+                threadId: snapshot.threadId,
+                surfaceId: snapshot.surfaceId,
+                prompt: prompt,
+                actionId: actionId,
+                userConfirmed: true
+            )
+            guard violations.isEmpty, let wireData else {
+                activeConsentGrant = nil
+                refreshAuditReport()
+                return nil
+            }
+            let grant = PrivacyFirewall.issueConsentGrant(
+                host: normalizedServerHost,
+                actionId: actionId,
+                wireData: wireData,
+                frameCount: snapshot.eligibleFrames.count
+            )
+            activeConsentGrant = grant
+            refreshAuditReport()
+            return grant
+        }
+
         let payload = buildOutboundPrivacyPayload(editorialGoal: editorialGoal, confirmedOverride: true)
         let (wireData, report) = PrivacyFirewall.encodeAndInspectOutboundPayload(payload)
         guard report.isAllowed, let wireData else {
@@ -361,6 +388,26 @@ extension SurfaceStore {
 
     public func hasValidSessionConsent(editorialGoal: String?, actionId: String = "curate_stream") -> Bool {
         guard let grant = activeConsentGrant else { return false }
+        if actionId == "relayout_narrative" || actionId == "relayout_artboard" {
+            let prompt = (editorialGoal?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? editorialGoal!.trimmingCharacters(in: .whitespacesAndNewlines)
+                : "按画面语义自由现画零印画报，不套固定模板，严格保留已钉住的主角照片与调色参数"
+            let (wireData, violations) = PrivacyFirewall.encodeAndValidateRelayoutAction(
+                threadId: snapshot.threadId,
+                surfaceId: snapshot.surfaceId,
+                prompt: prompt,
+                actionId: actionId,
+                userConfirmed: true
+            )
+            guard violations.isEmpty, let wireData else { return false }
+            return PrivacyFirewall.verifyConsentGrant(
+                grant,
+                host: normalizedServerHost,
+                actionId: actionId,
+                wireData: wireData
+            ).isEmpty
+        }
+
         let payload = buildOutboundPrivacyPayload(editorialGoal: editorialGoal, confirmedOverride: true)
         let (wireData, report) = PrivacyFirewall.encodeAndInspectOutboundPayload(payload)
         guard report.isAllowed, let wireData else { return false }

@@ -700,8 +700,8 @@ public enum RealPhotoArtboardEngine {
         )
     }
 
-    /// Hydrates a streamed/curated `foliozero.artboard/1.0` document with on-device pixel sizes,
-    /// cached Vision `.human`/`.pet` face bounding boxes, local darkroom grades, and authentic EXIF `bind` context.
+    /// Hydrates a streamed/curated free-form `foliozero.artboard/1.0` document with on-device pixel sizes,
+    /// cached Vision `.human`/`.pet` face bounding boxes, local darkroom grades, user light-edits, and authentic EXIF `bind` context.
     private static func hydrateCuratedArtboard(
         _ rawDoc: ArtboardDocument,
         from snapshot: FolioSnapshot,
@@ -713,7 +713,21 @@ public enum RealPhotoArtboardEngine {
         let eligibleByToken = Dictionary(uniqueKeysWithValues: snapshot.eligibleFrames.map { ($0.assetToken, $0) })
         guard !eligibleByToken.isEmpty else { return nil }
 
+        let customTitleTrimmed: String? = {
+            let t = draft.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return t.isEmpty ? nil : t
+        }()
+        let customFootTrimmed: String? = {
+            let f = draft.customFootNote?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return f.isEmpty ? nil : f
+        }()
+        let activeNotesByToken: [String: String] = draft.notesByAssetToken.reduce(into: [:]) { acc, pair in
+            let cleaned = pair.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleaned.isEmpty { acc[pair.key] = cleaned }
+        }
+
         var photoMap: [String: String] = [:]
+        var photoRectByToken: [String: CGRect] = [:]
         var textMap: [String: ArtboardEditableTextTarget] = [:]
         var referencedTokens: [String] = []
         var seenTokens = Set<String>()
@@ -721,8 +735,9 @@ public enum RealPhotoArtboardEngine {
         var photoSeq = 0
         var textSeq = 0
         var missingEligibleAsset = false
+        var satisfiedNoteTokens = Set<String>()
 
-        func hydrateNodes(_ nodes: [ArtboardNode]) -> [ArtboardNode] {
+        func hydrateNodes(_ nodes: [ArtboardNode], groupOffset: CGPoint) -> [ArtboardNode] {
             nodes.map { node in
                 switch node {
                 case .photo(var p):
@@ -734,6 +749,14 @@ public enum RealPhotoArtboardEngine {
                     let nodeId = p.id ?? "curated_photo_\(photoSeq)"
                     p.id = nodeId
                     photoMap[nodeId] = p.asset
+                    if photoRectByToken[p.asset] == nil {
+                        photoRectByToken[p.asset] = CGRect(
+                            x: p.x + groupOffset.x,
+                            y: p.y + groupOffset.y,
+                            width: p.w,
+                            height: p.h
+                        )
+                    }
                     if seenTokens.insert(p.asset).inserted {
                         referencedTokens.append(p.asset)
                     }
@@ -749,14 +772,30 @@ public enum RealPhotoArtboardEngine {
                     textSeq += 1
                     let nodeId = t.id ?? "curated_text_\(textSeq)"
                     t.id = nodeId
-                    if t.bind?.key == .userTitle || t.role == .headline || t.role == .title {
+                    if nodeId.hasPrefix("note::") {
+                        let tok = String(nodeId.dropFirst("note::".count))
+                        if let updatedNote = activeNotesByToken[tok] {
+                            t.text = updatedNote
+                            textMap[nodeId] = .photoNote(assetToken: tok)
+                            satisfiedNoteTokens.insert(tok)
+                        }
+                    } else if t.bind?.key == .userTitle || t.role == .headline || t.role == .title {
                         if !textMap.values.contains(.posterTitle) {
                             textMap[nodeId] = .posterTitle
+                            if let customTitleTrimmed {
+                                t.text = customTitleTrimmed
+                            }
+                        }
+                    } else if (t.bind?.key == .userPlace || t.role == .caption) && !textMap.values.contains(.footNote) {
+                        textMap[nodeId] = .footNote
+                        if let customFootTrimmed {
+                            t.text = customFootTrimmed
                         }
                     }
                     return .text(t)
                 case .group(var g):
-                    g.children = hydrateNodes(g.children)
+                    let nextOffset = CGPoint(x: groupOffset.x + (g.x ?? 0), y: groupOffset.y + (g.y ?? 0))
+                    g.children = hydrateNodes(g.children, groupOffset: nextOffset)
                     return .group(g)
                 default:
                     return node
@@ -765,8 +804,48 @@ public enum RealPhotoArtboardEngine {
         }
 
         var doc = rawDoc
-        doc.nodes = hydrateNodes(doc.nodes)
+        doc.nodes = hydrateNodes(doc.nodes, groupOffset: .zero)
         guard !missingEligibleAsset, !referencedTokens.isEmpty else { return nil }
+
+        // Inject any user-added photo-bound notes on top of free-form layouts (R2/R3/R4 will solve collision & contrast!)
+        let fallbackNoteStyleKey: String = {
+            if doc.designSystem.fonts["note"] != nil { return "note" }
+            if doc.designSystem.fonts["body"] != nil { return "body" }
+            if doc.designSystem.fonts["caption"] != nil { return "caption" }
+            return doc.designSystem.fonts.keys.sorted().first ?? "body"
+        }()
+        if doc.designSystem.fonts[fallbackNoteStyleKey] == nil {
+            doc.designSystem.fonts[fallbackNoteStyleKey] = ArtboardFontStyle(
+                family: .PingFangSC,
+                weight: .regular,
+                size: 24,
+                lineHeight: 1.36,
+                fill: doc.designSystem.palette["ink"] != nil ? "ink" : "#221E1A"
+            )
+        }
+        for tok in referencedTokens where !satisfiedNoteTokens.contains(tok) {
+            guard let noteText = activeNotesByToken[tok],
+                  let pRect = photoRectByToken[tok]
+            else { continue }
+            let nid = "note::\(tok)"
+            let noteW = max(220, min(doc.canvas.width - 96, Double(pRect.width)))
+            let noteX = max(48, min(doc.canvas.width - 48 - noteW, Double(pRect.minX)))
+            let noteY = min(doc.canvas.height - 88, Double(pRect.maxY) + 12)
+            doc.nodes.append(.text(ArtboardTextNode(
+                id: nid,
+                role: .caption,
+                x: noteX,
+                y: noteY,
+                w: noteW,
+                h: 56,
+                text: noteText,
+                style: fallbackNoteStyleKey,
+                align: .start,
+                vAlign: .top,
+                maxLines: 2
+            )))
+            textMap[nid] = .photoNote(assetToken: tok)
+        }
 
         let heroToken = primaryHeroToken ?? referencedTokens[0]
         if let pinned = snapshot.userLockedCoverToken,
@@ -832,9 +911,7 @@ public enum RealPhotoArtboardEngine {
             assetStore: assetStore
         )
         let userTitle: String? = {
-            if let custom = draft.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
-                return custom
-            }
+            if let customTitleTrimmed { return customTitleTrimmed }
             if let anchor = snapshot.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty {
                 return anchor
             }
@@ -842,14 +919,14 @@ public enum RealPhotoArtboardEngine {
         }()
         let bindContext = ArtboardBindContext(
             exifDate: authenticDate,
-            userPlace: nil,
+            userPlace: customFootTrimmed,
             userTitle: userTitle,
             peopleCount: nil
         )
 
         let inferredLayout = RealPhotoArtboardLayoutKind.fromProtocolIdentifier(doc.direction.axes.layout) ?? draft.layoutKind
         let docBytesCount = (try? JSONEncoder().encode(doc).count) ?? doc.nodes.count
-        let rawSig = (hashParts + [doc.id, "\(docBytesCount)", userTitle ?? "", authenticDate.map(formatAuthenticDateTime) ?? ""]).joined(separator: "||")
+        let rawSig = (hashParts + [doc.id, "\(docBytesCount)", draft.draftSignature, userTitle ?? "", authenticDate.map(formatAuthenticDateTime) ?? ""]).joined(separator: "||")
         let sigDigest = SHA256.hash(data: Data(rawSig.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
         let cacheKey = ArtboardRenderCacheKey(
             projectId: snapshot.tripId,

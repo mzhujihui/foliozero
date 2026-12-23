@@ -96,9 +96,9 @@
 | **协议与契约** | 5 份 JSON Schema（`ag-ui-events`、`a2ui-catalog.v1`、`artboard.v1`、`privacy-payload`、`grading-math`） | **已实现（Implemented）** | 由 `pnpm run check:spec` 自动校验 |
 | **黄金剧本与混沌门禁** | Kyoto 15 帧初次编排 + 10 帧原地重排 + 12 张内置画报 + 18 项混沌/防火墙反例 | **已实现（Implemented）** | 零依赖门禁 + `Spec ↔ Server ↔ Swift` 三方组件与画报图元双向差集校验 |
 | **确定性调色引擎** | `scripts/checks/grading-engine.mjs` 与 Swift `GradingEngine.swift` 同组阻尼与原子撤销 | **已实现（Implemented）** | JS/Swift 双端 1:1 一致，自动排除 `night_scene` 与 `portrait`，零网络请求 |
-| **参考服务端** | Hono SSE `/v1/runs/stream`、`/v1/artboards/stream`、离散动作 `/v1/runs/:runId/actions`、`/mcp` | **已实现（Implemented）** | `streamObject` 真流式增量推送、RFC 6902 `relayout_artboard` 原地重排、`RunStore` LRU/TTL 回收 |
+| **参考服务端** | Hono SSE `/v1/runs/stream`、`/v1/artboards/stream`、离散动作 `/v1/runs/:runId/actions`、`/mcp`（含 `curate_artboard`） | **已实现（Implemented）** | 无预设大模型直出 `foliozero.artboard/1.0` 原语树、`streamObject` 真流式推送、RFC 6902 `patchArtboard` 最小差分、`RunStore` LRU/TTL 回收 |
 | **Web 体验与物理透视台** | 零后端暗房主页、AG-UI 1.0 × A2UI v1.0 协议台与 **「R1–R4 物理避让透视实验室」**（`apps/inspector/`） | **已实现（Implemented）** | 60fps 拖拽标题碰撞退避、实时 `16×16` OKLCH 对比度求解、15s 自动巡航演示、零外部 CDN |
-| **iOS 原生端（零印 · FolioZero）** | `apps/ios/FolioZeroKit` 与 `FolioZeroApp`（模块化 `SurfaceStore` / `ProjectArchiveStore` / `StreamingImportCoordinator` / `A2UITransactionValidator` / `ExportSessionGuard`、统一 `ArtboardDirectorProvider` 端云/Apple `FoundationModels` 接缝、6 大真图画报自适应引擎、R1–R4 端侧物理排版约束求解器、Display P3 1200×1600 / 2048px 严格导出、SHA-256 字节绑定 `ConsentGrant`） | **已实现（Implemented）** | 85 项 SwiftPM 单元测试覆盖核心契约与物理渲染，已完成模拟器与真机实测 |
+| **iOS 原生端（零印 · FolioZero）** | `apps/ios/FolioZeroKit` 与 `FolioZeroApp`（模块化 `SurfaceStore` 内核、无预设大模型自由现画 + 端侧 Apple `FoundationModels` 原语构图 + 离线无网速排兜底、协作微调原地保留 AI 节点树、R1–R4 端侧物理排版约束求解器、Display P3 1200×1600 / 2048px 严格导出、SHA-256 字节绑定 `ConsentGrant`） | **已实现（Implemented）** | 86 项 SwiftPM 单元测试覆盖核心契约、无预设自由画报与物理渲染，已完成模拟器与真机实测 |
 | **端侧小模型接缝（台阶 2）** | Swift `VisionCaptionProvider` 可插拔协议接口（对接 FastVLM / MLX Swift 本地眼睛） | **接缝就绪 / 规划中** | 协议与默认 `NoOpVisionCaptionProvider` 已落地；可选量化权重下载规划在 v1.1（详见 ADR-002） |
 | **系统扩展与写回** | iOS Share Extension 系统分享扩展 | **规划中（Planned）** | Share Extension 规划中；当前通过 PhotoKit 仅追加写入 Display P3 高清成片并记录 `SelfExportLedger`，永不修改或删除系统相册原照片 |
 
@@ -141,8 +141,8 @@ swift test --package-path apps/ios/FolioZeroKit
 2. `check:inspector`：校验静态体验台的 `data/scenarios.js`、`grading-engine.js` 与 6 张实拍样片零漂移。
 3. `test:checks`：确定性调色算法、原子撤销快照与 A2UI / Artboard v1 校验器单测（7/7）。
 4. `test:inspector`：回放状态机、Patch-in-Place 锁图保留、R1–R4 物理避让透视实验室、零外部 CDN 与混沌拦截单测（7/7）。
-5. `test:server`：TypeScript 类型检查与 `streamObject` 真流式 SSE、`/v1/artboards/stream`、RFC 6902 `relayout_artboard`、`RunStore` LRU/TTL 与 `/mcp` 集成测试（12/12）。
-6. `swift test`：原生 SwiftPM 单元测试，覆盖 `CollectionSceneBrief` 6 大画报场景自适应路由、统一 `ArtboardDirectorProvider` 接缝、R1–R4 物理约束求解器、模块化 `SurfaceStore` 子系统、百张流式导入 SHA-256 去重、Display P3 严格导出、字节绑定 `ConsentGrant` 与统一单一撤销（85/85）。
+5. `test:server`：TypeScript 类型检查与无预设大模型直出 `foliozero.artboard/1.0` 节点树、`streamObject` 真流式 SSE、RFC 6902 `relayout_artboard`、`RunStore` LRU/TTL 与 `/mcp`（含 `curate_artboard`）集成测试（13/13）。
+6. `swift test`：原生 SwiftPM 单元测试，覆盖无预设自由画报原语生成与协作微调原地保留、统一 `ArtboardDirectorProvider` 接缝、离线无网兜底路由、R1–R4 物理约束求解器、模块化 `SurfaceStore` 子系统、百张流式导入 SHA-256 去重、Display P3 严格导出、字节绑定 `ConsentGrant` 与统一单一撤销（86/86）。
 
 ### 2. 运行原生 iOS App（零印 · FolioZero）
 

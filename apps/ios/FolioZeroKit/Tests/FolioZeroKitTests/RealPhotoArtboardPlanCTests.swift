@@ -563,4 +563,178 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
         XCTAssertTrue(hijackRes.errors.contains { $0.hasPrefix("LOCKED_FRAME_OVERWRITE_FORBIDDEN") })
         XCTAssertEqual(store.snapshot, snapshotBeforeHijack)
     }
+
+    // 7. Unrestricted Free-Form LLM `ArtboardDocument` (zero preset 6-scene enum!):
+    //    - Directly authors a bespoke `vertical-rl` Alpine Ski Elevation Poster with contour SVG path & stampNotch mask
+    //    - Renders 1200x1600 Display P3 with 0 R1–R4 violations
+    //    - Cooperative edits (`setArtboardCustomTitle`, `setArtboardNote`, `cycleArtboardToneVariant`, `replaceArtboardPhoto`, `pinArtboardHero`)
+    //      mutate/hydrate the free-form AI document IN-PLACE (`isDirectorCurated == true`) rather than wiping it back to an offline preset!
+    @MainActor
+    func testFreeformNonPresetArtboardSurvivesCooperativeEditsAndSolvesR1ToR4() async throws {
+        let dir = makeTempDir("FreeformLLMArtboard")
+        let assetStore = LocalAssetStore(baseDirectory: dir.appendingPathComponent("assets"))
+        let store = SurfaceStore(
+            storageURL: dir.appendingPathComponent("folio.json"),
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false,
+            startWithEmptyLandingWhenNoUserProject: true
+        )
+
+        let j1 = try makeSyntheticJPEG(width: 1080, height: 1440, r: 0.78, g: 0.84, b: 0.90)
+        let j2 = try makeSyntheticJPEG(width: 1440, height: 1080, r: 0.24, g: 0.36, b: 0.48)
+        let j3 = try makeSyntheticJPEG(width: 1200, height: 1200, r: 0.56, g: 0.64, b: 0.72)
+        await store.importStreamingPhotoBatch(items: [(j1, "jpg"), (j2, "jpg"), (j3, "jpg")], createNewProject: true)
+
+        let frames = store.snapshot.eligibleFrames
+        XCTAssertEqual(frames.count, 3)
+        let tok0 = frames[0].assetToken
+        let tok1 = frames[1].assetToken
+        let tok2 = frames[2].assetToken
+        store.pinArtboardHero(assetToken: tok0)
+
+        let freeformDirector = OnDeviceFoundationModelArtboardDirector(
+            assetStore: assetStore,
+            fallbackToOfflineWhenUnavailable: false
+        ) { _, eligibleFrames, _, lockedHero in
+            XCTAssertEqual(eligibleFrames.count, 3)
+            XCTAssertEqual(lockedHero, tok0)
+
+            let bespokeDoc = ArtboardDocument(
+                id: "freeform_alpine_ski_elevation_v1",
+                direction: ArtboardDirection(
+                    title: "北大壶雪线档案",
+                    concept: "滑雪海拔等高线竖排海报",
+                    voice: "alpine_contour_vertical",
+                    why: "根据雪场冷蓝高调画面自由构图，右上竖排宋体标题配等高线虚线与邮票齿孔主图。",
+                    axes: ArtboardDirectionAxes(
+                        layout: "alpine_elevation_asymmetric_vertical",
+                        palette: "glacier_slate_ice",
+                        type: "SongtiSC vertical-rl + Menlo",
+                        material: "newsprint",
+                        density: .balanced,
+                        voice: "滑雪海拔等高线竖排海报"
+                    )
+                ),
+                canvas: ArtboardCanvas(width: 1200, height: 1600, publishMode: .carousel34, background: "paper", safeInset: 48),
+                designSystem: ArtboardDesignSystem(
+                    palette: [
+                        "paper": "#EEF3F7",
+                        "card": "#F9FCFE",
+                        "ink": "#14202B",
+                        "muted": "#516273",
+                        "rule": "#C4D1DC",
+                        "accent": "#2E6F9E",
+                    ],
+                    fonts: [
+                        "headline": ArtboardFontStyle(family: .SongtiSC, weight: .bold, size: 54, letterSpacing: 4.0, lineHeight: 1.25, fill: "ink"),
+                        "body": ArtboardFontStyle(family: .PingFangSC, weight: .regular, size: 24, lineHeight: 1.35, fill: "muted"),
+                        "mono": ArtboardFontStyle(family: .Menlo, weight: .regular, size: 20, letterSpacing: 1.5, fill: "accent"),
+                    ],
+                    textures: [
+                        ArtboardCanvasTexture(kind: .newsprint, intensity: 0.18, seed: 17, layer: .under),
+                    ]
+                ),
+                nodes: [
+                    .path(ArtboardPathNode(
+                        id: "ski_contour_curve",
+                        opacity: 0.7,
+                        role: .decor,
+                        d: "M 64 210 Q 420 130 760 240 T 1136 180",
+                        fill: "none",
+                        stroke: "rule",
+                        strokeWidth: 2,
+                        dash: [10, 6]
+                    )),
+                    .photo(ArtboardPhotoNode(
+                        id: "ski_hero",
+                        role: .hero,
+                        x: 84,
+                        y: 112,
+                        w: 840,
+                        h: 900,
+                        asset: tok0,
+                        mask: ArtboardPhotoMask(shape: .stampNotch, notch: 9, step: 26, border: 16, frameFill: "#F9FCFE"),
+                        cropIntent: .salientCenter
+                    )),
+                    .text(ArtboardTextNode(
+                        id: "ski_vertical_title",
+                        role: .headline,
+                        x: 968,
+                        y: 120,
+                        w: 140,
+                        h: 740,
+                        text: "北大壶雪线档案",
+                        style: "headline",
+                        writingMode: .verticalRL,
+                        bind: ArtboardTextBind(key: .userTitle)
+                    )),
+                    .photo(ArtboardPhotoNode(
+                        id: "ski_support",
+                        role: .support,
+                        x: 84,
+                        y: 1056,
+                        w: 480,
+                        h: 380,
+                        asset: tok1,
+                        mask: ArtboardPhotoMask(shape: .roundedRect, radius: 10),
+                        cropIntent: .salientCenter
+                    )),
+                    .text(ArtboardTextNode(
+                        id: "ski_elev_caption",
+                        role: .caption,
+                        x: 604,
+                        y: 1120,
+                        w: 496,
+                        h: 120,
+                        text: "粉雪与冷杉林道",
+                        style: "body",
+                        maxLines: 2,
+                        bind: ArtboardTextBind(key: .userPlace)
+                    )),
+                ]
+            )
+            return OnDeviceFreeformArtboardOutput(
+                document: bespokeDoc,
+                reasoningSummary: "自由现画：不套预设模板，构建竖排等高线滑雪档案。",
+                assistantSummary: "已为你自由现画滑雪海拔海报。"
+            )
+        }
+
+        let dirRes = try await store.runArtboardDirector(freeformDirector, prompt: "滑雪海拔竖排海报")
+        XCTAssertTrue(dirRes.committed, "Free-form artboard must commit cleanly: \(dirRes.errors)")
+        XCTAssertEqual(store.snapshot.curatedArtboardDocument?.direction.axes.layout, "alpine_elevation_asymmetric_vertical")
+        XCTAssertNil(RealPhotoArtboardLayoutKind.fromProtocolIdentifier("alpine_elevation_asymmetric_vertical"), "Layout must NOT be one of the 6 presets")
+
+        // Cooperative edits MUST preserve `curatedArtboardDocument` (`isDirectorCurated == true`)!
+        store.setArtboardCustomTitle("零下十八度首滑")
+        store.setArtboardCustomFootNote("山顶风雪实录")
+        store.setArtboardNote("缆车刚冲出云海", forAssetToken: tok1)
+        store.cycleArtboardToneVariant() // Shifts palette in-place without wiping free-form nodes
+        store.replaceArtboardPhoto(oldToken: tok1, with: tok2, keepNote: true)
+        store.pinArtboardHero(assetToken: tok2)
+
+        XCTAssertNotNil(store.snapshot.curatedArtboardDocument, "Cooperative edits must never wipe free-form LLM artboard")
+
+        let hydrated = try XCTUnwrap(RealPhotoArtboardEngine.buildArtboard(from: store.snapshot, assetStore: assetStore))
+        XCTAssertTrue(hydrated.isDirectorCurated)
+        XCTAssertEqual(hydrated.heroToken, tok2, "Pinning tok2 must swap it into the free-form hero slot")
+        XCTAssertTrue(hydrated.includedTokens.contains(tok0))
+        XCTAssertTrue(hydrated.includedTokens.contains(tok2))
+
+        let texts = allTextStrings(in: hydrated.document)
+        XCTAssertTrue(texts.contains("零下十八度首滑"), "Custom title must hydrate user_title bind on free-form vertical-rl node")
+        XCTAssertTrue(texts.contains("山顶风雪实录"), "Custom footnote must hydrate user_footnote bind on free-form node")
+        XCTAssertTrue(texts.contains("缆车刚冲出云海"), "Photo-bound note must follow swapped photo onto free-form artboard")
+
+        let (cgOpt, report) = RealPhotoArtboardEngine.render(output: hydrated, scale: 1.0, strict: true, assetStore: assetStore)
+        let cg = try XCTUnwrap(cgOpt)
+        XCTAssertEqual(cg.width, 1200)
+        XCTAssertEqual(cg.height, 1600)
+        XCTAssertEqual(cg.colorSpace?.name, CGColorSpace.displayP3)
+        XCTAssertTrue(report.unresolvedViolations.isEmpty, "R1-R4 solver must keep bespoke free-form layout violation-free: \(report.unresolvedViolations)")
+
+        // Explicit switch to an offline starter layout exits curated mode intentionally
+        store.setArtboardLayoutKind(.thisMoment)
+        XCTAssertNil(store.snapshot.curatedArtboardDocument)
+    }
 }

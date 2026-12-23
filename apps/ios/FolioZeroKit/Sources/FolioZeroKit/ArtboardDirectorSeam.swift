@@ -1,12 +1,13 @@
+import CoreGraphics
 import Foundation
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
 
-// MARK: - Unified Artboard Art Director Seam (Offline / Apple Foundation Models / Cloud BYOK)
+// MARK: - Unified Artboard Art Director Seam (Free-Form LLM DSL / Apple Foundation Models / Offline Fallback)
 
 /// Identifies which Artboard Art Director engine produced a `foliozero.artboard.v1` AG-UI event stream.
-/// All three backends converge onto the exact same `SurfaceStore.applyEventBatchAtomically` transaction gate
+/// All backends converge onto the exact same `SurfaceStore.applyEventBatchAtomically` transaction gate
 /// and on-device `ArtboardConstraintSolver` (R1–R4) + Display P3 `ArtboardNativeRenderer`.
 public enum ArtboardDirectorBackendKind: String, Codable, Sendable, CaseIterable {
     case offlineSceneBrief = "offline_scene_brief"
@@ -16,11 +17,11 @@ public enum ArtboardDirectorBackendKind: String, Codable, Sendable, CaseIterable
     public var displayName: String {
         switch self {
         case .offlineSceneBrief:
-            return "本机场景引擎"
+            return "本机无网兜底速排"
         case .onDeviceFoundationModels:
-            return "本机 Apple Foundation Models"
+            return "本机 Apple Foundation Models 自由现画"
         case .remoteBYOK:
-            return "云端 BYOK 艺术总监"
+            return "云端大模型自由现画"
         }
     }
 }
@@ -97,8 +98,72 @@ public struct ArtboardDirectorRunOutput: Sendable {
     }
 }
 
-/// Lightweight creative plan that an on-device small model (`FoundationModels`) or custom local model produces,
-/// which is then deterministically compiled into a schema-valid `ArtboardDocument` while honoring `userLockedCoverToken`.
+/// Unrestricted free-form `foliozero.artboard/1.0` output directly authored by an LLM (zero preset scene enum ceiling).
+public struct OnDeviceFreeformArtboardOutput: Codable, Sendable, Equatable {
+    public var document: ArtboardDocument
+    public let reasoningSummary: String
+    public let assistantSummary: String
+
+    public init(
+        document: ArtboardDocument,
+        reasoningSummary: String,
+        assistantSummary: String
+    ) {
+        self.document = document
+        self.reasoningSummary = reasoningSummary
+        self.assistantSummary = assistantSummary
+    }
+}
+
+/// Parametric primitive composition spec for compact 3B on-device models (e.g. Apple `SystemLanguageModel`)
+/// when emitting compact design tokens instead of a full multi-kilobyte JSON node tree — still 100% free of fixed scene templates!
+public struct OnDevicePrimitiveCompositionSpec: Codable, Sendable, Equatable {
+    public let conceptTitle: String
+    public let writingMode: ArtboardWritingMode
+    public let headlineFont: ArtboardFontFamily
+    public let maskShape: ArtboardMaskShape
+    public let textureKind: ArtboardTextureKind
+    public let paperHex: String
+    public let inkHex: String
+    public let accentHex: String
+    public let ornamentKind: String // e.g. "contour", "monograph", "polaroid", "ticket", "minimal"
+    public let headline: String?
+    public let deckNote: String?
+    public let reasoningSummary: String
+    public let assistantSummary: String
+
+    public init(
+        conceptTitle: String,
+        writingMode: ArtboardWritingMode = .horizontalTB,
+        headlineFont: ArtboardFontFamily = .SongtiSC,
+        maskShape: ArtboardMaskShape = .roundedRect,
+        textureKind: ArtboardTextureKind = .paperFiber,
+        paperHex: String = "#F4EFE6",
+        inkHex: String = "#221E1A",
+        accentHex: String = "#B54935",
+        ornamentKind: String = "monograph",
+        headline: String? = nil,
+        deckNote: String? = nil,
+        reasoningSummary: String,
+        assistantSummary: String
+    ) {
+        self.conceptTitle = conceptTitle
+        self.writingMode = writingMode
+        self.headlineFont = headlineFont
+        self.maskShape = maskShape
+        self.textureKind = textureKind
+        self.paperHex = paperHex
+        self.inkHex = inkHex
+        self.accentHex = accentHex
+        self.ornamentKind = ornamentKind
+        self.headline = headline
+        self.deckNote = deckNote
+        self.reasoningSummary = reasoningSummary
+        self.assistantSummary = assistantSummary
+    }
+}
+
+/// Legacy lightweight fallback plan kept for backward-compatible offline tests.
 public struct OnDeviceArtboardCreativePlan: Codable, Sendable, Equatable {
     public let layoutKind: RealPhotoArtboardLayoutKind
     public let toneVariantIndex: Int
@@ -131,7 +196,7 @@ public protocol ArtboardDirectorProvider: Sendable {
     func directArtboard(input: ArtboardDirectorInput) async throws -> ArtboardDirectorRunOutput
 }
 
-// MARK: - Shared AG-UI Event Stream Envelope Builder for On-Device Directors
+// MARK: - Shared AG-UI Event Stream Envelope & Free-Form Primitive Synthesizer
 
 enum ArtboardAgUiEnvelopeBuilder {
     static func parseRequestedLayout(from prompt: String?) -> (layout: RealPhotoArtboardLayoutKind?, toneVariant: Int?) {
@@ -173,6 +238,338 @@ enum ArtboardAgUiEnvelopeBuilder {
             return nil
         }()
         return (layout, tone)
+    }
+
+    /// Enforces locked hero ownership on any free-form LLM-generated `ArtboardDocument` so `userLockedCoverToken` is never hijacked.
+    static func enforceLockedHero(
+        in rawDoc: ArtboardDocument,
+        lockedHeroToken: String?,
+        eligibleFrames: [SemanticFrame]
+    ) -> (document: ArtboardDocument, heroToken: String) {
+        var doc = rawDoc
+        let eligibleSet = Set(eligibleFrames.map(\.assetToken))
+
+        var foundHeroToken: String?
+        func findFirstHero(_ list: [ArtboardNode]) {
+            for n in list where foundHeroToken == nil {
+                switch n {
+                case .photo(let p) where p.role == .hero:
+                    foundHeroToken = p.asset
+                case .group(let g):
+                    findFirstHero(g.children)
+                default:
+                    break
+                }
+            }
+        }
+        findFirstHero(doc.nodes)
+
+        if foundHeroToken == nil {
+            for idx in doc.nodes.indices {
+                if case .photo(var p) = doc.nodes[idx] {
+                    p.role = .hero
+                    doc.nodes[idx] = .photo(p)
+                    foundHeroToken = p.asset
+                    break
+                }
+            }
+        }
+
+        if let locked = lockedHeroToken, eligibleSet.contains(locked), foundHeroToken != locked {
+            let displaced = foundHeroToken
+            var heroSwapped = false
+            func swapLockedIntoHero(_ list: [ArtboardNode]) -> [ArtboardNode] {
+                list.map { node in
+                    switch node {
+                    case .photo(var p):
+                        if !heroSwapped && (p.role == .hero || displaced == nil) {
+                            heroSwapped = true
+                            p.role = .hero
+                            p.asset = locked
+                            return .photo(p)
+                        } else if p.asset == locked, let disp = displaced {
+                            p.asset = disp
+                            return .photo(p)
+                        }
+                        return .photo(p)
+                    case .group(var g):
+                        g.children = swapLockedIntoHero(g.children)
+                        return .group(g)
+                    default:
+                        return node
+                    }
+                }
+            }
+            doc.nodes = swapLockedIntoHero(doc.nodes)
+            foundHeroToken = locked
+        }
+
+        return (doc, foundHeroToken ?? lockedHeroToken ?? eligibleFrames.first?.assetToken ?? "")
+    }
+
+    /// Synthesizes a genuinely bespoke free-form `ArtboardDocument` from open-ended graphic primitives
+    /// (vertical-rl vs horizontal-tb, arbitrary font family, arbitrary paper/ink/accent hexes, contour/monograph ornaments).
+    static func synthesizeFreeformDocument(
+        spec: OnDevicePrimitiveCompositionSpec,
+        snapshot: FolioSnapshot
+    ) throws -> (document: ArtboardDocument, heroToken: String) {
+        let draft = snapshot.resolvedArtboardDraft()
+        let (selectedFrames, heroToken) = RealPhotoArtboardEngine.selectPosterFrames(from: snapshot, draft: draft)
+        guard !selectedFrames.isEmpty else {
+            throw ArtboardDirectorError.noEligibleFrames
+        }
+        let heroFrame = selectedFrames.first(where: { $0.assetToken == heroToken }) ?? selectedFrames[0]
+        let supportFrames = selectedFrames.filter { $0.assetToken != heroFrame.assetToken }
+
+        let paperHex = ArtboardColor.parse(spec.paperHex) != nil ? spec.paperHex : "#F4EFE6"
+        let inkHex = ArtboardColor.parse(spec.inkHex) != nil ? spec.inkHex : "#201D1A"
+        let accentHex = ArtboardColor.parse(spec.accentHex) != nil ? spec.accentHex : (heroFrame.dominantPalette.first ?? "#B54935")
+        let paperLum = ArtboardColor.parse(paperHex)?.relativeLuminance ?? 0.85
+        let isDark = paperLum < 0.22
+        let mutedHex = isDark ? "#9CA6B2" : "#696158"
+        let ruleHex = isDark ? "#333A42" : "#D8CFC2"
+        let cardHex = isDark ? "#1C2127" : "#FCF9F3"
+
+        let validHeadlineWeight: ArtboardFontWeight = {
+            if ArtboardFontRegistry.isWeightAvailable(.bold, for: spec.headlineFont) { return .bold }
+            if ArtboardFontRegistry.isWeightAvailable(.semibold, for: spec.headlineFont) { return .semibold }
+            if ArtboardFontRegistry.isWeightAvailable(.medium, for: spec.headlineFont) { return .medium }
+            return .regular
+        }()
+
+        let designSystem = ArtboardDesignSystem(
+            palette: [
+                "paper": paperHex,
+                "card": cardHex,
+                "ink": inkHex,
+                "muted": mutedHex,
+                "rule": ruleHex,
+                "accent": accentHex,
+            ],
+            fonts: [
+                "headline": ArtboardFontStyle(
+                    family: spec.headlineFont,
+                    weight: validHeadlineWeight,
+                    size: spec.writingMode == .verticalRL ? 56 : 52,
+                    letterSpacing: spec.writingMode == .verticalRL ? 3.5 : 1.8,
+                    lineHeight: 1.24,
+                    fill: "ink"
+                ),
+                "body": ArtboardFontStyle(family: .PingFangSC, weight: .regular, size: 24, lineHeight: 1.38, fill: "muted"),
+                "mono": ArtboardFontStyle(family: .Menlo, weight: .regular, size: 20, letterSpacing: 1.6, fill: "accent"),
+            ],
+            textures: [
+                ArtboardCanvasTexture(kind: spec.textureKind, intensity: isDark ? 0.16 : 0.20, seed: 23, layer: .under),
+            ]
+        )
+
+        var nodes: [ArtboardNode] = []
+
+        // Free-form vector ornament layer
+        if spec.ornamentKind == "contour" {
+            nodes.append(.path(ArtboardPathNode(
+                id: "ornament_contour_1",
+                opacity: 0.65,
+                role: .decor,
+                d: "M 56 220 Q 380 140 720 250 T 1144 190",
+                fill: "none",
+                stroke: "rule",
+                strokeWidth: 2,
+                dash: [8, 6]
+            )))
+        } else {
+            nodes.append(.rect(ArtboardRectNode(
+                id: "ornament_frame",
+                role: .decor,
+                x: 48,
+                y: 48,
+                w: 1104,
+                h: 1504,
+                r: 14,
+                fill: "card",
+                stroke: "rule",
+                strokeWidth: 1.5
+            )))
+        }
+
+        let mask: ArtboardPhotoMask = {
+            switch spec.maskShape {
+            case .polaroid:
+                return ArtboardPhotoMask(shape: .polaroid, border: 22, bottom: 88, frameFill: cardHex)
+            case .stampNotch:
+                return ArtboardPhotoMask(shape: .stampNotch, notch: 9, step: 26, border: 18, frameFill: cardHex)
+            case .tornEdge:
+                return ArtboardPhotoMask(shape: .tornEdge, step: 18, amplitude: 8, seed: 11)
+            case .circle:
+                return ArtboardPhotoMask(shape: .circle)
+            case .rect:
+                return ArtboardPhotoMask(shape: .rect)
+            case .roundedRect:
+                return ArtboardPhotoMask(shape: .roundedRect, radius: 12)
+            }
+        }()
+
+        let resolvedHeadline = spec.headline?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let titleText = (resolvedHeadline?.isEmpty == false ? resolvedHeadline! : (snapshot.narrativeAnchor ?? spec.conceptTitle))
+
+        if spec.writingMode == .verticalRL {
+            // Vertical CJK asymmetric composition: tall hero on left, vertical masthead column on top-right
+            let heroH: Double = supportFrames.isEmpty ? 1140 : 880
+            nodes.append(.photo(ArtboardPhotoNode(
+                id: "freeform_hero",
+                role: .hero,
+                x: 84,
+                y: 108,
+                w: 848,
+                h: heroH,
+                asset: heroFrame.assetToken,
+                mask: mask,
+                cropIntent: heroFrame.containsPortrait == true ? .keepAllFaces : .salientCenter,
+                shadow: ArtboardShadow(dx: 0, dy: 12, blur: 26, color: "#000000", opacity: isDark ? 0.35 : 0.12)
+            )))
+            nodes.append(.text(ArtboardTextNode(
+                id: "freeform_headline",
+                role: .headline,
+                x: 968,
+                y: 116,
+                w: 140,
+                h: 760,
+                text: titleText,
+                style: "headline",
+                writingMode: .verticalRL,
+                bind: ArtboardTextBind(key: .userTitle)
+            )))
+            if let sub = supportFrames.first {
+                nodes.append(.photo(ArtboardPhotoNode(
+                    id: "freeform_support_1",
+                    role: .support,
+                    x: 84,
+                    y: 1024,
+                    w: 460,
+                    h: 440,
+                    asset: sub.assetToken,
+                    mask: ArtboardPhotoMask(shape: .roundedRect, radius: 10),
+                    cropIntent: sub.containsPortrait == true ? .keepAllFaces : .salientCenter
+                )))
+            }
+            if let note = spec.deckNote, !note.isEmpty {
+                nodes.append(.text(ArtboardTextNode(
+                    id: "freeform_deck",
+                    role: .caption,
+                    x: supportFrames.isEmpty ? 84 : 580,
+                    y: supportFrames.isEmpty ? 1290 : 1080,
+                    w: supportFrames.isEmpty ? 840 : 520,
+                    h: 160,
+                    text: note,
+                    style: "body",
+                    maxLines: 3
+                )))
+            }
+        } else {
+            let heroH: Double = supportFrames.isEmpty ? 980 : 720
+            nodes.append(.text(ArtboardTextNode(
+                id: "freeform_kicker",
+                role: .label,
+                x: 92,
+                y: 88,
+                w: 680,
+                h: 32,
+                text: spec.conceptTitle.uppercased(),
+                style: "mono"
+            )))
+            nodes.append(.photo(ArtboardPhotoNode(
+                id: "freeform_hero",
+                role: .hero,
+                x: 92,
+                y: 144,
+                w: 1016,
+                h: heroH,
+                asset: heroFrame.assetToken,
+                mask: mask,
+                cropIntent: heroFrame.containsPortrait == true ? .keepAllFaces : .salientCenter,
+                shadow: ArtboardShadow(dx: 0, dy: 12, blur: 26, color: "#000000", opacity: isDark ? 0.35 : 0.12)
+            )))
+            var nextY = 144 + heroH + 32
+            if !supportFrames.isEmpty {
+                let subs = Array(supportFrames.prefix(2))
+                let gap: Double = 24
+                let eachW = (1016.0 - gap * Double(subs.count - 1)) / Double(subs.count)
+                for (i, sf) in subs.enumerated() {
+                    nodes.append(.photo(ArtboardPhotoNode(
+                        id: "freeform_support_\(i + 1)",
+                        role: .support,
+                        x: 92 + Double(i) * (eachW + gap),
+                        y: nextY,
+                        w: eachW,
+                        h: 300,
+                        asset: sf.assetToken,
+                        mask: ArtboardPhotoMask(shape: .roundedRect, radius: 10),
+                        cropIntent: sf.containsPortrait == true ? .keepAllFaces : .salientCenter
+                    )))
+                }
+                nextY += 332
+            }
+            nodes.append(.text(ArtboardTextNode(
+                id: "freeform_headline",
+                role: .headline,
+                x: 92,
+                y: min(1330, nextY),
+                w: 1016,
+                h: 82,
+                text: titleText,
+                style: "headline",
+                maxLines: 1,
+                bind: ArtboardTextBind(key: .userTitle)
+            )))
+            if let note = spec.deckNote, !note.isEmpty {
+                nodes.append(.text(ArtboardTextNode(
+                    id: "freeform_deck",
+                    role: .caption,
+                    x: 92,
+                    y: min(1420, nextY + 88),
+                    w: 760,
+                    h: 80,
+                    text: note,
+                    style: "body",
+                    maxLines: 2
+                )))
+            }
+        }
+
+        nodes.append(.text(ArtboardTextNode(
+            id: "freeform_date_bind",
+            role: .label,
+            x: 820,
+            y: 1492,
+            w: 288,
+            h: 34,
+            text: "\(selectedFrames.count) FRAMES",
+            style: "mono",
+            align: .end,
+            bind: ArtboardTextBind(key: .exifDate)
+        )))
+
+        let doc = ArtboardDocument(
+            id: "freeform_\(snapshot.tripId)_\(abs(Int(Date().timeIntervalSince1970 * 1000)) % 100_000)",
+            direction: ArtboardDirection(
+                title: titleText,
+                concept: spec.conceptTitle,
+                voice: spec.ornamentKind,
+                why: spec.reasoningSummary,
+                axes: ArtboardDirectionAxes(
+                    layout: "\(spec.ornamentKind)_\(spec.writingMode.rawValue)",
+                    palette: paperHex,
+                    type: "\(spec.headlineFont.rawValue) + PingFangSC",
+                    material: spec.textureKind.rawValue,
+                    density: supportFrames.isEmpty ? .airy : .balanced,
+                    voice: spec.conceptTitle
+                )
+            ),
+            canvas: ArtboardCanvas(width: 1200, height: 1600, publishMode: .carousel34, background: "paper", safeInset: 48),
+            designSystem: designSystem,
+            nodes: nodes
+        )
+        return enforceLockedHero(in: doc, lockedHeroToken: snapshot.userLockedCoverToken, eligibleFrames: snapshot.eligibleFrames)
     }
 
     static func wrapDocumentAsAgUiStream(
@@ -249,6 +646,8 @@ enum ArtboardAgUiEnvelopeBuilder {
                     "tripId": .string(snapshot.tripId),
                     "surfaceId": .string(snapshot.surfaceId),
                     "status": .string("projecting"),
+                    "artboardLayoutConcept": .string(document.direction.axes.layout),
+                    "artboardPaletteConcept": .string(document.direction.axes.palette),
                     "coverAssetToken": .string(heroToken),
                     "lockedAssets": .object(lockedObj),
                 ])
@@ -287,7 +686,7 @@ enum ArtboardAgUiEnvelopeBuilder {
     }
 }
 
-// MARK: - 1. Offline SceneBrief Artboard Director (Zero-Network, Zero-Latency Default)
+// MARK: - 1. Offline Zero-Network Fallback Director (Airplane-Mode Only)
 
 public struct OfflineSceneBriefArtboardDirector: ArtboardDirectorProvider {
     public let backendKind: ArtboardDirectorBackendKind = .offlineSceneBrief
@@ -324,8 +723,8 @@ public struct OfflineSceneBriefArtboardDirector: ArtboardDirectorProvider {
         }
 
         let topLabels = input.sceneBrief.topAggregatedLabels.prefix(3).map(\.identifier).joined(separator: ", ")
-        let reasoning = "本机离线场景引擎（0 字节外发）：聚合 1,303 类标签 [\(topLabels)] 与人物/毛孩子分布，匹配「\(built.layoutKind.displayTitle)」母版与「\(built.usedToneName)」纸感，已钉主角只读保留。"
-        let assistant = "已在本机按画面内容排好「\(built.layoutKind.displayTitle)」画报（\(built.usedToneName)）。"
+        let reasoning = "本机离线无网兜底（0 字节外发）：聚合端侧标签 [\(topLabels)]，采用「\(built.layoutKind.displayTitle)」几何结构与「\(built.usedToneName)」纸感。"
+        let assistant = "已在本机无网模式下排好画报（连上大模型可解锁任意自由版式现画）。"
 
         let wrapped = try ArtboardAgUiEnvelopeBuilder.wrapDocumentAsAgUiStream(
             snapshot: workingSnap,
@@ -344,12 +743,19 @@ public struct OfflineSceneBriefArtboardDirector: ArtboardDirectorProvider {
     }
 }
 
-// MARK: - 2. On-Device Apple Foundation Models Artboard Director Seam (0 Wire Bytes)
+// MARK: - 2. On-Device Apple Foundation Models / Custom Local LLM Free-Form Artboard Director (0 Wire Bytes)
 
-/// Pluggable seam for Apple's on-device `FoundationModels` (`SystemLanguageModel` / `LanguageModelSession`, iOS 26+).
-/// Consumes full on-device `CollectionSceneBrief` locally (never transmitted over network, `sentWireBytes == 0`),
-/// enforces `userLockedCoverToken` preservation, and emits the exact same AG-UI `foliozero.artboard.v1` stream.
+/// Pluggable seam for on-device LLMs (`FoundationModels` / MLX / custom local model).
+/// Supports direct, unrestricted `ArtboardDocument` node-tree generation (`FreeformDocumentGenerator`)
+/// as well as open-ended primitive composition for compact 3B models — zero preset scene ceiling!
 public struct OnDeviceFoundationModelArtboardDirector: ArtboardDirectorProvider {
+    public typealias FreeformDocumentGenerator = @Sendable (
+        _ brief: CollectionSceneBrief,
+        _ frames: [SemanticFrame],
+        _ userPrompt: String?,
+        _ lockedHeroToken: String?
+    ) async throws -> OnDeviceFreeformArtboardOutput
+
     public typealias StructuredPlanGenerator = @Sendable (
         _ brief: CollectionSceneBrief,
         _ detected: RealPhotoSceneDetection,
@@ -358,9 +764,22 @@ public struct OnDeviceFoundationModelArtboardDirector: ArtboardDirectorProvider 
     ) async throws -> OnDeviceArtboardCreativePlan
 
     public let backendKind: ArtboardDirectorBackendKind = .onDeviceFoundationModels
+    private let freeformGenerator: FreeformDocumentGenerator?
     private let customGenerator: StructuredPlanGenerator?
     private let fallbackToOfflineWhenUnavailable: Bool
     private let assetStore: LocalAssetStore
+
+    /// Primary initializer for unrestricted free-form `ArtboardDocument` generation.
+    public init(
+        assetStore: LocalAssetStore = .shared,
+        fallbackToOfflineWhenUnavailable: Bool = false,
+        freeformGenerator: @escaping FreeformDocumentGenerator
+    ) {
+        self.assetStore = assetStore
+        self.fallbackToOfflineWhenUnavailable = fallbackToOfflineWhenUnavailable
+        self.freeformGenerator = freeformGenerator
+        self.customGenerator = nil
+    }
 
     public init(
         assetStore: LocalAssetStore = .shared,
@@ -369,10 +788,10 @@ public struct OnDeviceFoundationModelArtboardDirector: ArtboardDirectorProvider 
     ) {
         self.assetStore = assetStore
         self.fallbackToOfflineWhenUnavailable = fallbackToOfflineWhenUnavailable
+        self.freeformGenerator = nil
         self.customGenerator = customGenerator
     }
 
-    /// True when either an injected on-device model generator is wired or Apple's `FoundationModels` runtime is available.
     public static var isSystemFoundationModelAvailable: Bool {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, macOS 26.0, *) {
@@ -383,111 +802,180 @@ public struct OnDeviceFoundationModelArtboardDirector: ArtboardDirectorProvider 
     }
 
     public var isAvailable: Bool {
-        customGenerator != nil || Self.isSystemFoundationModelAvailable
+        freeformGenerator != nil || customGenerator != nil || Self.isSystemFoundationModelAvailable
     }
 
     public func directArtboard(input: ArtboardDirectorInput) async throws -> ArtboardDirectorRunOutput {
-        guard !input.snapshot.eligibleFrames.isEmpty else {
+        let eligible = input.snapshot.eligibleFrames
+        guard !eligible.isEmpty else {
             throw ArtboardDirectorError.noEligibleFrames
         }
-
-        let detected = RealPhotoArtboardEngine.detectScene(from: input.snapshot)
         let lockedHero = input.snapshot.userLockedCoverToken
 
-        let plan: OnDeviceArtboardCreativePlan
-        if let generator = customGenerator {
-            plan = try await generator(input.sceneBrief, detected, input.userPrompt, lockedHero)
-        } else if let sysPlan = try await runAppleFoundationModelIfAvailable(
-            brief: input.sceneBrief,
-            detected: detected,
-            userPrompt: input.userPrompt
-        ) {
-            plan = sysPlan
-        } else if fallbackToOfflineWhenUnavailable {
-            return try await OfflineSceneBriefArtboardDirector(assetStore: assetStore).directArtboard(input: input)
-        } else {
-            throw ArtboardDirectorError.onDeviceFoundationModelUnavailable("当前系统或机型未启用 Apple Intelligence 端侧模型")
+        // Path A: Direct unrestricted free-form `ArtboardDocument` generator (zero preset scene ceiling!)
+        if let freeformGenerator {
+            let output = try await freeformGenerator(input.sceneBrief, eligible, input.userPrompt, lockedHero)
+            let enforced = ArtboardAgUiEnvelopeBuilder.enforceLockedHero(
+                in: output.document,
+                lockedHeroToken: lockedHero,
+                eligibleFrames: eligible
+            )
+            let wrapped = try ArtboardAgUiEnvelopeBuilder.wrapDocumentAsAgUiStream(
+                snapshot: input.snapshot,
+                document: enforced.document,
+                heroToken: enforced.heroToken,
+                reasoning: output.reasoningSummary,
+                assistantMessage: output.assistantSummary,
+                runIdPrefix: "run_ondevice_freeform"
+            )
+            return ArtboardDirectorRunOutput(
+                backend: .onDeviceFoundationModels,
+                runId: wrapped.runId,
+                events: wrapped.events,
+                sentWireBytes: 0
+            )
         }
 
-        var workingSnap = input.snapshot
-        var draft = workingSnap.resolvedArtboardDraft()
-        draft.layoutKind = plan.layoutKind
-        draft.toneVariantIndex = ((plan.toneVariantIndex % 3) + 3) % 3
-        if let headline = plan.headline?.trimmingCharacters(in: .whitespacesAndNewlines), !headline.isEmpty {
-            // Audit model-suggested headline through PrivacyFirewall sensitive text filter (no PII/URL/GPS)
-            if PrivacyFirewall.validateSensitiveText(headline, fieldLabel: "headline", maxLength: 32).isEmpty {
+        // Path B: Apple `SystemLanguageModel` (`FoundationModels`) free-form primitive composition (zero preset 6-enum!)
+        if customGenerator == nil,
+           let primitiveSpec = try await runAppleFoundationModelFreeformIfAvailable(
+               brief: input.sceneBrief,
+               frames: eligible,
+               userPrompt: input.userPrompt
+           )
+        {
+            let synthesized = try ArtboardAgUiEnvelopeBuilder.synthesizeFreeformDocument(
+                spec: primitiveSpec,
+                snapshot: input.snapshot
+            )
+            let wrapped = try ArtboardAgUiEnvelopeBuilder.wrapDocumentAsAgUiStream(
+                snapshot: input.snapshot,
+                document: synthesized.document,
+                heroToken: synthesized.heroToken,
+                reasoning: primitiveSpec.reasoningSummary,
+                assistantMessage: primitiveSpec.assistantSummary,
+                runIdPrefix: "run_ondevice_fm"
+            )
+            return ArtboardDirectorRunOutput(
+                backend: .onDeviceFoundationModels,
+                runId: wrapped.runId,
+                events: wrapped.events,
+                sentWireBytes: 0
+            )
+        }
+
+        // Path C: Legacy injected plan generator or offline airplane-mode fallback
+        let detected = RealPhotoArtboardEngine.detectScene(from: input.snapshot)
+        if let generator = customGenerator {
+            let plan = try await generator(input.sceneBrief, detected, input.userPrompt, lockedHero)
+            var workingSnap = input.snapshot
+            var draft = workingSnap.resolvedArtboardDraft()
+            draft.layoutKind = plan.layoutKind
+            draft.toneVariantIndex = ((plan.toneVariantIndex % 3) + 3) % 3
+            if let headline = plan.headline?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !headline.isEmpty,
+               PrivacyFirewall.validateSensitiveText(headline, fieldLabel: "headline", maxLength: 32).isEmpty
+            {
                 draft.customTitle = headline
             }
-        }
-        if let foot = plan.footNote?.trimmingCharacters(in: .whitespacesAndNewlines), !foot.isEmpty {
-            if PrivacyFirewall.validateSensitiveText(foot, fieldLabel: "footNote", maxLength: 36).isEmpty {
+            if let foot = plan.footNote?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !foot.isEmpty,
+               PrivacyFirewall.validateSensitiveText(foot, fieldLabel: "footNote", maxLength: 36).isEmpty
+            {
                 draft.customFootNote = foot
             }
-        }
-        workingSnap.artboardDraft = draft
+            workingSnap.artboardDraft = draft
 
-        guard let built = RealPhotoArtboardEngine.buildArtboard(
-            from: workingSnap,
-            layoutOverride: plan.layoutKind,
-            ignoreCuratedDocument: true,
-            assetStore: assetStore
-        ) else {
-            throw ArtboardDirectorError.noEligibleFrames
+            guard let built = RealPhotoArtboardEngine.buildArtboard(
+                from: workingSnap,
+                layoutOverride: plan.layoutKind,
+                ignoreCuratedDocument: true,
+                assetStore: assetStore
+            ) else {
+                throw ArtboardDirectorError.noEligibleFrames
+            }
+            if let lockedHero, built.heroToken != lockedHero {
+                throw ArtboardDirectorError.generationFailed("LOCKED_FRAME_OVERWRITE_FORBIDDEN:\(lockedHero)")
+            }
+            let wrapped = try ArtboardAgUiEnvelopeBuilder.wrapDocumentAsAgUiStream(
+                snapshot: workingSnap,
+                document: built.document,
+                heroToken: built.heroToken,
+                reasoning: plan.reasoningSummary,
+                assistantMessage: plan.assistantSummary,
+                runIdPrefix: "run_ondevice_plan"
+            )
+            return ArtboardDirectorRunOutput(
+                backend: .onDeviceFoundationModels,
+                runId: wrapped.runId,
+                events: wrapped.events,
+                sentWireBytes: 0
+            )
         }
 
-        // Guarantee pinned hero was never overridden by any creative plan
-        if let lockedHero, built.heroToken != lockedHero {
-            throw ArtboardDirectorError.generationFailed("LOCKED_FRAME_OVERWRITE_FORBIDDEN:\(lockedHero)")
+        if fallbackToOfflineWhenUnavailable {
+            return try await OfflineSceneBriefArtboardDirector(assetStore: assetStore).directArtboard(input: input)
         }
-
-        let wrapped = try ArtboardAgUiEnvelopeBuilder.wrapDocumentAsAgUiStream(
-            snapshot: workingSnap,
-            document: built.document,
-            heroToken: built.heroToken,
-            reasoning: plan.reasoningSummary,
-            assistantMessage: plan.assistantSummary,
-            runIdPrefix: "run_ondevice_fm"
-        )
-        return ArtboardDirectorRunOutput(
-            backend: .onDeviceFoundationModels,
-            runId: wrapped.runId,
-            events: wrapped.events,
-            sentWireBytes: 0
-        )
+        throw ArtboardDirectorError.onDeviceFoundationModelUnavailable("当前系统或机型未启用 Apple Intelligence 端侧模型")
     }
 
-    private func runAppleFoundationModelIfAvailable(
+    private func runAppleFoundationModelFreeformIfAvailable(
         brief: CollectionSceneBrief,
-        detected: RealPhotoSceneDetection,
+        frames: [SemanticFrame],
         userPrompt: String?
-    ) async throws -> OnDeviceArtboardCreativePlan? {
+    ) async throws -> OnDevicePrimitiveCompositionSpec? {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, macOS 26.0, *), SystemLanguageModel.default.isAvailable {
-            let labels = brief.topAggregatedLabels.prefix(5).map(\.identifier).joined(separator: ", ")
+            let labels = brief.topAggregatedLabels.prefix(6).map(\.identifier).joined(separator: ", ")
             let ocr = brief.ocrKeywords.prefix(3).joined(separator: ", ")
+            let palette = Array(frames.flatMap(\.dominantPalette).prefix(5)).joined(separator: ", ")
             let session = LanguageModelSession(
                 instructions: """
-                你是「零印 · FolioZero」本机端侧画报艺术总监。只能基于观察到的画面标签与招牌短词挑选最贴切的讲法（diningReceipt / petJournal / outingTicket / fromStart / magazinePage / thisMoment），绝不编造未出现的店名、价格或日期。只输出一行格式：layoutKind|toneIndex(0/1/2)|简短点睛短句(不超过12字)
+                你是「零印 · FolioZero」本机自由画报艺术总监。不套任何固定场景模板，根据照片视觉标签、主色卡和用户想法自由构思版式：
+                只输出一行竖线分隔参数：
+                概念名称|排版方向(horizontal-tb或vertical-rl)|字体(SongtiSC/KaitiSC/PingFangSC/Didot/Futura/Menlo)|照片遮罩(rect/roundedRect/polaroid/stampNotch/tornEdge)|纸张纹理(paperFiber/newsprint/filmGrain/halftone/linen)|底色Hex|墨色Hex|点缀Hex|装饰风格(monograph/contour)|标题(<=14字)|简短注脚(<=28字，绝不编造店名价格日期)
                 """
             )
-            let promptText = "标签:\(labels); 招牌词:\(ocr); 推荐:\(detected.recommendedLayout.rawValue); 用户指令:\(userPrompt ?? "自然发挥")"
+            let promptText = "画面标签:\(labels); 现场词:\(ocr); 实采主色:\(palette); 用户需求:\(userPrompt ?? "读懂画面自由发挥")"
             let response = try await session.respond(to: promptText)
             let parts = response.content
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .split(separator: "|", omittingEmptySubsequences: false)
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            let parsedLayout = parts.first.flatMap { RealPhotoArtboardLayoutKind.fromProtocolIdentifier($0) }
-                ?? ArtboardAgUiEnvelopeBuilder.parseRequestedLayout(from: userPrompt).layout
-                ?? detected.recommendedLayout
-            let toneIdx = parts.count > 1 ? (Int(parts[1]) ?? 0) : 0
-            let shortHeadline = parts.count > 2 && !parts[2].isEmpty ? String(parts[2].prefix(16)) : nil
-            return OnDeviceArtboardCreativePlan(
-                layoutKind: parsedLayout,
-                toneVariantIndex: toneIdx,
-                headline: shortHeadline,
-                footNote: nil,
-                reasoningSummary: "本机 Apple Foundation Models 端侧推理完成（0 字节离机），选定「\(parsedLayout.displayTitle)」母版。",
-                assistantSummary: "已由本机端侧模型为你排好「\(parsedLayout.displayTitle)」画报。"
+
+            let concept = parts.first.flatMap { $0.isEmpty ? nil : String($0.prefix(24)) } ?? "自由现画单页"
+            let wMode = (parts.count > 1 ? ArtboardWritingMode(rawValue: parts[1]) : nil) ?? .horizontalTB
+            let font = (parts.count > 2 ? ArtboardFontFamily(rawValue: parts[2]) : nil) ?? .SongtiSC
+            let mask = (parts.count > 3 ? ArtboardMaskShape(rawValue: parts[3]) : nil) ?? .roundedRect
+            let tex = (parts.count > 4 ? ArtboardTextureKind(rawValue: parts[4]) : nil) ?? .paperFiber
+            let paper = parts.count > 5 && parts[5].hasPrefix("#") ? parts[5] : "#F4EFE6"
+            let ink = parts.count > 6 && parts[6].hasPrefix("#") ? parts[6] : "#201D1A"
+            let accent = parts.count > 7 && parts[7].hasPrefix("#") ? parts[7] : (frames.first?.dominantPalette.first ?? "#B54935")
+            let ornament = parts.count > 8 && !parts[8].isEmpty ? parts[8] : "monograph"
+            let headline = parts.count > 9 && !parts[9].isEmpty ? String(parts[9].prefix(20)) : nil
+            let deck = parts.count > 10 && !parts[10].isEmpty ? String(parts[10].prefix(40)) : nil
+
+            let safeHeadline = headline.flatMap {
+                PrivacyFirewall.validateSensitiveText($0, fieldLabel: "headline", maxLength: 32).isEmpty ? $0 : nil
+            }
+            let safeDeck = deck.flatMap {
+                PrivacyFirewall.validateSensitiveText($0, fieldLabel: "deckNote", maxLength: 64).isEmpty ? $0 : nil
+            }
+
+            return OnDevicePrimitiveCompositionSpec(
+                conceptTitle: concept,
+                writingMode: wMode,
+                headlineFont: font,
+                maskShape: mask,
+                textureKind: tex,
+                paperHex: paper,
+                inkHex: ink,
+                accentHex: accent,
+                ornamentKind: ornament,
+                headline: safeHeadline,
+                deckNote: safeDeck,
+                reasoningSummary: "本机 Apple Foundation Models 自由构图（0 字节离机）：「\(concept)」· \(wMode.rawValue) · \(font.rawValue)。",
+                assistantSummary: "已由本机模型为你自由现画「\(concept)」画报。"
             )
         }
         #endif
@@ -496,7 +984,7 @@ public struct OnDeviceFoundationModelArtboardDirector: ArtboardDirectorProvider 
 }
 
 public extension RealPhotoArtboardLayoutKind {
-    /// Resolves both snake_case (`dining_receipt`) and camelCase (`diningReceipt`) protocol identifiers.
+    /// Resolves offline fallback layout identifiers when present.
     static func fromProtocolIdentifier(_ raw: String) -> RealPhotoArtboardLayoutKind? {
         if let direct = RealPhotoArtboardLayoutKind(rawValue: raw) {
             return direct
@@ -513,7 +1001,7 @@ public extension RealPhotoArtboardLayoutKind {
     }
 }
 
-// MARK: - 3. Remote BYOK AG-UI Artboard Director (0 Raw Pixels, Byte-Bound ConsentGrant)
+// MARK: - 3. Remote BYOK Free-Form AG-UI Artboard Director (0 Raw Pixels, Direct `foliozero.artboard/1.0` Node Tree)
 
 public struct RemoteAgUiArtboardDirector: ArtboardDirectorProvider {
     public let backendKind: ArtboardDirectorBackendKind = .remoteBYOK
@@ -552,7 +1040,7 @@ public struct RemoteAgUiArtboardDirector: ArtboardDirectorProvider {
             )
         }
 
-        // Full streaming zero-pixel curation via POST /v1/artboards/stream
+        // Full streaming zero-pixel free-form curation via POST /v1/artboards/stream
         var payload = input.outboundPayload
         if let prompt = input.userPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty {
             payload.editorialGoal = prompt
@@ -590,9 +1078,9 @@ public struct ArtboardDirectorRouter: Sendable {
     }
 
     /// Resolves the active director along a single AG-UI event seam:
-    /// 1. Explicit `.remoteBYOK` when `preferRemoteBYOK == true`
-    /// 2. `.onDeviceFoundationModels` when available on device (`sentWireBytes == 0`)
-    /// 3. `.offlineSceneBrief` deterministic scene-adaptive engine (`sentWireBytes == 0`)
+    /// 1. `.remoteBYOK` (unrestricted cloud LLM free-form `ArtboardDocument` composer) when `preferRemoteBYOK == true`
+    /// 2. `.onDeviceFoundationModels` (local free-form primitive/DSL composer, `sentWireBytes == 0`) when available
+    /// 3. `.offlineSceneBrief` (airplane-mode zero-network fallback)
     public func selectDirector(preferRemoteBYOK: Bool = false) -> any ArtboardDirectorProvider {
         if preferRemoteBYOK {
             return remoteDirector

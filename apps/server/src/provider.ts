@@ -2,14 +2,17 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { streamObject } from "ai";
 import { z } from "zod";
 import {
-  ArtboardPlanSchema,
-  ArtboardRelayoutPlanSchema,
   detectRequestedArtboardArchetype,
   inferArtboardArchetype,
   inferPaperTheme,
+  projectArtboardDocument,
   type ArtboardPlan,
-  type ArtboardRelayoutPlan,
 } from "./artboard-projector.js";
+import {
+  buildFreeformArtboardSystemPrompt,
+  FreeformArtboardRelayoutStreamSchema,
+  FreeformArtboardStreamSchema,
+} from "./artboard-schema.js";
 import type {
   ManualGrade,
   NarrativeStyle,
@@ -18,7 +21,7 @@ import type {
   ToneKeyMood,
 } from "./privacy-firewall.js";
 import { NarrativeStyleSchema } from "./privacy-firewall.js";
-import type { ArtboardArchetype, ArtboardPaperTheme } from "./protocol.js";
+import type { ArtboardArchetype } from "./protocol.js";
 
 export const EditorialPlanSchema = z.object({
   emptyState: z.boolean(),
@@ -70,12 +73,29 @@ export interface RelayoutInput {
 export interface ArtboardRelayoutInput {
   tripId: string;
   prompt: string;
-  currentArchetype: ArtboardArchetype;
-  currentPaperTheme: ArtboardPaperTheme;
+  currentDocument: Record<string, unknown> | null;
   narrativeAnchor?: string;
   lockedCoverToken: string | null;
   lockedManualGrade?: ManualGrade;
   eligibleFrames: SemanticFrame[];
+}
+
+/**
+ * Scene-agnostic free-form `foliozero.artboard/1.0` generation result.
+ * No preset archetype enums: `rawDocument` is an unrestricted `ArtboardDocument` node tree.
+ */
+export interface ArtboardCurateOutcome {
+  emptyState: boolean;
+  emptyReason?: string;
+  rawDocument: Record<string, unknown> | null;
+  reasoningChunks: string[];
+  assistantChunks: string[];
+}
+
+export interface ArtboardRelayoutOutcome {
+  rawDocument: Record<string, unknown>;
+  reasoningSummary: string;
+  assistantSummary: string;
 }
 
 export interface StreamChunkCallbacks {
@@ -102,11 +122,11 @@ export interface FolioCurator {
     payload: PrivacyPayload,
     callbacks: StreamChunkCallbacks,
     signal?: AbortSignal,
-  ): Promise<ArtboardPlan>;
+  ): Promise<ArtboardCurateOutcome>;
   relayoutArtboard?(
     input: ArtboardRelayoutInput,
     signal?: AbortSignal,
-  ): Promise<ArtboardRelayoutPlan>;
+  ): Promise<ArtboardRelayoutOutcome>;
 }
 
 function createAbortError(reason?: unknown): Error {
@@ -181,21 +201,21 @@ function describeToneMoodEn(mood: ToneKeyMood | undefined): string {
   }
 }
 
-function describeArchetypeZh(archetype: ArtboardArchetype): string {
+function describeFallbackConceptZh(archetype: ArtboardArchetype): string {
   switch (archetype) {
     case "diningReceipt":
-      return "小票单";
+      return "热敏纸带实拍清单";
     case "petJournal":
-      return "萌宠记";
+      return "活页拍立得手账";
     case "outingTicket":
-      return "打卡券";
+      return "齿孔漫游票根";
     case "fromStart":
-      return "从头看";
+      return "连续时间分镜";
     case "magazinePage":
-      return "画刊页";
+      return "独立画刊印张";
     case "thisMoment":
     default:
-      return "这一刻";
+      return "大留白纪念单页";
   }
 }
 
@@ -257,7 +277,6 @@ async function emitCompletedArrayElements(
   onChunk?: (chunk: string) => Promise<void> | void,
 ): Promise<number> {
   if (!items || !onChunk) return alreadyEmitted;
-  // While streaming partial arrays, element i is guaranteed complete once element i + 1 has started
   const upperBound = finalizeAll ? items.length : Math.max(0, items.length - 1);
   let cursor = alreadyEmitted;
   while (cursor < upperBound) {
@@ -275,8 +294,9 @@ export interface FakeCuratorOptions {
 }
 
 /**
- * Deterministic model-layer replacement for zero-key local demos, golden verification & CI.
- * Runs through the exact same firewall, A2UI v1.0 & Artboard v1.0 projectors, SSE stream & Patch-in-Place stack.
+ * Deterministic zero-key test double (`LLM_MODE=fake`) for CI & offline verification.
+ * Produces full `foliozero.artboard/1.0` `rawDocument` node trees through the exact same
+ * free-form `ArtboardCurateOutcome` / `ArtboardRelayoutOutcome` contract as real BYOK LLMs.
  */
 export class DeterministicFakeCurator implements FolioCurator {
   private readonly simulatedDelayMs: number;
@@ -292,7 +312,6 @@ export class DeterministicFakeCurator implements FolioCurator {
     const culledCount = payload.frames.length - eligible.length;
     const style: NarrativeStyle = payload.narrativeStyle ?? "editorial_classic";
 
-    // Honest empty state when every frame is culled: never fabricate a fake cover!
     if (eligible.length === 0) {
       return {
         emptyState: true,
@@ -347,7 +366,6 @@ export class DeterministicFakeCurator implements FolioCurator {
         : `精选 ${eligible.length} 帧端侧高美学样片 · ${moodZh}${ambientInline ? ` · ${ambientInline}` : ""}`;
 
     const issueLabel = `ISSUE 01 · ${moodEn} FOLIO`;
-
     const toneSummaryText = dominantMood
       ? `封面影调判定为「${moodZh}」`
       : "端侧光影节奏已自动对齐";
@@ -467,111 +485,91 @@ export class DeterministicFakeCurator implements FolioCurator {
     payload: PrivacyPayload,
     callbacks: StreamChunkCallbacks,
     signal?: AbortSignal,
-  ): Promise<ArtboardPlan> {
+  ): Promise<ArtboardCurateOutcome> {
     await waitWithAbort(this.simulatedDelayMs, signal);
 
     const eligible = payload.frames.filter((f) => !f.isCulled);
-    const archetype = inferArtboardArchetype(payload);
-    const paperTheme = inferPaperTheme(payload, archetype);
-
     if (eligible.length === 0) {
-      const emptyPlan: ArtboardPlan = {
+      const reasoningChunks = [
+        `已审计 ${payload.frames.length} 帧端侧语义摘要（原图 0 字节外发），合格帧为 0，触发诚实空态。`,
+      ];
+      const assistantChunks = [
+        "当前照片均处于淘汰状态，恢复至少 1 张照片后即可生成画报。",
+      ];
+      for (const c of reasoningChunks) await callbacks.onReasoningChunk?.(c);
+      for (const c of assistantChunks) await callbacks.onAssistantChunk?.(c);
+      return {
         emptyState: true,
         emptyReason: `当前批次的 ${payload.frames.length} 帧均已标记为端侧淘汰，请先恢复至少 1 张照片后再生成画报。`,
-        archetype,
-        paperTheme,
-        heroAssetToken: null,
-        headline: "暂无可用样片",
-        kicker: "EMPTY ARTBOARD · 0 RAW BYTES",
-        deckNote: "零印不会将淘汰糊片强行凑成画报，请从清理篮恢复任意照片。",
-        postCaption: "等待恢复照片后生成画报。",
-        hashtags: ["#零印", "#FolioZero"],
-        reasoningChunks: [
-          `已审计 ${payload.frames.length} 帧端侧语义摘要（原图 0 字节外发），合格帧为 0，触发诚实空态。`,
-        ],
-        assistantChunks: [
-          "当前照片均处于淘汰状态，恢复至少 1 张照片后即可生成画报。",
-        ],
+        rawDocument: null,
+        reasoningChunks,
+        assistantChunks,
       };
-      for (const c of emptyPlan.reasoningChunks) await callbacks.onReasoningChunk?.(c);
-      for (const c of emptyPlan.assistantChunks) await callbacks.onAssistantChunk?.(c);
-      return emptyPlan;
     }
 
     const cover = selectCoverFrame(eligible)!;
+    const archetype = inferArtboardArchetype(payload);
+    const paperTheme = inferPaperTheme(payload, archetype);
     const moodZh = describeToneMoodZh(resolveDominantMood(cover, eligible));
-    const archetypeZh = describeArchetypeZh(archetype);
+    const conceptZh = describeFallbackConceptZh(archetype);
     const ambient = collectAmbientKeywords(eligible, 3);
-    const anchor = payload.narrativeAnchor?.trim();
+    const anchor = payload.narrativeAnchor?.trim() || payload.editorialGoal?.trim();
 
-    const defaultHeadlineByArchetype: Record<ArtboardArchetype, string> = {
-      diningReceipt: "这一桌很值",
-      petJournal: "今日份毛孩子",
-      outingTicket: "在场证明",
-      fromStart: "把这一程从头看",
-      magazinePage: "今日一页画刊",
-      thisMoment: "把这一刻留住",
-    };
-
-    const stampByArchetype: Record<ArtboardArchetype, string> = {
-      diningReceipt: "好胃口",
-      petJournal: "蹭蹭好运",
-      outingTicket: "已打卡",
-      fromStart: "全程记录",
-      magazinePage: "零印画刊",
-      thisMoment: "此刻珍藏",
-    };
-
-    const headline = anchor || defaultHeadlineByArchetype[archetype];
-    const kicker = `FOLIOZERO · ${archetypeZh.toUpperCase()} · ${eligible.length}P`;
+    const headline = anchor ? anchor.slice(0, 28) : "把这一刻留住";
     const clueText = ambient.length > 0 ? `现场线索：${ambient.join(" · ")}。` : "";
     const deckNote =
       cover.localCaption?.trim() ||
       `${clueText}${moodZh}光影节奏，交由本机 R1–R4 求解器精准避让人脸并锁定可读对比度。`;
 
-    const plan: ArtboardPlan = {
+    const internalPlan: ArtboardPlan = {
       emptyState: false,
       archetype,
       paperTheme,
       heroAssetToken: cover.assetToken,
       headline,
-      kicker,
+      kicker: `FOLIOZERO · FREEFORM CANVAS · ${eligible.length}P`,
       deckNote,
-      stampText: stampByArchetype[archetype],
+      stampText: "零印记",
       postCaption: `${headline} · ${deckNote}`,
-      hashtags: ["#零印", `#${archetypeZh}`, "#原图不出手机"],
+      hashtags: ["#零印", "#FolioZero", "#原图不出手机"],
       reasoningChunks: [
-        `零原图审计通过（0 B 像素外发）：从 ${eligible.length} 帧语义标签与影调特征识别出「${archetypeZh}（${archetype}）」场景母版，匹配「${paperTheme}」纸感。`,
-        `主角帧选定 ${cover.assetToken}，所有时间与标题槽位写入诚实 bind（exif.date / user.title），交由端侧 R1–R4 物理求解器绑定真图与人脸避让。`,
+        `零原图审计通过（0 B 像素外发）：基于 ${eligible.length} 帧构图比例、主色卡与现场语义，自由编排「${conceptZh}」画报节点树。`,
+        `主角帧选定 ${cover.assetToken}，所有时间与标题槽位写入诚实 bind（exif.date / user.title），交由端侧 R1–R4 物理求解器兜底防压脸与对比度。`,
       ],
       assistantChunks: [
-        `已按画面语义现画一页「${archetypeZh}」：《${headline}》（${moodZh}）。`,
+        `已按画面语义为你现画一版《${headline}》（${conceptZh} · ${moodZh}）。`,
         "日期与主题词已开启本机诚实绑定，端侧 R1–R4 求解器将自动保护主角笑脸与文字对比度。",
       ],
     };
 
     const stepDelay = this.simulatedDelayMs > 0 ? Math.max(1, Math.floor(this.simulatedDelayMs / 4)) : 0;
-    for (const chunk of plan.reasoningChunks) {
+    for (const chunk of internalPlan.reasoningChunks) {
       await waitWithAbort(stepDelay, signal);
       await callbacks.onReasoningChunk?.(chunk);
     }
-    for (const chunk of plan.assistantChunks) {
+    for (const chunk of internalPlan.assistantChunks) {
       await waitWithAbort(stepDelay, signal);
       await callbacks.onAssistantChunk?.(chunk);
     }
-    return plan;
+
+    const projected = projectArtboardDocument(payload, internalPlan, null);
+    return {
+      emptyState: false,
+      rawDocument: projected.document,
+      reasoningChunks: internalPlan.reasoningChunks,
+      assistantChunks: internalPlan.assistantChunks,
+    };
   }
 
   async relayoutArtboard(
     input: ArtboardRelayoutInput,
     signal?: AbortSignal,
-  ): Promise<ArtboardRelayoutPlan> {
+  ): Promise<ArtboardRelayoutOutcome> {
     await waitWithAbort(this.simulatedDelayMs, signal);
 
-    const detected = detectRequestedArtboardArchetype(input.prompt, input.currentArchetype);
-    const nextArchetype = detected.archetype;
-    const nextTheme = detected.paperTheme ?? input.currentPaperTheme;
-    const archetypeZh = describeArchetypeZh(nextArchetype);
+    const detected = detectRequestedArtboardArchetype(input.prompt, "thisMoment");
+    const nextTheme = detected.paperTheme ?? "warmWashi";
+    const conceptZh = describeFallbackConceptZh(detected.archetype);
     const gradeHint = input.lockedManualGrade
       ? `及 ${input.lockedManualGrade.tempDeltaK}K 暗房调色`
       : "";
@@ -579,28 +577,78 @@ export class DeterministicFakeCurator implements FolioCurator {
     const ambient = collectAmbientKeywords(input.eligibleFrames, 2);
 
     const headline = anchor
-      ? `${anchor} · ${archetypeZh}`
-      : `${archetypeZh} · 换一版现画`;
+      ? `${anchor} · 现画新排`
+      : `${input.prompt.slice(0, 18)} · 现画`;
     const deckNote =
       ambient.length > 0
         ? `保留现场线索 ${ambient.join(" / ")}，已锁定主角与调色参数只读保护。`
-        : "按新讲法原地切换画报版式，主角帧与暗房参数 100% 原样保留。";
+        : "按你的想法自由重构画报图元树，主角帧与暗房参数 100% 原样保留。";
+
+    const synthPayload: PrivacyPayload = {
+      tripId: input.tripId,
+      userConfirmedAudit: true,
+      editorialGoal: input.prompt,
+      narrativeAnchor: input.narrativeAnchor,
+      frames: input.eligibleFrames,
+    };
+    const internalPlan: ArtboardPlan = {
+      emptyState: false,
+      archetype: detected.archetype,
+      paperTheme: nextTheme,
+      heroAssetToken: input.lockedCoverToken ?? input.eligibleFrames[0]?.assetToken ?? null,
+      headline,
+      kicker: "FOLIOZERO · FREEFORM PATCH",
+      deckNote,
+      stampText: "已定格",
+      postCaption: deckNote,
+      hashtags: ["#零印", "#FolioZero"],
+      reasoningChunks: [deckNote],
+      assistantChunks: [deckNote],
+    };
+    const projected = projectArtboardDocument(
+      synthPayload,
+      internalPlan,
+      input.lockedCoverToken
+        ? {
+            assetToken: input.lockedCoverToken,
+            record: {
+              locked: true,
+              role: "cover",
+              ...(input.lockedManualGrade ? { manualGrade: input.lockedManualGrade } : {}),
+            },
+          }
+        : null,
+    );
+    if (!projected.document) {
+      throw new Error("ARTBOARD_RELAYOUT_EMPTY_DOCUMENT");
+    }
+
+    // Preserve bespoke user prompt concept in `direction` so free-form prompts never get flattened to a fixed enum label
+    const doc = projected.document as Record<string, any>;
+    doc.id = `${input.tripId}-freeform-${Date.now() % 100000}`;
+    doc.direction = {
+      ...doc.direction,
+      title: headline,
+      concept: `按「${input.prompt}」重构自由画报布局（${conceptZh}）`,
+      axes: {
+        ...doc.direction.axes,
+        layout: input.prompt.slice(0, 40),
+      },
+    };
 
     return {
-      archetype: nextArchetype,
-      paperTheme: nextTheme,
-      headline,
-      kicker: `FOLIOZERO · ${archetypeZh} PATCH`,
-      deckNote,
-      stampText: nextArchetype === "diningReceipt" ? "好胃口" : "已定格",
-      reasoningSummary: `按指令「${input.prompt}」执行 RFC 6902 patchArtboard 增量重排为「${archetypeZh}」，锁定主角 ${input.lockedCoverToken ?? "无"}${gradeHint}只读保护。`,
-      assistantSummary: `已切换为「${archetypeZh}」画报版式，锁定主角${gradeHint} 100% 保留。`,
+      rawDocument: doc,
+      reasoningSummary: `按指令「${input.prompt}」自由重绘 foliozero.artboard/1.0 图元树并计算 RFC 6902 patchArtboard 差分，锁定主角 ${input.lockedCoverToken ?? "无"}${gradeHint}只读保护。`,
+      assistantSummary: `已按「${input.prompt}」为你重新设计画报版式，锁定主角${gradeHint} 100% 保留。`,
     };
   }
 }
 
 /**
- * BYOK provider backed by Vercel AI SDK v5 `streamObject` (true incremental token streaming, zero silent cross-vendor fallback).
+ * BYOK provider backed by Vercel AI SDK v5 `streamObject`.
+ * For Artboards (`curateArtboardStream` & `relayoutArtboard`), the LLM is completely UNCONSTRAINED by
+ * preset scene enums: it directly authors the full `foliozero.artboard/1.0` `ArtboardDocument` node tree,
+ * so visual quality and scene expressiveness scale 1:1 as model capabilities advance!
  */
 export class OpenAICompatibleCurator implements FolioCurator {
   private readonly cfg: Required<Pick<ProviderConfig, "baseUrl" | "apiKey" | "modelId">>;
@@ -705,7 +753,7 @@ export class OpenAICompatibleCurator implements FolioCurator {
     payload: PrivacyPayload,
     callbacks: StreamChunkCallbacks,
     signal?: AbortSignal,
-  ): Promise<ArtboardPlan> {
+  ): Promise<ArtboardCurateOutcome> {
     const eligible = payload.frames.filter((f) => !f.isCulled);
     if (eligible.length === 0) {
       return new DeterministicFakeCurator().curateArtboardStream(payload, callbacks, signal);
@@ -713,16 +761,15 @@ export class OpenAICompatibleCurator implements FolioCurator {
 
     const result = streamObject({
       model: this.getModel(),
-      schema: ArtboardPlanSchema,
+      schema: FreeformArtboardStreamSchema,
       abortSignal: signal,
-      system: [
-        "You are FolioZero's zero-raw-image Artboard Art Director (foliozero.artboard/1.0).",
-        "You NEVER receive pixels, face coordinates, or GPS. Choose the best scene archetype (thisMoment, diningReceipt, petJournal, outingTicket, fromStart, magazinePage) and paperTheme (warmWashi, creamNewsprint, nightInk) strictly from observed semanticTags, ambientKeywords, localCaption, toneProfile, and narrativeAnchor.",
-        "NEVER fabricate store names, dish prices, fake dates, or unseen objects.",
-        "If a non-culled frame has locked=true, you MUST keep it as heroAssetToken.",
-        "Populate reasoningChunks and assistantChunks in concise, natural Chinese.",
-      ].join(" "),
-      prompt: JSON.stringify(payload),
+      system: buildFreeformArtboardSystemPrompt("curate"),
+      prompt: JSON.stringify({
+        tripId: payload.tripId,
+        editorialGoal: payload.editorialGoal,
+        narrativeAnchor: payload.narrativeAnchor,
+        eligibleFrames: eligible,
+      }),
     });
 
     let emittedReasoning = 0;
@@ -742,39 +789,54 @@ export class OpenAICompatibleCurator implements FolioCurator {
       );
     }
 
-    const finalPlan = await result.object;
+    const finalObj = await result.object;
     await emitCompletedArrayElements(
-      finalPlan.reasoningChunks,
+      finalObj.reasoningChunks,
       emittedReasoning,
       true,
       callbacks.onReasoningChunk,
     );
     await emitCompletedArrayElements(
-      finalPlan.assistantChunks,
+      finalObj.assistantChunks,
       emittedAssistant,
       true,
       callbacks.onAssistantChunk,
     );
-    return finalPlan;
+
+    return {
+      emptyState: false,
+      rawDocument: finalObj.document as unknown as Record<string, unknown>,
+      reasoningChunks: finalObj.reasoningChunks,
+      assistantChunks: finalObj.assistantChunks,
+    };
   }
 
   async relayoutArtboard(
     input: ArtboardRelayoutInput,
     signal?: AbortSignal,
-  ): Promise<ArtboardRelayoutPlan> {
+  ): Promise<ArtboardRelayoutOutcome> {
     const result = streamObject({
       model: this.getModel(),
-      schema: ArtboardRelayoutPlanSchema,
+      schema: FreeformArtboardRelayoutStreamSchema,
       abortSignal: signal,
-      system: [
-        "You are FolioZero's Artboard Patch-in-Place Relayout Director (foliozero.artboard/1.0).",
-        "Switch archetype or paperTheme according to the user's prompt while strictly preserving lockedCoverToken and lockedManualGrade.",
-        "Never fabricate unseen facts; output concise Chinese copy.",
-      ].join(" "),
-      prompt: JSON.stringify(input),
+      system: buildFreeformArtboardSystemPrompt("relayout"),
+      prompt: JSON.stringify({
+        tripId: input.tripId,
+        prompt: input.prompt,
+        narrativeAnchor: input.narrativeAnchor,
+        lockedCoverToken: input.lockedCoverToken,
+        lockedManualGrade: input.lockedManualGrade,
+        eligibleFrames: input.eligibleFrames,
+        currentDocument: input.currentDocument,
+      }),
     });
 
-    return await result.object;
+    const finalObj = await result.object;
+    return {
+      rawDocument: finalObj.document as unknown as Record<string, unknown>,
+      reasoningSummary: finalObj.reasoningSummary,
+      assistantSummary: finalObj.assistantSummary,
+    };
   }
 }
 

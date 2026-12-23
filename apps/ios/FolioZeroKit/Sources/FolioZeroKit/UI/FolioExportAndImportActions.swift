@@ -383,14 +383,127 @@ extension FolioZeroRootView {
         }
     }
 
+    func requestArtboardAIDirect(prompt: String?) {
+        guard !isRelayoutRunning else { return }
+        let eligibleCount = store.snapshot.eligibleFrames.count
+        guard eligibleCount > 0 else {
+            presentToast("请先挑选至少 1 张照片")
+            return
+        }
+        let effectivePrompt = (prompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? prompt!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : "按画面语义自由现画零印画报，不套固定模板，严格保留已钉住的主角照片与调色参数"
+
+        // 1. Connected BYOK LLM server -> stream full free-form `foliozero.artboard/1.0` document (with zero-pixel consent audit)
+        if store.serverConnected && eligibleCount <= 60 {
+            let isRelayout = store.hasActiveVerifiedRemoteSessionForCurrentHost && store.snapshot.curatedArtboardDocument != nil
+            let actionId = isRelayout ? "relayout_artboard" : "curate_artboard_stream"
+            if store.hasValidSessionConsent(editorialGoal: effectivePrompt, actionId: actionId) {
+                executeApprovedRemoteRelayout(prompt: effectivePrompt)
+            } else {
+                pendingRemotePromptForAudit = effectivePrompt
+                pendingRemoteAnchorForAudit = nil
+                showPrivacySheet = true
+            }
+            return
+        }
+
+        // 2. On-device Apple Foundation Models available -> compose free-form graphic primitives with 0 wire bytes
+        if OnDeviceFoundationModelArtboardDirector.isSystemFoundationModelAvailable {
+            runLocalArtboardDirectorFallback(prompt: effectivePrompt)
+            return
+        }
+
+        // 3. Neither cloud server connected nor Apple Intelligence enabled -> open Privacy & BYOK connection sheet
+        pendingRemotePromptForAudit = effectivePrompt
+        pendingRemoteAnchorForAudit = nil
+        showPrivacySheet = true
+    }
+
+    func runLocalArtboardDirectorFallback(prompt: String?) {
+        guard !isRelayoutRunning else { return }
+        isRelayoutRunning = true
+        Task {
+            defer { isRelayoutRunning = false }
+            let router = ArtboardDirectorRouter()
+            let director = router.selectDirector(preferRemoteBYOK: false)
+            do {
+                let res = try await store.runArtboardDirector(director, prompt: prompt)
+                if res.committed {
+                    FolioHaptics.notifySuccess()
+                    presentToast(director.backendKind == .onDeviceFoundationModels ? "本机模型已自由现画一版" : "已在本机离线排好画报")
+                } else {
+                    FolioHaptics.notifyError()
+                }
+            } catch {
+                store.setStatusBanner(error.localizedDescription)
+                FolioHaptics.notifyError()
+            }
+        }
+    }
+
     func executeApprovedRemoteRelayout(prompt: String) {
         guard !isRelayoutRunning else { return }
         let eligibleCount = store.snapshot.eligibleFrames.count
+        let isArtboardMode = (store.snapshot.publishMode == .artboardPoster)
         guard eligibleCount > 0 && eligibleCount <= 60 else {
             store.setOutboundState(.blocked(reasons: ["INVALID_FRAMES_COUNT"]))
-            _ = store.performOfflineRelayout(prompt: prompt, preserveLockedCover: true)
+            if isArtboardMode {
+                runLocalArtboardDirectorFallback(prompt: prompt)
+            } else {
+                _ = store.performOfflineRelayout(prompt: prompt, preserveLockedCover: true)
+            }
             return
         }
+
+        if isArtboardMode {
+            let isRelayoutAction = store.hasActiveVerifiedRemoteSessionForCurrentHost && store.snapshot.curatedArtboardDocument != nil
+            let actionId = isRelayoutAction ? "relayout_artboard" : "curate_artboard_stream"
+            guard let grant = store.activeConsentGrant,
+                  store.hasValidSessionConsent(editorialGoal: prompt, actionId: actionId)
+            else {
+                store.setOutboundState(.blocked(reasons: ["CONSENT_DIGEST_MISMATCH"]))
+                return
+            }
+
+            isRelayoutRunning = true
+            let host = store.normalizedServerHost
+            let remoteDirector = RemoteAgUiArtboardDirector(client: agUiClient)
+            Task {
+                defer { isRelayoutRunning = false }
+                do {
+                    let res = try await store.runArtboardDirector(
+                        remoteDirector,
+                        prompt: prompt,
+                        consentGrant: grant,
+                        requireConsentGrant: true
+                    )
+                    if res.committed {
+                        let concept = store.snapshot.curatedArtboardDocument?.direction.concept ?? "自由画报"
+                        presentToast("已现画「\(concept)」· 原片零外发")
+                        FolioHaptics.notifySuccess()
+                    } else {
+                        store.setOutboundState(.blocked(reasons: res.errors))
+                        FolioHaptics.notifyError()
+                    }
+                } catch let error as AgUiClient.ClientError {
+                    switch error {
+                    case .privacyFirewallBlocked(let errs):
+                        store.setOutboundState(.blocked(reasons: errs))
+                    default:
+                        store.setOutboundState(.unconfirmedTimeout(host: host, reason: error.localizedDescription))
+                    }
+                    store.setStatusBanner("远端大模型未响应，原画报保持不变")
+                    FolioHaptics.notifyError()
+                } catch {
+                    store.setOutboundState(.unconfirmedTimeout(host: host, reason: error.localizedDescription))
+                    store.setStatusBanner("远端现画未完成，原画报保持不变")
+                    FolioHaptics.notifyError()
+                }
+            }
+            return
+        }
+
         let baseRevision = store.currentProjectRevision
         let isRelayoutAction = store.hasActiveVerifiedRemoteSessionForCurrentHost
         let actionId = isRelayoutAction ? "relayout_narrative" : "curate_stream"

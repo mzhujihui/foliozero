@@ -1,8 +1,9 @@
 import type { Hono } from "hono";
-import { A2UI_NAMESPACE } from "./catalog.js";
+import { normalizeAndVerifyFreeformArtboard } from "./artboard-schema.js";
+import { A2UI_NAMESPACE, ARTBOARD_NAMESPACE } from "./catalog.js";
 import { containsForbiddenBinaryOrGps, inspectPrivacyPayload } from "./privacy-firewall.js";
 import { projectEditorialSurface } from "./projector.js";
-import type { FolioCurator } from "./provider.js";
+import { DeterministicFakeCurator, type FolioCurator } from "./provider.js";
 
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-03-26", "2024-11-05"]);
@@ -53,6 +54,35 @@ const MCP_TOOLS = [
             "architectural_zine",
           ],
         },
+        frames: {
+          type: "array",
+          minItems: 1,
+          maxItems: 60,
+          items: { type: "object" },
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "curate_artboard",
+    title: "Curate Free-Form Zero-Pixel Artboard (foliozero.artboard/1.0)",
+    description:
+      "Generate an unrestricted, free-form `foliozero.artboard/1.0` graphic artboard node tree (`rect`, `ellipse`, `line`, `path`, `text`, `photo`, `group`, `use`) directly from zero-raw-image semantic photo summaries without preset scene templates.",
+    inputSchema: {
+      type: "object",
+      required: ["tripId", "userConfirmedAudit", "frames"],
+      properties: {
+        tripId: { type: "string", pattern: "^[a-z0-9_-]{3,40}$" },
+        userConfirmedAudit: { type: "boolean", const: true },
+        editorialGoal: { type: "string", maxLength: 200 },
+        narrativeAnchor: { type: "string", minLength: 1, maxLength: 64 },
         frames: {
           type: "array",
           minItems: 1,
@@ -226,6 +256,92 @@ async function handleCurateFolio(
   };
 }
 
+async function handleCurateArtboard(
+  args: Record<string, unknown>,
+  curator: FolioCurator,
+) {
+  const forbidden = containsForbiddenBinaryOrGps(args);
+  if (forbidden) {
+    const blocked = {
+      ok: false,
+      blocked: true,
+      code: forbidden.code,
+      blockedReason: describeBlockReason(forbidden.code, [forbidden.detail]),
+      details: [forbidden.detail],
+      rawImageBytes: 0,
+    };
+    return {
+      isError: true,
+      content: [{ type: "text", text: JSON.stringify(blocked, null, 2) }],
+      structuredContent: blocked,
+    };
+  }
+
+  const fw = inspectPrivacyPayload(args);
+  if (!fw.ok) {
+    const blocked = {
+      ok: false,
+      blocked: true,
+      code: fw.code,
+      blockedReason: describeBlockReason(fw.code, fw.details),
+      details: fw.details,
+      rawImageBytes: 0,
+    };
+    return {
+      isError: true,
+      content: [{ type: "text", text: JSON.stringify(blocked, null, 2) }],
+      structuredContent: blocked,
+    };
+  }
+
+  const fallback = new DeterministicFakeCurator();
+  const streamFn = curator.curateArtboardStream?.bind(curator) ?? fallback.curateArtboardStream.bind(fallback);
+  const outcome = await streamFn(fw.payload, {});
+  const surfaceId = `surf_${fw.payload.tripId}`;
+
+  const lockedFrame = fw.payload.frames.find((f) => f.locked && !f.isCulled);
+  const verified =
+    !outcome.emptyState && outcome.rawDocument
+      ? normalizeAndVerifyFreeformArtboard(
+          outcome.rawDocument,
+          fw.payload,
+          lockedFrame
+            ? {
+                assetToken: lockedFrame.assetToken,
+                record: {
+                  locked: true,
+                  role: "cover",
+                  ...(lockedFrame.manualGrade ? { manualGrade: lockedFrame.manualGrade } : {}),
+                },
+              }
+            : null,
+        )
+      : null;
+
+  const resultBody = {
+    ok: true,
+    emptyState: outcome.emptyState || !verified,
+    emptyReason: outcome.emptyReason,
+    coverAssetToken: verified?.heroAssetToken ?? null,
+    privacyAudit: fw.audit,
+    summary: outcome.assistantChunks.join(""),
+    reasoningChunks: outcome.reasoningChunks,
+    artboard: verified
+      ? {
+          namespace: ARTBOARD_NAMESPACE,
+          surfaceId,
+          document: verified.document,
+        }
+      : null,
+  };
+
+  return {
+    isError: false,
+    content: [{ type: "text", text: JSON.stringify(resultBody, null, 2) }],
+    structuredContent: resultBody,
+  };
+}
+
 function handleInspectPrivacyPayload(args: Record<string, unknown>) {
   const target = "payload" in args ? args.payload : args;
   let serialized = "{}";
@@ -371,6 +487,10 @@ export function registerMcpRoutes(app: Hono, deps: McpDeps) {
         try {
           if (toolName === "curate_folio") {
             const result = await handleCurateFolio(toolArgs, deps.curator);
+            return c.json(jsonRpcSuccess(id, result), 200);
+          }
+          if (toolName === "curate_artboard") {
+            const result = await handleCurateArtboard(toolArgs, deps.curator);
             return c.json(jsonRpcSuccess(id, result), 200);
           }
           if (toolName === "inspect_privacy_payload") {

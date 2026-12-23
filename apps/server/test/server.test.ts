@@ -440,7 +440,7 @@ test("POST /mcp supports initialize, tools/list, curate_folio (real A2UI v1.0 su
   const listRes = await postMcp(app, { jsonrpc: "2.0", id: 2, method: "tools/list" });
   const listBody = await listRes.json();
   const toolNames = listBody.result.tools.map((t: { name: string }) => t.name);
-  assert.deepEqual(toolNames, ["curate_folio", "inspect_privacy_payload"]);
+  assert.deepEqual(toolNames, ["curate_folio", "curate_artboard", "inspect_privacy_payload"]);
 
   // curate_folio returns projected A2UI v1.0 surface & deterministic gradeStrategy
   const kyoto = readFixture("fixtures/golden/kyoto-citywalk-input.json");
@@ -632,13 +632,12 @@ test("POST /v1/artboards/stream curates scene-adaptive foliozero.artboard/1.0 SS
       threadId: "thread_friends_hotpot_01",
       surfaceId: "surf_friends_hotpot_01",
       actionId: "relayout_artboard",
-      payload: { prompt: "换成打卡券风格，暗调夜墨纸感" },
+      payload: { prompt: "换成高山滑雪海拔档案风，暗调冷蓝纸感" },
     }),
   });
   assert.equal(relayoutRes.status, 200);
   const relayoutBody = await relayoutRes.json();
-  assert.equal(relayoutBody.archetype, "outingTicket");
-  assert.equal(relayoutBody.paperTheme, "nightInk");
+  assert.match(relayoutBody.layoutConcept, /高山滑雪海拔档案/);
   assert.equal(relayoutBody.preservedCoverToken, "asset://friends_hotpot_01/f1");
   assert.equal(relayoutBody.preservedManualGrade.tempDeltaK, -520);
   assert.deepEqual(validateArtboardDocument(relayoutBody.document), []);
@@ -735,4 +734,298 @@ test("RunStore enforces maxRuns LRU eviction (promoting on get) and ttlMs expira
   assert.equal(store.size, 0);
   assert.equal(store.get("run_1"), undefined);
   assert.equal(store.get("run_3"), undefined);
+});
+
+test("Free-form LLM curator directly authors bespoke non-preset scenes (Alpine Ski vertical-rl -> Livehouse Gig Stub) without any 6-scene enum ceiling", async () => {
+  const baseFake = new DeterministicFakeCurator();
+  const freeformLlmCurator: FolioCurator = {
+    curate: (p, s) => baseFake.curate(p, s),
+    relayout: (i, s) => baseFake.relayout(i, s),
+    async curateArtboardStream(payload, callbacks) {
+      await callbacks.onReasoningChunk?.("自由生成崇礼雪道海拔档案：采用竖排宋体大字 + 等高线矢量路径 + 冰蓝冷岩配色。");
+      await callbacks.onAssistantChunk?.("已为你自由现画《雪岭海拔 2160m》海报（零预设母版）。");
+      const f1 = payload.frames[0]!.assetToken;
+      const f2 = payload.frames[1]!.assetToken;
+      return {
+        emptyState: false,
+        reasoningChunks: ["自由生成雪道海拔档案"],
+        assistantChunks: ["已现画雪岭海拔海报"],
+        rawDocument: {
+          schema: "foliozero.artboard/1.0",
+          id: "alpine-ski-elevation-freeform",
+          direction: {
+            title: "雪岭海拔 2160m",
+            concept: "高山滑雪等高线档案与竖排刊头",
+            voice: "冷冽凌厉",
+            why: "根据雪山高反差蓝白主色卡与双图横竖对比，自由编排非对称海拔坐标画布",
+            axes: {
+              layout: "alpine_elevation_asymmetric_vertical",
+              palette: "glacier_slate_ice",
+              type: "SongtiSC vertical-rl + Futura + Menlo",
+              material: "frost_linen",
+              density: "airy",
+              voice: "alpine_archive",
+            },
+          },
+          canvas: {
+            width: 1200,
+            height: 1600,
+            publishMode: "carousel34",
+            background: "bg",
+            safeInset: 48,
+          },
+          designSystem: {
+            palette: {
+              bg: "#0F1A26",
+              card: "#182636",
+              ink: "#F2F6FA",
+              muted: "#94A9BF",
+              accent: "#63B3ED",
+              rule: "#2B4159",
+            },
+            fonts: {
+              vTitle: { family: "SongtiSC", weight: "bold", size: 64, letterSpacing: 4, fill: "ink" },
+              sub: { family: "PingFangSC", weight: "bold", size: 26, fill: "muted" },
+              elev: { family: "Futura", weight: "bold", size: 42, letterSpacing: 2, fill: "accent" },
+              mono: { family: "Menlo", weight: "regular", size: 20, fill: "muted" },
+            },
+            textures: [{ kind: "linen", intensity: 0.16, layer: "under", seed: 19 }],
+          },
+          nodes: [
+            {
+              type: "path",
+              id: "contour_wave",
+              d: "M 60 260 Q 420 180 760 290 T 1140 240",
+              fill: "none",
+              stroke: "rule",
+              strokeWidth: 2,
+              dash: [8, 6],
+            },
+            {
+              type: "photo",
+              id: "ski_hero",
+              role: "hero",
+              asset: f1,
+              x: 72,
+              y: 120,
+              w: 880,
+              h: 980,
+              cropIntent: "salientCenter",
+              mask: { shape: "roundedRect", radius: 12 },
+            },
+            {
+              type: "text",
+              id: "vertical_masthead",
+              role: "headline",
+              x: 992,
+              y: 128,
+              w: 136,
+              h: 720,
+              text: "雪岭滑降纪行",
+              style: "vTitle",
+              writingMode: "vertical-rl",
+              bind: { key: "user.title" },
+            },
+            {
+              type: "photo",
+              id: "ski_detail",
+              role: "detail",
+              asset: f2,
+              x: 72,
+              y: 1140,
+              w: 440,
+              h: 360,
+              cropIntent: "salientCenter",
+              mask: { shape: "tornEdge", amplitude: 8, step: 18, seed: 3 },
+            },
+            {
+              type: "text",
+              id: "elev_readout",
+              role: "label",
+              x: 556,
+              y: 1180,
+              w: 560,
+              h: 64,
+              text: "ELEV. 2160M · POWDER RUN",
+              style: "elev",
+            },
+            {
+              type: "text",
+              id: "exif_date",
+              role: "caption",
+              x: 556,
+              y: 1272,
+              w: 560,
+              h: 44,
+              text: "WINTER SESSION",
+              style: "sub",
+              bind: { key: "exif.date" },
+            },
+          ],
+          post: {
+            caption: "雪岭滑降纪行 · 零预设自由画布",
+            hashtags: ["#零印", "#滑雪"],
+          },
+        },
+      };
+    },
+    async relayoutArtboard(input) {
+      const f1 = input.eligibleFrames[0]!.assetToken;
+      const f2 = input.eligibleFrames[1]!.assetToken;
+      return {
+        reasoningSummary: "自由重构为 Livehouse 暗房演出票根，保留锁定主角与手调色温。",
+        assistantSummary: "已自由重绘为 Livehouse 演出海报。",
+        rawDocument: {
+          schema: "foliozero.artboard/1.0",
+          id: "livehouse-gig-freeform",
+          direction: {
+            title: "午夜声场 SETLIST",
+            concept: "Livehouse 演出声波网格与粗黑无衬线海报",
+            voice: "躁动暗房",
+            why: "按用户指令切换为独立音乐现场海报结构",
+            axes: {
+              layout: "livehouse_gig_setlist_poster",
+              palette: "amber_stage_obsidian",
+              type: "AvenirNextCondensed + SongtiSC",
+              material: "halftone_poster",
+              density: "dense",
+              voice: "live_gig",
+            },
+          },
+          canvas: {
+            width: 1200,
+            height: 1600,
+            publishMode: "carousel34",
+            background: "bg",
+            safeInset: 44,
+          },
+          designSystem: {
+            palette: {
+              bg: "#121012",
+              ink: "#F8F1E5",
+              accent: "#F2A93B",
+              rule: "#3B322C",
+            },
+            fonts: {
+              gigHead: { family: "AvenirNextCondensed", weight: "heavy", size: 72, fill: "accent" },
+              cnTitle: { family: "SongtiSC", weight: "black", size: 54, fill: "ink" },
+            },
+            textures: [{ kind: "halftone", intensity: 0.22, layer: "over", seed: 7 }],
+          },
+          nodes: [
+            {
+              type: "photo",
+              id: "stage_hero",
+              role: "hero",
+              asset: f2,
+              x: 64,
+              y: 220,
+              w: 1072,
+              h: 920,
+              cropIntent: "salientCenter",
+            },
+            {
+              type: "photo",
+              id: "stage_sub",
+              role: "support",
+              asset: f1,
+              x: 780,
+              y: 1180,
+              w: 356,
+              h: 320,
+              cropIntent: "salientCenter",
+            },
+            {
+              type: "text",
+              id: "gig_kicker",
+              role: "label",
+              x: 64,
+              y: 84,
+              w: 900,
+              h: 92,
+              text: "LIVEHOUSE · SOUNDCHECK",
+              style: "gigHead",
+            },
+            {
+              type: "text",
+              id: "gig_title",
+              role: "title",
+              x: 64,
+              y: 1220,
+              w: 680,
+              h: 120,
+              text: "午夜声场现场",
+              style: "cnTitle",
+            },
+          ],
+        },
+      };
+    },
+  };
+
+  const { app } = createApp({ curator: freeformLlmCurator });
+  const kyoto = readFixture("fixtures/golden/kyoto-citywalk-input.json");
+  const skiInput = structuredClone(kyoto);
+  skiInput.tripId = "ski_trip_2160";
+  skiInput.frames = skiInput.frames.slice(0, 2);
+  skiInput.frames[0].assetToken = "asset://ski_trip_2160/powder_hero";
+  skiInput.frames[0].locked = true;
+  skiInput.frames[0].manualGrade = { tempDeltaK: -400, contrast: 0.18, fade: 0.04, grain: 0.1 };
+  skiInput.frames[1].assetToken = "asset://ski_trip_2160/ridge_detail";
+
+  const streamRes = await app.request("/v1/artboards/stream", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(skiInput),
+  });
+  assert.equal(streamRes.status, 200);
+  const runId = streamRes.headers.get("X-FolioZero-Run-Id")!;
+  const sseEvents = parseSseData(await streamRes.text());
+  assert.deepEqual(validateStreamEvents(sseEvents), []);
+
+  const updateEv = sseEvents.find((e) => e.name === "foliozero.artboard.v1")!;
+  const doc1 = (updateEv.value as any).updateArtboard.document;
+  assert.equal(doc1.direction.axes.layout, "alpine_elevation_asymmetric_vertical");
+  assert.equal(doc1.designSystem.fonts.sub.weight, "semibold");
+  assert.deepEqual(validateArtboardDocument(doc1), []);
+
+  const mcpArtRes = await postMcp(app, {
+    jsonrpc: "2.0",
+    id: "mcp-art-1",
+    method: "tools/call",
+    params: { name: "curate_artboard", arguments: skiInput },
+  });
+  const mcpArtBody = await mcpArtRes.json();
+  assert.equal(mcpArtBody.result.isError, false);
+  assert.equal(
+    mcpArtBody.result.structuredContent.artboard.document.direction.axes.layout,
+    "alpine_elevation_asymmetric_vertical",
+  );
+
+  const relayoutRes = await app.request(`/v1/runs/${runId}/actions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      threadId: "thread_ski_trip_2160",
+      surfaceId: "surf_ski_trip_2160",
+      actionId: "relayout_artboard",
+      payload: { prompt: "改成 Livehouse 暗房演出海报" },
+    }),
+  });
+  assert.equal(relayoutRes.status, 200);
+  const relayoutBody = await relayoutRes.json();
+  assert.equal(relayoutBody.layoutConcept, "livehouse_gig_setlist_poster");
+  assert.equal(relayoutBody.preservedCoverToken, "asset://ski_trip_2160/powder_hero");
+  assert.equal(relayoutBody.preservedManualGrade.tempDeltaK, -400);
+  const heroNodeAfter = relayoutBody.document.nodes.find((n: any) => n.role === "hero");
+  assert.equal(heroNodeAfter.asset, "asset://ski_trip_2160/powder_hero");
+  assert.equal(heroNodeAfter.grade.temperature, -400);
+  assert.deepEqual(validateArtboardDocument(relayoutBody.document), []);
+
+  const replayRes = await app.request(`/v1/runs/${runId}/replay.jsonl`);
+  const replayEvents = (await replayRes.text())
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l));
+  assert.deepEqual(validateStreamEvents(replayEvents), []);
 });

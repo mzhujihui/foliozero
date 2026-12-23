@@ -835,14 +835,17 @@ public final class SurfaceStore: ObservableObject {
         pushUndoSnapshot(kind: .relayout, label: "撤回换纸感")
         draft.toneVariantIndex = (draft.toneVariantIndex + 1) % 3
         snapshot.artboardDraft = draft
-        snapshot.curatedArtboardDocument = nil
+        if var curated = snapshot.curatedArtboardDocument {
+            Self.applyToneVariantShift(to: &curated, variant: draft.toneVariantIndex)
+            snapshot.curatedArtboardDocument = curated
+        }
         snapshot.projectRevision &+= 1
         mutationGeneration += 1
         invalidateTransientExportState()
         persistToDisk()
     }
 
-    /// Binds or clears a photo-specific note keyed strictly by assetToken (empty removes the note cleanly).
+    /// Binds or clears a photo-specific note keyed strictly by assetToken (preserves free-form AI artboards!).
     public func setArtboardNote(_ text: String?, forAssetToken token: String) {
         guard snapshot.frames.contains(where: { $0.assetToken == token }) else { return }
         let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -856,7 +859,6 @@ public final class SurfaceStore: ObservableObject {
             draft.notesByAssetToken[token] = String(trimmed.prefix(48))
         }
         snapshot.artboardDraft = draft
-        snapshot.curatedArtboardDocument = nil
         snapshot.projectRevision &+= 1
         mutationGeneration += 1
         invalidateTransientExportState()
@@ -885,7 +887,6 @@ public final class SurfaceStore: ObservableObject {
         pushUndoSnapshot(kind: .relayout, label: "撤回改落款")
         draft.customFootNote = trimmed.isEmpty ? nil : String(trimmed.prefix(36))
         snapshot.artboardDraft = draft
-        snapshot.curatedArtboardDocument = nil
         snapshot.projectRevision &+= 1
         mutationGeneration += 1
         invalidateTransientExportState()
@@ -902,7 +903,7 @@ public final class SurfaceStore: ObservableObject {
         persistToDisk()
     }
 
-    /// Pins a photo as the artboard Hero (preserving its manual grade and bound notes across all layout switches).
+    /// Pins a photo as the artboard Hero (preserving both free-form AI artboards and manual grades across switches).
     public func pinArtboardHero(assetToken: String) {
         guard snapshot.frames.contains(where: { $0.assetToken == assetToken && !$0.isCulled }) else { return }
         var draft = snapshot.resolvedArtboardDraft()
@@ -914,8 +915,16 @@ public final class SurfaceStore: ObservableObject {
             }
             snapshot.artboardDraft = draft
         }
+        if var curated = snapshot.curatedArtboardDocument {
+            curated = ArtboardAgUiEnvelopeBuilder.enforceLockedHero(
+                in: curated,
+                lockedHeroToken: assetToken,
+                eligibleFrames: snapshot.eligibleFrames
+            ).document
+            snapshot.curatedArtboardDocument = curated
+        }
         setCoverAsset(assetToken: assetToken)
-        statusBanner = "已钉住主角 · 怎么换讲法都稳坐主角位"
+        statusBanner = "已钉住主角 · 怎么重排现画都稳坐主角位"
     }
 
     /// Releases the pinned hero lock so automatic hero selection can resume if desired.
@@ -936,7 +945,7 @@ public final class SurfaceStore: ObservableObject {
         statusBanner = "已松开主角小钉"
     }
 
-    /// Replaces a photo slot inside the real-photo artboard, optionally migrating its photo-bound note.
+    /// Replaces a photo slot inside the real-photo artboard in-place (preserving free-form AI layouts & optional notes).
     public func replaceArtboardPhoto(oldToken: String, with newToken: String, keepNote: Bool) {
         guard oldToken != newToken,
               snapshot.frames.contains(where: { $0.assetToken == newToken })
@@ -944,7 +953,6 @@ public final class SurfaceStore: ObservableObject {
         pushUndoSnapshot(kind: .swap, label: "撤回换图")
         var updated = snapshot
 
-        // Ensure replacement frame is eligible (un-cull if chosen from unselected pool)
         if let newIdx = updated.frames.firstIndex(where: { $0.assetToken == newToken }), updated.frames[newIdx].isCulled {
             updated.frames[newIdx].isCulled = false
             updated.frames[newIdx].cullReason = nil
@@ -966,7 +974,6 @@ public final class SurfaceStore: ObservableObject {
             draft.notesByAssetToken[newToken] = oldNote
         }
 
-        // If replacing the currently pinned hero, release the old lock first and transfer hero cleanly
         if updated.userLockedCoverToken == oldToken {
             if let oldIdx = updated.frames.firstIndex(where: { $0.assetToken == oldToken }) {
                 updated.frames[oldIdx].locked = false
@@ -976,14 +983,68 @@ public final class SurfaceStore: ObservableObject {
             Self.synchronizeCoverTransaction(to: newToken, on: &updated)
         }
 
+        // Swap asset handle in-place inside any active free-form AI `curatedArtboardDocument` instead of wiping it!
+        if var curated = updated.curatedArtboardDocument {
+            curated.nodes = Self.swapPhotoAssetInNodes(curated.nodes, replacing: oldToken, with: newToken)
+            updated.curatedArtboardDocument = curated
+        }
+
         updated.artboardDraft = draft
-        updated.curatedArtboardDocument = nil
         updated.projectRevision &+= 1
         snapshot = updated
         mutationGeneration += 1
         invalidateTransientExportState()
         persistToDisk()
         statusBanner = "已换好照片"
+    }
+
+    private static func swapPhotoAssetInNodes(
+        _ nodes: [ArtboardNode],
+        replacing oldToken: String,
+        with newToken: String
+    ) -> [ArtboardNode] {
+        nodes.map { node in
+            switch node {
+            case .photo(var p):
+                if p.asset == oldToken {
+                    p.asset = newToken
+                } else if p.asset == newToken {
+                    p.asset = oldToken
+                }
+                return .photo(p)
+            case .group(var g):
+                g.children = swapPhotoAssetInNodes(g.children, replacing: oldToken, with: newToken)
+                return .group(g)
+            default:
+                return node
+            }
+        }
+    }
+
+    private static func applyToneVariantShift(to doc: inout ArtboardDocument, variant: Int) {
+        let bgKey = doc.canvas.background
+        let presets: [(bg: String, card: String, ink: String, muted: String, rule: String)] = [
+            ("#F4EFE5", "#FCF9F2", "#221E1A", "#6A6055", "#DCD3C4"),
+            ("#ECEFEA", "#FAFAF8", "#1C2024", "#59616A", "#CFD4CC"),
+            ("#15171B", "#1F2329", "#F3EFE8", "#A9A59E", "#383D46"),
+        ]
+        let p = presets[((variant % 3) + 3) % 3]
+        if doc.designSystem.palette[bgKey] != nil || ArtboardColor.parse(bgKey) == nil {
+            doc.designSystem.palette[bgKey] = p.bg
+        } else {
+            doc.canvas = ArtboardCanvas(
+                width: doc.canvas.width,
+                height: doc.canvas.height,
+                publishMode: doc.canvas.publishMode,
+                background: p.bg,
+                safeInset: doc.canvas.safeInset
+            )
+        }
+        if doc.designSystem.palette["paper"] != nil { doc.designSystem.palette["paper"] = p.card }
+        if doc.designSystem.palette["card"] != nil { doc.designSystem.palette["card"] = p.card }
+        if doc.designSystem.palette["ink"] != nil { doc.designSystem.palette["ink"] = p.ink }
+        if doc.designSystem.palette["muted"] != nil { doc.designSystem.palette["muted"] = p.muted }
+        if doc.designSystem.palette["rule"] != nil { doc.designSystem.palette["rule"] = p.rule }
     }
 
     public func setUseArtboardAsCarouselCover(_ enabled: Bool) {

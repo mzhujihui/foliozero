@@ -475,7 +475,11 @@ public struct FolioZeroRootView: View {
                     if let pendingAnchor = pendingRemoteAnchorForAudit {
                         _ = store.setNarrativeAnchor(pendingAnchor.isEmpty ? nil : pendingAnchor)
                     }
-                    _ = store.performOfflineRelayout(prompt: prompt, preserveLockedCover: true)
+                    if store.snapshot.publishMode == .artboardPoster {
+                        runLocalArtboardDirectorFallback(prompt: prompt)
+                    } else {
+                        _ = store.performOfflineRelayout(prompt: prompt, preserveLockedCover: true)
+                    }
                 },
                 onTriggerExport: {
                     guard !store.isReadOnlyDemoSession else { return }

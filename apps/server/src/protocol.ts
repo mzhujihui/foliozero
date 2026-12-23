@@ -105,8 +105,8 @@ export interface RunRecord {
   events: AgUiEvent[];
   payload: PrivacyPayload;
   narrativeStyle: NarrativeStyle;
-  artboardArchetype?: ArtboardArchetype;
-  artboardPaperTheme?: ArtboardPaperTheme;
+  artboardLayoutConcept?: string;
+  artboardPaletteConcept?: string;
   artboardDocument?: Record<string, unknown> | null;
   coverAssetToken: string | null;
   lockedAssets: Map<string, LockedAssetRecord>;
