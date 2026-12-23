@@ -463,80 +463,138 @@ public struct RealPhotoArtboardStageView: View {
         .allowsHitTesting(false)
     }
 
-    // MARK: - 2. 3 Narrative Direction Pills + Subtle Paper Tone / Title Triggers
+    // MARK: - 2. Scene-Adaptive Narrative Direction Strip + Paper Tone / Title Triggers
+
+    private var detectedScene: RealPhotoSceneDetection {
+        lastOutput?.detectedScene ?? RealPhotoArtboardEngine.detectScene(from: store.snapshot)
+    }
+
+    private var orderedLayoutKinds: [RealPhotoArtboardLayoutKind] {
+        let scene = detectedScene
+        guard scene.kind != .general else {
+            return RealPhotoArtboardLayoutKind.allCases
+        }
+        let rec = scene.recommendedLayout
+        return [rec] + RealPhotoArtboardLayoutKind.allCases.filter { $0 != rec }
+    }
 
     private var narrativeControlsRow: some View {
-        HStack(spacing: 7) {
-            ForEach(RealPhotoArtboardLayoutKind.allCases) { kind in
-                let isSelected = draft.layoutKind == kind
+        let scene = detectedScene
+        return VStack(alignment: .leading, spacing: 6) {
+            if let badge = scene.badgeText {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(palette.copperAccent)
+                    Text(badge)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(palette.secondaryText)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if draft.layoutKind != scene.recommendedLayout {
+                        Button {
+                            FolioHaptics.selection()
+                            let hasPinnedHero = (store.snapshot.userLockedCoverToken != nil)
+                            withAnimation(reduceMotion ? .none : .spring(response: 0.30, dampingFraction: 0.85)) {
+                                store.setArtboardLayoutKind(scene.recommendedLayout)
+                            }
+                            if hasPinnedHero {
+                                triggerHeroGuardPulse()
+                            }
+                        } label: {
+                            Text("切回「\(scene.recommendedLayout.displayTitle)」")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.copperAccent)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 4)
+            }
+
+            HStack(spacing: 7) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(orderedLayoutKinds) { kind in
+                            let isSelected = draft.layoutKind == kind
+                            let isRecommended = (scene.kind != .general && scene.recommendedLayout == kind)
+                            Button {
+                                guard !isSelected else { return }
+                                FolioHaptics.selection()
+                                let hasPinnedHero = (store.snapshot.userLockedCoverToken != nil)
+                                withAnimation(reduceMotion ? .none : .spring(response: 0.30, dampingFraction: 0.85)) {
+                                    store.setArtboardLayoutKind(kind)
+                                }
+                                if hasPinnedHero {
+                                    triggerHeroGuardPulse()
+                                }
+                            } label: {
+                                HStack(spacing: 3.5) {
+                                    if isRecommended {
+                                        Text("✦")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(isSelected ? palette.primaryButtonFg : palette.copperAccent)
+                                    }
+                                    Text(kind.displayTitle)
+                                        .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                                        .foregroundStyle(isSelected ? palette.primaryButtonFg : palette.primaryText)
+                                }
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 34)
+                                .background(isSelected ? palette.primaryButtonBg : palette.surface)
+                                .clipShape(Capsule())
+                                .overlay(
+                                    Capsule().stroke(isSelected ? Color.clear : palette.border, lineWidth: hairline)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("artboard_layout_\(kind.rawValue)")
+                        }
+                    }
+                    .padding(.vertical, 1)
+                }
+
+                // Quick paper/ink tone shift (never mutates PublishMode!)
                 Button {
-                    guard !isSelected else { return }
                     FolioHaptics.selection()
                     let hasPinnedHero = (store.snapshot.userLockedCoverToken != nil)
-                    withAnimation(reduceMotion ? .none : .spring(response: 0.30, dampingFraction: 0.85)) {
-                        store.setArtboardLayoutKind(kind)
-                    }
+                    store.cycleArtboardToneVariant()
                     if hasPinnedHero {
                         triggerHeroGuardPulse()
                     }
                 } label: {
-                    Text(kind.displayTitle)
-                        .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? palette.primaryButtonFg : palette.primaryText)
-                        .padding(.horizontal, 13)
-                        .frame(minHeight: 34)
-                        .background(isSelected ? palette.primaryButtonBg : palette.surface)
-                        .clipShape(Capsule())
-                        .overlay(
-                            Capsule().stroke(isSelected ? Color.clear : palette.border, lineWidth: hairline)
-                        )
+                    Image(systemName: "paintpalette")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(palette.primaryText)
+                        .frame(width: 34, height: 34)
+                        .background(palette.surface)
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(palette.border, lineWidth: hairline))
                 }
                 .buttonStyle(.plain)
-                .accessibilityIdentifier("artboard_layout_\(kind.rawValue)")
-            }
+                .accessibilityLabel("切换画报纸感配色")
 
-            Spacer(minLength: 2)
-
-            // Quick paper/ink tone shift (never mutates PublishMode!)
-            Button {
-                FolioHaptics.selection()
-                let hasPinnedHero = (store.snapshot.userLockedCoverToken != nil)
-                store.cycleArtboardToneVariant()
-                if hasPinnedHero {
-                    triggerHeroGuardPulse()
+                // Optional title editor button (empty by default, zero fake text!)
+                Button {
+                    FolioHaptics.selection()
+                    let cur = draft.customTitle ?? store.snapshot.narrativeAnchor ?? ""
+                    editingDraftText = cur
+                    editingTextSession = EditableTextSession(target: .posterTitle, initialText: cur)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "character.textbox")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text((draft.customTitle?.isEmpty == false) ? "改标题" : "写标题")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(palette.copperAccent)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 34)
+                    .background(palette.copperFill)
+                    .clipShape(Capsule())
                 }
-            } label: {
-                Image(systemName: "paintpalette")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(palette.primaryText)
-                    .frame(width: 34, height: 34)
-                    .background(palette.surface)
-                    .clipShape(Circle())
-                    .overlay(Circle().stroke(palette.border, lineWidth: hairline))
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("切换画报纸感配色")
-
-            // Optional title editor button (empty by default, zero fake text!)
-            Button {
-                FolioHaptics.selection()
-                let cur = draft.customTitle ?? store.snapshot.narrativeAnchor ?? ""
-                editingDraftText = cur
-                editingTextSession = EditableTextSession(target: .posterTitle, initialText: cur)
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "character.textbox")
-                        .font(.system(size: 11.5, weight: .semibold))
-                    Text((draft.customTitle?.isEmpty == false) ? "改标题" : "写标题")
-                        .font(.system(size: 12, weight: .medium))
-                }
-                .foregroundStyle(palette.copperAccent)
-                .padding(.horizontal, 10)
-                .frame(minHeight: 34)
-                .background(palette.copperFill)
-                .clipShape(Capsule())
-            }
-            .buttonStyle(.plain)
         }
     }
 

@@ -551,4 +551,50 @@ final class SurfaceStoreTests: XCTestCase {
             XCTAssertFalse(slideTexts.contains(forbidden), "User carousel must not contain '\(forbidden)': \(slideTexts)")
         }
     }
+
+    func testModularSubsystemFacadesPreserveContracts() throws {
+        // 1. StreamingImportCoordinator constants match SurfaceStore invariants
+        XCTAssertEqual(StreamingImportCoordinator.maxBatchCount, SurfaceStore.maxBatchImportCount)
+        XCTAssertEqual(StreamingImportCoordinator.maxConcurrentItems, SurfaceStore.maxConcurrentImportItems)
+        XCTAssertEqual(StreamingImportCoordinator.maxRetainedPreviewImages, SurfaceStore.maxRetainedPreviewImages)
+
+        // 2. ProjectArchiveStore round-trips snapshot cleanly
+        let storageURL = makeTempStorageURL()
+        let store = SurfaceStore(storageURL: storageURL)
+        store.persistToDisk()
+        let loaded = ProjectArchiveStore.loadSnapshot(from: storageURL)
+        XCTAssertEqual(loaded?.tripId, store.snapshot.tripId)
+        if case .loaded(let detailed) = ProjectArchiveStore.loadSnapshotDetailed(from: storageURL) {
+            XCTAssertEqual(detailed.frames.count, store.snapshot.frames.count)
+        } else {
+            XCTFail("Expected ProjectArchiveStore.loadSnapshotDetailed to load persisted snapshot")
+        }
+
+        // 3. A2UITransactionValidator exposes deterministic human-readable reasons
+        let lockedReason = A2UITransactionValidator.humanReadableReason(for: "LOCKED_FRAME_OVERWRITE_FORBIDDEN:hero")
+        XCTAssertTrue(lockedReason.contains("钉住"), "Unexpected reason: \(lockedReason)")
+
+        // 4. ExportSessionGuard blocks stale cross-revision bundles and accepts verified on-disk bundles
+        let tempExportFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fz-export-guard-\(UUID().uuidString).jpg")
+        try Data([0xFF, 0xD8, 0xFF, 0xD9]).write(to: tempExportFile)
+        defer { try? FileManager.default.removeItem(at: tempExportFile) }
+
+        let (taskID, binding) = store.beginExportTask()
+        let validBundle = RenderedExportBundle(
+            id: taskID,
+            binding: binding,
+            fileURLs: [tempExportFile],
+            previewThumbURLs: [tempExportFile],
+            itemCount: 1,
+            unitLabel: "张画报"
+        )
+        XCTAssertTrue(ExportSessionGuard.isBundleValidForCurrentState(validBundle, currentBinding: store.currentExportBindingKey))
+        XCTAssertTrue(store.acceptRenderedExportBundle(validBundle, forTaskID: taskID))
+
+        // Mutating layout invalidates binding -> ExportSessionGuard must reject stale bundle
+        _ = store.cycleArtboardLayoutKind()
+        XCTAssertFalse(ExportSessionGuard.isBundleValidForCurrentState(validBundle, currentBinding: store.currentExportBindingKey))
+        XCTAssertNil(store.validatedShareableFileURLs())
+    }
 }

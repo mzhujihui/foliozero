@@ -119,7 +119,7 @@ public enum PrivacyFirewall {
         "editorial_classic", "minimal_whitespace", "cinematic_contact", "architectural_zine",
     ]
     private static let allowedUpstreamActions: Set<String> = [
-        "lock_cover", "unlock_cover", "apply_manual_grade", "relayout_narrative",
+        "lock_cover", "unlock_cover", "apply_manual_grade", "relayout_narrative", "relayout_artboard",
         "grade_strategy", "cull_frame", "restore_frame", "stop_run", "undo_grade",
     ]
 
@@ -308,6 +308,7 @@ public enum PrivacyFirewall {
         threadId: String,
         surfaceId: String,
         prompt: String,
+        actionId: String = "relayout_narrative",
         userConfirmed: Bool = true
     ) -> (data: Data?, violations: [String]) {
         var errors: [String] = []
@@ -319,7 +320,7 @@ public enum PrivacyFirewall {
         let action = UpstreamUserAction(
             threadId: threadId,
             surfaceId: surfaceId,
-            actionId: "relayout_narrative",
+            actionId: actionId,
             payload: ["prompt": .string(prompt)]
         )
         let encoder = JSONEncoder()

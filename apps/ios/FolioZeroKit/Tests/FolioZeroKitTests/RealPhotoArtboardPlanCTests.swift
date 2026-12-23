@@ -26,9 +26,22 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
         }
         ctx.setFillColor(CGColor(red: r, green: g, blue: b, alpha: 1))
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        // Add subtle diagonal stripe so sharpness / featurePrint differ across images
-        ctx.setFillColor(CGColor(red: max(0, r - 0.25), green: max(0, g - 0.2), blue: min(1, b + 0.2), alpha: 1))
-        ctx.fill(CGRect(x: width / 6, y: height / 5, width: width / 3, height: height / 4))
+        // Add crisp center texture detail so Laplacian ROI sharpness exceeds blur-cull threshold
+        let cx0 = Int(Double(width) * 0.35)
+        let cx1 = Int(Double(width) * 0.65)
+        let cy0 = Int(Double(height) * 0.35)
+        let cy1 = Int(Double(height) * 0.65)
+        let step = 8
+        for y in stride(from: cy0, to: cy1, by: step) {
+            for x in stride(from: cx0, to: cx1, by: step) {
+                let alt = ((x / step) + (y / step)) % 2 == 0
+                let dr: CGFloat = alt ? min(1, r + 0.16) : max(0, r - 0.18)
+                let dg: CGFloat = alt ? min(1, g + 0.14) : max(0, g - 0.16)
+                let db: CGFloat = alt ? max(0, b - 0.14) : min(1, b + 0.16)
+                ctx.setFillColor(CGColor(red: dr, green: dg, blue: db, alpha: 1))
+                ctx.fill(CGRect(x: x, y: y, width: step, height: step))
+            }
+        }
         let cg = try XCTUnwrap(ctx.makeImage())
         return try XCTUnwrap(ArtboardNativeRenderer.shared.exportDisplayP3JPEGData(from: cg, quality: 0.90))
     }
@@ -333,5 +346,221 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
                 XCTAssertEqual(store.snapshot.publishMode, .artboardPoster, "cycleArtboardLayoutKind must stay in .artboardPoster")
             }
         }
+    }
+
+    // 4. Scene-adaptive offline routing via CollectionSceneBrief + Vision pet/face boxes + real EXIF chapters
+    func testSceneBriefAdaptiveRoutingAcrossDiningPetOutingAndPortrait() throws {
+        let petFrames = [
+            makeRealFrame(token: "asset://scene/pet1", aspectRatio: 0.75, palette: ["#D9B78E", "#4A3A2C"]),
+            makeRealFrame(token: "asset://scene/pet2", aspectRatio: 1.33, palette: ["#E4C8A2", "#594534"]),
+        ]
+        let petMeta: [String: FrameLocalMetadata] = [
+            "asset://scene/pet1": FrameLocalMetadata(
+                classifiedTags: [ClassifiedSceneTag(identifier: "golden_retriever", confidence: 0.93)],
+                detectedFaceBoxes: [ArtboardFaceBox(box: [0.32, 0.24, 0.28, 0.28], kind: .pet)]
+            ),
+        ]
+        let petRoute = RealPhotoArtboardEngine.detectScene(frames: petFrames, localMetadata: petMeta)
+        XCTAssertEqual(petRoute.kind, .pet)
+        XCTAssertEqual(petRoute.recommendedLayout, .petJournal)
+
+        var foodA = makeRealFrame(token: "asset://scene/food1", aspectRatio: 0.75, palette: ["#C95A3C", "#2A1F1A"])
+        foodA.sceneCategory = .indoor
+        foodA.ambientKeywords = ["菜单", "手冲咖啡"]
+        let diningMeta: [String: FrameLocalMetadata] = [
+            "asset://scene/food1": FrameLocalMetadata(
+                classifiedTags: [ClassifiedSceneTag(identifier: "cuisine", confidence: 0.90)]
+            ),
+        ]
+        let diningRoute = RealPhotoArtboardEngine.detectScene(frames: [foodA], localMetadata: diningMeta)
+        XCTAssertEqual(diningRoute.kind, .dining)
+        XCTAssertEqual(diningRoute.recommendedLayout, .diningReceipt)
+
+        // Snapshot with nil artboardDraft automatically resolves to scene-recommended layout
+        let autoDiningSnap = FolioSnapshot(
+            tripId: "auto_dining_route",
+            publishMode: .artboardPoster,
+            frames: [foodA],
+            frameLocalMetadata: diningMeta
+        )
+        XCTAssertEqual(autoDiningSnap.resolvedArtboardDraft().layoutKind, .diningReceipt)
+
+        let outFrames = [
+            makeRealFrame(token: "asset://scene/out1", aspectRatio: 0.75, palette: ["#6E879C", "#22303D"]),
+            makeRealFrame(token: "asset://scene/out2", aspectRatio: 1.45, palette: ["#889C7A", "#2C3828"]),
+            makeRealFrame(token: "asset://scene/out3", aspectRatio: 0.80, palette: ["#D49B63", "#36281E"]),
+        ]
+        let outingMeta: [String: FrameLocalMetadata] = [
+            "asset://scene/out1": FrameLocalMetadata(
+                classifiedTags: [ClassifiedSceneTag(identifier: "museum", confidence: 0.88)]
+            ),
+            "asset://scene/out2": FrameLocalMetadata(
+                classifiedTags: [ClassifiedSceneTag(identifier: "courtyard", confidence: 0.84)]
+            ),
+        ]
+        let outingRoute = RealPhotoArtboardEngine.detectScene(frames: outFrames, localMetadata: outingMeta)
+        XCTAssertEqual(outingRoute.kind, .outing)
+        XCTAssertEqual(outingRoute.recommendedLayout, .outingTicket)
+
+        // >= 3 distinct EXIF time chapters (>2h apart) promotes outing to chronological storyboard (.fromStart)
+        let baseTs: TimeInterval = 1_735_000_000
+        var threeChapterMeta = outingMeta
+        threeChapterMeta["asset://scene/out1"]?.capturedTimestamp = baseTs
+        threeChapterMeta["asset://scene/out1"]?.hasReliableCaptureTime = true
+        threeChapterMeta["asset://scene/out2"]?.capturedTimestamp = baseTs + 3 * 3600
+        threeChapterMeta["asset://scene/out2"]?.hasReliableCaptureTime = true
+        threeChapterMeta["asset://scene/out3"] = FrameLocalMetadata(
+            capturedTimestamp: baseTs + 7 * 3600,
+            hasReliableCaptureTime: true,
+            classifiedTags: [ClassifiedSceneTag(identifier: "street", confidence: 0.86)]
+        )
+        let multiStopRoute = RealPhotoArtboardEngine.detectScene(frames: outFrames, localMetadata: threeChapterMeta)
+        XCTAssertEqual(multiStopRoute.kind, .outing)
+        XCTAssertEqual(multiStopRoute.recommendedLayout, .fromStart)
+    }
+
+    // 5. Unified ArtboardDirectorProvider seam: OfflineSceneBriefArtboardDirector & OnDeviceFoundationModelArtboardDirector
+    //    emit 0-wire-byte AG-UI `foliozero.artboard.v1` streams, commit atomically, and preserve pinned hero!
+    @MainActor
+    func testUnifiedArtboardDirectorSeamOnDeviceAndOfflineWithPinnedHeroProtection() async throws {
+        let dir = makeTempDir("ArtboardDirectorSeam")
+        let assetStore = LocalAssetStore(baseDirectory: dir.appendingPathComponent("assets"))
+        let store = SurfaceStore(
+            storageURL: dir.appendingPathComponent("folio.json"),
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false,
+            startWithEmptyLandingWhenNoUserProject: true
+        )
+
+        let j1 = try makeSyntheticJPEG(width: 1200, height: 900, r: 0.82, g: 0.48, b: 0.32)
+        let j2 = try makeSyntheticJPEG(width: 960, height: 1280, r: 0.34, g: 0.58, b: 0.72)
+        await store.importStreamingPhotoBatch(items: [(j1, "jpg"), (j2, "jpg")], createNewProject: true)
+
+        let frames = store.snapshot.eligibleFrames
+        XCTAssertEqual(frames.count, 2)
+        let pinnedHero = frames[1].assetToken
+        store.pinArtboardHero(assetToken: pinnedHero)
+        store.updateManualGrade(for: pinnedHero, grade: .kyotoGold)
+
+        let onDeviceDirector = OnDeviceFoundationModelArtboardDirector(
+            assetStore: assetStore,
+            fallbackToOfflineWhenUnavailable: false
+        ) { brief, _, _, lockedHero in
+            XCTAssertEqual(brief.frameCount, 2)
+            XCTAssertEqual(lockedHero, pinnedHero)
+            return OnDeviceArtboardCreativePlan(
+                layoutKind: .diningReceipt,
+                toneVariantIndex: 0,
+                headline: "今晚聚餐",
+                footNote: "开心收据",
+                reasoningSummary: "端侧小模型推理：0 字节离机，选用热敏小票单",
+                assistantSummary: "已在本机排好小票单画报"
+            )
+        }
+
+        let res = try await store.runArtboardDirector(onDeviceDirector, prompt: "排成小票单")
+        XCTAssertTrue(res.committed, "Director batch must commit cleanly: \(res.errors)")
+        XCTAssertNotNil(store.snapshot.curatedArtboardDocument)
+
+        let hydrated = try XCTUnwrap(RealPhotoArtboardEngine.buildArtboard(from: store.snapshot, assetStore: assetStore))
+        XCTAssertTrue(hydrated.isDirectorCurated)
+        XCTAssertEqual(hydrated.heroToken, pinnedHero)
+
+        let (cgOpt, solverReport) = RealPhotoArtboardEngine.render(output: hydrated, scale: 1.0, strict: true, assetStore: assetStore)
+        let cg = try XCTUnwrap(cgOpt)
+        XCTAssertEqual(cg.width, 1200)
+        XCTAssertEqual(cg.height, 1600)
+        XCTAssertTrue(solverReport.unresolvedViolations.isEmpty)
+    }
+
+    // 6. Streamed `foliozero.artboard.v1` RFC 6902 `patchArtboard`, EXIF `bind` hydration,
+    //    and atomic rollback on `UNKNOWN_ARTBOARD_NODE_TYPE`, `UNKNOWN_ARTBOARD_BIND_KEY`, & locked hero hijack
+    @MainActor
+    func testStreamedArtboardPatchInPlaceExifBindAndChaosLockedHeroRollback() async throws {
+        let dir = makeTempDir("ArtboardStreamGate")
+        let assetStore = LocalAssetStore(baseDirectory: dir.appendingPathComponent("assets"))
+        let store = SurfaceStore(
+            storageURL: dir.appendingPathComponent("folio.json"),
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false,
+            startWithEmptyLandingWhenNoUserProject: true
+        )
+
+        let j1 = try makeSyntheticJPEG(width: 1200, height: 1600, r: 0.74, g: 0.56, b: 0.44)
+        let j2 = try makeSyntheticJPEG(width: 1200, height: 1600, r: 0.42, g: 0.52, b: 0.68)
+        await store.importStreamingPhotoBatch(items: [(j1, "jpg"), (j2, "jpg")], createNewProject: true)
+
+        let heroToken = store.snapshot.eligibleFrames[0].assetToken
+        let otherToken = store.snapshot.eligibleFrames[1].assetToken
+        store.pinArtboardHero(assetToken: heroToken)
+        _ = store.setNarrativeAnchor("冬日散步记")
+
+        let offlineDirector = OfflineSceneBriefArtboardDirector(assetStore: assetStore)
+        let initialRes = try await store.runArtboardDirector(offlineDirector, prompt: "打卡券")
+        XCTAssertTrue(initialRes.committed)
+
+        let patchEvents: [AgUiEvent] = [
+            AgUiEvent(type: "RUN_STARTED", seq: 1, timestamp: 1000, threadId: store.snapshot.threadId, runId: "run_patch_ok"),
+            AgUiEvent(
+                type: "CUSTOM",
+                seq: 2,
+                timestamp: 1020,
+                threadId: store.snapshot.threadId,
+                runId: "run_patch_ok",
+                name: CatalogRegistry.artboardNamespace,
+                value: .object([
+                    "patchArtboard": .object([
+                        "surfaceId": .string(store.snapshot.surfaceId),
+                        "patches": .array([
+                            .object([
+                                "op": .string("replace"),
+                                "path": .string("/direction/voice"),
+                                "value": .string("温柔票根"),
+                            ]),
+                        ]),
+                    ]),
+                ])
+            ),
+            AgUiEvent(type: "RUN_FINISHED", seq: 3, timestamp: 1040, threadId: store.snapshot.threadId, runId: "run_patch_ok"),
+        ]
+        let patchRes = store.applyEventBatchAtomically(patchEvents, recordUndo: true, persistAfter: false)
+        XCTAssertTrue(patchRes.committed)
+        XCTAssertEqual(store.snapshot.curatedArtboardDocument?.direction.voice, "温柔票根")
+
+        let snapshotBeforeHijack = store.snapshot
+        let heroPhotoIdx = try XCTUnwrap(
+            store.snapshot.curatedArtboardDocument?.nodes.firstIndex(where: {
+                if case .photo(let p) = $0 { return p.role == .hero }
+                return false
+            })
+        )
+        let hijackEvents: [AgUiEvent] = [
+            AgUiEvent(type: "RUN_STARTED", seq: 1, timestamp: 2000, threadId: store.snapshot.threadId, runId: "run_hijack"),
+            AgUiEvent(
+                type: "CUSTOM",
+                seq: 2,
+                timestamp: 2020,
+                threadId: store.snapshot.threadId,
+                runId: "run_hijack",
+                name: CatalogRegistry.artboardNamespace,
+                value: .object([
+                    "patchArtboard": .object([
+                        "surfaceId": .string(store.snapshot.surfaceId),
+                        "patches": .array([
+                            .object([
+                                "op": .string("replace"),
+                                "path": .string("/nodes/\(heroPhotoIdx)/asset"),
+                                "value": .string(otherToken),
+                            ]),
+                        ]),
+                    ]),
+                ])
+            ),
+            AgUiEvent(type: "RUN_FINISHED", seq: 3, timestamp: 2040, threadId: store.snapshot.threadId, runId: "run_hijack"),
+        ]
+        let hijackRes = store.applyEventBatchAtomically(hijackEvents, recordUndo: false, persistAfter: false)
+        XCTAssertFalse(hijackRes.committed)
+        XCTAssertTrue(hijackRes.errors.contains { $0.hasPrefix("LOCKED_FRAME_OVERWRITE_FORBIDDEN") })
+        XCTAssertEqual(store.snapshot, snapshotBeforeHijack)
     }
 }

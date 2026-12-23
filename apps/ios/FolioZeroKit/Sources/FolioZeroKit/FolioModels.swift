@@ -106,9 +106,12 @@ public enum PublishMode: String, Codable, Sendable, CaseIterable, Identifiable {
     }
 }
 
-/// Three structurally distinct offline narrative layouts for the real-photo freeform artboard.
+/// Six structurally distinct offline narrative & scene-grounded layouts for the real-photo freeform artboard.
 public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable, Identifiable {
     case thisMoment = "this_moment"
+    case diningReceipt = "dining_receipt"
+    case petJournal = "pet_journal"
+    case outingTicket = "outing_ticket"
     case fromStart = "from_start"
     case magazinePage = "magazine_page"
 
@@ -117,6 +120,9 @@ public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable
     public var displayTitle: String {
         switch self {
         case .thisMoment: return "这一刻"
+        case .diningReceipt: return "小票单"
+        case .petJournal: return "萌宠记"
+        case .outingTicket: return "打卡券"
         case .fromStart: return "从头看"
         case .magazinePage: return "画刊页"
         }
@@ -125,18 +131,78 @@ public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable
     public var subtitle: String {
         switch self {
         case .thisMoment: return "主角大画面 · 前后片段 · 票根收尾"
+        case .diningReceipt: return "热敏锯齿纸带 · 实拍清单 · 印章条码"
+        case .petJournal: return "活页点阵手账 · 和纸胶带 · 护脸防裁"
+        case .outingTicket: return "齿孔入场票根 · 机位序号 · 打卡圆章"
         case .fromStart: return "按先后顺序展开 · 主角格放大停顿"
         case .magazinePage: return "按画面气质自动配画刊与留白"
         }
     }
 
-    public var next: RealPhotoArtboardLayoutKind {
+    public var isSceneSpecialized: Bool {
         switch self {
-        case .thisMoment: return .fromStart
-        case .fromStart: return .magazinePage
-        case .magazinePage: return .thisMoment
+        case .diningReceipt, .petJournal, .outingTicket:
+            return true
+        case .thisMoment, .fromStart, .magazinePage:
+            return false
         }
     }
+
+    public var next: RealPhotoArtboardLayoutKind {
+        let all = Self.allCases
+        guard let idx = all.firstIndex(of: self) else { return .thisMoment }
+        return all[(idx + 1) % all.count]
+    }
+}
+
+/// Local-only scene archetype inferred from `CollectionSceneBrief` (1,303-class Vision tags + pet/human boxes + sanitized OCR).
+public enum RealPhotoSceneKind: String, Codable, Sendable, Equatable, CaseIterable {
+    case dining
+    case pet
+    case outing
+    case portrait
+    case general
+
+    public var shortLabel: String {
+        switch self {
+        case .dining: return "美食聚餐"
+        case .pet: return "毛孩子日常"
+        case .outing: return "漫游打卡"
+        case .portrait: return "人像写真"
+        case .general: return "日常片段"
+        }
+    }
+}
+
+/// Deterministic offline scene-routing result driving the real-photo artboard stage.
+public struct RealPhotoSceneDetection: Codable, Sendable, Equatable {
+    public let kind: RealPhotoSceneKind
+    public let recommendedLayout: RealPhotoArtboardLayoutKind
+    public let badgeText: String?
+    public let matchedSignals: [String]
+    public let confidence: Double
+
+    public init(
+        kind: RealPhotoSceneKind,
+        recommendedLayout: RealPhotoArtboardLayoutKind,
+        badgeText: String?,
+        matchedSignals: [String] = [],
+        confidence: Double = 0
+    ) {
+        self.kind = kind
+        self.recommendedLayout = recommendedLayout
+        self.badgeText = badgeText
+        self.matchedSignals = matchedSignals
+        self.confidence = confidence
+    }
+
+    public static let generalFallback = RealPhotoSceneDetection(
+        kind: .general,
+        recommendedLayout: .thisMoment,
+        badgeText: nil,
+        matchedSignals: [],
+        confidence: 0
+    )
 }
 
 /// Persisted personal real-photo artboard draft inside FolioSnapshot (revision-tracked & undoable).

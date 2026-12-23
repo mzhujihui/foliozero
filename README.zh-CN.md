@@ -1,6 +1,6 @@
-# FolioZero
+# 零印 · FolioZero
 
-**看得懂内容，摸不到像素（Understands Content, Never Touches Pixels）—— 基于 AG-UI 1.0 与 A2UI 1.0 的隐私优先 iOS SwiftUI 暗房杂志相册参考实现**
+**看得懂内容，摸不到像素（Understands Content, Never Touches Pixels）—— 不套死板模板、原图不出手机的 iOS SwiftUI 现画画报与多页画刊引擎（AG-UI 1.0 × A2UI 1.0）**
 
 [![FolioZero CI](https://github.com/mzhujihui/foliozero/actions/workflows/ci.yml/badge.svg)](https://github.com/mzhujihui/foliozero/actions/workflows/ci.yml)
 [![Live Protocol Inspector](https://img.shields.io/badge/Live_Inspector-GitHub_Pages-0A0A0B?style=flat&logo=githubpages)](https://mzhujihui.github.io/foliozero/)
@@ -10,7 +10,7 @@
 
 ---
 
-FolioZero 是一套隐私优先的杂志画册策展与暗房协议参考实现：**在 0 字节原图、0 精确 GPS 坐标离开设备的前提下**，把一次城市漫步的照片整理成克制、有光影节奏的杂志画册，并提供可撤销的确定性同组调色同步。
+**零印（FolioZero）** 是一套零像素隐私优先的日常照片现画画报与画刊引擎：**在 0 字节原图、0 精确 GPS 坐标离开设备的前提下**，自动读懂聚餐美食、周末萌宠、城市漫游与日常人像，把随手拍现场排印成有纸感温度的单页画报（小票单、萌宠记、打卡券、纪念票根、时间分镜、画刊页）、小红书 3:4 多页刊与朋友圈九宫格。
 
 所有视觉美学评分、连拍/糊片预筛、主色调色卡与主体显著框提取均在端侧完成；云端或可插拔智能体仅接收经用户确认的脱敏语义 JSON 摘要（约 3.4 KB），通过标准 **AG-UI 1.0** 流式推送叙事与 **A2UI v1.0** 杂志排版描述；而高帧率交互调色、阻尼计算与夜景/人像保护则全部由端侧确定性引擎执行。
 
@@ -93,14 +93,14 @@ FolioZero 是一套隐私优先的杂志画册策展与暗房协议参考实现�
 
 | 模块 | 能力与交付物 | 当前状态 | 说明 |
 | --- | --- | --- | --- |
-| **协议与契约** | 4 份 JSON Schema（`ag-ui-events`、`a2ui-catalog.v1`、`privacy-payload`、`grading-math`） | **已实现（Implemented）** | 由 `pnpm run check:spec` 自动校验 |
-| **黄金剧本与混沌门禁** | Kyoto 15 帧初次编排 + 10 帧原地重排 + 13 项混沌/防火墙反例 | **已实现（Implemented）** | 零依赖门禁 + `Spec ↔ Server ↔ Swift` 三方组件注册表双向差集校验 |
+| **协议与契约** | 5 份 JSON Schema（`ag-ui-events`、`a2ui-catalog.v1`、`artboard.v1`、`privacy-payload`、`grading-math`） | **已实现（Implemented）** | 由 `pnpm run check:spec` 自动校验 |
+| **黄金剧本与混沌门禁** | Kyoto 15 帧初次编排 + 10 帧原地重排 + 12 张内置画报 + 18 项混沌/防火墙反例 | **已实现（Implemented）** | 零依赖门禁 + `Spec ↔ Server ↔ Swift` 三方组件与画报图元双向差集校验 |
 | **确定性调色引擎** | `scripts/checks/grading-engine.mjs` 与 Swift `GradingEngine.swift` 同组阻尼与原子撤销 | **已实现（Implemented）** | JS/Swift 双端 1:1 一致，自动排除 `night_scene` 与 `portrait`，零网络请求 |
-| **参考服务端** | Hono SSE `/v1/runs/stream`、离散动作 `/v1/runs/:runId/actions`、`/mcp` | **已实现（Implemented）** | 默认零 Key `FakeCurator`，兼容 BYOK 模型接入，支持 `stop_run` 真中断 |
-| **Web 体验与协议台** | 零后端体验优先暗房主页与 AG-UI 1.0 × A2UI v1.0 协议透视台（`apps/inspector/`） | **已实现（Implemented）** | 暗房黑曜石/纸感画廊双色、交互式 `-1500K..+1500K` 色温游标刻度尺、13 项混沌自测，已上线 GitHub Pages |
-| **iOS 原生端** | `apps/ios/FolioZeroKit` 与 `FolioZeroApp`（3 步零动脑私人选片编辑、因图制宜自适应呈现引擎与 `PageSpec` 同源绘制/氛围微染纸色、3 组反差示范画廊、三档渐进权限前台自动推荐图集与 iOS 17 页内嵌入式选图器、百张流式导入与多作品双版续作、Display P3 逐页导出、SHA-256 字节绑定确认） | **已实现（Implemented）** | 58 项 SwiftPM 单元测试已在 macOS CI 全绿通过，已完成模拟器与真机实测 |
+| **参考服务端** | Hono SSE `/v1/runs/stream`、`/v1/artboards/stream`、离散动作 `/v1/runs/:runId/actions`、`/mcp` | **已实现（Implemented）** | `streamObject` 真流式增量推送、RFC 6902 `relayout_artboard` 原地重排、`RunStore` LRU/TTL 回收 |
+| **Web 体验与物理透视台** | 零后端暗房主页、AG-UI 1.0 × A2UI v1.0 协议台与 **「R1–R4 物理避让透视实验室」**（`apps/inspector/`） | **已实现（Implemented）** | 60fps 拖拽标题碰撞退避、实时 `16×16` OKLCH 对比度求解、15s 自动巡航演示、零外部 CDN |
+| **iOS 原生端（零印 · FolioZero）** | `apps/ios/FolioZeroKit` 与 `FolioZeroApp`（模块化 `SurfaceStore` / `ProjectArchiveStore` / `StreamingImportCoordinator` / `A2UITransactionValidator` / `ExportSessionGuard`、统一 `ArtboardDirectorProvider` 端云/Apple `FoundationModels` 接缝、6 大真图画报自适应引擎、R1–R4 端侧物理排版约束求解器、Display P3 1200×1600 / 2048px 严格导出、SHA-256 字节绑定 `ConsentGrant`） | **已实现（Implemented）** | 85 项 SwiftPM 单元测试覆盖核心契约与物理渲染，已完成模拟器与真机实测 |
 | **端侧小模型接缝（台阶 2）** | Swift `VisionCaptionProvider` 可插拔协议接口（对接 FastVLM / MLX Swift 本地眼睛） | **接缝就绪 / 规划中** | 协议与默认 `NoOpVisionCaptionProvider` 已落地；可选量化权重下载规划在 v1.1（详见 ADR-002） |
-| **系统扩展与写回** | iOS Share Extension 与无损 PhotoKit 相册写回 | **规划中（Planned）** | 当前尚未实现；FolioZero 导出全新 2048px 杂志成品图，永不静默删除用户系统相册照片 |
+| **系统扩展与写回** | iOS Share Extension 系统分享扩展 | **规划中（Planned）** | Share Extension 规划中；当前通过 PhotoKit 仅追加写入 Display P3 高清成片并记录 `SelfExportLedger`，永不修改或删除系统相册原照片 |
 
 ---
 
@@ -111,13 +111,13 @@ foliozero/
 ├── spec/                  # 单一真相源：AG-UI 1.0、A2UI v1.0 目录、隐私防火墙与调色数学 Schema
 ├── fixtures/
 │   ├── golden/            # Kyoto 语义摘要输入、15 帧初次编排与 10 帧 Patch-in-Place 重排剧本
-│   └── chaos/             # 13 项隐私、下行流与上行动作违规混沌反例
+│   └── chaos/             # 18 项隐私、A2UI 与 Artboard v1 违规混沌反例
 ├── assets/samples/        # 12 张洁净室 35mm 混合样片（9 张跨场景精选含人像与双夜景 + 3 张真运动模糊/连拍废片）
 ├── scripts/checks/        # 零依赖契约门禁、确定性调色引擎与 Spec↔Server↔Swift 三方注册表双向校验
 ├── apps/
-│   ├── ios/               # 原生 SwiftUI：FolioZeroKit（58 项单测）+ FolioZeroApp（自适应呈现 / 自动推荐图集）
+│   ├── ios/               # 原生 SwiftUI：FolioZeroKit（85 项单测）+ FolioZeroApp（零印 · 场景自适应画报 & R1–R4 求解器）
 │   ├── server/            # Hono SSE 服务端、BYOK/Fake 策展器、隐私防火墙、原地重排与 /mcp
-│   └── inspector/         # 零后端体验优先暗房主页与协议透视台（已上线 GitHub Pages）
+│   └── inspector/         # 零后端体验优先展示页与协议透视台（已上线 GitHub Pages）
 └── docs/
     ├── ADR-001-protocol-and-privacy.md
     └── ADR-002-local-first-and-patch-in-place.md
@@ -137,18 +137,18 @@ swift test --package-path apps/ios/FolioZeroKit
 ```
 
 `pnpm run verify` 与 `swift test` 依次执行全仓 6 段校验：
-1. `check:spec`：校验 4 份官方 Schema、Kyoto 黄金剧本、13 项混沌反例与 `Spec ↔ Server ↔ Swift CatalogRegistry.swift` 三方组件注册表。
-2. `check:inspector`：校验静态体验台的 `data/scenarios.js`、`grading-engine.js` 与 4 张样片零漂移。
-3. `test:checks`：确定性调色算法、原子撤销快照与协议校验器单测（10/10）。
-4. `test:inspector`：回放状态机、Patch-in-Place 锁图保留、视图状态回归、零外部 CDN 与 13 项混沌拦截单测（6/6）。
-5. `test:server`：TypeScript 类型检查与服务端 SSE、真实 `stop_run` 中断、原地重排与 `/mcp` 集成测试（9/9）。
-6. `swift test`：原生 SwiftPM 单元测试，覆盖因图制宜自适应呈现与 `PageSpec` 同源校验、前台元数据聚类推荐与三档权限状态机、真实 EXIF 分段、百张流式导入 SHA-256 去重、多作品双版续作、Display P3 逐页保真导出、字节绑定 `ConsentGrant` 与统一单一撤销（58/58）。
+1. `check:spec`：校验 5 份官方 Schema（含 `artboard.v1`）、Kyoto 黄金剧本、12 张内置画报、18 项混沌反例与 `Spec ↔ Server ↔ Swift CatalogRegistry.swift` 三方注册表。
+2. `check:inspector`：校验静态体验台的 `data/scenarios.js`、`grading-engine.js` 与 6 张实拍样片零漂移。
+3. `test:checks`：确定性调色算法、原子撤销快照与 A2UI / Artboard v1 校验器单测（7/7）。
+4. `test:inspector`：回放状态机、Patch-in-Place 锁图保留、R1–R4 物理避让透视实验室、零外部 CDN 与混沌拦截单测（7/7）。
+5. `test:server`：TypeScript 类型检查与 `streamObject` 真流式 SSE、`/v1/artboards/stream`、RFC 6902 `relayout_artboard`、`RunStore` LRU/TTL 与 `/mcp` 集成测试（12/12）。
+6. `swift test`：原生 SwiftPM 单元测试，覆盖 `CollectionSceneBrief` 6 大画报场景自适应路由、统一 `ArtboardDirectorProvider` 接缝、R1–R4 物理约束求解器、模块化 `SurfaceStore` 子系统、百张流式导入 SHA-256 去重、Display P3 严格导出、字节绑定 `ConsentGrant` 与统一单一撤销（85/85）。
 
-### 2. 运行原生 iOS 暗房杂志 App
+### 2. 运行原生 iOS App（零印 · FolioZero）
 
 ```bash
 open apps/ios/FolioZeroApp/FolioZeroApp.xcodeproj
-# 选择 iOS 17+ 模拟器（如 iPhone 17 Pro）按 Cmd+R，零 API Key 直接打开内置 12 张混合 35mm 样片（9 张精选 + 3 张真废片）体验。
+# 选择 iOS 17+ 模拟器（如 iPhone 17 Pro）按 Cmd+R，零 API Key、零相册读取权限直接进入「活体原片 → 现画画报」首页（4 大日常场景 × 3 种气质自由变形），选入任意照片即可离线自动识别场景现画成片。
 ```
 
 ### 3. 打开零后端 Web 协议回放台

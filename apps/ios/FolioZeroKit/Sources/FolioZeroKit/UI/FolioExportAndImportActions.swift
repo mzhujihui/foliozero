@@ -1,0 +1,881 @@
+import SwiftUI
+
+#if canImport(UIKit)
+import Photos
+import PhotosUI
+import UIKit
+
+extension FolioZeroRootView {
+    // MARK: - Actions: Direct Save Pipeline (Task-Bound, Paper-DNA-Decoupled, Zero Cross-Contamination)
+
+    func openPhotoPicker(createNewProject: Bool) {
+        pendingImportCreatesNewProject = createNewProject
+        showPhotoPicker = true
+    }
+
+    func openInlineZeroPermissionPicker(createNewProject: Bool) {
+        pendingImportCreatesNewProject = createNewProject
+        showInlinePickerSheet = true
+    }
+
+    func triggerRecommendationImport(_ card: RecommendedAlbumCard) {
+        recommendationImportTask?.cancel()
+        recommendationImportTask = Task {
+            let ok = await recommendationController.openOrImportRecommendation(card, into: store)
+            if ok {
+                importReturnGuardUntil = Date().addingTimeInterval(0.40)
+                selectedAssetToken = nil
+                FolioHaptics.notifySuccess()
+            }
+        }
+    }
+
+    func triggerDirectSaveForCurrentMode(forceRepeatWrite: Bool) {
+        guard !isSavingExport, !store.snapshot.eligibleFrames.isEmpty else { return }
+        if !forceRepeatWrite && store.hasAlreadySavedCurrentExport() && store.validatedShareableFileURLs() != nil {
+            showCompletionCard = true
+            return
+        }
+
+        // Immediately clear any prior project's pending share bundle & errors!
+        let (taskID, binding) = store.beginExportTask()
+        isSavingExport = true
+        showCompletionCard = false
+
+        let mode = store.snapshot.publishMode
+        let snap = store.snapshot
+        let dna = snap.computedStyleDNA()
+        let paper = dna.paperTheme
+
+        switch mode {
+        case .artboardPoster:
+            exportProgressMessage = "正在核验并生成高清画报…"
+            Task.detached(priority: .userInitiated) {
+                if let exported = RealPhotoArtboardEngine.exportStrict1200x1600JPEG(from: snap) {
+                    let bundle = RenderedExportBundle(
+                        id: taskID,
+                        binding: binding,
+                        fileURLs: [exported.fileURL],
+                        previewThumbURLs: [exported.fileURL],
+                        itemCount: 1,
+                        unitLabel: "张画报"
+                    )
+                    await MainActor.run {
+                        self.handleRenderedBundle(bundle, taskID: taskID)
+                    }
+                } else {
+                    await MainActor.run {
+                        self.isSavingExport = false
+                        self.store.recordExportFailure(
+                            forTaskID: taskID,
+                            message: "有照片暂时读不到原图，已拦下本次导出，上一份好稿原样保留。",
+                            clearPendingBundle: true
+                        )
+                        FolioHaptics.notifyError()
+                    }
+                }
+            }
+
+        case .momentsGrid:
+            let cells = snap.plannedMomentsCells()
+            exportProgressMessage = "正在生成 \(cells.count) 张成片…"
+            let mono = snap.monochromeAssets
+            Task.detached(priority: .userInitiated) {
+                do {
+                    let result = try DarkroomRenderer.shared.exportMomentsGridBatch(
+                        cells: cells,
+                        monochromeAssets: mono,
+                        isDarkTheme: paper.isDark,
+                        paperTheme: paper,
+                        preserveNaturalAspectForSingle: cells.count == 1
+                    )
+                    let bundle = RenderedExportBundle(
+                        id: taskID,
+                        binding: binding,
+                        fileURLs: result.allFileURLs,
+                        previewThumbURLs: result.allFileURLs,
+                        itemCount: result.tiles.count,
+                        unitLabel: "张"
+                    )
+                    await MainActor.run {
+                        self.handleRenderedBundle(bundle, taskID: taskID)
+                    }
+                } catch {
+                    await MainActor.run {
+                        self.isSavingExport = false
+                        self.store.recordExportFailure(forTaskID: taskID, message: error.localizedDescription, clearPendingBundle: true)
+                        FolioHaptics.notifyError()
+                    }
+                }
+            }
+
+        case .xiaohongshuCarousel:
+            let slides = snap.plannedCarouselSlides()
+            let isTriptych = slides.count == 1 && slides.first?.kind == .triptychPlate
+            let useArtboardCover = snap.resolvedArtboardDraft().useAsCarouselCover && slides.count >= 2
+            exportProgressMessage = isTriptych ? "正在生成展板成片…" : "正在生成 \(slides.count) 页多页刊…"
+            let mono = snap.monochromeAssets
+            Task.detached(priority: .userInitiated) {
+                do {
+                    var coverOverride: CGImage?
+                    if useArtboardCover {
+                        guard let output = RealPhotoArtboardEngine.buildArtboard(from: snap) else {
+                            throw DarkroomRenderer.ExportError.contextAllocationFailed
+                        }
+                        let (cg, report) = RealPhotoArtboardEngine.render(output: output, scale: 1.0, strict: true)
+                        guard let cg, report.unresolvedViolations.isEmpty else {
+                            throw DarkroomRenderer.ExportError.contextAllocationFailed
+                        }
+                        coverOverride = cg
+                    }
+                    let result = try DarkroomRenderer.shared.exportEditorialCarouselBatch(
+                        slides: slides,
+                        monochromeAssets: mono,
+                        isDarkTheme: paper.isDark,
+                        styleDNA: dna,
+                        coverOverrideCGImage: coverOverride
+                    )
+                    let unit = isTriptych ? "张展板" : "页"
+                    let bundle = RenderedExportBundle(
+                        id: taskID,
+                        binding: binding,
+                        fileURLs: result.allFileURLs,
+                        previewThumbURLs: result.allFileURLs,
+                        itemCount: result.slides.count,
+                        unitLabel: unit
+                    )
+                    await MainActor.run {
+                        self.handleRenderedBundle(bundle, taskID: taskID)
+                    }
+                } catch {
+                    await MainActor.run {
+                        self.isSavingExport = false
+                        self.store.recordExportFailure(forTaskID: taskID, message: error.localizedDescription, clearPendingBundle: true)
+                        FolioHaptics.notifyError()
+                    }
+                }
+            }
+
+        case .longFormZine:
+            exportProgressMessage = "正在生成成品长图…"
+            let plan = DarkroomRenderer.PrintPlan.build(
+                from: snap,
+                isDarkTheme: paper.isDark,
+                paperTheme: paper
+            )
+            let heroProps = snap.components[snap.rootComponentId]?.props ?? [:]
+            let config = DarkroomRenderer.ExportConfiguration(
+                title: heroProps["title"]?.stringValue ?? snap.title,
+                subtitle: "",
+                issueLabel: plan.issueLabel,
+                editorialNote: "",
+                paletteHexes: snap.palette,
+                frames: snap.frames,
+                isDarkTheme: paper.isDark,
+                printPlan: plan
+            )
+            Task.detached(priority: .userInitiated) {
+                do {
+                    let result = try DarkroomRenderer.shared.exportEditorialPoster2048(config: config)
+                    let bundle = RenderedExportBundle(
+                        id: taskID,
+                        binding: binding,
+                        fileURLs: [result.fileURL],
+                        previewThumbURLs: [result.fileURL],
+                        itemCount: 1,
+                        unitLabel: "张长图"
+                    )
+                    await MainActor.run {
+                        self.handleRenderedBundle(bundle, taskID: taskID)
+                    }
+                } catch {
+                    await MainActor.run {
+                        self.isSavingExport = false
+                        self.store.recordExportFailure(forTaskID: taskID, message: error.localizedDescription, clearPendingBundle: true)
+                        FolioHaptics.notifyError()
+                    }
+                }
+            }
+        }
+    }
+
+    /// Validates task ownership and on-disk existence before committing to Photos library.
+    func handleRenderedBundle(_ bundle: RenderedExportBundle, taskID: UUID) {
+        guard store.acceptRenderedExportBundle(bundle, forTaskID: taskID) else {
+            // User switched project / mode / revision while rendering: discard silently
+            isSavingExport = false
+            return
+        }
+        exportProgressMessage = "正在存入系统相册…"
+
+        BatchPhotoKitSaver.save(
+            fileURLs: bundle.fileURLs,
+            onDenied: {
+                isSavingExport = false
+                store.recordExportPermissionOutcome(forTaskID: taskID, denied: true, restrictedMessage: nil)
+                showCompletionCard = false
+                FolioHaptics.notifyError()
+            },
+            onRestricted: { msg in
+                isSavingExport = false
+                store.recordExportPermissionOutcome(forTaskID: taskID, denied: false, restrictedMessage: msg)
+                showCompletionCard = false
+                FolioHaptics.notifyError()
+            },
+            onComplete: { res in
+                isSavingExport = false
+                guard store.activeExportTaskID == taskID,
+                      bundle.binding == store.currentExportBindingKey
+                else {
+                    return
+                }
+                switch res {
+                case .success(let savedCount):
+                    store.markExportSavedToPhotos(
+                        mode: bundle.mode,
+                        fileURLs: bundle.fileURLs,
+                        count: savedCount,
+                        expectedBinding: bundle.binding
+                    )
+                    copiedCaptionRecently = false
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        showCompletionCard = true
+                    }
+                    FolioHaptics.notifySuccess()
+                case .failure(let err):
+                    store.recordExportFailure(forTaskID: taskID, message: err.localizedDescription, clearPendingBundle: false)
+                    showCompletionCard = false
+                    FolioHaptics.notifyError()
+                }
+            }
+        )
+    }
+
+    // MARK: - Streaming Photo Picker Loader (Fast First-Frame <=0.5s, Bounded Concurrency <=2, Epoch-Safe)
+
+    func startManualPhotoImport(_ items: [PhotosPickerItem], createNewProject: Bool) {
+        let capped = Array(items.prefix(SurfaceStore.maxBatchImportCount))
+        guard !capped.isEmpty else { return }
+
+        // Passive read-only check of existing Photos permission — NEVER triggers a new permission prompt!
+        let authStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        let canFastProbeLocalLibrary = (authStatus == .authorized || authStatus == .limited)
+
+        let sources: [StreamingImportItemSource] = capped.enumerated().map { idx, item in
+            let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+            let fastPreview: (@Sendable () async -> CGImage?)? = {
+                guard canFastProbeLocalLibrary,
+                      let localId = item.itemIdentifier,
+                      !localId.isEmpty
+                else {
+                    return nil
+                }
+                return {
+                    await Self.fetchFastLocalPreview384(localIdentifier: localId)
+                }
+            }()
+            return StreamingImportItemSource(
+                originalIndex: idx,
+                fileExtension: ext,
+                loadData: {
+                    (try? await item.loadTransferable(type: Data.self))
+                },
+                loadFastLocalPreview: fastPreview
+            )
+        }
+
+        photoLoadTask?.cancel()
+        let task = store.startStreamingImport(
+            sources: sources,
+            createNewProject: createNewProject
+        )
+        let startedEpoch = store.currentImportEpoch
+        photoLoadTask = Task {
+            await task.value
+            await MainActor.run {
+                guard store.currentImportEpoch == startedEpoch else { return }
+                importReturnGuardUntil = Date().addingTimeInterval(0.40)
+                selectedAssetToken = nil
+            }
+        }
+    }
+
+    /// Passive fast-path 384px local thumbnail fetch using existing read permission only (no iCloud network, no prompt).
+    static func fetchFastLocalPreview384(localIdentifier: String) async -> CGImage? {
+        let assets = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
+        guard let asset = assets.firstObject else { return nil }
+
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .fastFormat
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = false
+        options.isSynchronous = false
+
+        return await withCheckedContinuation { continuation in
+            let resumeLock = NSLock()
+            var resumed = false
+            PHImageManager.default().requestImage(
+                for: asset,
+                targetSize: CGSize(width: 384, height: 384),
+                contentMode: .aspectFill,
+                options: options
+            ) { image, info in
+                let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+                let isCancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
+                let hasError = info?[PHImageErrorKey] != nil
+                let isCloud = (info?[PHImageResultIsInCloudKey] as? Bool) ?? false
+                let cg = image?.cgImage
+
+                if isDegraded && cg == nil && !isCancelled && !hasError && !isCloud {
+                    return
+                }
+
+                resumeLock.lock()
+                defer { resumeLock.unlock() }
+                guard !resumed else { return }
+                resumed = true
+                continuation.resume(returning: (isCancelled || hasError) ? nil : cg)
+            }
+        }
+    }
+
+    // MARK: - Long-Form Layout Apply
+
+    func applyLayoutStyleSelection() {
+        guard !isRelayoutRunning else { return }
+        draftError = nil
+        let trimmedAnchor = draftAnchor.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedAnchor.isEmpty {
+            let errs = PrivacyFirewall.validateSensitiveText(trimmedAnchor, fieldLabel: "narrativeAnchor", maxLength: 64)
+            if !errs.isEmpty {
+                draftError = "标题限 64 字以内，且不能包含手机号、邮箱、链接或坐标"
+                FolioHaptics.notifyError()
+                return
+            }
+        }
+
+        let effectivePrompt = draftStyle.relayoutKeyword
+        let eligibleCount = store.snapshot.eligibleFrames.count
+        if store.serverConnected && eligibleCount > 0 && eligibleCount <= 60 && !store.hasValidSessionConsent(editorialGoal: effectivePrompt) {
+            showLayoutStyleSheet = false
+            pendingRemotePromptForAudit = effectivePrompt
+            pendingRemoteAnchorForAudit = (trimmedAnchor != (store.snapshot.narrativeAnchor ?? "")) ? trimmedAnchor : nil
+            showPrivacySheet = true
+            return
+        }
+
+        if trimmedAnchor != (store.snapshot.narrativeAnchor ?? "") {
+            _ = store.setNarrativeAnchor(trimmedAnchor.isEmpty ? nil : trimmedAnchor)
+        }
+
+        if store.serverConnected && eligibleCount > 0 && eligibleCount <= 60 {
+            showLayoutStyleSheet = false
+            executeApprovedRemoteRelayout(prompt: effectivePrompt)
+        } else {
+            let res = store.performOfflineRelayout(prompt: effectivePrompt, preserveLockedCover: true)
+            if res.committed {
+                FolioHaptics.selection()
+                showLayoutStyleSheet = false
+            } else {
+                draftError = store.statusBanner ?? "切换版式失败"
+                FolioHaptics.notifyError()
+            }
+        }
+    }
+
+    func executeApprovedRemoteRelayout(prompt: String) {
+        guard !isRelayoutRunning else { return }
+        let eligibleCount = store.snapshot.eligibleFrames.count
+        guard eligibleCount > 0 && eligibleCount <= 60 else {
+            store.setOutboundState(.blocked(reasons: ["INVALID_FRAMES_COUNT"]))
+            _ = store.performOfflineRelayout(prompt: prompt, preserveLockedCover: true)
+            return
+        }
+        let baseRevision = store.currentProjectRevision
+        let isRelayoutAction = store.hasActiveVerifiedRemoteSessionForCurrentHost
+        let actionId = isRelayoutAction ? "relayout_narrative" : "curate_stream"
+        guard let grant = store.activeConsentGrant,
+              store.hasValidSessionConsent(editorialGoal: prompt, actionId: actionId)
+        else {
+            store.setOutboundState(.blocked(reasons: ["CONSENT_DIGEST_MISMATCH"]))
+            return
+        }
+
+        isRelayoutRunning = true
+        let baseURL = store.snapshot.serverBaseURL
+        let host = store.normalizedServerHost
+        store.setOutboundState(.sending(host: host))
+
+        Task {
+            defer { isRelayoutRunning = false }
+            do {
+                var runId = store.hasActiveVerifiedRemoteSessionForCurrentHost ? store.verifiedRemoteRunId : nil
+                var totalSentBytes = 0
+
+                if runId == nil {
+                    let payload = store.buildOutboundPrivacyPayload(editorialGoal: prompt, confirmedOverride: true)
+                    let streamRes = try await agUiClient.streamCurateRun(
+                        baseURLString: baseURL,
+                        payload: payload,
+                        consentGrant: grant,
+                        requireConsentGrant: true
+                    )
+                    totalSentBytes += streamRes.audit.structuredPayloadBytes
+                    let applied = store.applyEventBatchAtomically(
+                        streamRes.events,
+                        recordUndo: true,
+                        persistAfter: true,
+                        expectedRevision: baseRevision
+                    )
+                    guard applied.committed else {
+                        store.setOutboundState(.blocked(reasons: applied.errors))
+                        FolioHaptics.notifyError()
+                        return
+                    }
+                    runId = streamRes.runId ?? store.snapshot.activeRunId
+                    store.markVerifiedRemoteSession(runId: runId, host: host)
+                    store.setOutboundState(.serverConfirmed(host: host, sentBytes: totalSentBytes, frameCount: eligibleCount, at: Date()))
+                }
+
+                if let runId {
+                    let nextExpectedRevision = store.currentProjectRevision
+                    let actionResult = try await agUiClient.sendRelayoutActionWithMetrics(
+                        baseURLString: baseURL,
+                        runId: runId,
+                        threadId: store.snapshot.threadId,
+                        surfaceId: store.snapshot.surfaceId,
+                        prompt: prompt,
+                        userConfirmed: true
+                    )
+                    totalSentBytes += actionResult.sentBytes
+                    let res = store.applyEventBatchAtomically(
+                        actionResult.events,
+                        recordUndo: true,
+                        persistAfter: true,
+                        expectedRevision: nextExpectedRevision
+                    )
+                    if res.committed {
+                        store.setOutboundState(.serverConfirmed(
+                            host: host,
+                            sentBytes: totalSentBytes,
+                            frameCount: eligibleCount,
+                            at: Date()
+                        ))
+                        store.setStatusBanner("已通过 \(host) 完成重排 · 已保护固定照片")
+                        FolioHaptics.notifySuccess()
+                        return
+                    } else {
+                        store.setOutboundState(.blocked(reasons: res.errors))
+                        FolioHaptics.notifyError()
+                        return
+                    }
+                }
+            } catch let error as AgUiClient.ClientError {
+                switch error {
+                case .privacyFirewallBlocked(let errs):
+                    store.setOutboundState(.blocked(reasons: errs))
+                default:
+                    store.setOutboundState(.unconfirmedTimeout(host: host, reason: error.localizedDescription))
+                }
+                store.setStatusBanner("远端服务未响应，原作品保持不变")
+                FolioHaptics.notifyError()
+            } catch {
+                store.setOutboundState(.unconfirmedTimeout(host: host, reason: error.localizedDescription))
+                store.setStatusBanner("远端请求未完成，原作品保持不变")
+                FolioHaptics.notifyError()
+            }
+        }
+    }
+
+    // MARK: - Launch Arguments (For 1:1 Simulator Visual QA across All Required Screens)
+
+    func applyLaunchOverridesIfPresent() {
+        let args = ProcessInfo.processInfo.arguments
+        for arg in args {
+            if arg == "--folio-landing=1" {
+                if store.isReadOnlyDemoSession {
+                    store.exitReadOnlyDemo()
+                }
+            } else if arg == "--folio-showcase=concrete" {
+                store.openReadOnlyDemoShowcase(kind: .concreteAndSun)
+            } else if arg == "--folio-showcase=cinema" {
+                store.openReadOnlyDemoShowcase(kind: .rainyNightCinema)
+            } else if arg == "--folio-showcase=kyoto" {
+                store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk)
+            } else if arg == "--folio-demo=1" {
+                store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk)
+            } else if arg == "--folio-real-artboard=1" {
+                let sampleTokens = Array(LocalAssetStore.shared.builtInCuratedSampleTokens().prefix(4))
+                let items: [(data: Data, fileExtension: String)] = sampleTokens.compactMap { token in
+                    guard let url = LocalAssetStore.shared.builtInSampleURL(for: token),
+                          let data = try? Data(contentsOf: url)
+                    else { return nil }
+                    return (data, "jpg")
+                }
+                if !items.isEmpty {
+                    Task {
+                        await store.importStreamingPhotoBatch(items: items, createNewProject: true)
+                        await MainActor.run {
+                            store.setPublishMode(.artboardPoster)
+                            if let first = store.snapshot.eligibleFrames.first {
+                                store.pinArtboardHero(assetToken: first.assetToken)
+                                store.setArtboardNote("午后刚下过一阵小雨", forAssetToken: first.assetToken)
+                            }
+                            store.setStatusBanner(nil)
+                        }
+                    }
+                }
+            } else if arg == "--folio-mode=artboard" {
+                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
+                store.setPublishMode(.artboardPoster)
+            } else if arg == "--folio-mode=moments" {
+                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
+                store.setPublishMode(.momentsGrid)
+            } else if arg == "--folio-mode=carousel" {
+                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
+                store.setPublishMode(.xiaohongshuCarousel)
+            } else if arg == "--folio-mode=zine" {
+                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
+                store.setPublishMode(.longFormZine)
+            } else if arg == "--folio-theme=dark" {
+                store.setThemePreference(.dark)
+            } else if arg == "--folio-theme=light" {
+                store.setThemePreference(.light)
+            } else if arg == "--folio-select-slot=0" {
+                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
+                if let firstToken = store.snapshot.plannedMomentsCells().first?.frame.assetToken {
+                    selectedAssetToken = firstToken
+                }
+            } else if arg == "--folio-open-projects=1" {
+                showProjectsSheet = true
+            } else if arg == "--folio-sheet=cull" {
+                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
+                showUnselectedPoolSheet = true
+            } else if arg == "--folio-sheet=privacy" {
+                showPrivacySheet = true
+            } else if arg.hasPrefix("--folio-artboard=") {
+                let targetId = String(arg.dropFirst("--folio-artboard=".count))
+                let packs = ArtboardShowcaseStore.shared.packs
+                if let matched = packs.first(where: { $0.id == targetId }) ?? packs.first {
+                    activeArtboardPack = matched
+                }
+            } else if arg == "--folio-open-darkroom=1" {
+                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
+                if let token = store.snapshot.coverAssetToken ?? store.snapshot.eligibleFrames.first?.assetToken {
+                    fineTuneTarget = FineTuneTargetItem(id: token, applyToGroupByDefault: true)
+                }
+            }
+        }
+    }
+
+    func presentToast(_ message: String) {
+        toastDismissTask?.cancel()
+        withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.28, dampingFraction: 0.85)) {
+            toastMessage = message
+        }
+        toastDismissTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_400_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.22)) {
+                toastMessage = nil
+            }
+        }
+    }
+}
+
+// MARK: - Shared PhotoKit Add-Only Batch Save Helper (Monotonic +1s CreationDate Ordering)
+
+@MainActor
+enum BatchPhotoKitSaver {
+    static func save(
+        fileURLs: [URL],
+        onDenied: @escaping () -> Void,
+        onRestricted: @escaping (String) -> Void,
+        onComplete: @escaping (Result<Int, Error>) -> Void
+    ) {
+        let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        switch status {
+        case .authorized, .limited:
+            writeBatch(fileURLs: fileURLs, onComplete: onComplete)
+        case .notDetermined:
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { next in
+                Task { @MainActor in
+                    if next == .authorized || next == .limited {
+                        writeBatch(fileURLs: fileURLs, onComplete: onComplete)
+                    } else if next == .restricted {
+                        onRestricted("系统限制写入相册，可直接点下方「分享」保存或发给朋友。")
+                    } else {
+                        onDenied()
+                    }
+                }
+            }
+        case .denied:
+            onDenied()
+        case .restricted:
+            onRestricted("系统限制写入相册，可直接点下方「分享」保存或发给朋友。")
+        @unknown default:
+            onComplete(.failure(NSError(domain: "FolioZero", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "当前无法写入相册，可直接点下方「分享」。",
+            ])))
+        }
+    }
+
+    static func writeBatch(fileURLs: [URL], onComplete: @escaping (Result<Int, Error>) -> Void) {
+        let baseDate = Date()
+        var createdLocalIds: [String] = []
+        PHPhotoLibrary.shared().performChanges({
+            for (idx, url) in fileURLs.enumerated() {
+                let req = PHAssetCreationRequest.forAsset()
+                // Increment creationDate by +1s per slide/tile so Photos Recents keeps exact 1 -> N reading order
+                req.creationDate = baseDate.addingTimeInterval(Double(idx))
+                req.addResource(with: .photo, fileURL: url, options: nil)
+                if let placeholderId = req.placeholderForCreatedAsset?.localIdentifier {
+                    createdLocalIds.append(placeholderId)
+                }
+            }
+        }) { success, error in
+            Task { @MainActor in
+                if success {
+                    // Record self-exported localIdentifiers so exported grids/posters are NEVER re-recommended back!
+                    SelfExportLedger.shared.recordExportedAssetIdentifiers(createdLocalIds)
+                    onComplete(.success(fileURLs.count))
+                } else {
+                    onComplete(.failure(error ?? NSError(domain: "FolioZero", code: 3, userInfo: [
+                        NSLocalizedDescriptionKey: "写入系统相册失败，请重试或改用直接分享。",
+                    ])))
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Lightweight Interactive First-Frame Streaming Preview Overlay
+
+struct StreamingImportPreviewOverlay: View {
+    let preview: StreamingImportPreviewState
+    let palette: DarkroomPalette
+    let onRequestEvictedImage: (Int) -> Void
+    let onCancel: () -> Void
+
+    @State var activeSlotIndex: Int?
+    @State var inspectedSlotIndex: Int?
+    @State var hasAutoFocusedFirstArrived: Bool = false
+
+    var focusedIndex: Int {
+        if let active = activeSlotIndex, active >= 0, active < preview.slots.count {
+            return active
+        }
+        if let first = preview.firstArrivedIndex, first >= 0, first < preview.slots.count {
+            return first
+        }
+        return 0
+    }
+
+    var body: some View {
+        ZStack {
+            palette.canvas
+                .ignoresSafeArea()
+
+            VStack(spacing: 14) {
+                // Header: Live counter ("已读 x/N · 已分析 y/M") + always-responsive Cancel button
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(palette.copperAccent)
+                            Text(preview.progressCounterText)
+                                .font(.system(size: 14, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(palette.primaryText)
+                                .lineLimit(1)
+                        }
+                        Text(preview.phase == .analyzing || preview.phase == .finalizing
+                            ? "正在挑出最清楚的几张，完成后自动排版"
+                            : "已可滑动和点开查看，原作品不会被覆盖")
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.secondaryText)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    Button("取消") {
+                        onCancel()
+                    }
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(palette.copperAccent)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 36)
+                    .background(palette.copperFill)
+                    .clipShape(Capsule())
+                    .accessibilityLabel("取消导入")
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 12)
+
+                // Swipeable interactive preview stage (shows first real 384px photo immediately)
+                GeometryReader { geo in
+                    let cardWidth = min(geo.size.width - 44, 348)
+                    let cardHeight = min(geo.size.height - 16, cardWidth * 1.25)
+                    let sidePad = max(20, (geo.size.width - cardWidth) * 0.5)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(spacing: 14) {
+                            ForEach(preview.slots) { slot in
+                                previewSlotCard(slot: slot, width: cardWidth, height: cardHeight)
+                                    .id(slot.index)
+                                    .onAppear {
+                                        if slot.previewImage == nil && slot.registeredToken != nil {
+                                            onRequestEvictedImage(slot.index)
+                                        }
+                                    }
+                            }
+                        }
+                        .scrollTargetLayout()
+                        .padding(.horizontal, sidePad)
+                        .padding(.vertical, 6)
+                    }
+                    .scrollTargetBehavior(.viewAligned)
+                    .scrollPosition(id: $activeSlotIndex)
+                }
+
+                // Bottom slot filmstrip strip for quick tapping in original picker order
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 8) {
+                        ForEach(preview.slots) { slot in
+                            let isCurrent = slot.index == focusedIndex
+                            Button {
+                                activeSlotIndex = slot.index
+                            } label: {
+                                ZStack {
+                                    if let cg = slot.previewImage {
+                                        Image(uiImage: UIImage(cgImage: cg))
+                                            .resizable()
+                                            .scaledToFill()
+                                    } else {
+                                        Rectangle()
+                                            .fill(palette.surface)
+                                            .overlay(
+                                                Text("\(slot.index + 1)")
+                                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                                    .foregroundStyle(palette.secondaryText)
+                                            )
+                                    }
+                                }
+                                .frame(width: 48, height: 48)
+                                .clipped()
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .stroke(isCurrent ? palette.copperAccent : palette.border, lineWidth: isCurrent ? 2 : 0.75)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                }
+                .frame(height: 54)
+                .padding(.bottom, 16)
+            }
+
+            // Lightweight tap-to-inspect lightbox
+            if let inspectIdx = inspectedSlotIndex,
+               inspectIdx >= 0, inspectIdx < preview.slots.count,
+               let cg = preview.slots[inspectIdx].previewImage
+            {
+                ZStack(alignment: .topTrailing) {
+                    Color.black.opacity(0.92)
+                        .ignoresSafeArea()
+                        .onTapGesture { inspectedSlotIndex = nil }
+
+                    Image(uiImage: UIImage(cgImage: cg))
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(18)
+                        .onTapGesture { inspectedSlotIndex = nil }
+
+                    Button {
+                        inspectedSlotIndex = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 28))
+                            .foregroundStyle(Color.white.opacity(0.88))
+                            .padding(20)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .onChange(of: preview.firstArrivedIndex) { _, newFirst in
+            if !hasAutoFocusedFirstArrived, let idx = newFirst {
+                hasAutoFocusedFirstArrived = true
+                activeSlotIndex = idx
+            }
+        }
+    }
+
+    func previewSlotCard(slot: StreamingPreviewSlot, width: CGFloat, height: CGFloat) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            if let cg = slot.previewImage {
+                Image(uiImage: UIImage(cgImage: cg))
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: width, height: height)
+                    .clipped()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        inspectedSlotIndex = slot.index
+                    }
+            } else {
+                VStack(spacing: 10) {
+                    if slot.failed {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.system(size: 24, weight: .light))
+                            .foregroundStyle(palette.secondaryText)
+                        Text("第 \(slot.index + 1) 张无法读取")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(palette.secondaryText)
+                    } else {
+                        ProgressView()
+                            .tint(palette.copperAccent)
+                        Text("正在读取第 \(slot.index + 1) 张…")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                }
+                .frame(width: width, height: height)
+                .background(palette.surface)
+            }
+
+            HStack(spacing: 6) {
+                Text(String(format: "%02d / %02d", slot.index + 1, preview.totalCount))
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Color.white)
+                if slot.deduplicated {
+                    Text("已存在")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Color(hex: "#F6C383"))
+                } else if slot.previewImage != nil {
+                    Text("点开查看")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.8))
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.black.opacity(0.55))
+            .clipShape(Capsule())
+            .padding(12)
+        }
+        .frame(width: width, height: height)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(palette.border, lineWidth: 0.75)
+        )
+    }
+}
+#endif

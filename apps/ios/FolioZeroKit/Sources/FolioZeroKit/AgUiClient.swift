@@ -52,6 +52,43 @@ public final class AgUiClient: Sendable {
         consentGrant: ConsentGrant? = nil,
         requireConsentGrant: Bool = false
     ) async throws -> (runId: String?, events: [AgUiEvent], audit: PrivacyAuditReport) {
+        try await streamProtectedSSEEndpoint(
+            baseURLString: baseURLString,
+            endpointPath: "/v1/runs/stream",
+            consentActionId: "curate_stream",
+            payload: payload,
+            consentGrant: consentGrant,
+            requireConsentGrant: requireConsentGrant
+        )
+    }
+
+    /// Streams AG-UI 1.0 SSE events carrying `foliozero.artboard.v1` documents from POST /v1/artboards/stream.
+    /// Enforces identical 0-raw-pixel PrivacyFirewall audit and optional SHA-256 byte-bound ConsentGrant.
+    public func streamArtboardRun(
+        baseURLString: String,
+        payload: OutboundPrivacyPayload,
+        consentActionId: String = "curate_artboard_stream",
+        consentGrant: ConsentGrant? = nil,
+        requireConsentGrant: Bool = false
+    ) async throws -> (runId: String?, events: [AgUiEvent], audit: PrivacyAuditReport) {
+        try await streamProtectedSSEEndpoint(
+            baseURLString: baseURLString,
+            endpointPath: "/v1/artboards/stream",
+            consentActionId: consentActionId,
+            payload: payload,
+            consentGrant: consentGrant,
+            requireConsentGrant: requireConsentGrant
+        )
+    }
+
+    private func streamProtectedSSEEndpoint(
+        baseURLString: String,
+        endpointPath: String,
+        consentActionId: String,
+        payload: OutboundPrivacyPayload,
+        consentGrant: ConsentGrant?,
+        requireConsentGrant: Bool
+    ) async throws -> (runId: String?, events: [AgUiEvent], audit: PrivacyAuditReport) {
         let (encodedData, audit) = PrivacyFirewall.encodeAndInspectOutboundPayload(payload)
         guard audit.isAllowed, let bodyData = encodedData else {
             throw ClientError.privacyFirewallBlocked(audit.violations)
@@ -59,10 +96,11 @@ public final class AgUiClient: Sendable {
 
         let host = Self.normalizedHost(from: baseURLString)
         if requireConsentGrant || consentGrant != nil {
+            let effectiveActionId = consentGrant?.actionId == "curate_stream" ? "curate_stream" : consentActionId
             let consentErrors = PrivacyFirewall.verifyConsentGrant(
                 consentGrant,
                 host: host,
-                actionId: "curate_stream",
+                actionId: effectiveActionId,
                 wireData: bodyData
             )
             if !consentErrors.isEmpty {
@@ -70,7 +108,7 @@ public final class AgUiClient: Sendable {
             }
         }
 
-        guard let url = URL(string: "\(normalizedBase(baseURLString))/v1/runs/stream") else {
+        guard let url = URL(string: "\(normalizedBase(baseURLString))\(endpointPath)") else {
             throw ClientError.invalidURL(baseURLString)
         }
 
@@ -130,6 +168,7 @@ public final class AgUiClient: Sendable {
         threadId: String,
         surfaceId: String,
         prompt: String,
+        actionId: String = "relayout_narrative",
         userConfirmed: Bool = true,
         consentGrant: ConsentGrant? = nil,
         requireConsentGrant: Bool = false
@@ -138,6 +177,7 @@ public final class AgUiClient: Sendable {
             threadId: threadId,
             surfaceId: surfaceId,
             prompt: prompt,
+            actionId: actionId,
             userConfirmed: userConfirmed
         )
         guard validationErrors.isEmpty, let bodyData = encodedData else {
@@ -149,7 +189,7 @@ public final class AgUiClient: Sendable {
             let consentErrors = PrivacyFirewall.verifyConsentGrant(
                 consentGrant,
                 host: host,
-                actionId: "relayout_narrative",
+                actionId: actionId,
                 wireData: bodyData
             )
             if !consentErrors.isEmpty {
@@ -197,6 +237,30 @@ public final class AgUiClient: Sendable {
         }
         batch.append(AgUiEvent(type: "RUN_FINISHED", seq: nextSeq, timestamp: nowMs + 50, threadId: threadId, runId: runId))
         return (batch, bodyData.count)
+    }
+
+    /// Sends `relayout_artboard` upstream action for incremental RFC 6902 `patchArtboard` updates.
+    public func sendArtboardRelayoutActionWithMetrics(
+        baseURLString: String,
+        runId: String,
+        threadId: String,
+        surfaceId: String,
+        prompt: String,
+        userConfirmed: Bool = true,
+        consentGrant: ConsentGrant? = nil,
+        requireConsentGrant: Bool = false
+    ) async throws -> (events: [AgUiEvent], sentBytes: Int) {
+        try await sendRelayoutActionWithMetrics(
+            baseURLString: baseURLString,
+            runId: runId,
+            threadId: threadId,
+            surfaceId: surfaceId,
+            prompt: prompt,
+            actionId: "relayout_artboard",
+            userConfirmed: userConfirmed,
+            consentGrant: consentGrant,
+            requireConsentGrant: requireConsentGrant
+        )
     }
 
     /// Parses SSE `data: {...}` lines into strongly typed AgUiEvent items.

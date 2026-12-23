@@ -1,6 +1,6 @@
-# FolioZero
+# FolioZero (零印)
 
-**Understands Content, Never Touches Pixels — Privacy-first iOS SwiftUI Editorial Photo Folio powered by AG-UI 1.0 & A2UI 1.0**
+**Understands Content, Never Touches Pixels — Zero-Pixel AI Art Director & Native Layout Solver for Everyday Photos on AG-UI 1.0 & A2UI 1.0**
 
 [![FolioZero CI](https://github.com/mzhujihui/foliozero/actions/workflows/ci.yml/badge.svg)](https://github.com/mzhujihui/foliozero/actions/workflows/ci.yml)
 [![Live Protocol Inspector](https://img.shields.io/badge/Live_Inspector-GitHub_Pages-0A0A0B?style=flat&logo=githubpages)](https://mzhujihui.github.io/foliozero/)
@@ -10,7 +10,7 @@
 
 ---
 
-FolioZero is a reference architecture and protocol implementation for turning a day of travel photos into a restrained, magazine-grade editorial folio **without ever uploading a single raw image pixel or raw GPS coordinate**.
+FolioZero (**零印**) turns everyday camera-roll moments — dinner with friends, weekend pets, city walks, and travel days — into tactile, paper-crafted artboard posters and social zine carousels **without ever uploading a single raw image pixel or raw GPS coordinate**.
 
 On-device vision and color pipelines extract compact semantic summaries (opaque `asset://` tokens, aspect ratio, aesthetics/sharpness scores, scene category, dominant hex palette, saliency box, and relative stop labels). A swappable AG-UI 1.0 agent streams narrative curation and official A2UI v1.0 layout envelopes, while all interactive darkroom color grading and batch alignment math run deterministically on device.
 
@@ -94,14 +94,14 @@ FolioZero commits to transparent engineering status — distinguishing what is i
 
 | Area | Component / Capability | Status | Notes |
 | --- | --- | --- | --- |
-| **Protocol & Spec** | 4 JSON Schemas (`ag-ui-events`, `a2ui-catalog.v1`, `privacy-payload`, `grading-math`) | **Implemented** | Verified by `pnpm run check:spec` |
-| **Golden & Chaos Gate** | Kyoto 15-frame curation + 10-frame Patch-in-Place + 13 chaos/firewall cases | **Implemented** | Zero-dependency validator + 3-way `Spec <-> Server <-> Swift` registry diff |
+| **Protocol & Spec** | 5 JSON Schemas (`ag-ui-events`, `a2ui-catalog.v1`, `artboard.v1`, `privacy-payload`, `grading-math`) | **Implemented** | Verified by `pnpm run check:spec` |
+| **Golden & Chaos Gate** | Kyoto 15-frame curation + 10-frame Patch-in-Place + 12 bundled artboards + 18 chaos/firewall cases | **Implemented** | Zero-dependency validator + 3-way `Spec <-> Server <-> Swift` registry diff |
 | **Grading Math** | Deterministic on-device group grading engine & atomic undo snapshot | **Implemented** | 1:1 parity across `scripts/checks/grading-engine.mjs` and Swift `GradingEngine.swift` (auto-excludes `night_scene` & `portrait`) |
-| **Reference Server** | Hono SSE `/v1/runs/stream`, `/v1/runs/:runId/actions`, `/mcp` JSON-RPC 2.0 | **Implemented** | Zero-key `FakeCurator` default + BYOK model adapter + real `stop_run` abort |
-| **Web Experience & Inspector** | Zero-backend Experience-First Darkroom Showcase & AG-UI 1.0 × A2UI v1.0 Inspector (`apps/inspector/`) | **Implemented** | Darkroom Obsidian & Gallery Warm Paper themes, live Kelvin vernier dial (`-1500K..+1500K`), 13 chaos cases, live on GitHub Pages |
-| **iOS Native Kit & App** | `apps/ios/FolioZeroKit` & `FolioZeroApp` (3-step Private Curation Editor, adaptive presentation engine with `PageSpec` WYSIWYG parity & ambient paper tinting, 3 contrasting built-in showcases, 3-tier opt-in foreground album recommendations + iOS 17 inline picker, 100-photo streaming import, multi-project dual-format editing, Display P3 page-by-page export, SHA-256 byte-bound `ConsentGrant`) | **Implemented** | 58 SwiftPM unit tests passing in macOS CI + verified on iOS Simulator & real iPhone hardware |
+| **Reference Server** | Hono SSE `/v1/runs/stream`, `/v1/artboards/stream`, `/v1/runs/:runId/actions`, `/mcp` JSON-RPC 2.0 | **Implemented** | True `streamObject` incremental streaming, RFC 6902 `relayout_artboard`, bounded LRU/TTL `RunStore` |
+| **Web Experience & Inspector** | Zero-backend Darkroom Showcase, AG-UI 1.0 × A2UI v1.0 Inspector & **R1–R4 Physical Solver X-Ray Lab** (`apps/inspector/`) | **Implemented** | Interactive 60fps headline drag vs face/pet safe zones, live `16×16` OKLCH contrast solver, 15s auto-demo cruise, zero external CDN |
+| **iOS Native Kit & App** | `apps/ios/FolioZeroKit` & `FolioZeroApp` (`零印 · FolioZero`: modularized `SurfaceStore` / `ProjectArchiveStore` / `StreamingImportCoordinator` / `A2UITransactionValidator` / `ExportSessionGuard`, unified `ArtboardDirectorProvider` seam incl. Apple `FoundationModels`, 6-archetype real-photo artboard engine, R1–R4 physics constraint solver, Display P3 1200×1600 / 2048px export) | **Implemented** | 85 SwiftPM unit tests passing + verified on iOS Simulator & real iPhone hardware |
 | **On-Device VLM Seam (Tier 2)** | `VisionCaptionProvider` Swift protocol for optional local FastVLM / MLX Swift captioner | **Interface Ready / Planned** | Protocol seam & `NoOpVisionCaptionProvider` implemented; optional quantized model download planned for v1.1 (see ADR-002) |
-| **System Extensions** | iOS Share Extension & PhotoKit album write-back | **Planned** | Not implemented yet; FolioZero exports a brand-new 2048px poster and never silently auto-deletes library photos |
+| **System Extensions** | iOS Share Extension & PhotoKit album write-back | **Planned** | Share Extension planned; FolioZero saves Display P3 exports via add-only PhotoKit with `SelfExportLedger` loop prevention and never deletes original photos |
 
 ---
 
@@ -112,13 +112,13 @@ foliozero/
 ├── spec/                  # Single source of truth: AG-UI 1.0, A2UI v1.0 catalog, privacy & grading schemas
 ├── fixtures/
 │   ├── golden/            # Kyoto Citywalk semantic input, 15-frame curation & 10-frame Patch-in-Place JSONL
-│   └── chaos/             # 13 deterministic privacy, stream & upstream-action violation fixtures
+│   └── chaos/             # 18 deterministic privacy, A2UI & Artboard v1 violation fixtures
 ├── assets/samples/        # 12 clean-room 35mm mixed samples (9 curated incl. portrait & 2 night scenes + 3 cull frames)
 ├── scripts/checks/        # Zero-dependency spec/chaos gate, grading engine & 3-way Spec<->Server<->Swift registry diff
 ├── apps/
-│   ├── ios/               # Native SwiftUI FolioZeroKit (58 tests) + FolioZeroApp (Adaptive Layouts / Auto-Recommendations)
+│   ├── ios/               # Native SwiftUI FolioZeroKit (85 tests) + FolioZeroApp (零印 · Scene-Adaptive Artboards & R1–R4 Solver)
 │   ├── server/            # Hono SSE server, BYOK/Fake curator, privacy firewall, Patch-in-Place & /mcp
-│   └── inspector/         # Zero-backend Experience-First Darkroom Showcase & Protocol Inspector (GitHub Pages)
+│   └── inspector/         # Zero-backend Experience-First Showcase & Protocol Inspector (GitHub Pages)
 └── docs/
     ├── ADR-001-protocol-and-privacy.md
     └── ADR-002-local-first-and-patch-in-place.md
@@ -138,18 +138,18 @@ swift test --package-path apps/ios/FolioZeroKit
 ```
 
 `pnpm run verify` + `swift test` verify the complete cross-stack contract:
-1. `check:spec` — validates all 4 schemas, Kyoto golden sessions, all 13 chaos cases, and 3-way `Spec <-> Server <-> Swift CatalogRegistry.swift` registry parity.
-2. `check:inspector` — verifies zero drift across `apps/inspector/data/scenarios.js`, `grading-engine.js`, and `samples/*.jpg`.
-3. `test:checks` — unit tests for deterministic grading math, undo snapshots, and spec validators (10/10).
-4. `test:inspector` — unit tests for Inspector replay, Patch-in-Place preservation, grading parity, view-state regressions, zero-CDN invariant, and 13 chaos cases (6/6).
-5. `test:server` — TypeScript typecheck and integration tests for SSE streaming, real `stop_run` abort, Patch-in-Place lock enforcement, and `/mcp` JSON-RPC 2.0 tools (9/9).
-6. `swift test` — native SwiftPM unit tests covering adaptive presentation & `PageSpec` parity, foreground metadata-first album recommendation & permission state machine, real EXIF timeline & saliency analysis, 100-photo streaming SHA-256 dedup, multi-project dual-format editing, Display P3 page-by-page export, byte-bound `ConsentGrant`, and unified single undo (58/58).
+1. `check:spec` — validates all 5 schemas (incl. `artboard.v1`), Kyoto golden sessions, 12 bundled artboard documents, all 18 chaos cases, and 3-way `Spec <-> Server <-> Swift CatalogRegistry.swift` registry parity.
+2. `check:inspector` — verifies zero drift across `apps/inspector/data/scenarios.js`, `grading-engine.js`, and 6 `samples/*.jpg`.
+3. `test:checks` — unit tests for deterministic grading math, undo snapshots, A2UI & Artboard v1 validators (7/7).
+4. `test:inspector` — unit tests for Inspector replay, Patch-in-Place preservation, R1–R4 Physical Solver X-Ray Lab, zero-CDN invariant, and chaos cases (7/7).
+5. `test:server` — TypeScript typecheck and integration tests for incremental `streamObject` SSE, `/v1/artboards/stream`, RFC 6902 `relayout_artboard`, bounded LRU/TTL `RunStore`, and `/mcp` JSON-RPC 2.0 tools (12/12).
+6. `swift test` — native SwiftPM unit tests covering `CollectionSceneBrief` scene-adaptive artboard routing across all 6 archetypes, unified `ArtboardDirectorProvider` seam, R1–R4 physics constraint solver, modularized `SurfaceStore` subsystems, 100-photo streaming SHA-256 dedup, Display P3 strict export, byte-bound `ConsentGrant`, and unified single undo (85/85).
 
-### 2. Run the Native iOS Darkroom App
+### 2. Run the Native iOS App (零印 · FolioZero)
 
 ```bash
 open apps/ios/FolioZeroApp/FolioZeroApp.xcodeproj
-# Select an iOS 17+ Simulator (e.g. iPhone 17 Pro) and press Cmd+R — launches zero-key with 12 bundled mixed 35mm samples (9 curated + 3 auto-culled).
+# Select an iOS 17+ Simulator (e.g. iPhone 17 Pro) and press Cmd+R — launches zero-key and zero-permission into the Live Raw-Input → Morphing Artboard Home (4 scenes × 3 moods), ready to pick real photos offline.
 ```
 
 ### 3. Launch the Zero-Backend Web Protocol Inspector

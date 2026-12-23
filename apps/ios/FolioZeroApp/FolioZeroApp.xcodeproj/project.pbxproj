@@ -10,6 +10,7 @@
 		FZ0000010000000000000001 /* FolioZeroApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = FZ0000020000000000000001 /* FolioZeroApp.swift */; };
 		FZ0000010000000000000002 /* FolioZeroKit in Frameworks */ = {isa = PBXBuildFile; productRef = FZ0000080000000000000001 /* FolioZeroKit */; };
 		FZ0000010000000000000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = FZ0000020000000000000004 /* Assets.xcassets */; };
+		FZ0000010000000000000004 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = FZ00000D0000000000000001 /* InfoPlist.strings */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -17,6 +18,9 @@
 		FZ0000020000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		FZ0000020000000000000003 /* FolioZeroApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FolioZeroApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		FZ0000020000000000000004 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		FZ0000020000000000000005 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		FZ0000020000000000000006 /* zh_CN */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = zh_CN; path = zh_CN.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		FZ0000020000000000000007 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -36,6 +40,7 @@
 			children = (
 				FZ0000020000000000000001 /* FolioZeroApp.swift */,
 				FZ0000020000000000000002 /* Info.plist */,
+				FZ00000D0000000000000001 /* InfoPlist.strings */,
 				FZ0000020000000000000004 /* Assets.xcassets */,
 				FZ0000040000000000000002 /* Products */,
 			);
@@ -92,6 +97,7 @@
 			developmentRegion = zh_CN;
 			hasScannedForEncodings = 0;
 			knownRegions = (
+				"zh-Hans",
 				zh_CN,
 				en,
 				Base,
@@ -115,6 +121,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				FZ0000010000000000000003 /* Assets.xcassets in Resources */,
+				FZ0000010000000000000004 /* InfoPlist.strings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -130,6 +137,19 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXVariantGroup section */
+		FZ00000D0000000000000001 /* InfoPlist.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				FZ0000020000000000000005 /* zh-Hans */,
+				FZ0000020000000000000006 /* zh_CN */,
+				FZ0000020000000000000007 /* en */,
+			);
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
 
 /* Begin XCBuildConfiguration section */
 		FZ00000B0000000000000001 /* Debug */ = {
