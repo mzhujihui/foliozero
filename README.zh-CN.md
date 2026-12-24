@@ -142,7 +142,7 @@ swift test --package-path apps/ios/FolioZeroKit
 2. `check:inspector`：校验静态体验台的 `data/scenarios.js`、`grading-engine.js` 与 6 张实拍样片零漂移。
 3. `test:checks`：确定性调色算法、空间留白隐私契约、原子撤销快照与 A2UI / Artboard / ArtboardDeck 校验器单测（12/12）。
 4. `test:inspector`：回放状态机、Patch-in-Place 锁图保留、R1–R4 物理避让透视实验室、零外部 CDN 与混沌拦截单测（7/7）。
-5. `test:server`：TypeScript 类型检查与无预设单页 `foliozero.artboard/1.0` / 多页 `foliozero.artboard-deck/1.0` 直出、3 层 `matte: "person"` 景深叠字、`streamObject` 真流式 SSE、页级 RFC 6902 `relayout_artboard` / `relayout_artboard_deck`、`RunStore` LRU/TTL 与 `/mcp` 集成测试（14/14）。
+5. `test:server`：TypeScript 类型检查与无预设单页 `foliozero.artboard/1.0` / 多页 `foliozero.artboard-deck/1.0` 直出、7 阶流式容错自愈归一化（颜色/字体/框高/越界坐标自愈）、3 层 `matte: "person"` 景深叠字、`streamObject` 真流式 SSE、页级 RFC 6902 `relayout_artboard` / `relayout_artboard_deck`、`RunStore` LRU/TTL 与 `/mcp` 集成测试（16/16）。
 6. `swift test`：原生 SwiftPM 单元测试，覆盖 8 方位空间留白提取、3 层人像抠像景深叠字与非人像换图自动剪枝、多页自由画刊流式渲染与 Display P3 1200×1600 批量导出、协作微调原地保留、R1–R4 物理约束求解器、模块化 `SurfaceStore` 子系统、百张流式导入 SHA-256 去重、字节绑定 `ConsentGrant` 与统一单一撤销（87/87）。
 
 ### 2. 运行原生 iOS App（零印 · FolioZero）

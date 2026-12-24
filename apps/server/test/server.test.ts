@@ -4,6 +4,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp } from "../src/app.js";
+import {
+  buildFreeformArtboardDeckSystemPrompt,
+  buildFreeformArtboardSystemPrompt,
+  FreeformArtboardDeckStreamSchema,
+  FreeformArtboardStreamSchema,
+  normalizeAndVerifyFreeformArtboard,
+  normalizeAndVerifyFreeformArtboardDeck,
+} from "../src/artboard-schema.js";
 import { RunStore } from "../src/protocol.js";
 import {
   DeterministicFakeCurator,
@@ -1162,4 +1170,438 @@ test("Spatial signals (negativeSpaceZones, supportsPersonMatte, containsPet, gro
     .split("\n")
     .map((l) => JSON.parse(l));
   assert.deepEqual(validateStreamEvents(replayEvents), []);
+});
+
+test("Auto-Healing Normalizer deterministically repairs 6 classes of real-world LLM glitches across single-canvas & multi-page lifestyle decks", async () => {
+  const kyoto = readFixture("fixtures/golden/kyoto-citywalk-input.json");
+  const input = structuredClone(kyoto);
+  input.tripId = "messy_llm_lifestyle_01";
+  input.narrativeAnchor = "陶艺工坊与夜市漫步";
+  input.frames = input.frames.slice(0, 3);
+  input.frames[0].assetToken = "asset://messy_llm_lifestyle_01/pottery_wheel";
+  input.frames[0].containsPortrait = true;
+  input.frames[0].supportsPersonMatte = true;
+  input.frames[0].negativeSpaceZones = ["top_center"];
+  input.frames[0].locked = true;
+  input.frames[0].manualGrade = { tempDeltaK: -320, contrast: 0.12, fade: 0.04, grain: 0.08 };
+  input.frames[1].assetToken = "asset://messy_llm_lifestyle_01/night_skewers";
+  input.frames[1].containsPortrait = false;
+  input.frames[2].assetToken = "asset://messy_llm_lifestyle_01/baby_clay_hand";
+  input.frames[2].containsPortrait = false;
+
+  // Raw messy LLM single-page stream payload exhibiting all 6 real-world glitch classes:
+  // (1) Shorthand #fff / #0008 / rgba(...) / named "ivory" / "$ink" / undeclared "textSecondary" paints
+  // (2) Font family aliases ("PingFang SC", "Noto Serif SC", "SF Mono") + numeric weights + undeclared `style: "kickerGhost"`
+  // (3) Undersized 72pt horizontal headline box (h: 18, w: 36) & 60pt vertical-rl box (w: 20, h: 36)
+  // (4) Out-of-bounds canvas (1080x900, safeInset: 420) + stranded off-canvas photo (-180, 1520) + zoom 4.2 + opacity 1.4
+  // (5) Duplicate/missing node IDs, mask "rounded"/"ticket", texture "washi", crop "cover", bind "date"/"title"/"camera.iso", dangling `use`
+  const messyStreamObject = {
+    reasoningChunks: ["识别陶艺拉坯与夜市烟火，组合泥坯纸感与竖排刊头。"],
+    assistantChunks: ["已为你现画陶艺工坊纪念页。"],
+    document: {
+      id: "  pottery-messy-doc  ",
+      direction: {
+        title: "手作泥坯纪",
+        axes: { density: "spacious" },
+      },
+      canvas: {
+        width: 1080,
+        height: 900,
+        publishMode: "3:4",
+        background: "transparent",
+        safeInset: 420,
+      },
+      designSystem: {
+        palette: {
+          bg: "#faf7f2",
+          paper: "ivory",
+          ink: "#111",
+          muted: "rgb(110, 103, 95)",
+          accent: "rgba(198, 61, 47, 0.85)",
+          shade: "#0008",
+        },
+        fonts: {
+          display: { family: "Noto Serif SC", weight: "extra-bold", size: 72, fill: "$ink" },
+          body: { family: "PingFang SC", weight: 600, size: 26, fill: "textSecondary" },
+          meta: { family: "SF Mono", weight: "normal", size: 20, fill: "palette.muted" },
+        },
+        textures: [{ kind: "washi", intensity: 1.4, layer: "under" }],
+      },
+      nodes: [
+        {
+          type: "rect",
+          id: "dup_id",
+          x: 24,
+          y: 24,
+          w: 1152,
+          h: 1152,
+          fill: "paper",
+          stroke: "transparent",
+          opacity: 1.4,
+        },
+        {
+          type: "photo",
+          id: "dup_id",
+          asset: "asset://messy_llm_lifestyle_01/night_skewers",
+          x: -180,
+          y: 1520,
+          w: 800,
+          h: 620,
+          zoom: 4.2,
+          cropIntent: "cover",
+          mask: { shape: "rounded", radius: 16 },
+        },
+        {
+          type: "photo",
+          asset: "asset://messy_llm_lifestyle_01/pottery_wheel",
+          x: 840,
+          y: 780,
+          w: 480,
+          h: 360,
+          cropIntent: "fill",
+          mask: { shape: "ticket", notch: 10, step: 24, frameFill: "#fff" },
+        },
+        {
+          type: "text",
+          role: "headline",
+          x: 64,
+          y: 60,
+          w: 36,
+          h: 18,
+          text: "泥火与夜风",
+          style: "display",
+          align: "left",
+          minScale: 0.1,
+          bind: { key: "title" },
+        },
+        {
+          type: "text",
+          x: 1185,
+          y: 120,
+          w: 20,
+          h: 36,
+          text: "陶艺拉坯初体验",
+          style: "display",
+          size: 60,
+          writingMode: "vertical",
+        },
+        {
+          type: "text",
+          x: 64,
+          y: 1060,
+          w: 480,
+          h: 28,
+          text: "STUDIO LOG",
+          style: "kickerGhost",
+          bind: { key: "date" },
+        },
+        {
+          type: "text",
+          x: 64,
+          y: 1110,
+          w: 480,
+          h: 28,
+          text: "ISO 400 · 35MM",
+          style: "meta",
+          bind: { key: "camera.iso" },
+        },
+        {
+          type: "use",
+          symbol: "non_existent_stamp",
+          x: 920,
+          y: 1020,
+        },
+      ],
+      post: {
+        caption: "泥火与夜风｜手作拉坯与街角烟火",
+        hashtags: ["零印现画", "#手作陶艺"],
+      },
+    },
+  };
+
+  // Prove upstream Vercel AI SDK Zod schema accepts the messy stream object without aborting
+  const zodParsed = FreeformArtboardStreamSchema.parse(messyStreamObject);
+  assert.ok(zodParsed.document);
+
+  const messyDeckStreamObject = {
+    reasoningChunks: ["按陶艺开篇、夜市双联与小手特写收尾编排 3 页小刊。"],
+    assistantChunks: ["3 页自由画刊已就绪。"],
+    deck: {
+      title: "周末泥火三章",
+      pages: [
+        messyStreamObject.document,
+        {
+          id: "pottery-messy-doc",
+          canvas: { width: 1080, height: 1920, background: "#123" },
+          designSystem: {
+            palette: { bg: "#123", ink: "white" },
+            fonts: { h: { family: "Playfair Display", weight: 700, size: 58, fill: "ink" } },
+          },
+          nodes: [
+            {
+              type: "photo",
+              asset: "asset://messy_llm_lifestyle_01/night_skewers",
+              x: 60,
+              y: 140,
+              w: 1080,
+              h: 1020,
+              mask: { shape: "torn" },
+            },
+            {
+              type: "text",
+              x: 60,
+              y: 1220,
+              w: 40,
+              h: 20,
+              text: "街角炭火微光",
+              style: "h",
+            },
+          ],
+        },
+        {
+          canvas: { width: 1200, height: 1600 },
+          nodes: [
+            {
+              type: "photo",
+              asset: "asset://messy_llm_lifestyle_01/baby_clay_hand",
+              x: 120,
+              y: 180,
+              w: 960,
+              h: 960,
+            },
+            {
+              type: "text",
+              x: 120,
+              y: 1220,
+              w: 600,
+              h: 48,
+              text: "留一枚小手印",
+            },
+          ],
+        },
+      ],
+      post: {
+        title: "周末泥火三章",
+        caption: "三页小刊记下陶土与夜风的温度",
+        hashtags: ["多页画刊", "#零印"],
+      },
+    },
+  };
+  assert.ok(FreeformArtboardDeckStreamSchema.parse(messyDeckStreamObject));
+
+  const baseFake = new DeterministicFakeCurator();
+  const messyCurator: FolioCurator = {
+    curate: (p, s) => baseFake.curate(p, s),
+    relayout: (i, s) => baseFake.relayout(i, s),
+    async curateArtboardStream(_payload, callbacks) {
+      await callbacks.onReasoningChunk?.(messyStreamObject.reasoningChunks[0]!);
+      await callbacks.onAssistantChunk?.(messyStreamObject.assistantChunks[0]!);
+      return {
+        emptyState: false,
+        reasoningChunks: messyStreamObject.reasoningChunks,
+        assistantChunks: messyStreamObject.assistantChunks,
+        rawDocument: messyStreamObject.document as unknown as Record<string, unknown>,
+      };
+    },
+    async curateArtboardDeckStream(_payload, callbacks) {
+      await callbacks.onReasoningChunk?.(messyDeckStreamObject.reasoningChunks[0]!);
+      await callbacks.onAssistantChunk?.(messyDeckStreamObject.assistantChunks[0]!);
+      return {
+        emptyState: false,
+        reasoningChunks: messyDeckStreamObject.reasoningChunks,
+        assistantChunks: messyDeckStreamObject.assistantChunks,
+        rawDeck: messyDeckStreamObject.deck as unknown as Record<string, unknown>,
+      };
+    },
+  };
+
+  const { app } = createApp({ curator: messyCurator });
+
+  // 1. Verify single-canvas stream auto-heals and passes strict spec gate
+  const artRes = await app.request("/v1/artboards/stream", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  assert.equal(artRes.status, 200);
+  const artEvents = parseSseData(await artRes.text());
+  assert.deepEqual(validateStreamEvents(artEvents), []);
+  const healedDoc = (
+    artEvents.find((e) => e.name === "foliozero.artboard.v1")!.value as any
+  ).updateArtboard.document;
+  assert.deepEqual(validateArtboardDocument(healedDoc), []);
+  assert.equal(healedDoc.canvas.width, 1200);
+  assert.equal(healedDoc.canvas.height, 1200);
+  assert.equal(healedDoc.canvas.safeInset, 240);
+  assert.equal(healedDoc.direction.axes.density, "airy");
+  assert.equal(healedDoc.designSystem.palette.ink, "#111111");
+  assert.equal(healedDoc.designSystem.palette.shade, "#00000088");
+  assert.equal(healedDoc.designSystem.fonts.display.family, "SongtiSC");
+  assert.equal(healedDoc.designSystem.fonts.display.weight, "bold");
+  assert.equal(healedDoc.designSystem.fonts.body.family, "PingFangSC");
+  assert.equal(healedDoc.designSystem.fonts.body.weight, "semibold");
+  assert.equal(healedDoc.designSystem.fonts.meta.family, "Menlo");
+  assert.ok(healedDoc.designSystem.fonts.kickerGhost, "Auto-synthesized undeclared font style");
+  assert.equal(healedDoc.nodes.some((n: any) => n.type === "use"), false, "Dangling use pruned");
+
+  const nodeIds = healedDoc.nodes.map((n: any) => n.id);
+  assert.equal(new Set(nodeIds).size, nodeIds.length, "All healed node IDs must be unique");
+
+  const heroPhoto = healedDoc.nodes.find((n: any) => n.type === "photo" && n.role === "hero");
+  assert.equal(heroPhoto.asset, "asset://messy_llm_lifestyle_01/pottery_wheel", "Locked hero enforced");
+  assert.equal(heroPhoto.grade.temperature, -320, "Locked manualGrade preserved");
+  assert.equal(heroPhoto.cropIntent, "keepAllFaces", "Portrait hero upgraded to keepAllFaces");
+  assert.equal(heroPhoto.zoom, 2.5, "Zoom clamped to max 2.5");
+  assert.ok(heroPhoto.x >= 0 && heroPhoto.x + heroPhoto.w <= 1200);
+  assert.ok(heroPhoto.y >= 0 && heroPhoto.y + heroPhoto.h <= 1200);
+
+  const horizHeadline = healedDoc.nodes.find((n: any) => n.text === "泥火与夜风");
+  assert.ok(horizHeadline.h >= 85, `Expected 72pt headline h >= 85, got ${horizHeadline.h}`);
+  assert.ok(horizHeadline.w >= 108);
+  assert.equal(horizHeadline.bind.key, "user.title");
+
+  const vertTitle = healedDoc.nodes.find((n: any) => n.text === "陶艺拉坯初体验");
+  assert.equal(vertTitle.writingMode, "vertical-rl");
+  assert.ok(vertTitle.w >= 75, `Expected 60pt vertical-rl w >= 75, got ${vertTitle.w}`);
+  assert.ok(vertTitle.x + vertTitle.w <= 1200, "Vertical column clamped inside right edge");
+
+  const isoText = healedDoc.nodes.find((n: any) => n.text === "ISO 400 · 35MM");
+  assert.equal(isoText.bind, undefined, "Unknown benign bind key dropped to static text");
+  assert.deepEqual(healedDoc.post.hashtags, ["#零印现画", "#手作陶艺"]);
+
+  // 2. Verify multi-page ArtboardDeck stream auto-heals all 3 lifestyle pages to 1200x1600 carousel34
+  const deckRes = await app.request("/v1/artboard-decks/stream", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  assert.equal(deckRes.status, 200);
+  const deckEvents = parseSseData(await deckRes.text());
+  assert.deepEqual(validateStreamEvents(deckEvents), []);
+  const healedDeck = (
+    deckEvents.find((e) => e.name === "foliozero.artboard.v1")!.value as any
+  ).updateArtboardDeck.deck;
+  assert.deepEqual(validateArtboardDeck(healedDeck), []);
+  assert.equal(healedDeck.pages.length, 3);
+  for (const page of healedDeck.pages) {
+    assert.equal(page.canvas.width, 1200);
+    assert.equal(page.canvas.height, 1600);
+    assert.equal(page.canvas.publishMode, "carousel34");
+  }
+  const p1Hero = healedDeck.pages[0].nodes.find((n: any) => n.type === "photo" && n.role === "hero");
+  assert.equal(p1Hero.asset, "asset://messy_llm_lifestyle_01/pottery_wheel");
+  assert.equal(p1Hero.grade.temperature, -320);
+  assert.deepEqual(healedDeck.post.hashtags, ["#多页画刊", "#零印"]);
+});
+
+test("Auto-Healing Normalizer never weakens PrivacyFirewall, eligible assetToken, unknown node type, or aesthetic prompt rules", () => {
+  const kyoto = readFixture("fixtures/golden/kyoto-citywalk-input.json");
+  const payload = structuredClone(kyoto);
+  payload.frames = payload.frames.slice(0, 2);
+  payload.frames[1].isCulled = true;
+  const validToken = payload.frames[0].assetToken;
+  const culledToken = payload.frames[1].assetToken;
+
+  const makeDoc = (overrideNode: Record<string, unknown>, postCaption = "雨后石板巷") => ({
+    nodes: [
+      {
+        type: "photo",
+        asset: validToken,
+        x: 80,
+        y: 120,
+        w: 960,
+        h: 960,
+      },
+      overrideNode,
+    ],
+    post: { caption: postCaption },
+  });
+
+  // 1. Hallucinated or culled photo assetToken MUST fail
+  assert.throws(
+    () =>
+      normalizeAndVerifyFreeformArtboard(
+        { nodes: [{ type: "photo", asset: "asset://kyoto_citywalk_01/hallucinated", x: 0, y: 0, w: 400, h: 400 }] },
+        payload,
+      ),
+    /INVALID_ASSET_TOKEN/,
+  );
+  assert.throws(
+    () =>
+      normalizeAndVerifyFreeformArtboard(
+        { nodes: [{ type: "photo", asset: culledToken, x: 0, y: 0, w: 400, h: 400 }] },
+        payload,
+      ),
+    /INVALID_ASSET_TOKEN/,
+  );
+
+  // 2. Raw GPS coordinates or GPS bind keys MUST fail
+  assert.throws(
+    () =>
+      normalizeAndVerifyFreeformArtboard(
+        makeDoc({ type: "text", x: 80, y: 1120, w: 500, h: 48, text: "坐标 35.0116, 135.7681" }),
+        payload,
+      ),
+    /FORBIDDEN_GPS_COORDINATES/,
+  );
+  assert.throws(
+    () =>
+      normalizeAndVerifyFreeformArtboard(
+        makeDoc({
+          type: "text",
+          x: 80,
+          y: 1120,
+          w: 500,
+          h: 48,
+          text: "LOC",
+          bind: { key: "gps.latitude" },
+        }),
+        payload,
+      ),
+    /FORBIDDEN_GPS_COORDINATES/,
+  );
+
+  // 3. Smuggled PII (email / external URL) in canvas text or deck post MUST fail
+  assert.throws(
+    () =>
+      normalizeAndVerifyFreeformArtboard(
+        makeDoc({ type: "text", x: 80, y: 1120, w: 500, h: 48, text: "联系 owner@cafe.jp" }),
+        payload,
+      ),
+    /FORBIDDEN_PII_OR_RAW_OCR/,
+  );
+  assert.throws(
+    () =>
+      normalizeAndVerifyFreeformArtboardDeck(
+        {
+          title: "京都小刊",
+          pages: [makeDoc({ type: "text", x: 80, y: 1120, w: 500, h: 48, text: "雨后石板巷" })],
+          post: { caption: "详情见 https://example.com/map" },
+        },
+        payload,
+      ),
+    /FORBIDDEN_PII_OR_RAW_OCR/,
+  );
+
+  // 4. Unknown / forbidden node types (e.g. "html") MUST fail
+  assert.throws(
+    () =>
+      normalizeAndVerifyFreeformArtboard(
+        makeDoc({ type: "html", html: "<div>hijack</div>" }),
+        payload,
+      ),
+    /UNKNOWN_ARTBOARD_NODE_TYPE/,
+  );
+
+  // 5. Verify calibrated aesthetic prompts encode whitespace, 3-tier type scale, matte trigger & multi-page cadence
+  const singlePrompt = buildFreeformArtboardSystemPrompt("curate");
+  assert.match(singlePrompt, />= 22%/);
+  assert.match(singlePrompt, /52–92pt/);
+  assert.match(singlePrompt, /supportsPersonMatte: true/);
+  assert.match(singlePrompt, /top_left/);
+
+  const deckPrompt = buildFreeformArtboardDeckSystemPrompt("curate");
+  assert.match(deckPrompt, /NEVER repeat identical/);
+  assert.match(deckPrompt, /Colophon/);
+  assert.match(deckPrompt, /pages\[0\]/);
 });

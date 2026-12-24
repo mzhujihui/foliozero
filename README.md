@@ -143,7 +143,7 @@ swift test --package-path apps/ios/FolioZeroKit
 2. `check:inspector` — verifies zero drift across `apps/inspector/data/scenarios.js`, `grading-engine.js`, and 6 `samples/*.jpg`.
 3. `test:checks` — unit tests for deterministic grading math, spatial negative-space privacy payload signals, undo snapshots, and A2UI / Artboard / ArtboardDeck validators (12/12).
 4. `test:inspector` — unit tests for Inspector replay, Patch-in-Place preservation, R1–R4 Physical Solver X-Ray Lab, zero-CDN invariant, and chaos cases (7/7).
-5. `test:server` — TypeScript typecheck and integration tests for zero-preset `foliozero.artboard/1.0` & `foliozero.artboard-deck/1.0` generation, 3-layer `matte: "person"` depth sandwich, incremental `streamObject` SSE, page-granular RFC 6902 `relayout_artboard` / `relayout_artboard_deck`, bounded LRU/TTL `RunStore`, and `/mcp` JSON-RPC 2.0 tools (14/14).
+5. `test:server` — TypeScript typecheck and integration tests for zero-preset `foliozero.artboard/1.0` & `foliozero.artboard-deck/1.0` generation, 7-stage LLM Auto-Healing Normalizer, 3-layer `matte: "person"` depth sandwich, incremental `streamObject` SSE, page-granular RFC 6902 `relayout_artboard` / `relayout_artboard_deck`, bounded LRU/TTL `RunStore`, and `/mcp` JSON-RPC 2.0 tools (16/16).
 6. `swift test` — native SwiftPM unit tests covering 8-zone spatial negative-space extraction, 3-layer `matte: .person` depth sandwich & non-portrait swap pruning, multi-page `ArtboardDeck` live R1–R4 rendering & Display P3 1200×1600 batch export, in-place cooperative edit preservation, modularized `SurfaceStore` subsystems, 100-photo streaming SHA-256 dedup, byte-bound `ConsentGrant`, and unified single undo (87/87).
 
 ### 2. Run the Native iOS App (零印 · FolioZero)
