@@ -31,6 +31,7 @@ import { RunStore, UserActionRequestSchema, type AgUiEvent } from "./protocol.js
 import {
   createCuratorFromEnv,
   DeterministicFakeCurator,
+  OpenAICompatibleCurator,
   type FolioCurator,
 } from "./provider.js";
 
@@ -63,9 +64,22 @@ export function createApp(deps: ServerDeps = {}) {
   );
 
   app.get("/health", (c) => {
+    const isRealLLM = curator instanceof OpenAICompatibleCurator;
+    const llmMode = isRealLLM
+      ? "openai-compatible"
+      : curator instanceof DeterministicFakeCurator
+        ? "fake"
+        : "custom";
+    const llmModel = isRealLLM
+      ? (process.env.LLM_MODEL?.trim() || "openai-compatible")
+      : llmMode === "fake"
+        ? "deterministic-fake"
+        : "custom";
     return c.json({
       ok: true,
       service: "foliozero-server",
+      llmMode,
+      llmModel,
       protocol: {
         agUi: "1.0",
         a2ui: "1.0",

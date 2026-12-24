@@ -184,6 +184,16 @@ public final class SurfaceStore: ObservableObject {
             autoLoadBuiltInIfEmpty: autoLoadBuiltInIfEmpty,
             startWithEmptyLandingWhenNoUserProject: startWithEmptyLandingWhenNoUserProject
         )
+        applyBundleDefaultServerURLIfNeeded()
+    }
+
+    public func applyBundleDefaultServerURLIfNeeded(bundle: Bundle = .main) {
+        guard let configured = FolioSnapshot.configuredBundleDefaultServerURL(bundle: bundle),
+              FolioSnapshot.isLoopbackServerURL(snapshot.serverBaseURL)
+        else {
+            return
+        }
+        snapshot.serverBaseURL = configured
     }
 
 

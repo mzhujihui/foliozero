@@ -127,6 +127,38 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         case projectRevision, activeMomentsOrder, activeCarouselOrder, preferredAdaptiveArchetype, artboardDraft, curatedArtboardDocument, curatedArtboardDeck, updatedAt
     }
 
+    public static let fallbackLoopbackServerURL = "http://127.0.0.1:8787"
+
+    public static func isLoopbackServerURL(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        guard let url = URL(string: trimmed), let host = url.host?.lowercased() else {
+            return trimmed.contains("127.0.0.1") || trimmed.contains("localhost")
+        }
+        return host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
+    }
+
+    public static func configuredBundleDefaultServerURL(bundle: Bundle = .main) -> String? {
+        guard let raw = bundle.object(forInfoDictionaryKey: "FolioZeroDefaultServerURL") as? String else {
+            return nil
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("$(") else { return nil }
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = url.host,
+              !host.isEmpty
+        else {
+            return nil
+        }
+        return trimmed
+    }
+
+    public static func defaultServerBaseURL(bundle: Bundle = .main) -> String {
+        configuredBundleDefaultServerURL(bundle: bundle) ?? fallbackLoopbackServerURL
+    }
+
     public init(
         tripId: String = BuiltInFixtures.tripId,
         threadId: String = BuiltInFixtures.threadId,
@@ -147,7 +179,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         lastReasoning: String = "",
         userConfirmedAudit: Bool = true,
         themePreference: FolioThemePreference = .system,
-        serverBaseURL: String = "http://127.0.0.1:8787",
+        serverBaseURL: String = FolioSnapshot.defaultServerBaseURL(),
         activeRunId: String? = nil,
         monochromeAssets: Set<String> = [],
         userLockedCoverToken: String? = nil,
@@ -783,6 +815,7 @@ extension SurfaceStore {
             corruptedArchiveURL = nil
             loaded.projectRevision = max(1, loaded.projectRevision)
             snapshot = loaded
+            applyBundleDefaultServerURLIfNeeded()
             isViewingEmptyLanding = false
             isReadOnlyDemoSession = false
             mutationGeneration += 1
