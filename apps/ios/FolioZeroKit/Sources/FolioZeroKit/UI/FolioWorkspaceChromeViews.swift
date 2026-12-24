@@ -146,6 +146,9 @@ extension FolioZeroRootView {
                                 },
                                 onShowToast: { msg in
                                     presentToast(msg)
+                                },
+                                onRequestArtboardDeckAIDirect: { prompt in
+                                    requestArtboardDeckAIDirect(prompt: prompt)
                                 }
                             )
                         case .longFormZine:

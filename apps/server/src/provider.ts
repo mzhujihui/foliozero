@@ -9,13 +9,18 @@ import {
   type ArtboardPlan,
 } from "./artboard-projector.js";
 import {
+  buildFreeformArtboardDeckSystemPrompt,
   buildFreeformArtboardSystemPrompt,
+  FreeformArtboardDeckRelayoutStreamSchema,
+  FreeformArtboardDeckStreamSchema,
   FreeformArtboardRelayoutStreamSchema,
   FreeformArtboardStreamSchema,
 } from "./artboard-schema.js";
+import { ARTBOARD_DECK_SCHEMA_ID } from "./catalog.js";
 import type {
   ManualGrade,
   NarrativeStyle,
+  NegativeSpaceZone,
   PrivacyPayload,
   SemanticFrame,
   ToneKeyMood,
@@ -80,6 +85,16 @@ export interface ArtboardRelayoutInput {
   eligibleFrames: SemanticFrame[];
 }
 
+export interface ArtboardDeckRelayoutInput {
+  tripId: string;
+  prompt: string;
+  currentDeck: Record<string, unknown> | null;
+  narrativeAnchor?: string;
+  lockedCoverToken: string | null;
+  lockedManualGrade?: ManualGrade;
+  eligibleFrames: SemanticFrame[];
+}
+
 /**
  * Scene-agnostic free-form `foliozero.artboard/1.0` generation result.
  * No preset archetype enums: `rawDocument` is an unrestricted `ArtboardDocument` node tree.
@@ -94,6 +109,23 @@ export interface ArtboardCurateOutcome {
 
 export interface ArtboardRelayoutOutcome {
   rawDocument: Record<string, unknown>;
+  reasoningSummary: string;
+  assistantSummary: string;
+}
+
+/**
+ * Multi-page free-form `foliozero.artboard-deck/1.0` generation result (Tab 2 小红书 3:4 多页刊).
+ */
+export interface ArtboardDeckCurateOutcome {
+  emptyState: boolean;
+  emptyReason?: string;
+  rawDeck: Record<string, unknown> | null;
+  reasoningChunks: string[];
+  assistantChunks: string[];
+}
+
+export interface ArtboardDeckRelayoutOutcome {
+  rawDeck: Record<string, unknown>;
   reasoningSummary: string;
   assistantSummary: string;
 }
@@ -127,6 +159,15 @@ export interface FolioCurator {
     input: ArtboardRelayoutInput,
     signal?: AbortSignal,
   ): Promise<ArtboardRelayoutOutcome>;
+  curateArtboardDeckStream?(
+    payload: PrivacyPayload,
+    callbacks: StreamChunkCallbacks,
+    signal?: AbortSignal,
+  ): Promise<ArtboardDeckCurateOutcome>;
+  relayoutArtboardDeck?(
+    input: ArtboardDeckRelayoutInput,
+    signal?: AbortSignal,
+  ): Promise<ArtboardDeckRelayoutOutcome>;
 }
 
 function createAbortError(reason?: unknown): Error {
@@ -241,6 +282,114 @@ function resolveDominantMood(cover: SemanticFrame, eligible: SemanticFrame[]): T
   return eligible.find((f) => f.toneProfile?.keyMood)?.toneProfile?.keyMood;
 }
 
+/**
+ * Computes calm masthead coordinates inside a hero photo's `negativeSpaceZones`
+ * and upgrades top-level hero photos to the 3-layer Magazine-Cover `matte: "person"` Depth Sandwich
+ * (`hero_photo` base -> behind-subject `cover_depth_masthead` text -> `hero_matte_fg` cutout)
+ * whenever `heroFrame.supportsPersonMatte === true`.
+ */
+function upgradeDocumentWithSpatialDepthSandwich(
+  rawDoc: Record<string, unknown> | null,
+  heroFrame: SemanticFrame,
+  mastheadLabel: string,
+): Record<string, unknown> | null {
+  if (!rawDoc || !heroFrame.supportsPersonMatte) return rawDoc;
+  const doc = structuredClone(rawDoc) as Record<string, any>;
+  if (!Array.isArray(doc.nodes)) return doc;
+
+  const heroIdx = doc.nodes.findIndex(
+    (n: any) =>
+      n &&
+      typeof n === "object" &&
+      n.type === "photo" &&
+      n.asset === heroFrame.assetToken &&
+      n.matte !== "person",
+  );
+  if (heroIdx < 0) return doc;
+
+  const heroNode = doc.nodes[heroIdx] as Record<string, any>;
+  const zones: NegativeSpaceZone[] = heroFrame.negativeSpaceZones ?? ["top_center"];
+  const preferredZone =
+    zones.find((z) => z === "top_center" || z === "top_left" || z === "top_right") ??
+    zones[0] ??
+    "top_center";
+
+  const hx = Number(heroNode.x ?? 104);
+  const hy = Number(heroNode.y ?? 184);
+  const hw = Number(heroNode.w ?? 992);
+  const hh = Number(heroNode.h ?? 800);
+
+  let align: "start" | "center" | "end" = "center";
+  let textX = hx + 32;
+  let textW = Math.max(160, hw - 64);
+  if (preferredZone.endsWith("left")) {
+    align = "start";
+    textW = Math.max(160, Math.round(hw * 0.62));
+  } else if (preferredZone.endsWith("right")) {
+    align = "end";
+    textW = Math.max(160, Math.round(hw * 0.62));
+    textX = hx + hw - 32 - textW;
+  }
+
+  let textY = hy + 28;
+  if (preferredZone.startsWith("middle")) {
+    textY = hy + Math.round(hh * 0.34);
+  } else if (preferredZone.startsWith("bottom")) {
+    textY = hy + Math.max(32, hh - 160);
+  }
+
+  if (doc.designSystem && typeof doc.designSystem === "object") {
+    doc.designSystem.fonts = {
+      ...(doc.designSystem.fonts ?? {}),
+      coverDepthMast: {
+        family: "Didot",
+        weight: "bold",
+        size: 88,
+        letterSpacing: 8,
+        fill: "#FFFDF8",
+      },
+    };
+  }
+
+  const behindSubjectText: Record<string, unknown> = {
+    type: "text",
+    id: "cover_depth_masthead",
+    role: "title",
+    x: textX,
+    y: textY,
+    w: textW,
+    h: 112,
+    text: mastheadLabel.slice(0, 18),
+    style: "coverDepthMast",
+    align,
+    maxLines: 1,
+    opacity: 0.94,
+  };
+
+  const matteForegroundNode: Record<string, unknown> = {
+    type: "photo",
+    id: `${String(heroNode.id ?? "hero_photo")}_matte_fg`,
+    role: "detail",
+    asset: heroNode.asset,
+    x: hx,
+    y: hy,
+    w: hw,
+    h: hh,
+    cropIntent: "keepAllFaces",
+    matte: "person",
+    ...(heroNode.focus ? { focus: structuredClone(heroNode.focus) } : {}),
+    ...(heroNode.zoom !== undefined ? { zoom: heroNode.zoom } : {}),
+    ...(heroNode.grade ? { grade: structuredClone(heroNode.grade) } : {}),
+    ...(heroNode.mask ? { mask: structuredClone(heroNode.mask) } : {}),
+  };
+
+  doc.nodes.splice(heroIdx + 1, 0, behindSubjectText, matteForegroundNode);
+  if (doc.direction && typeof doc.direction === "object") {
+    doc.direction.why = `${String(doc.direction.why ?? "")} · 已启用 3 层人物前景抠像景深叠字（负空间区域 ${preferredZone}）。`;
+  }
+  return doc;
+}
+
 function detectRequestedStyle(prompt: string, fallback: NarrativeStyle): NarrativeStyle {
   const normalized = prompt.toLowerCase();
   if (
@@ -295,8 +444,8 @@ export interface FakeCuratorOptions {
 
 /**
  * Deterministic zero-key test double (`LLM_MODE=fake`) for CI & offline verification.
- * Produces full `foliozero.artboard/1.0` `rawDocument` node trees through the exact same
- * free-form `ArtboardCurateOutcome` / `ArtboardRelayoutOutcome` contract as real BYOK LLMs.
+ * Produces full `foliozero.artboard/1.0` & `foliozero.artboard-deck/1.0` node trees through
+ * the exact same free-form contracts as real BYOK LLMs, including 3-layer `matte: "person"` depth sandwiches.
  */
 export class DeterministicFakeCurator implements FolioCurator {
   private readonly simulatedDelayMs: number;
@@ -520,6 +669,9 @@ export class DeterministicFakeCurator implements FolioCurator {
     const deckNote =
       cover.localCaption?.trim() ||
       `${clueText}${moodZh}光影节奏，交由本机 R1–R4 求解器精准避让人脸并锁定可读对比度。`;
+    const depthHint = cover.supportsPersonMatte
+      ? `检测到主角帧支持人物前景抠像与负空间（${(cover.negativeSpaceZones ?? ["top_center"]).join("/")}），启用 3 层杂志封面景深穿插叠字。`
+      : "所有时间与标题槽位写入诚实 bind（exif.date / user.title），交由端侧 R1–R4 物理求解器兜底防压脸与对比度。";
 
     const internalPlan: ArtboardPlan = {
       emptyState: false,
@@ -534,11 +686,13 @@ export class DeterministicFakeCurator implements FolioCurator {
       hashtags: ["#零印", "#FolioZero", "#原图不出手机"],
       reasoningChunks: [
         `零原图审计通过（0 B 像素外发）：基于 ${eligible.length} 帧构图比例、主色卡与现场语义，自由编排「${conceptZh}」画报节点树。`,
-        `主角帧选定 ${cover.assetToken}，所有时间与标题槽位写入诚实 bind（exif.date / user.title），交由端侧 R1–R4 物理求解器兜底防压脸与对比度。`,
+        `主角帧选定 ${cover.assetToken}；${depthHint}`,
       ],
       assistantChunks: [
         `已按画面语义为你现画一版《${headline}》（${conceptZh} · ${moodZh}）。`,
-        "日期与主题词已开启本机诚实绑定，端侧 R1–R4 求解器将自动保护主角笑脸与文字对比度。",
+        cover.supportsPersonMatte
+          ? "已结合画面留白区域启用「人物前景穿插景深叠字」，并生成可直接复制的定制配文。"
+          : "日期与主题词已开启本机诚实绑定，端侧 R1–R4 求解器将自动保护主角笑脸与文字对比度。",
       ],
     };
 
@@ -553,9 +707,14 @@ export class DeterministicFakeCurator implements FolioCurator {
     }
 
     const projected = projectArtboardDocument(payload, internalPlan, null);
+    const enhancedDoc = upgradeDocumentWithSpatialDepthSandwich(
+      projected.document,
+      cover,
+      anchor ? anchor.toUpperCase() : "FOLIOZERO",
+    );
     return {
       emptyState: false,
-      rawDocument: projected.document,
+      rawDocument: enhancedDoc,
       reasoningChunks: internalPlan.reasoningChunks,
       assistantChunks: internalPlan.assistantChunks,
     };
@@ -591,16 +750,17 @@ export class DeterministicFakeCurator implements FolioCurator {
       narrativeAnchor: input.narrativeAnchor,
       frames: input.eligibleFrames,
     };
+    const heroToken = input.lockedCoverToken ?? input.eligibleFrames[0]?.assetToken ?? null;
     const internalPlan: ArtboardPlan = {
       emptyState: false,
       archetype: detected.archetype,
       paperTheme: nextTheme,
-      heroAssetToken: input.lockedCoverToken ?? input.eligibleFrames[0]?.assetToken ?? null,
+      heroAssetToken: heroToken,
       headline,
       kicker: "FOLIOZERO · FREEFORM PATCH",
       deckNote,
       stampText: "已定格",
-      postCaption: deckNote,
+      postCaption: `${headline} · ${deckNote}`,
       hashtags: ["#零印", "#FolioZero"],
       reasoningChunks: [deckNote],
       assistantChunks: [deckNote],
@@ -623,8 +783,13 @@ export class DeterministicFakeCurator implements FolioCurator {
       throw new Error("ARTBOARD_RELAYOUT_EMPTY_DOCUMENT");
     }
 
-    // Preserve bespoke user prompt concept in `direction` so free-form prompts never get flattened to a fixed enum label
-    const doc = projected.document as Record<string, any>;
+    const heroFrame =
+      input.eligibleFrames.find((f) => f.assetToken === heroToken) ?? input.eligibleFrames[0]!;
+    const doc = (upgradeDocumentWithSpatialDepthSandwich(
+      projected.document,
+      heroFrame,
+      anchor ? anchor.toUpperCase() : "EDITION",
+    ) ?? projected.document) as Record<string, any>;
     doc.id = `${input.tripId}-freeform-${Date.now() % 100000}`;
     doc.direction = {
       ...doc.direction,
@@ -642,13 +807,256 @@ export class DeterministicFakeCurator implements FolioCurator {
       assistantSummary: `已按「${input.prompt}」为你重新设计画报版式，锁定主角${gradeHint} 100% 保留。`,
     };
   }
+
+  async curateArtboardDeckStream(
+    payload: PrivacyPayload,
+    callbacks: StreamChunkCallbacks,
+    signal?: AbortSignal,
+  ): Promise<ArtboardDeckCurateOutcome> {
+    await waitWithAbort(this.simulatedDelayMs, signal);
+
+    const eligible = payload.frames.filter((f) => !f.isCulled);
+    if (eligible.length === 0) {
+      const reasoningChunks = [
+        `已审计 ${payload.frames.length} 帧端侧语义摘要（0 B 原图外发），合格帧为 0，多页刊进入诚实空态。`,
+      ];
+      const assistantChunks = ["当前没有合格样片，请先从清理篮恢复至少 1 张照片后再生成多页刊。"];
+      for (const c of reasoningChunks) await callbacks.onReasoningChunk?.(c);
+      for (const c of assistantChunks) await callbacks.onAssistantChunk?.(c);
+      return {
+        emptyState: true,
+        emptyReason: `当前批次的 ${payload.frames.length} 帧均已标记为端侧淘汰，请恢复至少 1 张照片后再生成多页刊。`,
+        rawDeck: null,
+        reasoningChunks,
+        assistantChunks,
+      };
+    }
+
+    const cover = selectCoverFrame(eligible)!;
+    const baseArchetype = inferArtboardArchetype(payload);
+    const paperTheme = inferPaperTheme(payload, baseArchetype);
+    const moodZh = describeToneMoodZh(resolveDominantMood(cover, eligible));
+    const ambient = collectAmbientKeywords(eligible, 4);
+    const anchor = payload.narrativeAnchor?.trim() || payload.editorialGoal?.trim();
+    const deckTitle = anchor ? anchor.slice(0, 28) : "把这一程排成小刊";
+
+    const remaining = eligible.filter((f) => f.assetToken !== cover.assetToken);
+    const frameSlices: SemanticFrame[][] = [[cover]];
+    let cursor = 0;
+    while (cursor < remaining.length && frameSlices.length < 6) {
+      const rem = remaining.length - cursor;
+      const take = rem >= 3 && frameSlices.length < 4 ? 2 : 1;
+      frameSlices.push(remaining.slice(cursor, cursor + take));
+      cursor += take;
+    }
+
+    const pageRhythm: ArtboardArchetype[] = [
+      "magazinePage",
+      "fromStart",
+      baseArchetype === "magazinePage" ? "petJournal" : baseArchetype,
+      "thisMoment",
+      "diningReceipt",
+      "outingTicket",
+    ];
+
+    const pages: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < frameSlices.length; i += 1) {
+      const slice = frameSlices[i]!;
+      const hero = slice[0]!;
+      const isFirst = i === 0;
+      const isLast = i === frameSlices.length - 1 && frameSlices.length > 1;
+      const pageArchetype: ArtboardArchetype = isFirst
+        ? "magazinePage"
+        : isLast
+          ? "outingTicket"
+          : pageRhythm[i % pageRhythm.length]!;
+      const pageHeadline = isFirst
+        ? deckTitle
+        : isLast
+          ? `${deckTitle} · 尾章票根`
+          : `${hero.relativeStopLabel} · 第 0${i + 1} 页`;
+      const pageNote =
+        hero.localCaption?.trim() ||
+        `${moodZh}分镜 · 第 ${i + 1}/${frameSlices.length} 页自由原语画板`;
+
+      const pagePayload: PrivacyPayload = {
+        ...payload,
+        frames: slice,
+      };
+      const pagePlan: ArtboardPlan = {
+        emptyState: false,
+        archetype: pageArchetype,
+        paperTheme,
+        heroAssetToken: hero.assetToken,
+        headline: pageHeadline,
+        kicker: `ISSUE DECK · P0${i + 1}/0${frameSlices.length}`,
+        deckNote: pageNote,
+        stampText: isLast ? "完刊印" : "零印记",
+        postCaption: pageNote,
+        hashtags: ["#零印", "#多页画刊"],
+        reasoningChunks: [pageNote],
+        assistantChunks: [pageNote],
+      };
+      const projected = projectArtboardDocument(pagePayload, pagePlan, null);
+      if (projected.document) {
+        const doc = (isFirst
+          ? upgradeDocumentWithSpatialDepthSandwich(
+              projected.document,
+              hero,
+              anchor ? anchor.toUpperCase() : "FOLIOZERO",
+            )
+          : projected.document) as Record<string, any>;
+        doc.id = `${payload.tripId}-deck-p${i + 1}`;
+        pages.push(doc);
+      }
+    }
+
+    const clueLine = ambient.length > 0 ? `沿途线索：${ambient.join(" / ")}。` : "";
+    const reasoningChunks = [
+      `零原图审计通过（0 B 像素外发）：将 ${eligible.length} 帧合格样片自由编排为 ${pages.length} 页 3:4 独立画刊（foliozero.artboard-deck/1.0），彻底告别同质化预设模板。`,
+      `第 1 页锁定封面 ${cover.assetToken}${cover.supportsPersonMatte ? "（启用 3 层人物前景抠像景深叠字）" : ""}，内页按开篇封面、叙事对页与收尾票根交替铺排节奏。`,
+    ];
+    const assistantChunks = [
+      `已为你现画一套 ${pages.length} 页《${deckTitle}》3:4 多页自由画刊（${moodZh}）。`,
+      "每一页均为独立自由图元节点树并经本机 R1–R4 防压脸求解，配套小红书文案已同步就绪。",
+    ];
+
+    const stepDelay = this.simulatedDelayMs > 0 ? Math.max(1, Math.floor(this.simulatedDelayMs / 4)) : 0;
+    for (const chunk of reasoningChunks) {
+      await waitWithAbort(stepDelay, signal);
+      await callbacks.onReasoningChunk?.(chunk);
+    }
+    for (const chunk of assistantChunks) {
+      await waitWithAbort(stepDelay, signal);
+      await callbacks.onAssistantChunk?.(chunk);
+    }
+
+    const rawDeck: Record<string, unknown> = {
+      schema: ARTBOARD_DECK_SCHEMA_ID,
+      id: `${payload.tripId}-deck`,
+      title: deckTitle,
+      concept: `${moodZh} · ${pages.length} 页自由分镜画刊`,
+      pages,
+      post: {
+        title: deckTitle,
+        caption: `${deckTitle}｜${clueLine}用 ${pages.length} 页 3:4 独立印张记下这一程的${moodZh}，原图 0 字节离开手机。`,
+        hashtags: ["#零印", "#FolioZero", "#多页画刊", "#原图不出手机"],
+      },
+    };
+
+    return {
+      emptyState: false,
+      rawDeck,
+      reasoningChunks,
+      assistantChunks,
+    };
+  }
+
+  async relayoutArtboardDeck(
+    input: ArtboardDeckRelayoutInput,
+    signal?: AbortSignal,
+  ): Promise<ArtboardDeckRelayoutOutcome> {
+    await waitWithAbort(this.simulatedDelayMs, signal);
+
+    const detected = detectRequestedArtboardArchetype(input.prompt, "magazinePage");
+    const nextTheme = detected.paperTheme ?? "nightInk";
+    const gradeHint = input.lockedManualGrade
+      ? `及 ${input.lockedManualGrade.tempDeltaK}K 暗房调色`
+      : "";
+    const anchor = input.narrativeAnchor?.trim();
+    const deckTitle = anchor ? `${anchor} · 新排刊` : `${input.prompt.slice(0, 16)} · 多页刊`;
+
+    const coverToken = input.lockedCoverToken ?? input.eligibleFrames[0]?.assetToken ?? null;
+    const cover =
+      input.eligibleFrames.find((f) => f.assetToken === coverToken) ?? input.eligibleFrames[0]!;
+    const remaining = input.eligibleFrames.filter((f) => f.assetToken !== cover.assetToken);
+
+    const frameSlices: SemanticFrame[][] = [[cover]];
+    let cursor = 0;
+    while (cursor < remaining.length && frameSlices.length < 6) {
+      const take = remaining.length - cursor >= 3 ? 2 : 1;
+      frameSlices.push(remaining.slice(cursor, cursor + take));
+      cursor += take;
+    }
+
+    const pages: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < frameSlices.length; i += 1) {
+      const slice = frameSlices[i]!;
+      const hero = slice[0]!;
+      const isFirst = i === 0;
+      const pageArchetype: ArtboardArchetype = isFirst
+        ? detected.archetype
+        : i === frameSlices.length - 1
+          ? "thisMoment"
+          : "fromStart";
+      const pagePlan: ArtboardPlan = {
+        emptyState: false,
+        archetype: pageArchetype,
+        paperTheme: nextTheme,
+        heroAssetToken: hero.assetToken,
+        headline: isFirst ? deckTitle : `${deckTitle} · P0${i + 1}`,
+        kicker: `DECK PATCH · P0${i + 1}`,
+        deckNote: `按「${input.prompt}」重排第 ${i + 1} 页分镜`,
+        stampText: "新排印",
+        postCaption: deckTitle,
+        hashtags: ["#零印", "#FolioZero"],
+        reasoningChunks: [deckTitle],
+        assistantChunks: [deckTitle],
+      };
+      const projected = projectArtboardDocument(
+        {
+          tripId: input.tripId,
+          userConfirmedAudit: true,
+          editorialGoal: input.prompt,
+          narrativeAnchor: input.narrativeAnchor,
+          frames: slice,
+        },
+        pagePlan,
+        isFirst && input.lockedCoverToken
+          ? {
+              assetToken: input.lockedCoverToken,
+              record: {
+                locked: true,
+                role: "cover",
+                ...(input.lockedManualGrade ? { manualGrade: input.lockedManualGrade } : {}),
+              },
+            }
+          : null,
+      );
+      if (projected.document) {
+        const doc = (isFirst
+          ? upgradeDocumentWithSpatialDepthSandwich(projected.document, hero, "EDITION")
+          : projected.document) as Record<string, any>;
+        doc.id = `${input.tripId}-deck-p${i + 1}`;
+        pages.push(doc);
+      }
+    }
+
+    const rawDeck: Record<string, unknown> = {
+      schema: ARTBOARD_DECK_SCHEMA_ID,
+      id: `${input.tripId}-deck-remix`,
+      title: deckTitle,
+      concept: `按「${input.prompt}」重构 ${pages.length} 页多页画刊（纸感 ${nextTheme}）`,
+      pages,
+      post: {
+        title: deckTitle,
+        caption: `${deckTitle}｜按「${input.prompt}」焕新整套 ${pages.length} 页 3:4 画刊节奏，封面与暗房调色原样保留。`,
+        hashtags: ["#零印", "#FolioZero", "#多页画刊"],
+      },
+    };
+
+    return {
+      rawDeck,
+      reasoningSummary: `按指令「${input.prompt}」重绘 ${pages.length} 页 foliozero.artboard-deck/1.0 并输出页面级 RFC 6902 patchArtboardDeck 差分，第 1 页锁定封面 ${input.lockedCoverToken ?? "无"}${gradeHint}只读保护。`,
+      assistantSummary: `已按「${input.prompt}」重排整套 ${pages.length} 页画刊，第 1 页锁定封面${gradeHint} 100% 保留。`,
+    };
+  }
 }
 
 /**
  * BYOK provider backed by Vercel AI SDK v5 `streamObject`.
- * For Artboards (`curateArtboardStream` & `relayoutArtboard`), the LLM is completely UNCONSTRAINED by
- * preset scene enums: it directly authors the full `foliozero.artboard/1.0` `ArtboardDocument` node tree,
- * so visual quality and scene expressiveness scale 1:1 as model capabilities advance!
+ * Both single-canvas Artboards (`curateArtboardStream` & `relayoutArtboard`) and multi-page Zine Decks
+ * (`curateArtboardDeckStream` & `relayoutArtboardDeck`) are 100% UNCONSTRAINED by preset scene/slide enums.
  */
 export class OpenAICompatibleCurator implements FolioCurator {
   private readonly cfg: Required<Pick<ProviderConfig, "baseUrl" | "apiKey" | "modelId">>;
@@ -834,6 +1242,96 @@ export class OpenAICompatibleCurator implements FolioCurator {
     const finalObj = await result.object;
     return {
       rawDocument: finalObj.document as unknown as Record<string, unknown>,
+      reasoningSummary: finalObj.reasoningSummary,
+      assistantSummary: finalObj.assistantSummary,
+    };
+  }
+
+  async curateArtboardDeckStream(
+    payload: PrivacyPayload,
+    callbacks: StreamChunkCallbacks,
+    signal?: AbortSignal,
+  ): Promise<ArtboardDeckCurateOutcome> {
+    const eligible = payload.frames.filter((f) => !f.isCulled);
+    if (eligible.length === 0) {
+      return new DeterministicFakeCurator().curateArtboardDeckStream(payload, callbacks, signal);
+    }
+
+    const result = streamObject({
+      model: this.getModel(),
+      schema: FreeformArtboardDeckStreamSchema,
+      abortSignal: signal,
+      system: buildFreeformArtboardDeckSystemPrompt("curate"),
+      prompt: JSON.stringify({
+        tripId: payload.tripId,
+        editorialGoal: payload.editorialGoal,
+        narrativeAnchor: payload.narrativeAnchor,
+        eligibleFrames: eligible,
+      }),
+    });
+
+    let emittedReasoning = 0;
+    let emittedAssistant = 0;
+    for await (const partial of result.partialObjectStream) {
+      emittedReasoning = await emitCompletedArrayElements(
+        partial.reasoningChunks,
+        emittedReasoning,
+        false,
+        callbacks.onReasoningChunk,
+      );
+      emittedAssistant = await emitCompletedArrayElements(
+        partial.assistantChunks,
+        emittedAssistant,
+        false,
+        callbacks.onAssistantChunk,
+      );
+    }
+
+    const finalObj = await result.object;
+    await emitCompletedArrayElements(
+      finalObj.reasoningChunks,
+      emittedReasoning,
+      true,
+      callbacks.onReasoningChunk,
+    );
+    await emitCompletedArrayElements(
+      finalObj.assistantChunks,
+      emittedAssistant,
+      true,
+      callbacks.onAssistantChunk,
+    );
+
+    return {
+      emptyState: false,
+      rawDeck: finalObj.deck as unknown as Record<string, unknown>,
+      reasoningChunks: finalObj.reasoningChunks,
+      assistantChunks: finalObj.assistantChunks,
+    };
+  }
+
+  async relayoutArtboardDeck(
+    input: ArtboardDeckRelayoutInput,
+    signal?: AbortSignal,
+  ): Promise<ArtboardDeckRelayoutOutcome> {
+    const result = streamObject({
+      model: this.getModel(),
+      schema: FreeformArtboardDeckRelayoutStreamSchema,
+      abortSignal: signal,
+      system: buildFreeformArtboardDeckSystemPrompt("relayout"),
+      prompt: JSON.stringify({
+        tripId: input.tripId,
+        prompt: input.prompt,
+        narrativeAnchor: input.narrativeAnchor,
+        lockedCoverToken: input.lockedCoverToken,
+        lockedManualGrade: input.lockedManualGrade,
+        eligibleFrames: input.eligibleFrames,
+        currentDeck: input.currentDeck,
+      }),
+    });
+
+    const finalObj = await result.object;
+    return {
+      rawDeck: finalObj.deck as unknown as Record<string, unknown>,
       reasoningSummary: finalObj.reasoningSummary,
       assistantSummary: finalObj.assistantSummary,
     };

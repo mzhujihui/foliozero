@@ -6,6 +6,13 @@ export declare function validateArtboardDocument(
     requireOpaqueAssetTokens?: boolean;
   },
 ): string[];
+export declare function validateArtboardDeck(
+  deck: unknown,
+  options?: {
+    assets?: Record<string, unknown> | null;
+    requireOpaqueAssetTokens?: boolean;
+  },
+): string[];
 export declare function validateArtboardPack(pack: unknown): string[];
 export declare function validatePrivacyPayload(payload: unknown): string[];
 export declare function validateUpstreamAction(action: unknown): string[];

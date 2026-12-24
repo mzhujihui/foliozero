@@ -113,6 +113,8 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
     public var artboardDraft: RealPhotoArtboardDraft?
     /// Optional director-streamed `foliozero.artboard/1.0` document committed via AG-UI `foliozero.artboard.v1`.
     public var curatedArtboardDocument: ArtboardDocument?
+    /// Optional director-streamed multi-page `foliozero.artboard-deck/1.0` zine deck committed via AG-UI `foliozero.artboard.v1`.
+    public var curatedArtboardDeck: ArtboardDeck?
     /// Last user edit timestamp for multi-project sorting.
     public var updatedAt: Date
 
@@ -122,7 +124,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         case lastAssistantSummary, lastReasoning, userConfirmedAudit, themePreference
         case serverBaseURL, activeRunId, monochromeAssets
         case userLockedCoverToken, frameLocalMetadata
-        case projectRevision, activeMomentsOrder, activeCarouselOrder, preferredAdaptiveArchetype, artboardDraft, curatedArtboardDocument, updatedAt
+        case projectRevision, activeMomentsOrder, activeCarouselOrder, preferredAdaptiveArchetype, artboardDraft, curatedArtboardDocument, curatedArtboardDeck, updatedAt
     }
 
     public init(
@@ -156,6 +158,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         preferredAdaptiveArchetype: AdaptivePresentationArchetype? = nil,
         artboardDraft: RealPhotoArtboardDraft? = nil,
         curatedArtboardDocument: ArtboardDocument? = nil,
+        curatedArtboardDeck: ArtboardDeck? = nil,
         updatedAt: Date = Date()
     ) {
         self.tripId = tripId
@@ -188,6 +191,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         self.preferredAdaptiveArchetype = preferredAdaptiveArchetype
         self.artboardDraft = artboardDraft
         self.curatedArtboardDocument = curatedArtboardDocument
+        self.curatedArtboardDeck = curatedArtboardDeck
         self.updatedAt = updatedAt
     }
 
@@ -223,6 +227,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         preferredAdaptiveArchetype = try c.decodeIfPresent(AdaptivePresentationArchetype.self, forKey: .preferredAdaptiveArchetype)
         artboardDraft = try c.decodeIfPresent(RealPhotoArtboardDraft.self, forKey: .artboardDraft)
         curatedArtboardDocument = try c.decodeIfPresent(ArtboardDocument.self, forKey: .curatedArtboardDocument)
+        curatedArtboardDeck = try c.decodeIfPresent(ArtboardDeck.self, forKey: .curatedArtboardDeck)
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
 
@@ -960,6 +965,10 @@ extension SurfaceStore {
     /// Top segmented control owns publishing format (Moments / 3:4 / Long-Form); this method NEVER changes it.
     @discardableResult
     public func setAdaptiveArchetype(_ archetype: AdaptivePresentationArchetype) -> CollectionStyleDNA {
+        if snapshot.curatedArtboardDeck != nil {
+            pushUndoSnapshot(kind: .relayout, label: "撤回切换多页版式")
+            snapshot.curatedArtboardDeck = nil
+        }
         snapshot.preferredAdaptiveArchetype = archetype
         let nextDNA = snapshot.computedStyleDNA()
         snapshot.projectRevision &+= 1

@@ -399,18 +399,37 @@ public struct PrivacyAuditSheetView: View {
     // MARK: - Pending Remote Send Approval Card (Single-Use SHA-256 Byte-Bound ConsentGrant)
 
     private func pendingRemoteApprovalCard(prompt: String, report: PrivacyAuditReport) -> some View {
-        let isArtboardMode = (store.snapshot.publishMode == .artboardPoster)
-        let isRelayoutAction = isArtboardMode
-            ? (store.hasActiveVerifiedRemoteSessionForCurrentHost && store.snapshot.curatedArtboardDocument != nil)
-            : store.hasActiveVerifiedRemoteSessionForCurrentHost
-        let actionId = isArtboardMode
-            ? (isRelayoutAction ? "relayout_artboard" : "curate_artboard_stream")
-            : (isRelayoutAction ? "relayout_narrative" : "curate_stream")
+        let mode = store.snapshot.publishMode
+        let isArtboardMode = (mode == .artboardPoster)
+        let isDeckMode = (mode == .xiaohongshuCarousel)
+        let isRelayoutAction: Bool = {
+            if isArtboardMode {
+                return store.hasActiveVerifiedRemoteSessionForCurrentHost && store.snapshot.curatedArtboardDocument != nil
+            }
+            if isDeckMode {
+                return store.hasActiveVerifiedRemoteSessionForCurrentHost && store.snapshot.curatedArtboardDeck != nil
+            }
+            return store.hasActiveVerifiedRemoteSessionForCurrentHost
+        }()
+        let actionId: String = {
+            if isArtboardMode {
+                return isRelayoutAction ? "relayout_artboard" : "curate_artboard_stream"
+            }
+            if isDeckMode {
+                return isRelayoutAction ? "relayout_artboard_deck" : "curate_artboard_deck_stream"
+            }
+            return isRelayoutAction ? "relayout_narrative" : "curate_stream"
+        }()
+        let relayoutValidationActionId: String = {
+            if isArtboardMode { return "relayout_artboard" }
+            if isDeckMode { return "relayout_artboard_deck" }
+            return "relayout_narrative"
+        }()
         let actionValidation = PrivacyFirewall.encodeAndValidateRelayoutAction(
             threadId: store.snapshot.threadId,
             surfaceId: store.snapshot.surfaceId,
             prompt: prompt,
-            actionId: isArtboardMode ? "relayout_artboard" : "relayout_narrative",
+            actionId: relayoutValidationActionId,
             userConfirmed: true
         )
         let inspection = preflightInspection
@@ -435,7 +454,9 @@ public struct PrivacyAuditSheetView: View {
             Text(
                 isArtboardMode
                     ? (isRelayoutAction ? "即将发送自由画报改稿指令" : "即将向大模型发送零原图摘要 · 自由现画画报")
-                    : (isRelayoutAction ? "即将发送本次排版指令" : "即将向远端排版服务发送文字描述")
+                    : (isDeckMode
+                        ? (isRelayoutAction ? "即将发送多页刊自由改稿指令" : "即将向大模型发送零原图摘要 · 自由现画多页刊")
+                        : (isRelayoutAction ? "即将发送本次排版指令" : "即将向远端排版服务发送文字描述"))
             )
             .font(FolioFonts.action())
             .foregroundStyle(palette.primaryText)

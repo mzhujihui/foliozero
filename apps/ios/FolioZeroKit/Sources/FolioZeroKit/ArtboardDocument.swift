@@ -232,6 +232,74 @@ public struct ArtboardPost: Codable, Sendable, Equatable {
         self.caption = caption
         self.hashtags = hashtags
     }
+
+    public var formattedSocialCopy: String {
+        let base = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tags = (hashtags ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .map { $0.hasPrefix("#") ? $0 : "#\($0)" }
+        guard !tags.isEmpty else { return base }
+        return base.isEmpty ? tags.joined(separator: " ") : "\(base)\n\(tags.joined(separator: " "))"
+    }
+}
+
+// MARK: - Multi-Page Free-Form Zine Deck (`foliozero.artboard-deck/1.0`)
+
+public struct ArtboardDeckPost: Codable, Sendable, Equatable {
+    public let title: String?
+    public let caption: String
+    public let hashtags: [String]?
+
+    public init(title: String? = nil, caption: String, hashtags: [String]? = nil) {
+        self.title = title
+        self.caption = caption
+        self.hashtags = hashtags
+    }
+
+    public var formattedSocialCopy: String {
+        var lines: [String] = []
+        if let t = title?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+            lines.append(t)
+        }
+        let body = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !body.isEmpty && body != lines.first {
+            lines.append(body)
+        }
+        let tags = (hashtags ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .map { $0.hasPrefix("#") ? $0 : "#\($0)" }
+        if !tags.isEmpty {
+            lines.append(tags.joined(separator: " "))
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+public struct ArtboardDeck: Codable, Sendable, Identifiable, Equatable {
+    public let schema: String
+    public let id: String
+    public var title: String
+    public var concept: String
+    public var pages: [ArtboardDocument]
+    public var post: ArtboardDeckPost?
+
+    public init(
+        schema: String = CatalogRegistry.artboardDeckSchemaId,
+        id: String,
+        title: String,
+        concept: String,
+        pages: [ArtboardDocument],
+        post: ArtboardDeckPost? = nil
+    ) {
+        self.schema = schema
+        self.id = id
+        self.title = title
+        self.concept = concept
+        self.pages = pages
+        self.post = post
+    }
 }
 
 // MARK: - DesignSystem

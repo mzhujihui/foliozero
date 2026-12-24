@@ -355,6 +355,20 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             max(0.0, GradingEngine.roundTo(visionOutput.saliencyBox.width * visionOutput.saliencyBox.height, decimals: 2))
         )
 
+        // 3.7 Calm 8-zone negative-space detection & 3D magazine-cover person-matte readiness
+        let negativeSpaceZones = Self.computeNegativeSpaceZones(
+            cgImage: cgImage,
+            saliencyBox: visionOutput.saliencyBox,
+            protectedBoxes: visionOutput.detectedFaceBoxes
+        )
+        let containsPet = visionOutput.containsPet
+        let groupScale = SubjectGroupScale(faceCount: visionOutput.detectedFaceCount)
+        let supportsPersonMatte = visionOutput.containsPrimaryPortrait
+            && sharpness >= 0.36
+            && subjectCoverage >= 0.08
+            && subjectCoverage <= 0.88
+            && !negativeSpaceZones.isEmpty
+
         // 4. Scene category classification (distinguishing primary portraits from tiny distant passersby)
         let sceneCategory = Self.inferSceneCategory(
             tags: visionOutput.tags,
@@ -421,7 +435,11 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             subjectCoverage: subjectCoverage,
             containsPortrait: visionOutput.containsPrimaryPortrait,
             ambientKeywords: visionOutput.ambientKeywords.isEmpty ? nil : visionOutput.ambientKeywords,
-            localCaption: safeLocalCaption
+            localCaption: safeLocalCaption,
+            negativeSpaceZones: negativeSpaceZones.isEmpty ? nil : negativeSpaceZones,
+            supportsPersonMatte: supportsPersonMatte,
+            containsPet: containsPet,
+            groupScale: groupScale
         )
 
         let metadata = FrameLocalMetadata(
@@ -723,6 +741,7 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         var detectedFaceBoxes: [ArtboardFaceBox]
         var featurePrint: VNFeaturePrintObservation?
         var containsPrimaryPortrait: Bool
+        var containsPet: Bool
         var primaryFaceAreaRatio: Double?
         var faceCaptureQuality: Double?
         var eyesOpenDetected: Bool?
@@ -861,7 +880,8 @@ public final class OnDevicePhotoAnalyzer: Sendable {
                 note: "Vision face"
             ))
         }
-        for animal in (animalReq.results ?? []) {
+        let animalResults = animalReq.results ?? []
+        for animal in animalResults {
             let bb = animal.boundingBox
             let topY = max(0.0, min(1.0, Double(1.0 - bb.origin.y - bb.size.height)))
             detectedFaceBoxes.append(ArtboardFaceBox(
@@ -876,6 +896,10 @@ public final class OnDevicePhotoAnalyzer: Sendable {
                 note: "Vision pet"
             ))
         }
+        let petKeywords: Set<String> = ["dog", "cat", "pet", "puppy", "kitten", "canine", "feline", "corgi", "retriever"]
+        let containsPet = !animalResults.isEmpty || tags.contains(where: { tag in
+            petKeywords.contains(tag) || petKeywords.contains(where: { tag.contains($0) })
+        })
 
         return VisionAnalysisOutput(
             saliencyBox: saliencyBox,
@@ -885,12 +909,122 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             detectedFaceBoxes: detectedFaceBoxes,
             featurePrint: featurePrint,
             containsPrimaryPortrait: containsPrimaryPortrait,
+            containsPet: containsPet,
             primaryFaceAreaRatio: maxAreaRatio > 0 ? GradingEngine.roundTo(maxAreaRatio, decimals: 3) : nil,
             faceCaptureQuality: primaryQuality.map { GradingEngine.roundTo($0, decimals: 2) },
             eyesOpenDetected: eyesOpenDetected,
             ambientKeywords: ambientKeywords,
             rawTextLineCount: rawSignageStrings.count
         )
+    }
+
+    /// Evaluates the 8 outer 3x3 compositional quadrants on a 48x48 grayscale downsample,
+    /// returning up to 4 calm, low-gradient negative-space zones free of faces/pets and primary subject mass.
+    public static func computeNegativeSpaceZones(
+        cgImage: CGImage,
+        saliencyBox: SaliencyBox,
+        protectedBoxes: [ArtboardFaceBox] = []
+    ) -> [NegativeSpaceZone] {
+        let gridN = 48
+        var gray = [UInt8](repeating: 0, count: gridN * gridN)
+        let colorSpace = CGColorSpaceCreateDeviceGray()
+        guard let ctx = CGContext(
+            data: &gray,
+            width: gridN,
+            height: gridN,
+            bitsPerComponent: 8,
+            bytesPerRow: gridN,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else {
+            return []
+        }
+        ctx.interpolationQuality = .low
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: gridN, height: gridN))
+
+        let salRect = CGRect(
+            x: saliencyBox.x,
+            y: saliencyBox.y,
+            width: saliencyBox.width,
+            height: saliencyBox.height
+        )
+        let faceRects: [CGRect] = protectedBoxes.compactMap { fb in
+            guard fb.box.count == 4 else { return nil }
+            return CGRect(x: fb.box[0], y: fb.box[1], width: fb.box[2], height: fb.box[3])
+        }
+
+        let zoneDefs: [(zone: NegativeSpaceZone, col: Int, row: Int)] = [
+            (.topLeft, 0, 0),
+            (.topCenter, 1, 0),
+            (.topRight, 2, 0),
+            (.middleLeft, 0, 1),
+            (.middleRight, 2, 1),
+            (.bottomLeft, 0, 2),
+            (.bottomCenter, 1, 2),
+            (.bottomRight, 2, 2),
+        ]
+
+        let cellSpan = gridN / 3
+        var candidates: [(zone: NegativeSpaceZone, roughness: Double)] = []
+
+        for def in zoneDefs {
+            let zoneNormRect = CGRect(
+                x: Double(def.col) / 3.0,
+                y: Double(def.row) / 3.0,
+                width: 1.0 / 3.0,
+                height: 1.0 / 3.0
+            )
+            let zoneArea = Double(zoneNormRect.width * zoneNormRect.height)
+
+            // Never mark a quadrant as negative space if it overlaps any face or pet box
+            let hitsProtectedFace = faceRects.contains { fRect in
+                let inter = zoneNormRect.intersection(fRect)
+                guard !inter.isNull && !inter.isEmpty else { return false }
+                return Double(inter.width * inter.height) / max(0.0001, zoneArea) > 0.06
+            }
+            if hitsProtectedFace { continue }
+
+            // Reject quadrants heavily occupied by primary saliency mass
+            let salInter = zoneNormRect.intersection(salRect)
+            let salOverlapRatio = (!salInter.isNull && !salInter.isEmpty)
+                ? Double(salInter.width * salInter.height) / max(0.0001, zoneArea)
+                : 0.0
+            if salOverlapRatio > 0.62 { continue }
+
+            let x0 = def.col * cellSpan
+            let y0 = def.row * cellSpan
+            var gradSum: Double = 0
+            var lumSum: Double = 0
+            var lumSqSum: Double = 0
+            var samples: Double = 0
+
+            for py in y0..<(y0 + cellSpan - 1) {
+                let rowOff = py * gridN
+                let nextRowOff = (py + 1) * gridN
+                for px in x0..<(x0 + cellSpan - 1) {
+                    let v = Double(gray[rowOff + px])
+                    let dx = abs(Double(gray[rowOff + px + 1]) - v)
+                    let dy = abs(Double(gray[nextRowOff + px]) - v)
+                    gradSum += (dx + dy) * 0.5
+                    lumSum += v
+                    lumSqSum += v * v
+                    samples += 1
+                }
+            }
+            guard samples > 0 else { continue }
+            let meanGrad = gradSum / samples
+            let meanLum = lumSum / samples
+            let stdLum = sqrt(max(0, (lumSqSum / samples) - (meanLum * meanLum)))
+            let roughness = meanGrad * 0.7 + stdLum * 0.3 + salOverlapRatio * 18.0
+            if meanGrad <= 22.0 && stdLum <= 46.0 {
+                candidates.append((def.zone, roughness))
+            }
+        }
+
+        return candidates
+            .sorted { $0.roughness < $1.roughness }
+            .prefix(4)
+            .map(\.zone)
     }
 
     /// Computes Eye Aspect Ratio (EAR) locally and immediately discards all landmark coordinates.

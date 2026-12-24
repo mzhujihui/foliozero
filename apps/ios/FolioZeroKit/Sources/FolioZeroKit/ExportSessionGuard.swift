@@ -134,12 +134,18 @@ extension SurfaceStore {
         let dna = snapshot.computedStyleDNA()
         let draft = snapshot.resolvedArtboardDraft()
         let curatedSuffix = snapshot.curatedArtboardDocument.map { "|curated:\($0.id)" } ?? ""
+        let curatedDeckSuffix = snapshot.curatedArtboardDeck.map { "|deck:\($0.id):\($0.pages.count)" } ?? ""
         let effectiveHash: String = {
             if snapshot.publishMode == .artboardPoster {
                 return "\(dna.paperTheme.themeHash)|artboard:\(draft.draftSignature)\(curatedSuffix)"
             }
-            if snapshot.publishMode == .xiaohongshuCarousel && draft.useAsCarouselCover {
-                return "\(dna.paperTheme.themeHash)|cover_artboard:\(draft.draftSignature)\(curatedSuffix)"
+            if snapshot.publishMode == .xiaohongshuCarousel {
+                if !curatedDeckSuffix.isEmpty {
+                    return "\(dna.paperTheme.themeHash)\(curatedDeckSuffix)"
+                }
+                if draft.useAsCarouselCover {
+                    return "\(dna.paperTheme.themeHash)|cover_artboard:\(draft.draftSignature)\(curatedSuffix)"
+                }
             }
             return dna.paperTheme.themeHash
         }()
@@ -236,12 +242,18 @@ extension SurfaceStore {
         let dna = snapshot.computedStyleDNA()
         let draft = snapshot.resolvedArtboardDraft()
         let curatedSuffix = snapshot.curatedArtboardDocument.map { "|curated:\($0.id)" } ?? ""
+        let curatedDeckSuffix = snapshot.curatedArtboardDeck.map { "|deck:\($0.id):\($0.pages.count)" } ?? ""
         let effectiveHash: String = {
             if targetMode == .artboardPoster {
                 return "\(dna.paperTheme.themeHash)|artboard:\(draft.draftSignature)\(curatedSuffix)"
             }
-            if targetMode == .xiaohongshuCarousel && draft.useAsCarouselCover {
-                return "\(dna.paperTheme.themeHash)|cover_artboard:\(draft.draftSignature)\(curatedSuffix)"
+            if targetMode == .xiaohongshuCarousel {
+                if !curatedDeckSuffix.isEmpty {
+                    return "\(dna.paperTheme.themeHash)\(curatedDeckSuffix)"
+                }
+                if draft.useAsCarouselCover {
+                    return "\(dna.paperTheme.themeHash)|cover_artboard:\(draft.draftSignature)\(curatedSuffix)"
+                }
             }
             return dna.paperTheme.themeHash
         }()
@@ -336,7 +348,7 @@ extension SurfaceStore {
     @discardableResult
     public func grantSessionConsent(editorialGoal: String?, actionId: String = "curate_stream") -> ConsentGrant? {
         snapshot.userConfirmedAudit = true
-        if actionId == "relayout_narrative" || actionId == "relayout_artboard" {
+        if actionId == "relayout_narrative" || actionId == "relayout_artboard" || actionId == "relayout_artboard_deck" {
             let prompt = (editorialGoal?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                 ? editorialGoal!.trimmingCharacters(in: .whitespacesAndNewlines)
                 : "按画面语义自由现画零印画报，不套固定模板，严格保留已钉住的主角照片与调色参数"
@@ -388,7 +400,7 @@ extension SurfaceStore {
 
     public func hasValidSessionConsent(editorialGoal: String?, actionId: String = "curate_stream") -> Bool {
         guard let grant = activeConsentGrant else { return false }
-        if actionId == "relayout_narrative" || actionId == "relayout_artboard" {
+        if actionId == "relayout_narrative" || actionId == "relayout_artboard" || actionId == "relayout_artboard_deck" {
             let prompt = (editorialGoal?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                 ? editorialGoal!.trimmingCharacters(in: .whitespacesAndNewlines)
                 : "按画面语义自由现画零印画报，不套固定模板，严格保留已钉住的主角照片与调色参数"

@@ -11,6 +11,7 @@ import {
   type FolioCurator,
 } from "../src/provider.js";
 import {
+  validateArtboardDeck,
   validateArtboardDocument,
   validateStreamEvents,
 } from "../../../scripts/checks/validate-spec.mjs";
@@ -440,7 +441,12 @@ test("POST /mcp supports initialize, tools/list, curate_folio (real A2UI v1.0 su
   const listRes = await postMcp(app, { jsonrpc: "2.0", id: 2, method: "tools/list" });
   const listBody = await listRes.json();
   const toolNames = listBody.result.tools.map((t: { name: string }) => t.name);
-  assert.deepEqual(toolNames, ["curate_folio", "curate_artboard", "inspect_privacy_payload"]);
+  assert.deepEqual(toolNames, [
+    "curate_folio",
+    "curate_artboard",
+    "curate_artboard_deck",
+    "inspect_privacy_payload",
+  ]);
 
   // curate_folio returns projected A2UI v1.0 surface & deterministic gradeStrategy
   const kyoto = readFixture("fixtures/golden/kyoto-citywalk-input.json");
@@ -1023,6 +1029,134 @@ test("Free-form LLM curator directly authors bespoke non-preset scenes (Alpine S
   assert.deepEqual(validateArtboardDocument(relayoutBody.document), []);
 
   const replayRes = await app.request(`/v1/runs/${runId}/replay.jsonl`);
+  const replayEvents = (await replayRes.text())
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l));
+  assert.deepEqual(validateStreamEvents(replayEvents), []);
+});
+
+test("Spatial signals (negativeSpaceZones, supportsPersonMatte, containsPet, groupScale) unlock 3-layer matte:person depth sandwich and multi-page ArtboardDeck streaming + page-granular RFC 6902 patchArtboardDeck", async () => {
+  const { app } = createApp({ curator: new DeterministicFakeCurator() });
+  const kyoto = readFixture("fixtures/golden/kyoto-citywalk-input.json");
+  const deckInput = structuredClone(kyoto);
+  deckInput.tripId = "portrait_zine_01";
+  deckInput.narrativeAnchor = "午后天台人像刊";
+  deckInput.frames = deckInput.frames.slice(0, 3);
+  deckInput.frames[0].assetToken = "asset://portrait_zine_01/portrait_hero";
+  deckInput.frames[0].containsPortrait = true;
+  deckInput.frames[0].supportsPersonMatte = true;
+  deckInput.frames[0].negativeSpaceZones = ["top_left", "top_center"];
+  deckInput.frames[0].groupScale = "solo";
+  deckInput.frames[0].containsPet = false;
+  deckInput.frames[0].locked = true;
+  deckInput.frames[0].manualGrade = { tempDeltaK: 280, contrast: 0.14, fade: 0.05, grain: 0.08 };
+  deckInput.frames[1].assetToken = "asset://portrait_zine_01/corgi_ally";
+  deckInput.frames[1].containsPet = true;
+  deckInput.frames[1].groupScale = "none";
+  deckInput.frames[1].negativeSpaceZones = ["bottom_right"];
+  deckInput.frames[2].assetToken = "asset://portrait_zine_01/rooftop_dusk";
+  deckInput.frames[2].negativeSpaceZones = ["top_right"];
+
+  // 1. Single-canvas artboard emits 3-layer matte: "person" depth sandwich registered 1:1 with hero base
+  const singleRes = await app.request("/v1/artboards/stream", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(deckInput),
+  });
+  assert.equal(singleRes.status, 200);
+  const singleEvents = parseSseData(await singleRes.text());
+  assert.deepEqual(validateStreamEvents(singleEvents), []);
+  const singleDoc = (
+    singleEvents.find((e) => e.name === "foliozero.artboard.v1")!.value as any
+  ).updateArtboard.document;
+  const baseIdx = singleDoc.nodes.findIndex(
+    (n: any) => n.type === "photo" && n.role === "hero" && n.matte !== "person",
+  );
+  const mastIdx = singleDoc.nodes.findIndex((n: any) => n.id === "cover_depth_masthead");
+  const matteIdx = singleDoc.nodes.findIndex(
+    (n: any) => n.type === "photo" && n.matte === "person",
+  );
+  assert.ok(baseIdx >= 0 && mastIdx > baseIdx && matteIdx > mastIdx, "3-layer depth sandwich order");
+  assert.equal(singleDoc.nodes[matteIdx].asset, singleDoc.nodes[baseIdx].asset);
+  assert.equal(singleDoc.nodes[matteIdx].x, singleDoc.nodes[baseIdx].x);
+  assert.equal(singleDoc.nodes[matteIdx].y, singleDoc.nodes[baseIdx].y);
+  assert.equal(singleDoc.nodes[matteIdx].w, singleDoc.nodes[baseIdx].w);
+  assert.equal(singleDoc.nodes[matteIdx].h, singleDoc.nodes[baseIdx].h);
+  assert.equal(singleDoc.nodes[matteIdx].grade.temperature, 280);
+
+  // 2. Multi-page POST /v1/artboard-decks/stream emits updateArtboardDeck with bespoke post & locked Page 1 cover
+  const deckStreamRes = await app.request("/v1/artboard-decks/stream", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(deckInput),
+  });
+  assert.equal(deckStreamRes.status, 200);
+  const deckRunId = deckStreamRes.headers.get("X-FolioZero-Run-Id")!;
+  const deckEvents = parseSseData(await deckStreamRes.text());
+  assert.deepEqual(validateStreamEvents(deckEvents), []);
+
+  const deckEv = deckEvents.find((e) => e.name === "foliozero.artboard.v1")!;
+  const initialDeck = (deckEv.value as any).updateArtboardDeck.deck;
+  assert.equal(initialDeck.schema, "foliozero.artboard-deck/1.0");
+  assert.ok(initialDeck.pages.length >= 2);
+  assert.ok(initialDeck.post.caption.includes("午后天台人像刊"));
+  assert.deepEqual(validateArtboardDeck(initialDeck), []);
+
+  // 3. Attempting to hijack Page 1 locked cover during relayout_artboard_deck is rejected
+  const hijackDeckRes = await app.request(`/v1/runs/${deckRunId}/actions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      threadId: "thread_portrait_zine_01",
+      surfaceId: "surf_portrait_zine_01",
+      actionId: "relayout_artboard_deck",
+      payload: {
+        prompt: "换成暗调夜墨刊并偷换封面",
+        overrideCoverAssetToken: "asset://portrait_zine_01/corgi_ally",
+      },
+    }),
+  });
+  assert.equal(hijackDeckRes.status, 400);
+  assert.equal((await hijackDeckRes.json()).code, "LOCKED_FRAME_OVERWRITE_FORBIDDEN");
+
+  // 4. Valid relayout_artboard_deck emits page-granular RFC 6902 patchArtboardDeck preserving Page 1 locked cover & grade
+  const relayoutDeckRes = await app.request(`/v1/runs/${deckRunId}/actions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      threadId: "thread_portrait_zine_01",
+      surfaceId: "surf_portrait_zine_01",
+      actionId: "relayout_artboard_deck",
+      payload: { prompt: "换成暗调夜墨多页独立杂志分镜" },
+    }),
+  });
+  assert.equal(relayoutDeckRes.status, 200);
+  const relayoutDeckBody = await relayoutDeckRes.json();
+  assert.equal(relayoutDeckBody.preservedCoverToken, "asset://portrait_zine_01/portrait_hero");
+  assert.equal(relayoutDeckBody.preservedManualGrade.tempDeltaK, 280);
+  assert.ok(
+    relayoutDeckBody.patches.some((p: any) => String(p.path).startsWith("/pages/")),
+    "Expected page-granular /pages/i RFC 6902 patches",
+  );
+  assert.deepEqual(validateArtboardDeck(relayoutDeckBody.deck), []);
+
+  // 5. MCP curate_artboard_deck returns validated multi-page deck
+  const mcpDeckRes = await postMcp(app, {
+    jsonrpc: "2.0",
+    id: "mcp-deck-1",
+    method: "tools/call",
+    params: { name: "curate_artboard_deck", arguments: deckInput },
+  });
+  const mcpDeckBody = await mcpDeckRes.json();
+  assert.equal(mcpDeckBody.result.isError, false);
+  assert.equal(
+    mcpDeckBody.result.structuredContent.artboardDeck.deck.schema,
+    "foliozero.artboard-deck/1.0",
+  );
+
+  // Full replay including updateArtboardDeck + patchArtboardDeck passes spec validation
+  const replayRes = await app.request(`/v1/runs/${deckRunId}/replay.jsonl`);
   const replayEvents = (await replayRes.text())
     .trim()
     .split("\n")

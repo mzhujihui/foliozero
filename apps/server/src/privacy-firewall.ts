@@ -89,6 +89,24 @@ export const ToneProfileSchema = z
   })
   .strict();
 
+export const NegativeSpaceZoneSchema = z.enum([
+  "top_left",
+  "top_center",
+  "top_right",
+  "middle_left",
+  "middle_right",
+  "bottom_left",
+  "bottom_center",
+  "bottom_right",
+]);
+
+export const SubjectGroupScaleSchema = z.enum([
+  "none",
+  "solo",
+  "duo_trio",
+  "group",
+]);
+
 export const SemanticFrameSchema = z
   .object({
     assetToken: z
@@ -114,6 +132,10 @@ export const SemanticFrameSchema = z
     containsPortrait: z.boolean().optional(),
     ambientKeywords: z.array(z.string().trim().min(1).max(24)).max(4).optional(),
     localCaption: z.string().trim().min(1).max(80).optional(),
+    negativeSpaceZones: z.array(NegativeSpaceZoneSchema).max(4).optional(),
+    supportsPersonMatte: z.boolean().optional(),
+    containsPet: z.boolean().optional(),
+    groupScale: SubjectGroupScaleSchema.optional(),
   })
   .strict();
 
@@ -139,6 +161,8 @@ export const PrivacyPayloadSchema = z
 
 export type ToneKeyMood = z.infer<typeof ToneKeyMoodSchema>;
 export type ToneProfile = z.infer<typeof ToneProfileSchema>;
+export type NegativeSpaceZone = z.infer<typeof NegativeSpaceZoneSchema>;
+export type SubjectGroupScale = z.infer<typeof SubjectGroupScaleSchema>;
 export type ManualGrade = z.infer<typeof ManualGradeSchema>;
 export type SemanticFrame = z.infer<typeof SemanticFrameSchema>;
 export type NarrativeStyle = z.infer<typeof NarrativeStyleSchema>;

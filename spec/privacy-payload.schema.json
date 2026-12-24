@@ -205,6 +205,37 @@
           "minLength": 1,
           "maxLength": 80,
           "description": "Optional short on-device visual summary reserved for local VLM extensions (e.g. FastVLM/MLX). Audited against PII, GPS, and binary data."
+        },
+        "negativeSpaceZones": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "string",
+            "enum": [
+              "top_left",
+              "top_center",
+              "top_right",
+              "middle_left",
+              "middle_right",
+              "bottom_left",
+              "bottom_center",
+              "bottom_right"
+            ]
+          },
+          "description": "Up to 4 low-texture, subject-free compositional quadrants computed on-device where display typography can sit cleanly."
+        },
+        "supportsPersonMatte": {
+          "type": "boolean",
+          "description": "True when on-device segmentation/portrait analysis confirms a sharp foreground person suitable for magazine-cover depth layering (matte='person')."
+        },
+        "containsPet": {
+          "type": "boolean",
+          "description": "Boolean pet/animal presence indicator from on-device Vision animal detection (0 coordinates transmitted)."
+        },
+        "groupScale": {
+          "type": "string",
+          "enum": ["none", "solo", "duo_trio", "group"],
+          "description": "Coarse subject count scale (0, 1, 2-3, 4+) without exposing exact face counts or coordinates."
         }
       },
       "additionalProperties": false

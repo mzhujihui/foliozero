@@ -6,11 +6,11 @@
 [![Live Protocol Inspector](https://img.shields.io/badge/Live_Inspector-GitHub_Pages-0A0A0B?style=flat&logo=githubpages)](https://mzhujihui.github.io/foliozero/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-[Live Protocol Inspector](https://mzhujihui.github.io/foliozero/) · [简体中文](./README.zh-CN.md) · [ADR-001: Protocol & Privacy](./docs/ADR-001-protocol-and-privacy.md) · [ADR-002: Local-First & Patch-in-Place](./docs/ADR-002-local-first-and-patch-in-place.md)
+[Live Protocol Inspector](https://mzhujihui.github.io/foliozero/) · [简体中文](./README.zh-CN.md) · [ADR-001: Protocol & Privacy](./docs/ADR-001-protocol-and-privacy.md) · [ADR-002: Local-First & Patch-in-Place](./docs/ADR-002-local-first-and-patch-in-place.md) · [ADR-003: Free-Form Primitives & Physical Solver](./docs/ADR-003-freeform-primitives-and-physical-solver.md)
 
 ---
 
-FolioZero (**零印**) turns everyday camera-roll moments — dinner with friends, weekend pets, city walks, and travel days — into tactile, paper-crafted artboard posters and social zine carousels **without ever uploading a single raw image pixel or raw GPS coordinate**.
+FolioZero (**零印**) turns everyday camera-roll moments — dinner with friends, weekend pets, alpine ski runs, livehouse gigs, and city walks — into tactile, paper-crafted single-canvas artboards (`foliozero.artboard/1.0`, including 3-layer magazine-cover `matte: "person"` depth typography) and multi-page 3:4 zine carousels (`foliozero.artboard-deck/1.0`) **without fixed scene templates and without ever uploading a single raw image pixel, face bounding box, or raw GPS coordinate**.
 
 On-device vision and color pipelines extract compact semantic summaries (opaque `asset://` tokens, aspect ratio, aesthetics/sharpness scores, scene category, dominant hex palette, saliency box, and relative stop labels). A swappable AG-UI 1.0 agent streams narrative curation and official A2UI v1.0 layout envelopes, while all interactive darkroom color grading and batch alignment math run deterministically on device.
 
@@ -97,9 +97,9 @@ FolioZero commits to transparent engineering status — distinguishing what is i
 | **Protocol & Spec** | 5 JSON Schemas (`ag-ui-events`, `a2ui-catalog.v1`, `artboard.v1`, `privacy-payload`, `grading-math`) | **Implemented** | Verified by `pnpm run check:spec` |
 | **Golden & Chaos Gate** | Kyoto 15-frame curation + 10-frame Patch-in-Place + 12 bundled artboards + 18 chaos/firewall cases | **Implemented** | Zero-dependency validator + 3-way `Spec <-> Server <-> Swift` registry diff |
 | **Grading Math** | Deterministic on-device group grading engine & atomic undo snapshot | **Implemented** | 1:1 parity across `scripts/checks/grading-engine.mjs` and Swift `GradingEngine.swift` (auto-excludes `night_scene` & `portrait`) |
-| **Reference Server** | Hono SSE `/v1/runs/stream`, `/v1/artboards/stream`, `/v1/runs/:runId/actions`, `/mcp` JSON-RPC 2.0 (`curate_artboard`) | **Implemented** | Unrestricted LLM free-form `foliozero.artboard/1.0` DSL composer, incremental `streamObject`, RFC 6902 `patchArtboard`, bounded LRU/TTL `RunStore` |
+| **Reference Server** | Hono SSE `/v1/runs/stream`, `/v1/artboards/stream`, `/v1/artboard-decks/stream`, `/v1/runs/:runId/actions`, `/mcp` JSON-RPC 2.0 (`curate_artboard`, `curate_artboard_deck`) | **Implemented** | Zero-preset LLM free-form `foliozero.artboard/1.0` & multi-page `foliozero.artboard-deck/1.0` composer (with 3-layer `matte: "person"` depth sandwich), incremental `streamObject`, page-granular RFC 6902 `patchArtboard` / `patchArtboardDeck`, bounded LRU/TTL `RunStore` |
 | **Web Experience & Inspector** | Zero-backend Darkroom Showcase, AG-UI 1.0 × A2UI v1.0 Inspector & **R1–R4 Physical Solver X-Ray Lab** (`apps/inspector/`) | **Implemented** | Interactive 60fps headline drag vs face/pet safe zones, live `16×16` OKLCH contrast solver, 15s auto-demo cruise, zero external CDN |
-| **iOS Native Kit & App** | `apps/ios/FolioZeroKit` & `FolioZeroApp` (`零印 · FolioZero`: modularized `SurfaceStore` kernel, free-form LLM `ArtboardDocument` composer + on-device Apple `FoundationModels` primitive synthesis + zero-network starter fallbacks, cooperative edits preserving live AI node trees, R1–R4 physics constraint solver, Display P3 1200×1600 / 2048px export) | **Implemented** | 86 SwiftPM unit tests passing + verified on iOS Simulator & real iPhone hardware |
+| **iOS Native Kit & App** | `apps/ios/FolioZeroKit` & `FolioZeroApp` (`零印 · FolioZero`: modularized `SurfaceStore` kernel, 8-zone spatial negative-space cues & 3-layer `matte: .person` depth sandwich, free-form single-page & 3:4 multi-page zine deck AI directors + on-device Apple `FoundationModels` synthesis + airplane-mode fallbacks, tailored `post` share captions, R1–R4 physics constraint solver, Display P3 1200×1600 batch export) | **Implemented** | 87 SwiftPM unit tests passing + verified on iOS Simulator & real iPhone hardware |
 | **On-Device VLM Seam (Tier 2)** | `VisionCaptionProvider` Swift protocol for optional local FastVLM / MLX Swift captioner | **Interface Ready / Planned** | Protocol seam & `NoOpVisionCaptionProvider` implemented; optional quantized model download planned for v1.1 (see ADR-002) |
 | **System Extensions** | iOS Share Extension & PhotoKit album write-back | **Planned** | Share Extension planned; FolioZero saves Display P3 exports via add-only PhotoKit with `SelfExportLedger` loop prevention and never deletes original photos |
 
@@ -116,12 +116,13 @@ foliozero/
 ├── assets/samples/        # 12 clean-room 35mm mixed samples (9 curated incl. portrait & 2 night scenes + 3 cull frames)
 ├── scripts/checks/        # Zero-dependency spec/chaos gate, grading engine & 3-way Spec<->Server<->Swift registry diff
 ├── apps/
-│   ├── ios/               # Native SwiftUI FolioZeroKit (85 tests) + FolioZeroApp (零印 · Scene-Adaptive Artboards & R1–R4 Solver)
-│   ├── server/            # Hono SSE server, BYOK/Fake curator, privacy firewall, Patch-in-Place & /mcp
-│   └── inspector/         # Zero-backend Experience-First Showcase & Protocol Inspector (GitHub Pages)
+│   ├── ios/               # Native SwiftUI FolioZeroKit (87 tests) + FolioZeroApp (零印 · Free-Form Artboards, Multi-Page Zine Decks & R1–R4 Solver)
+│   ├── server/            # Hono SSE server, zero-preset single/multi-page BYOK & Fake curators, privacy firewall, Patch-in-Place & /mcp
+│   └── inspector/         # Zero-backend Experience-First Showcase & R1–R4 Physical X-Ray Lab (GitHub Pages)
 └── docs/
     ├── ADR-001-protocol-and-privacy.md
-    └── ADR-002-local-first-and-patch-in-place.md
+    ├── ADR-002-local-first-and-patch-in-place.md
+    └── ADR-003-freeform-primitives-and-physical-solver.md
 ```
 
 ---
@@ -138,12 +139,12 @@ swift test --package-path apps/ios/FolioZeroKit
 ```
 
 `pnpm run verify` + `swift test` verify the complete cross-stack contract:
-1. `check:spec` — validates all 5 schemas (incl. `artboard.v1`), Kyoto golden sessions, 12 bundled artboard documents, all 18 chaos cases, and 3-way `Spec <-> Server <-> Swift CatalogRegistry.swift` registry parity.
+1. `check:spec` — validates all 5 schemas (incl. `foliozero.artboard/1.0` & `foliozero.artboard-deck/1.0`), Kyoto golden sessions, 12 bundled artboard documents, all 18 chaos cases, and 3-way `Spec <-> Server <-> Swift CatalogRegistry.swift` registry parity.
 2. `check:inspector` — verifies zero drift across `apps/inspector/data/scenarios.js`, `grading-engine.js`, and 6 `samples/*.jpg`.
-3. `test:checks` — unit tests for deterministic grading math, undo snapshots, A2UI & Artboard v1 validators (7/7).
+3. `test:checks` — unit tests for deterministic grading math, spatial negative-space privacy payload signals, undo snapshots, and A2UI / Artboard / ArtboardDeck validators (12/12).
 4. `test:inspector` — unit tests for Inspector replay, Patch-in-Place preservation, R1–R4 Physical Solver X-Ray Lab, zero-CDN invariant, and chaos cases (7/7).
-5. `test:server` — TypeScript typecheck and integration tests for unrestricted free-form `foliozero.artboard/1.0` LLM generation, incremental `streamObject` SSE, `/v1/artboards/stream`, RFC 6902 `relayout_artboard`, bounded LRU/TTL `RunStore`, and `/mcp` JSON-RPC 2.0 tools (13/13).
-6. `swift test` — native SwiftPM unit tests covering unrestricted free-form `ArtboardDocument` composition & in-place cooperative edit preservation, unified `ArtboardDirectorProvider` seam, zero-network offline fallback routing, R1–R4 physics constraint solver, modularized `SurfaceStore` subsystems, 100-photo streaming SHA-256 dedup, Display P3 strict export, byte-bound `ConsentGrant`, and unified single undo (86/86).
+5. `test:server` — TypeScript typecheck and integration tests for zero-preset `foliozero.artboard/1.0` & `foliozero.artboard-deck/1.0` generation, 3-layer `matte: "person"` depth sandwich, incremental `streamObject` SSE, page-granular RFC 6902 `relayout_artboard` / `relayout_artboard_deck`, bounded LRU/TTL `RunStore`, and `/mcp` JSON-RPC 2.0 tools (14/14).
+6. `swift test` — native SwiftPM unit tests covering 8-zone spatial negative-space extraction, 3-layer `matte: .person` depth sandwich & non-portrait swap pruning, multi-page `ArtboardDeck` live R1–R4 rendering & Display P3 1200×1600 batch export, in-place cooperative edit preservation, modularized `SurfaceStore` subsystems, 100-photo streaming SHA-256 dedup, byte-bound `ConsentGrant`, and unified single undo (87/87).
 
 ### 2. Run the Native iOS App (零印 · FolioZero)
 
@@ -168,10 +169,13 @@ pnpm run dev:server
 # Listening on http://127.0.0.1:8787
 # GET  /health
 # GET  /v1/catalog
+# GET  /v1/artboard-schema
 # POST /v1/runs/stream
+# POST /v1/artboards/stream
+# POST /v1/artboard-decks/stream
 # POST /v1/runs/:runId/actions
 # GET  /v1/runs/:runId/replay.jsonl
-# POST /mcp  (tools: curate_folio, inspect_privacy_payload)
+# POST /mcp  (tools: curate_folio, curate_artboard, curate_artboard_deck, inspect_privacy_payload)
 ```
 
 ---
@@ -180,6 +184,7 @@ pnpm run dev:server
 
 - [ADR-001: AG-UI 1.0 × A2UI v1.0 Protocol Alignment & Zero-Pixel Privacy Boundary](./docs/ADR-001-protocol-and-privacy.md)
 - [ADR-002: Local-First Persistence, Patch-in-Place Protection, Atomic Undo & Agent Seam](./docs/ADR-002-local-first-and-patch-in-place.md)
+- [ADR-003: Zero-Preset Free-Form Graphic Primitives, Zero-Pixel Spatial Depth Cues & On-Device R1–R4 Physical Layout Solver](./docs/ADR-003-freeform-primitives-and-physical-solver.md)
 - [Web Protocol Inspector Guide](./apps/inspector/README.md)
 
 ## License

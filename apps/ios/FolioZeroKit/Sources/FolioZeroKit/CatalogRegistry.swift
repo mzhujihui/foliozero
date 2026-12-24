@@ -8,6 +8,7 @@ public enum CatalogRegistry {
     public static let a2uiVersion = "1.0"
     public static let a2uiNamespace = "foliozero.a2ui.v1"
     public static let artboardSchemaId = "foliozero.artboard/1.0"
+    public static let artboardDeckSchemaId = "foliozero.artboard-deck/1.0"
     public static let artboardNamespace = "foliozero.artboard.v1"
     public static let reasoningNamespace = "foliozero.reasoning.v1"
 
@@ -45,6 +46,8 @@ public enum CatalogRegistry {
     public static let artboardEnvelopeMessages: Set<String> = [
         "updateArtboard",
         "patchArtboard",
+        "updateArtboardDeck",
+        "patchArtboardDeck",
     ]
 
     public static let artboardNodeTypes: Set<String> = [

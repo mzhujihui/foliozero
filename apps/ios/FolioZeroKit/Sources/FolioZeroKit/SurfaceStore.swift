@@ -724,6 +724,27 @@ public final class SurfaceStore: ObservableObject {
             )
         }
 
+        if var curatedDoc = working.curatedArtboardDocument {
+            curatedDoc.nodes = Self.swapPhotoAssetInNodes(
+                curatedDoc.nodes,
+                replacing: oldToken,
+                with: newToken,
+                frames: working.frames
+            )
+            working.curatedArtboardDocument = curatedDoc
+        }
+        if var curatedDeck = working.curatedArtboardDeck {
+            for idx in curatedDeck.pages.indices {
+                curatedDeck.pages[idx].nodes = Self.swapPhotoAssetInNodes(
+                    curatedDeck.pages[idx].nodes,
+                    replacing: oldToken,
+                    with: newToken,
+                    frames: working.frames
+                )
+            }
+            working.curatedArtboardDeck = curatedDeck
+        }
+
         working.activeMomentsOrder = momentsOrder
         working.activeCarouselOrder = carouselOrder
         working.projectRevision &+= 1
@@ -839,6 +860,12 @@ public final class SurfaceStore: ObservableObject {
             Self.applyToneVariantShift(to: &curated, variant: draft.toneVariantIndex)
             snapshot.curatedArtboardDocument = curated
         }
+        if var deck = snapshot.curatedArtboardDeck {
+            for idx in deck.pages.indices {
+                Self.applyToneVariantShift(to: &deck.pages[idx], variant: draft.toneVariantIndex)
+            }
+            snapshot.curatedArtboardDeck = deck
+        }
         snapshot.projectRevision &+= 1
         mutationGeneration += 1
         invalidateTransientExportState()
@@ -903,7 +930,17 @@ public final class SurfaceStore: ObservableObject {
         persistToDisk()
     }
 
-    /// Pins a photo as the artboard Hero (preserving both free-form AI artboards and manual grades across switches).
+    public func clearCuratedArtboardDeck() {
+        guard snapshot.curatedArtboardDeck != nil else { return }
+        pushUndoSnapshot(kind: .relayout, label: "撤回恢复导演多页刊")
+        snapshot.curatedArtboardDeck = nil
+        snapshot.projectRevision &+= 1
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        persistToDisk()
+    }
+
+    /// Pins a photo as the artboard Hero (preserving both free-form AI artboards, multi-page decks, and manual grades across switches).
     public func pinArtboardHero(assetToken: String) {
         guard snapshot.frames.contains(where: { $0.assetToken == assetToken && !$0.isCulled }) else { return }
         var draft = snapshot.resolvedArtboardDraft()
@@ -922,6 +959,14 @@ public final class SurfaceStore: ObservableObject {
                 eligibleFrames: snapshot.eligibleFrames
             ).document
             snapshot.curatedArtboardDocument = curated
+        }
+        if var deck = snapshot.curatedArtboardDeck {
+            deck = ArtboardAgUiEnvelopeBuilder.enforceLockedCoverOnDeck(
+                in: deck,
+                lockedHeroToken: assetToken,
+                eligibleFrames: snapshot.eligibleFrames
+            ).deck
+            snapshot.curatedArtboardDeck = deck
         }
         setCoverAsset(assetToken: assetToken)
         statusBanner = "已钉住主角 · 怎么重排现画都稳坐主角位"
@@ -983,10 +1028,26 @@ public final class SurfaceStore: ObservableObject {
             Self.synchronizeCoverTransaction(to: newToken, on: &updated)
         }
 
-        // Swap asset handle in-place inside any active free-form AI `curatedArtboardDocument` instead of wiping it!
+        // Swap asset handle in-place inside any active free-form AI `curatedArtboardDocument` & `curatedArtboardDeck` instead of wiping it!
         if var curated = updated.curatedArtboardDocument {
-            curated.nodes = Self.swapPhotoAssetInNodes(curated.nodes, replacing: oldToken, with: newToken)
+            curated.nodes = Self.swapPhotoAssetInNodes(
+                curated.nodes,
+                replacing: oldToken,
+                with: newToken,
+                frames: updated.frames
+            )
             updated.curatedArtboardDocument = curated
+        }
+        if var deck = updated.curatedArtboardDeck {
+            for idx in deck.pages.indices {
+                deck.pages[idx].nodes = Self.swapPhotoAssetInNodes(
+                    deck.pages[idx].nodes,
+                    replacing: oldToken,
+                    with: newToken,
+                    frames: updated.frames
+                )
+            }
+            updated.curatedArtboardDeck = deck
         }
 
         updated.artboardDraft = draft
@@ -1001,9 +1062,11 @@ public final class SurfaceStore: ObservableObject {
     private static func swapPhotoAssetInNodes(
         _ nodes: [ArtboardNode],
         replacing oldToken: String,
-        with newToken: String
+        with newToken: String,
+        frames: [SemanticFrame] = []
     ) -> [ArtboardNode] {
-        nodes.map { node in
+        let frameByToken = Dictionary(uniqueKeysWithValues: frames.map { ($0.assetToken, $0) })
+        return nodes.compactMap { node in
             switch node {
             case .photo(var p):
                 if p.asset == oldToken {
@@ -1011,10 +1074,16 @@ public final class SurfaceStore: ObservableObject {
                 } else if p.asset == newToken {
                     p.asset = oldToken
                 }
+                if p.matte == .person, let targetFrame = frameByToken[p.asset] {
+                    let canMatte = (targetFrame.supportsPersonMatte == true) || (targetFrame.containsPortrait == true)
+                    if !canMatte {
+                        return nil
+                    }
+                }
                 return .photo(p)
             case .group(var g):
-                g.children = swapPhotoAssetInNodes(g.children, replacing: oldToken, with: newToken)
-                return .group(g)
+                g.children = swapPhotoAssetInNodes(g.children, replacing: oldToken, with: newToken, frames: frames)
+                return g.children.isEmpty ? nil : .group(g)
             default:
                 return node
             }

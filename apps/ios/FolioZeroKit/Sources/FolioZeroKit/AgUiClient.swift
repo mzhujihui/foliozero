@@ -81,6 +81,24 @@ public final class AgUiClient: Sendable {
         )
     }
 
+    /// Streams AG-UI 1.0 SSE events carrying multi-page `foliozero.artboard-deck/1.0` decks from POST /v1/artboard-decks/stream.
+    public func streamArtboardDeckRun(
+        baseURLString: String,
+        payload: OutboundPrivacyPayload,
+        consentActionId: String = "curate_artboard_deck_stream",
+        consentGrant: ConsentGrant? = nil,
+        requireConsentGrant: Bool = false
+    ) async throws -> (runId: String?, events: [AgUiEvent], audit: PrivacyAuditReport) {
+        try await streamProtectedSSEEndpoint(
+            baseURLString: baseURLString,
+            endpointPath: "/v1/artboard-decks/stream",
+            consentActionId: consentActionId,
+            payload: payload,
+            consentGrant: consentGrant,
+            requireConsentGrant: requireConsentGrant
+        )
+    }
+
     private func streamProtectedSSEEndpoint(
         baseURLString: String,
         endpointPath: String,
@@ -257,6 +275,30 @@ public final class AgUiClient: Sendable {
             surfaceId: surfaceId,
             prompt: prompt,
             actionId: "relayout_artboard",
+            userConfirmed: userConfirmed,
+            consentGrant: consentGrant,
+            requireConsentGrant: requireConsentGrant
+        )
+    }
+
+    /// Sends `relayout_artboard_deck` upstream action for page-granular RFC 6902 `patchArtboardDeck` updates.
+    public func sendArtboardDeckRelayoutActionWithMetrics(
+        baseURLString: String,
+        runId: String,
+        threadId: String,
+        surfaceId: String,
+        prompt: String,
+        userConfirmed: Bool = true,
+        consentGrant: ConsentGrant? = nil,
+        requireConsentGrant: Bool = false
+    ) async throws -> (events: [AgUiEvent], sentBytes: Int) {
+        try await sendRelayoutActionWithMetrics(
+            baseURLString: baseURLString,
+            runId: runId,
+            threadId: threadId,
+            surfaceId: surfaceId,
+            prompt: prompt,
+            actionId: "relayout_artboard_deck",
             userConfirmed: userConfirmed,
             consentGrant: consentGrant,
             requireConsentGrant: requireConsentGrant

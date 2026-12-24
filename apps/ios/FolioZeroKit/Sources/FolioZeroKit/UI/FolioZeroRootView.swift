@@ -221,6 +221,11 @@ public struct FolioZeroRootView: View {
             if !userParts.isEmpty {
                 return userParts.joined(separator: " · ")
             }
+            if let postCopy = store.snapshot.curatedArtboardDocument?.post?.formattedSocialCopy,
+               !postCopy.isEmpty
+            {
+                return postCopy
+            }
             return SocialCopyGenerator.momentsCaption(
                 style: activeCopyStyle,
                 narrativeAnchor: store.snapshot.narrativeAnchor,
@@ -230,6 +235,11 @@ public struct FolioZeroRootView: View {
                 isBuiltInDemo: store.snapshot.isBuiltInDemo
             )
         case .xiaohongshuCarousel:
+            if let deckCopy = store.snapshot.curatedArtboardDeck?.post?.formattedSocialCopy,
+               !deckCopy.isEmpty
+            {
+                return deckCopy
+            }
             return SocialCopyGenerator.xiaohongshuCopy(
                 narrativeAnchor: store.snapshot.narrativeAnchor,
                 title: store.snapshot.title,
@@ -477,6 +487,8 @@ public struct FolioZeroRootView: View {
                     }
                     if store.snapshot.publishMode == .artboardPoster {
                         runLocalArtboardDirectorFallback(prompt: prompt)
+                    } else if store.snapshot.publishMode == .xiaohongshuCarousel {
+                        runLocalArtboardDeckDirectorFallback(prompt: prompt)
                     } else {
                         _ = store.performOfflineRelayout(prompt: prompt, preserveLockedCover: true)
                     }

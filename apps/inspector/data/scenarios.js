@@ -621,6 +621,7 @@ export const SCHEMAS = {
               "apply_manual_grade",
               "relayout_narrative",
               "relayout_artboard",
+              "relayout_artboard_deck",
               "grade_strategy",
               "cull_frame",
               "restore_frame",
@@ -930,6 +931,42 @@ export const SCHEMAS = {
             "minLength": 1,
             "maxLength": 80,
             "description": "Optional short on-device visual summary reserved for local VLM extensions (e.g. FastVLM/MLX). Audited against PII, GPS, and binary data."
+          },
+          "negativeSpaceZones": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "type": "string",
+              "enum": [
+                "top_left",
+                "top_center",
+                "top_right",
+                "middle_left",
+                "middle_right",
+                "bottom_left",
+                "bottom_center",
+                "bottom_right"
+              ]
+            },
+            "description": "Up to 4 low-texture, subject-free compositional quadrants computed on-device where display typography can sit cleanly."
+          },
+          "supportsPersonMatte": {
+            "type": "boolean",
+            "description": "True when on-device segmentation/portrait analysis confirms a sharp foreground person suitable for magazine-cover depth layering (matte='person')."
+          },
+          "containsPet": {
+            "type": "boolean",
+            "description": "Boolean pet/animal presence indicator from on-device Vision animal detection (0 coordinates transmitted)."
+          },
+          "groupScale": {
+            "type": "string",
+            "enum": [
+              "none",
+              "solo",
+              "duo_trio",
+              "group"
+            ],
+            "description": "Coarse subject count scale (0, 1, 2-3, 4+) without exposing exact face counts or coordinates."
           }
         },
         "additionalProperties": false
@@ -1155,11 +1192,14 @@ export const SCHEMAS = {
     "title": "FolioZero Living Editorial Artboard v1.0 Contract (foliozero.artboard/1.0)",
     "description": "Machine-verifiable schema and cross-platform registry for FolioZero's native vector/photo editorial artboard DSL. Enforces 8 whitelisted vector/photo/text primitives, 18 system font families with verified weight matrices, 6 procedural photo masks, 5 procedural paper/film textures, 6 honest device bind keys, opaque asset:// tokens, and deterministic canvas/node/path budgets for R1-R4 physical layout solving.",
     "schemaId": "foliozero.artboard/1.0",
+    "deckSchemaId": "foliozero.artboard-deck/1.0",
     "packSchemaId": "foliozero.artboard-pack/1.0",
     "agUiNamespace": "foliozero.artboard.v1",
     "envelopeMessages": [
       "updateArtboard",
-      "patchArtboard"
+      "patchArtboard",
+      "updateArtboardDeck",
+      "patchArtboardDeck"
     ],
     "budgets": {
       "canvasWidth": 1200,
@@ -1167,7 +1207,8 @@ export const SCHEMAS = {
       "maxCanvasHeight": 4800,
       "maxTopLevelNodes": 220,
       "maxTotalNodes": 400,
-      "maxPathPoints": 6000
+      "maxPathPoints": 6000,
+      "maxDeckPages": 12
     },
     "nodeTypes": [
       "rect",

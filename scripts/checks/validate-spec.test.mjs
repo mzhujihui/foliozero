@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  validateArtboardDeck,
   validateArtboardDocument,
   validatePrivacyPayload,
   validateStreamEvents,
@@ -31,7 +32,9 @@ public enum CatalogRegistry {
 
   public static let artboardEnvelopeMessages: Set<String> = [
     "updateArtboard",
-    "patchArtboard"
+    "patchArtboard",
+    "updateArtboardDeck",
+    "patchArtboardDeck"
   ]
 
   public static let artboardNodeTypes: Set<String> = [
@@ -412,4 +415,152 @@ test("validatePrivacyPayload accepts valid visual feature fields and blocks PII/
     ],
   });
   assert.ok(gpsErrs.some((e) => e.startsWith("FORBIDDEN_GPS_COORDINATES:narrativeAnchor")));
+});
+
+test("validatePrivacyPayload accepts spatial signals and validateArtboardDeck + stream events verify multi-page decks", () => {
+  const spatialPayloadErrs = validatePrivacyPayload({
+    tripId: "trip_spatial_deck",
+    userConfirmedAudit: true,
+    frames: [
+      {
+        assetToken: "asset://trip_spatial_deck/f1",
+        aspectRatio: 0.75,
+        orientation: "portrait",
+        aestheticsScore: 0.92,
+        sharpnessScore: 0.88,
+        sceneCategory: "portrait",
+        semanticTags: ["portrait", "rooftop"],
+        dominantPalette: ["#243547"],
+        saliencyBox: { x: 0.2, y: 0.25, width: 0.6, height: 0.65 },
+        clusterId: "c1",
+        isCulled: false,
+        relativeStopLabel: "Stop 01",
+        capturedTimeBucket: "16:00-17:00",
+        locked: true,
+        containsPortrait: true,
+        negativeSpaceZones: ["top_left", "top_center"],
+        supportsPersonMatte: true,
+        containsPet: false,
+        groupScale: "solo",
+      },
+    ],
+  });
+  assert.deepEqual(spatialPayloadErrs, []);
+
+  const badZoneErrs = validatePrivacyPayload({
+    tripId: "trip_spatial_bad",
+    userConfirmedAudit: true,
+    frames: [
+      {
+        assetToken: "asset://trip_spatial_bad/f1",
+        aspectRatio: 0.75,
+        orientation: "portrait",
+        aestheticsScore: 0.9,
+        sharpnessScore: 0.8,
+        sceneCategory: "portrait",
+        semanticTags: ["portrait"],
+        dominantPalette: ["#243547"],
+        saliencyBox: { x: 0.2, y: 0.25, width: 0.6, height: 0.65 },
+        clusterId: "c1",
+        isCulled: false,
+        relativeStopLabel: "Stop 01",
+        capturedTimeBucket: "16:00-17:00",
+        locked: false,
+        negativeSpaceZones: ["center_face_box"],
+      },
+    ],
+  });
+  assert.ok(badZoneErrs.includes("INVALID_NEGATIVE_SPACE_ZONES"));
+
+  assert.deepEqual(
+    validateUpstreamAction({
+      threadId: "thread_spatial",
+      surfaceId: "surf_spatial",
+      actionId: "relayout_artboard_deck",
+      payload: { prompt: "换成暗调多页刊" },
+    }),
+    [],
+  );
+
+  const makePage = (id, asset) => ({
+    schema: "foliozero.artboard/1.0",
+    id,
+    direction: {
+      title: "Page",
+      concept: "Freeform",
+      voice: "Calm",
+      why: "Test",
+      axes: {
+        layout: "freeform",
+        palette: "warm",
+        type: "SongtiSC",
+        material: "paper",
+        density: "airy",
+        voice: "zine",
+      },
+    },
+    canvas: { width: 1200, height: 1600, publishMode: "carousel34", background: "#F5F0E6" },
+    designSystem: {
+      palette: { ink: "#22201E" },
+      fonts: { h: { family: "SongtiSC", weight: "bold", size: 48, fill: "ink" } },
+    },
+    nodes: [
+      { type: "photo", id: "p1", role: "hero", x: 80, y: 120, w: 1040, h: 1100, asset, cropIntent: "keepAllFaces" },
+      { type: "text", id: "t1", role: "headline", x: 80, y: 1280, w: 900, h: 90, text: "标题", style: "h" },
+    ],
+  });
+
+  const validDeck = {
+    schema: "foliozero.artboard-deck/1.0",
+    id: "deck_1",
+    title: "天台人像小刊",
+    concept: "双页自由分镜",
+    pages: [
+      makePage("p1", "asset://trip_spatial_deck/f1"),
+      makePage("p2", "asset://trip_spatial_deck/f2"),
+    ],
+    post: { title: "天台人像小刊", caption: "双页记录", hashtags: ["#零印"] },
+  };
+  assert.deepEqual(validateArtboardDeck(validDeck, { requireOpaqueAssetTokens: true }), []);
+
+  const streamErrs = validateStreamEvents([
+    { type: "RUN_STARTED", seq: 1, timestamp: 1, threadId: "th", runId: "r1" },
+    {
+      type: "STATE_SNAPSHOT",
+      seq: 2,
+      timestamp: 2,
+      threadId: "th",
+      runId: "r1",
+      snapshot: {
+        lockedAssets: {
+          "asset://trip_spatial_deck/f1": { locked: true, role: "cover" },
+        },
+      },
+    },
+    {
+      type: "CUSTOM",
+      seq: 3,
+      timestamp: 3,
+      threadId: "th",
+      runId: "r1",
+      name: "foliozero.artboard.v1",
+      value: { updateArtboardDeck: { surfaceId: "surf_1", deck: validDeck } },
+    },
+    {
+      type: "CUSTOM",
+      seq: 4,
+      timestamp: 4,
+      threadId: "th",
+      runId: "r1",
+      name: "foliozero.artboard.v1",
+      value: {
+        patchArtboardDeck: {
+          surfaceId: "surf_1",
+          patches: [{ op: "replace", path: "/title", value: "天台人像新刊" }],
+        },
+      },
+    },
+    { type: "RUN_FINISHED", seq: 5, timestamp: 5, threadId: "th", runId: "r1" },
+  ]);
+  assert.deepEqual(streamErrs, []);
 });

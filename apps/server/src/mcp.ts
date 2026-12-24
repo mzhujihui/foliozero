@@ -1,5 +1,8 @@
 import type { Hono } from "hono";
-import { normalizeAndVerifyFreeformArtboard } from "./artboard-schema.js";
+import {
+  normalizeAndVerifyFreeformArtboard,
+  normalizeAndVerifyFreeformArtboardDeck,
+} from "./artboard-schema.js";
 import { A2UI_NAMESPACE, ARTBOARD_NAMESPACE } from "./catalog.js";
 import { containsForbiddenBinaryOrGps, inspectPrivacyPayload } from "./privacy-firewall.js";
 import { projectEditorialSurface } from "./projector.js";
@@ -75,6 +78,35 @@ const MCP_TOOLS = [
     title: "Curate Free-Form Zero-Pixel Artboard (foliozero.artboard/1.0)",
     description:
       "Generate an unrestricted, free-form `foliozero.artboard/1.0` graphic artboard node tree (`rect`, `ellipse`, `line`, `path`, `text`, `photo`, `group`, `use`) directly from zero-raw-image semantic photo summaries without preset scene templates.",
+    inputSchema: {
+      type: "object",
+      required: ["tripId", "userConfirmedAudit", "frames"],
+      properties: {
+        tripId: { type: "string", pattern: "^[a-z0-9_-]{3,40}$" },
+        userConfirmedAudit: { type: "boolean", const: true },
+        editorialGoal: { type: "string", maxLength: 200 },
+        narrativeAnchor: { type: "string", minLength: 1, maxLength: 64 },
+        frames: {
+          type: "array",
+          minItems: 1,
+          maxItems: 60,
+          items: { type: "object" },
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "curate_artboard_deck",
+    title: "Curate Multi-Page Free-Form Zine Deck (foliozero.artboard-deck/1.0)",
+    description:
+      "Generate an unrestricted multi-page 3:4 (`1200x1600`) `foliozero.artboard-deck/1.0` visual zine (`pages: [ArtboardDocument]` + bespoke social `post`) directly from zero-raw-image semantic photo summaries without fixed slide templates.",
     inputSchema: {
       type: "object",
       required: ["tripId", "userConfirmedAudit", "frames"],
@@ -342,6 +374,95 @@ async function handleCurateArtboard(
   };
 }
 
+async function handleCurateArtboardDeck(
+  args: Record<string, unknown>,
+  curator: FolioCurator,
+) {
+  const forbidden = containsForbiddenBinaryOrGps(args);
+  if (forbidden) {
+    const blocked = {
+      ok: false,
+      blocked: true,
+      code: forbidden.code,
+      blockedReason: describeBlockReason(forbidden.code, [forbidden.detail]),
+      details: [forbidden.detail],
+      rawImageBytes: 0,
+    };
+    return {
+      isError: true,
+      content: [{ type: "text", text: JSON.stringify(blocked, null, 2) }],
+      structuredContent: blocked,
+    };
+  }
+
+  const fw = inspectPrivacyPayload(args);
+  if (!fw.ok) {
+    const blocked = {
+      ok: false,
+      blocked: true,
+      code: fw.code,
+      blockedReason: describeBlockReason(fw.code, fw.details),
+      details: fw.details,
+      rawImageBytes: 0,
+    };
+    return {
+      isError: true,
+      content: [{ type: "text", text: JSON.stringify(blocked, null, 2) }],
+      structuredContent: blocked,
+    };
+  }
+
+  const fallback = new DeterministicFakeCurator();
+  const streamFn =
+    curator.curateArtboardDeckStream?.bind(curator) ??
+    fallback.curateArtboardDeckStream.bind(fallback);
+  const outcome = await streamFn(fw.payload, {});
+  const surfaceId = `surf_${fw.payload.tripId}`;
+
+  const lockedFrame = fw.payload.frames.find((f) => f.locked && !f.isCulled);
+  const verified =
+    !outcome.emptyState && outcome.rawDeck
+      ? normalizeAndVerifyFreeformArtboardDeck(
+          outcome.rawDeck,
+          fw.payload,
+          lockedFrame
+            ? {
+                assetToken: lockedFrame.assetToken,
+                record: {
+                  locked: true,
+                  role: "cover",
+                  ...(lockedFrame.manualGrade ? { manualGrade: lockedFrame.manualGrade } : {}),
+                },
+              }
+            : null,
+        )
+      : null;
+
+  const resultBody = {
+    ok: true,
+    emptyState: outcome.emptyState || !verified,
+    emptyReason: outcome.emptyReason,
+    coverAssetToken: verified?.coverAssetToken ?? null,
+    pageCount: verified?.pageCount ?? 0,
+    privacyAudit: fw.audit,
+    summary: outcome.assistantChunks.join(""),
+    reasoningChunks: outcome.reasoningChunks,
+    artboardDeck: verified
+      ? {
+          namespace: ARTBOARD_NAMESPACE,
+          surfaceId,
+          deck: verified.deck,
+        }
+      : null,
+  };
+
+  return {
+    isError: false,
+    content: [{ type: "text", text: JSON.stringify(resultBody, null, 2) }],
+    structuredContent: resultBody,
+  };
+}
+
 function handleInspectPrivacyPayload(args: Record<string, unknown>) {
   const target = "payload" in args ? args.payload : args;
   let serialized = "{}";
@@ -491,6 +612,10 @@ export function registerMcpRoutes(app: Hono, deps: McpDeps) {
           }
           if (toolName === "curate_artboard") {
             const result = await handleCurateArtboard(toolArgs, deps.curator);
+            return c.json(jsonRpcSuccess(id, result), 200);
+          }
+          if (toolName === "curate_artboard_deck") {
+            const result = await handleCurateArtboardDeck(toolArgs, deps.curator);
             return c.json(jsonRpcSuccess(id, result), 200);
           }
           if (toolName === "inspect_privacy_payload") {

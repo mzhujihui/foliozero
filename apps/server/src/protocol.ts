@@ -62,6 +62,7 @@ export const UserActionRequestSchema = z
       "apply_manual_grade",
       "relayout_narrative",
       "relayout_artboard",
+      "relayout_artboard_deck",
       "grade_strategy",
       "cull_frame",
       "restore_frame",
@@ -108,6 +109,8 @@ export interface RunRecord {
   artboardLayoutConcept?: string;
   artboardPaletteConcept?: string;
   artboardDocument?: Record<string, unknown> | null;
+  artboardDeckConcept?: string;
+  artboardDeck?: Record<string, unknown> | null;
   coverAssetToken: string | null;
   lockedAssets: Map<string, LockedAssetRecord>;
   undoSnapshots: GradeUndoSnapshot[];

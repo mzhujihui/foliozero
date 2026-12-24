@@ -189,11 +189,35 @@ public struct OnDeviceArtboardCreativePlan: Codable, Sendable, Equatable {
     }
 }
 
+/// Unrestricted free-form multi-page `foliozero.artboard-deck/1.0` output directly authored by an LLM.
+public struct OnDeviceFreeformArtboardDeckOutput: Codable, Sendable, Equatable {
+    public var deck: ArtboardDeck
+    public let reasoningSummary: String
+    public let assistantSummary: String
+
+    public init(
+        deck: ArtboardDeck,
+        reasoningSummary: String,
+        assistantSummary: String
+    ) {
+        self.deck = deck
+        self.reasoningSummary = reasoningSummary
+        self.assistantSummary = assistantSummary
+    }
+}
+
 /// Unified Artboard Art Director protocol seam.
 public protocol ArtboardDirectorProvider: Sendable {
     var backendKind: ArtboardDirectorBackendKind { get }
     var isAvailable: Bool { get }
     func directArtboard(input: ArtboardDirectorInput) async throws -> ArtboardDirectorRunOutput
+}
+
+/// Unified Multi-Page Zine Deck (`foliozero.artboard-deck/1.0`) Art Director protocol seam.
+public protocol ArtboardDeckDirectorProvider: Sendable {
+    var backendKind: ArtboardDirectorBackendKind { get }
+    var isAvailable: Bool { get }
+    func directArtboardDeck(input: ArtboardDirectorInput) async throws -> ArtboardDirectorRunOutput
 }
 
 // MARK: - Shared AG-UI Event Stream Envelope & Free-Form Primitive Synthesizer
@@ -240,20 +264,21 @@ enum ArtboardAgUiEnvelopeBuilder {
         return (layout, tone)
     }
 
-    /// Enforces locked hero ownership on any free-form LLM-generated `ArtboardDocument` so `userLockedCoverToken` is never hijacked.
+    /// Enforces locked hero ownership on any free-form LLM-generated `ArtboardDocument` so `userLockedCoverToken` is never hijacked,
+    /// keeping any `matte: .person` foreground overlay aligned 1:1 (or pruning it if swapped onto a non-portrait frame).
     static func enforceLockedHero(
         in rawDoc: ArtboardDocument,
         lockedHeroToken: String?,
         eligibleFrames: [SemanticFrame]
     ) -> (document: ArtboardDocument, heroToken: String) {
         var doc = rawDoc
-        let eligibleSet = Set(eligibleFrames.map(\.assetToken))
+        let eligibleByToken = Dictionary(uniqueKeysWithValues: eligibleFrames.map { ($0.assetToken, $0) })
 
         var foundHeroToken: String?
         func findFirstHero(_ list: [ArtboardNode]) {
             for n in list where foundHeroToken == nil {
                 switch n {
-                case .photo(let p) where p.role == .hero:
+                case .photo(let p) where p.role == .hero && p.matte != .person:
                     foundHeroToken = p.asset
                 case .group(let g):
                     findFirstHero(g.children)
@@ -266,7 +291,7 @@ enum ArtboardAgUiEnvelopeBuilder {
 
         if foundHeroToken == nil {
             for idx in doc.nodes.indices {
-                if case .photo(var p) = doc.nodes[idx] {
+                if case .photo(var p) = doc.nodes[idx], p.matte != .person {
                     p.role = .hero
                     doc.nodes[idx] = .photo(p)
                     foundHeroToken = p.asset
@@ -275,26 +300,32 @@ enum ArtboardAgUiEnvelopeBuilder {
             }
         }
 
-        if let locked = lockedHeroToken, eligibleSet.contains(locked), foundHeroToken != locked {
+        if let locked = lockedHeroToken, let lockedFrame = eligibleByToken[locked], foundHeroToken != locked {
             let displaced = foundHeroToken
+            let lockedSupportsMatte = (lockedFrame.supportsPersonMatte == true) || (lockedFrame.containsPortrait == true)
             var heroSwapped = false
             func swapLockedIntoHero(_ list: [ArtboardNode]) -> [ArtboardNode] {
-                list.map { node in
+                list.compactMap { node in
                     switch node {
                     case .photo(var p):
-                        if !heroSwapped && (p.role == .hero || displaced == nil) {
+                        if p.matte == .person && p.asset == displaced {
+                            guard lockedSupportsMatte else { return nil }
+                            p.asset = locked
+                            return .photo(p)
+                        }
+                        if !heroSwapped && p.matte != .person && (p.role == .hero || displaced == nil) {
                             heroSwapped = true
                             p.role = .hero
                             p.asset = locked
                             return .photo(p)
-                        } else if p.asset == locked, let disp = displaced {
+                        } else if p.matte != .person, p.asset == locked, let disp = displaced {
                             p.asset = disp
                             return .photo(p)
                         }
                         return .photo(p)
                     case .group(var g):
                         g.children = swapLockedIntoHero(g.children)
-                        return .group(g)
+                        return g.children.isEmpty ? nil : .group(g)
                     default:
                         return node
                     }
@@ -305,6 +336,25 @@ enum ArtboardAgUiEnvelopeBuilder {
         }
 
         return (doc, foundHeroToken ?? lockedHeroToken ?? eligibleFrames.first?.assetToken ?? "")
+    }
+
+    /// Enforces `lockedHeroToken` strictly on Page 1 (`pages[0]`) of a multi-page `ArtboardDeck`.
+    static func enforceLockedCoverOnDeck(
+        in rawDeck: ArtboardDeck,
+        lockedHeroToken: String?,
+        eligibleFrames: [SemanticFrame]
+    ) -> (deck: ArtboardDeck, coverToken: String) {
+        var deck = rawDeck
+        guard !deck.pages.isEmpty else {
+            return (deck, lockedHeroToken ?? eligibleFrames.first?.assetToken ?? "")
+        }
+        let enforcedPage0 = enforceLockedHero(
+            in: deck.pages[0],
+            lockedHeroToken: lockedHeroToken,
+            eligibleFrames: eligibleFrames
+        )
+        deck.pages[0] = enforcedPage0.document
+        return (deck, enforcedPage0.heroToken)
     }
 
     /// Synthesizes a genuinely bespoke free-form `ArtboardDocument` from open-ended graphic primitives
@@ -663,6 +713,119 @@ enum ArtboardAgUiEnvelopeBuilder {
                     "updateArtboard": .object([
                         "surfaceId": .string(snapshot.surfaceId),
                         "document": docJSON,
+                    ]),
+                ])
+            ),
+            AgUiEvent(
+                type: "STATE_DELTA",
+                seq: 8,
+                timestamp: nowMs + 70,
+                threadId: snapshot.threadId,
+                runId: runId,
+                delta: .array([
+                    .object([
+                        "op": .string("replace"),
+                        "path": .string("/status"),
+                        "value": .string("ready"),
+                    ]),
+                ])
+            ),
+            AgUiEvent(type: "RUN_FINISHED", seq: 9, timestamp: nowMs + 80, threadId: snapshot.threadId, runId: runId),
+        ]
+        return (runId, events)
+    }
+
+    static func wrapDeckAsAgUiStream(
+        snapshot: FolioSnapshot,
+        deck: ArtboardDeck,
+        coverToken: String,
+        reasoning: String,
+        assistantMessage: String,
+        runIdPrefix: String
+    ) throws -> (runId: String, events: [AgUiEvent]) {
+        let deckJSON = try JSONValue.fromEncodable(deck)
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let runId = "\(runIdPrefix)_\(abs(nowMs) % 1_000_000)"
+        let msgId = "msg_\(runId)"
+
+        var lockedObj: [String: JSONValue] = [:]
+        for (tok, rec) in snapshot.lockedAssets where rec.locked {
+            if let encoded = try? JSONValue.fromEncodable(rec) {
+                lockedObj[tok] = encoded
+            }
+        }
+        if let pinned = snapshot.userLockedCoverToken, lockedObj[pinned] == nil {
+            let grade = snapshot.frames.first(where: { $0.assetToken == pinned })?.manualGrade
+            let rec = LockedAssetRecord(locked: true, role: "cover", manualGrade: grade)
+            if let encoded = try? JSONValue.fromEncodable(rec) {
+                lockedObj[pinned] = encoded
+            }
+        }
+
+        let events: [AgUiEvent] = [
+            AgUiEvent(type: "RUN_STARTED", seq: 1, timestamp: nowMs, threadId: snapshot.threadId, runId: runId),
+            AgUiEvent(
+                type: "CUSTOM",
+                seq: 2,
+                timestamp: nowMs + 10,
+                threadId: snapshot.threadId,
+                runId: runId,
+                name: CatalogRegistry.reasoningNamespace,
+                value: .object(["delta": .string(reasoning)])
+            ),
+            AgUiEvent(
+                type: "TEXT_MESSAGE_START",
+                seq: 3,
+                timestamp: nowMs + 20,
+                threadId: snapshot.threadId,
+                runId: runId,
+                messageId: msgId,
+                role: "assistant"
+            ),
+            AgUiEvent(
+                type: "TEXT_MESSAGE_CONTENT",
+                seq: 4,
+                timestamp: nowMs + 30,
+                threadId: snapshot.threadId,
+                runId: runId,
+                messageId: msgId,
+                delta: .string(assistantMessage)
+            ),
+            AgUiEvent(
+                type: "TEXT_MESSAGE_END",
+                seq: 5,
+                timestamp: nowMs + 40,
+                threadId: snapshot.threadId,
+                runId: runId,
+                messageId: msgId
+            ),
+            AgUiEvent(
+                type: "STATE_SNAPSHOT",
+                seq: 6,
+                timestamp: nowMs + 50,
+                threadId: snapshot.threadId,
+                runId: runId,
+                snapshot: .object([
+                    "tripId": .string(snapshot.tripId),
+                    "surfaceId": .string(snapshot.surfaceId),
+                    "status": .string("projecting"),
+                    "artboardDeckConcept": .string(deck.concept),
+                    "artboardDeckPageCount": .int(deck.pages.count),
+                    "coverAssetToken": .string(coverToken),
+                    "lockedAssets": .object(lockedObj),
+                ])
+            ),
+            AgUiEvent(
+                type: "CUSTOM",
+                seq: 7,
+                timestamp: nowMs + 60,
+                threadId: snapshot.threadId,
+                runId: runId,
+                name: CatalogRegistry.artboardNamespace,
+                value: .object([
+                    "updateArtboardDeck": .object([
+                        "surfaceId": .string(snapshot.surfaceId),
+                        "deck": deckJSON,
                     ]),
                 ])
             ),
@@ -1060,27 +1223,264 @@ public struct RemoteAgUiArtboardDirector: ArtboardDirectorProvider {
     }
 }
 
+// MARK: - Multi-Page Zine Deck Directors (`foliozero.artboard-deck/1.0`)
+
+public struct OfflineSceneBriefArtboardDeckDirector: ArtboardDeckDirectorProvider {
+    public let backendKind: ArtboardDirectorBackendKind = .offlineSceneBrief
+    public var isAvailable: Bool { true }
+    private let assetStore: LocalAssetStore
+
+    public init(assetStore: LocalAssetStore = .shared) {
+        self.assetStore = assetStore
+    }
+
+    public func directArtboardDeck(input: ArtboardDirectorInput) async throws -> ArtboardDirectorRunOutput {
+        let eligible = input.snapshot.eligibleFrames
+        guard !eligible.isEmpty else {
+            throw ArtboardDirectorError.noEligibleFrames
+        }
+
+        let detected = RealPhotoArtboardEngine.detectScene(from: input.snapshot)
+        let parsed = ArtboardAgUiEnvelopeBuilder.parseRequestedLayout(from: input.userPrompt)
+        let lockedCover = input.snapshot.userLockedCoverToken
+            ?? input.snapshot.coverAssetToken
+            ?? eligible[0].assetToken
+        let coverFrame = eligible.first(where: { $0.assetToken == lockedCover }) ?? eligible[0]
+        let remaining = eligible.filter { $0.assetToken != coverFrame.assetToken }
+
+        var slices: [[SemanticFrame]] = [[coverFrame]]
+        var idx = 0
+        while idx < remaining.count && slices.count < 6 {
+            let take = (remaining.count - idx >= 3 && slices.count < 4) ? 2 : 1
+            slices.append(Array(remaining[idx..<min(remaining.count, idx + take)]))
+            idx += take
+        }
+
+        let rhythm: [RealPhotoArtboardLayoutKind] = [
+            parsed.layout ?? .magazinePage,
+            .fromStart,
+            detected.recommendedLayout,
+            .thisMoment,
+            .outingTicket,
+        ]
+
+        var pages: [ArtboardDocument] = []
+        for (pIdx, slice) in slices.enumerated() {
+            var pageSnap = input.snapshot
+            var draft = pageSnap.resolvedArtboardDraft()
+            draft.selectedTokens = slice.map(\.assetToken)
+            draft.layoutKind = pIdx == 0
+                ? (parsed.layout ?? .magazinePage)
+                : (pIdx == slices.count - 1 && slices.count > 1 ? .outingTicket : rhythm[pIdx % rhythm.count])
+            if let tone = parsed.toneVariant {
+                draft.toneVariantIndex = tone
+            }
+            pageSnap.artboardDraft = draft
+            pageSnap.userLockedCoverToken = slice[0].assetToken
+            if let built = RealPhotoArtboardEngine.buildArtboard(
+                from: pageSnap,
+                layoutOverride: draft.layoutKind,
+                ignoreCuratedDocument: true,
+                assetStore: assetStore
+            ) {
+                var pageDoc = built.document
+                pageDoc = ArtboardDocument(
+                    schema: pageDoc.schema,
+                    id: "\(input.snapshot.tripId)_offline_deck_p\(pIdx + 1)",
+                    direction: pageDoc.direction,
+                    canvas: pageDoc.canvas,
+                    designSystem: pageDoc.designSystem,
+                    nodes: pageDoc.nodes,
+                    post: pageDoc.post
+                )
+                pages.append(pageDoc)
+            }
+        }
+
+        guard !pages.isEmpty else {
+            throw ArtboardDirectorError.noEligibleFrames
+        }
+        let titleText = input.snapshot.narrativeAnchor ?? input.snapshot.title
+        let deck = ArtboardDeck(
+            id: "\(input.snapshot.tripId)_offline_deck",
+            title: titleText,
+            concept: "本机无网 \(pages.count) 页 3:4 画刊速排",
+            pages: pages,
+            post: ArtboardDeckPost(
+                title: titleText,
+                caption: "\(titleText)｜\(pages.count) 页 3:4 独立画刊记录，原图 0 字节离开手机。",
+                hashtags: ["#零印", "#FolioZero", "#多页画刊"]
+            )
+        )
+        let enforced = ArtboardAgUiEnvelopeBuilder.enforceLockedCoverOnDeck(
+            in: deck,
+            lockedHeroToken: input.snapshot.userLockedCoverToken,
+            eligibleFrames: eligible
+        )
+        let wrapped = try ArtboardAgUiEnvelopeBuilder.wrapDeckAsAgUiStream(
+            snapshot: input.snapshot,
+            deck: enforced.deck,
+            coverToken: enforced.coverToken,
+            reasoning: "本机无网多页刊兜底（0 字节外发）：将 \(eligible.count) 帧样片编排为 \(pages.count) 页 3:4 原语画刊。",
+            assistantMessage: "已在本机无网模式下排好 \(pages.count) 页画刊（连上大模型可解锁完全自由的多页分镜现画）。",
+            runIdPrefix: "run_offline_deck"
+        )
+        return ArtboardDirectorRunOutput(
+            backend: .offlineSceneBrief,
+            runId: wrapped.runId,
+            events: wrapped.events,
+            sentWireBytes: 0
+        )
+    }
+}
+
+public struct OnDeviceFoundationModelArtboardDeckDirector: ArtboardDeckDirectorProvider {
+    public typealias FreeformDeckGenerator = @Sendable (
+        _ brief: CollectionSceneBrief,
+        _ frames: [SemanticFrame],
+        _ userPrompt: String?,
+        _ lockedHeroToken: String?
+    ) async throws -> OnDeviceFreeformArtboardDeckOutput
+
+    public let backendKind: ArtboardDirectorBackendKind = .onDeviceFoundationModels
+    private let freeformDeckGenerator: FreeformDeckGenerator?
+    private let fallbackToOfflineWhenUnavailable: Bool
+    private let assetStore: LocalAssetStore
+
+    public init(
+        assetStore: LocalAssetStore = .shared,
+        fallbackToOfflineWhenUnavailable: Bool = true,
+        freeformDeckGenerator: FreeformDeckGenerator? = nil
+    ) {
+        self.assetStore = assetStore
+        self.fallbackToOfflineWhenUnavailable = fallbackToOfflineWhenUnavailable
+        self.freeformDeckGenerator = freeformDeckGenerator
+    }
+
+    public var isAvailable: Bool {
+        freeformDeckGenerator != nil
+    }
+
+    public func directArtboardDeck(input: ArtboardDirectorInput) async throws -> ArtboardDirectorRunOutput {
+        let eligible = input.snapshot.eligibleFrames
+        guard !eligible.isEmpty else {
+            throw ArtboardDirectorError.noEligibleFrames
+        }
+        if let freeformDeckGenerator {
+            let output = try await freeformDeckGenerator(
+                input.sceneBrief,
+                eligible,
+                input.userPrompt,
+                input.snapshot.userLockedCoverToken
+            )
+            let enforced = ArtboardAgUiEnvelopeBuilder.enforceLockedCoverOnDeck(
+                in: output.deck,
+                lockedHeroToken: input.snapshot.userLockedCoverToken,
+                eligibleFrames: eligible
+            )
+            let wrapped = try ArtboardAgUiEnvelopeBuilder.wrapDeckAsAgUiStream(
+                snapshot: input.snapshot,
+                deck: enforced.deck,
+                coverToken: enforced.coverToken,
+                reasoning: output.reasoningSummary,
+                assistantMessage: output.assistantSummary,
+                runIdPrefix: "run_ondevice_deck"
+            )
+            return ArtboardDirectorRunOutput(
+                backend: .onDeviceFoundationModels,
+                runId: wrapped.runId,
+                events: wrapped.events,
+                sentWireBytes: 0
+            )
+        }
+        if fallbackToOfflineWhenUnavailable {
+            return try await OfflineSceneBriefArtboardDeckDirector(assetStore: assetStore).directArtboardDeck(input: input)
+        }
+        throw ArtboardDirectorError.onDeviceFoundationModelUnavailable("当前设备未配置本地多页刊自由生成模型")
+    }
+}
+
+public struct RemoteAgUiArtboardDeckDirector: ArtboardDeckDirectorProvider {
+    public let backendKind: ArtboardDirectorBackendKind = .remoteBYOK
+    public var isAvailable: Bool { true }
+    private let client: AgUiClient
+
+    public init(client: AgUiClient = AgUiClient()) {
+        self.client = client
+    }
+
+    public func directArtboardDeck(input: ArtboardDirectorInput) async throws -> ArtboardDirectorRunOutput {
+        let trimmedBase = input.serverBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedBase.isEmpty else {
+            throw AgUiClient.ClientError.invalidURL(input.serverBaseURL)
+        }
+
+        if let runId = input.existingRunId, !runId.isEmpty,
+           let prompt = input.userPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty
+        {
+            let res = try await client.sendArtboardDeckRelayoutActionWithMetrics(
+                baseURLString: trimmedBase,
+                runId: runId,
+                threadId: input.snapshot.threadId,
+                surfaceId: input.snapshot.surfaceId,
+                prompt: prompt,
+                userConfirmed: input.outboundPayload.userConfirmedAudit,
+                consentGrant: input.consentGrant,
+                requireConsentGrant: input.requireConsentGrant
+            )
+            return ArtboardDirectorRunOutput(
+                backend: .remoteBYOK,
+                runId: runId,
+                events: res.events,
+                sentWireBytes: res.sentBytes
+            )
+        }
+
+        var payload = input.outboundPayload
+        if let prompt = input.userPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty {
+            payload.editorialGoal = prompt
+        }
+        let res = try await client.streamArtboardDeckRun(
+            baseURLString: trimmedBase,
+            payload: payload,
+            consentGrant: input.consentGrant,
+            requireConsentGrant: input.requireConsentGrant
+        )
+        return ArtboardDirectorRunOutput(
+            backend: .remoteBYOK,
+            runId: res.runId,
+            events: res.events,
+            sentWireBytes: res.audit.structuredPayloadBytes
+        )
+    }
+}
+
 // MARK: - Unified Artboard Director Router
 
 public struct ArtboardDirectorRouter: Sendable {
     public let offlineDirector: OfflineSceneBriefArtboardDirector
     public let onDeviceDirector: OnDeviceFoundationModelArtboardDirector
     public let remoteDirector: RemoteAgUiArtboardDirector
+    public let offlineDeckDirector: OfflineSceneBriefArtboardDeckDirector
+    public let onDeviceDeckDirector: OnDeviceFoundationModelArtboardDeckDirector
+    public let remoteDeckDirector: RemoteAgUiArtboardDeckDirector
 
     public init(
         offlineDirector: OfflineSceneBriefArtboardDirector = OfflineSceneBriefArtboardDirector(),
         onDeviceDirector: OnDeviceFoundationModelArtboardDirector = OnDeviceFoundationModelArtboardDirector(fallbackToOfflineWhenUnavailable: true),
-        remoteDirector: RemoteAgUiArtboardDirector = RemoteAgUiArtboardDirector()
+        remoteDirector: RemoteAgUiArtboardDirector = RemoteAgUiArtboardDirector(),
+        offlineDeckDirector: OfflineSceneBriefArtboardDeckDirector = OfflineSceneBriefArtboardDeckDirector(),
+        onDeviceDeckDirector: OnDeviceFoundationModelArtboardDeckDirector = OnDeviceFoundationModelArtboardDeckDirector(fallbackToOfflineWhenUnavailable: true),
+        remoteDeckDirector: RemoteAgUiArtboardDeckDirector = RemoteAgUiArtboardDeckDirector()
     ) {
         self.offlineDirector = offlineDirector
         self.onDeviceDirector = onDeviceDirector
         self.remoteDirector = remoteDirector
+        self.offlineDeckDirector = offlineDeckDirector
+        self.onDeviceDeckDirector = onDeviceDeckDirector
+        self.remoteDeckDirector = remoteDeckDirector
     }
 
-    /// Resolves the active director along a single AG-UI event seam:
-    /// 1. `.remoteBYOK` (unrestricted cloud LLM free-form `ArtboardDocument` composer) when `preferRemoteBYOK == true`
-    /// 2. `.onDeviceFoundationModels` (local free-form primitive/DSL composer, `sentWireBytes == 0`) when available
-    /// 3. `.offlineSceneBrief` (airplane-mode zero-network fallback)
     public func selectDirector(preferRemoteBYOK: Bool = false) -> any ArtboardDirectorProvider {
         if preferRemoteBYOK {
             return remoteDirector
@@ -1089,5 +1489,15 @@ public struct ArtboardDirectorRouter: Sendable {
             return onDeviceDirector
         }
         return offlineDirector
+    }
+
+    public func selectDeckDirector(preferRemoteBYOK: Bool = false) -> any ArtboardDeckDirectorProvider {
+        if preferRemoteBYOK {
+            return remoteDeckDirector
+        }
+        if onDeviceDeckDirector.isAvailable {
+            return onDeviceDeckDirector
+        }
+        return offlineDeckDirector
     }
 }

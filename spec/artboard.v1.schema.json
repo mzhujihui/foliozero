@@ -4,16 +4,23 @@
   "title": "FolioZero Living Editorial Artboard v1.0 Contract (foliozero.artboard/1.0)",
   "description": "Machine-verifiable schema and cross-platform registry for FolioZero's native vector/photo editorial artboard DSL. Enforces 8 whitelisted vector/photo/text primitives, 18 system font families with verified weight matrices, 6 procedural photo masks, 5 procedural paper/film textures, 6 honest device bind keys, opaque asset:// tokens, and deterministic canvas/node/path budgets for R1-R4 physical layout solving.",
   "schemaId": "foliozero.artboard/1.0",
+  "deckSchemaId": "foliozero.artboard-deck/1.0",
   "packSchemaId": "foliozero.artboard-pack/1.0",
   "agUiNamespace": "foliozero.artboard.v1",
-  "envelopeMessages": ["updateArtboard", "patchArtboard"],
+  "envelopeMessages": [
+    "updateArtboard",
+    "patchArtboard",
+    "updateArtboardDeck",
+    "patchArtboardDeck"
+  ],
   "budgets": {
     "canvasWidth": 1200,
     "minCanvasHeight": 1200,
     "maxCanvasHeight": 4800,
     "maxTopLevelNodes": 220,
     "maxTotalNodes": 400,
-    "maxPathPoints": 6000
+    "maxPathPoints": 6000,
+    "maxDeckPages": 12
   },
   "nodeTypes": [
     "rect",

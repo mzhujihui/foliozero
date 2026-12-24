@@ -338,6 +338,35 @@ public struct ToneProfile: Codable, Sendable, Equatable {
     }
 }
 
+/// Eight outer 3x3 compositional quadrants indicating calm, low-texture negative space suitable for overlaid typography.
+public enum NegativeSpaceZone: String, Codable, Sendable, CaseIterable {
+    case topLeft = "top_left"
+    case topCenter = "top_center"
+    case topRight = "top_right"
+    case middleLeft = "middle_left"
+    case middleRight = "middle_right"
+    case bottomLeft = "bottom_left"
+    case bottomCenter = "bottom_center"
+    case bottomRight = "bottom_right"
+}
+
+/// Coarse privacy-safe subject group scale bucket (zero raw face boxes or coordinates).
+public enum SubjectGroupScale: String, Codable, Sendable, CaseIterable {
+    case none
+    case solo
+    case duoTrio = "duo_trio"
+    case group
+
+    public init(faceCount: Int) {
+        switch faceCount {
+        case ..<1: self = .none
+        case 1: self = .solo
+        case 2...3: self = .duoTrio
+        default: self = .group
+        }
+    }
+}
+
 // MARK: - Geometry & Darkroom Grading Models
 
 public struct SaliencyBox: Codable, Sendable, Equatable {
@@ -506,6 +535,10 @@ public struct SemanticFrame: Codable, Sendable, Equatable, Identifiable {
     public var containsPortrait: Bool?
     public var ambientKeywords: [String]?
     public var localCaption: String?
+    public var negativeSpaceZones: [NegativeSpaceZone]?
+    public var supportsPersonMatte: Bool?
+    public var containsPet: Bool?
+    public var groupScale: SubjectGroupScale?
 
     public init(
         assetToken: String,
@@ -528,7 +561,11 @@ public struct SemanticFrame: Codable, Sendable, Equatable, Identifiable {
         subjectCoverage: Double? = nil,
         containsPortrait: Bool? = nil,
         ambientKeywords: [String]? = nil,
-        localCaption: String? = nil
+        localCaption: String? = nil,
+        negativeSpaceZones: [NegativeSpaceZone]? = nil,
+        supportsPersonMatte: Bool? = nil,
+        containsPet: Bool? = nil,
+        groupScale: SubjectGroupScale? = nil
     ) {
         self.assetToken = assetToken
         self.aspectRatio = aspectRatio
@@ -551,6 +588,10 @@ public struct SemanticFrame: Codable, Sendable, Equatable, Identifiable {
         self.containsPortrait = containsPortrait
         self.ambientKeywords = ambientKeywords
         self.localCaption = localCaption
+        self.negativeSpaceZones = negativeSpaceZones
+        self.supportsPersonMatte = supportsPersonMatte
+        self.containsPet = containsPet
+        self.groupScale = groupScale
     }
 }
 

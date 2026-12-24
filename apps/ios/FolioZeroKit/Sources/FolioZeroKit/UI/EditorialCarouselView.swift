@@ -222,12 +222,18 @@ public struct EditorialCarouselView: View {
     public let onOpenFineTune: (String) -> Void
     public let onOpenUnselectedPool: () -> Void
     public let onShowToast: (String) -> Void
+    public let onRequestArtboardDeckAIDirect: ((String?) -> Void)?
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var activeSlideIndex: Int? = 0
     @State private var artboardCoverImage: UIImage?
     @State private var artboardCoverKey: String?
+    @State private var curatedDeckImages: [Int: UIImage] = [:]
+    @State private var curatedDeckOutputs: [RealPhotoArtboardOutput] = []
+    @State private var curatedDeckRenderKey: String?
+    @State private var showAIDeckPromptSheet: Bool = false
+    @State private var aiDeckPromptDraft: String = ""
 
     public init(
         store: SurfaceStore,
@@ -237,7 +243,8 @@ public struct EditorialCarouselView: View {
         isComparingOriginal: Bool = false,
         onOpenFineTune: @escaping (String) -> Void,
         onOpenUnselectedPool: @escaping () -> Void,
-        onShowToast: @escaping (String) -> Void
+        onShowToast: @escaping (String) -> Void,
+        onRequestArtboardDeckAIDirect: ((String?) -> Void)? = nil
     ) {
         self.store = store
         self.palette = palette
@@ -247,17 +254,34 @@ public struct EditorialCarouselView: View {
         self.onOpenFineTune = onOpenFineTune
         self.onOpenUnselectedPool = onOpenUnselectedPool
         self.onShowToast = onShowToast
+        self.onRequestArtboardDeckAIDirect = onRequestArtboardDeckAIDirect
     }
 
     private var dna: CollectionStyleDNA {
         store.snapshot.computedStyleDNA()
     }
 
+    private var curatedDeck: ArtboardDeck? {
+        store.snapshot.curatedArtboardDeck
+    }
+
     private var slides: [EditorialCarouselSlide] {
         store.snapshot.plannedCarouselSlides()
     }
 
+    private var totalPageCount: Int {
+        if let deck = curatedDeck, !deck.pages.isEmpty {
+            return deck.pages.count
+        }
+        return slides.count
+    }
+
     private var extraAvailableCount: Int {
+        if !curatedDeckOutputs.isEmpty {
+            let activeTokens = Set(curatedDeckOutputs.flatMap(\.includedTokens))
+            let overflowEligible = store.snapshot.eligibleFrames.filter { !activeTokens.contains($0.assetToken) }.count
+            return overflowEligible + store.snapshot.culledFrames.count
+        }
         let activeTokens = Set(slides.flatMap { $0.frames.map(\.assetToken) })
         let overflowEligible = store.snapshot.eligibleFrames.filter { !activeTokens.contains($0.assetToken) }.count
         return overflowEligible + store.snapshot.culledFrames.count
@@ -265,10 +289,13 @@ public struct EditorialCarouselView: View {
 
     private var currentDisplayPage: Int {
         let idx = activeSlideIndex ?? 0
-        return min(max(1, idx + 1), max(1, slides.count))
+        return min(max(1, idx + 1), max(1, totalPageCount))
     }
 
     private var headerTitle: String {
+        if let deckTitle = curatedDeck?.title.trimmingCharacters(in: .whitespacesAndNewlines), !deckTitle.isEmpty {
+            return deckTitle
+        }
         if let anchor = store.snapshot.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty {
             return anchor
         }
@@ -278,11 +305,17 @@ public struct EditorialCarouselView: View {
     }
 
     private var usesArtboardCover: Bool {
-        store.snapshot.resolvedArtboardDraft().useAsCarouselCover && !store.snapshot.eligibleFrames.isEmpty
+        curatedDeck == nil && store.snapshot.resolvedArtboardDraft().useAsCarouselCover && !store.snapshot.eligibleFrames.isEmpty
     }
 
     private var artboardCoverSignature: String {
         "\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|\(store.snapshot.resolvedArtboardDraft().draftSignature)|\(store.snapshot.userLockedCoverToken ?? "")"
+    }
+
+    private var curatedDeckSignature: String {
+        guard let deck = curatedDeck else { return "none" }
+        let pageIds = deck.pages.map(\.id).joined(separator: ",")
+        return "\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|\(deck.id)|\(pageIds)|\(store.snapshot.userLockedCoverToken ?? "")"
     }
 
     private func refreshArtboardCoverIfNeeded() {
@@ -303,6 +336,33 @@ public struct EditorialCarouselView: View {
         }
     }
 
+    private func refreshCuratedDeckIfNeeded() {
+        guard curatedDeck != nil else {
+            curatedDeckImages = [:]
+            curatedDeckOutputs = []
+            curatedDeckRenderKey = nil
+            return
+        }
+        let sig = curatedDeckSignature
+        guard sig != curatedDeckRenderKey || curatedDeckImages.isEmpty else { return }
+        let snap = store.snapshot
+        Task.detached(priority: .userInitiated) {
+            guard let outputs = RealPhotoArtboardEngine.buildCuratedDeckOutputs(from: snap) else { return }
+            var rendered: [Int: UIImage] = [:]
+            for (idx, pageOut) in outputs.enumerated() {
+                let (cg, _) = RealPhotoArtboardEngine.render(output: pageOut, scale: 0.65, strict: true)
+                if let cg {
+                    rendered[idx] = UIImage(cgImage: cg)
+                }
+            }
+            await MainActor.run {
+                self.curatedDeckOutputs = outputs
+                self.curatedDeckImages = rendered
+                self.curatedDeckRenderKey = sig
+            }
+        }
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             if let alert = store.fallbackAlert {
@@ -312,7 +372,7 @@ public struct EditorialCarouselView: View {
                 .padding(.horizontal, metrics.horizontalMargin)
             }
 
-            if slides.isEmpty {
+            if totalPageCount == 0 {
                 emptyState
                     .padding(.horizontal, metrics.horizontalMargin)
             } else {
@@ -321,8 +381,13 @@ public struct EditorialCarouselView: View {
 
                 carouselDeck
 
-                // Quiet unified linkage toggle: reuse the current freeform artboard as Slide 1 cover!
-                if slides.count >= 2 && (activeSlideIndex ?? 0) == 0 {
+                if let onRequestArtboardDeckAIDirect {
+                    aiDeckControlBar(trigger: onRequestArtboardDeckAIDirect)
+                        .padding(.horizontal, metrics.horizontalMargin)
+                }
+
+                // Quiet unified linkage toggle: reuse the current freeform artboard as Slide 1 cover when in offline mode
+                if curatedDeck == nil && slides.count >= 2 && (activeSlideIndex ?? 0) == 0 {
                     HStack(spacing: 8) {
                         Image(systemName: usesArtboardCover ? "checkmark.circle.fill" : "circle")
                             .font(.system(size: 13, weight: .semibold))
@@ -349,7 +414,7 @@ public struct EditorialCarouselView: View {
                     .padding(.horizontal, metrics.horizontalMargin)
                 }
 
-                if slides.count > 1 {
+                if totalPageCount > 1 {
                     pageIndicatorRow
                         .padding(.horizontal, metrics.horizontalMargin)
                 }
@@ -360,9 +425,9 @@ public struct EditorialCarouselView: View {
                         onOpenUnselectedPool()
                     } label: {
                         HStack(spacing: 4) {
-                            let summary = slides.count == 1 && slides.first?.kind == .triptychPlate
+                            let summary = (curatedDeck == nil && slides.count == 1 && slides.first?.kind == .triptychPlate)
                                 ? "已合成 1 张展板"
-                                : "共 \(slides.count) 页"
+                                : "共 \(totalPageCount) 页"
                             Text("\(summary) · 另有 \(extraAvailableCount) 张可换")
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(palette.secondaryText)
@@ -381,9 +446,11 @@ public struct EditorialCarouselView: View {
                     store: store,
                     palette: palette,
                     onOpenFineTune: {
-                        let target = selectedAssetToken
-                            ?? slides[min(max(0, activeSlideIndex ?? 0), max(0, slides.count - 1))].frames.first?.assetToken
-                            ?? store.snapshot.coverAssetToken
+                        let pageIdx = min(max(0, activeSlideIndex ?? 0), max(0, totalPageCount - 1))
+                        let pageToken = (pageIdx < curatedDeckOutputs.count)
+                            ? curatedDeckOutputs[pageIdx].heroToken
+                            : (pageIdx < slides.count ? slides[pageIdx].frames.first?.assetToken : nil)
+                        let target = selectedAssetToken ?? pageToken ?? store.snapshot.coverAssetToken
                         if let target {
                             onOpenFineTune(target)
                         }
@@ -395,14 +462,23 @@ public struct EditorialCarouselView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear {
             refreshArtboardCoverIfNeeded()
+            refreshCuratedDeckIfNeeded()
         }
         .onChange(of: artboardCoverSignature) { _, _ in
             refreshArtboardCoverIfNeeded()
         }
-        .onChange(of: slides.count) { _, newCount in
+        .onChange(of: curatedDeckSignature) { _, _ in
+            refreshCuratedDeckIfNeeded()
+        }
+        .onChange(of: totalPageCount) { _, newCount in
             if let idx = activeSlideIndex, idx >= newCount {
                 activeSlideIndex = 0
             }
+        }
+        .sheet(isPresented: $showAIDeckPromptSheet) {
+            aiDeckPromptSheetView
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
         }
     }
 
@@ -415,13 +491,18 @@ public struct EditorialCarouselView: View {
                 .foregroundStyle(palette.primaryText)
                 .lineLimit(1)
 
-            if slides.count == 1, let first = slides.first, first.kind == .triptychPlate {
+            if curatedDeck != nil {
+                Text("· \(totalPageCount) 页自由现画")
+                    .font(FolioFonts.secondary())
+                    .foregroundStyle(palette.copperAccent)
+                    .lineLimit(1)
+            } else if slides.count == 1, let first = slides.first, first.kind == .triptychPlate {
                 Text("· \(first.frames.count) 张合图")
                     .font(FolioFonts.secondary())
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)
             } else {
-                Text("· \(slides.count) 页")
+                Text("· \(totalPageCount) 页")
                     .font(FolioFonts.secondary())
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)
@@ -437,8 +518,8 @@ public struct EditorialCarouselView: View {
                     .background(palette.copperFill)
                     .foregroundStyle(palette.copperAccent)
                     .clipShape(Capsule())
-            } else if slides.count > 1 {
-                Text(String(format: "%02d / %02d", currentDisplayPage, slides.count))
+            } else if totalPageCount > 1 {
+                Text(String(format: "%02d / %02d", currentDisplayPage, totalPageCount))
                     .font(FolioFonts.indexMono())
                     .monospacedDigit()
                     .foregroundStyle(palette.secondaryText)
@@ -449,14 +530,83 @@ public struct EditorialCarouselView: View {
     // MARK: - Large-Scale 84% Screen-Width Paging Deck (Same PageSpec as Export)
 
     private var carouselDeck: some View {
-        let cardWidth: CGFloat = slides.count == 1
+        let cardWidth: CGFloat = totalPageCount == 1
             ? min(metrics.containerWidth * 0.82, 356)
             : min(metrics.containerWidth * 0.74, 316)
         let sidePad = max(metrics.horizontalMargin, (metrics.containerWidth - cardWidth) * 0.5)
         let currentDNA = dna
 
         return Group {
-            if slides.count == 1, let onlySlide = slides.first {
+            if let activeDeck = curatedDeck, !activeDeck.pages.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 14) {
+                        ForEach(Array(activeDeck.pages.enumerated()), id: \.element.id) { idx, pageDoc in
+                            let cardH = (cardWidth * (4.0 / 3.0)).rounded()
+                            Group {
+                                if let pageUI = curatedDeckImages[idx] {
+                                    Image(uiImage: pageUI)
+                                        .resizable()
+                                        .interpolation(.high)
+                                        .scaledToFill()
+                                        .frame(width: cardWidth, height: cardH)
+                                        .clipped()
+                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                .stroke(palette.copperStroke, lineWidth: 1.0 / max(1.0, displayScale))
+                                        )
+                                        .shadow(color: Color.black.opacity(currentDNA.paperTheme.isDark ? 0.42 : 0.10), radius: 14, y: 6)
+                                        .contentShape(Rectangle())
+                                        .onTapGesture { pt in
+                                            let norm = CGPoint(
+                                                x: max(0, min(1, pt.x / max(1, cardWidth))),
+                                                y: max(0, min(1, pt.y / max(1, cardH)))
+                                            )
+                                            let token: String? = {
+                                                if idx < curatedDeckOutputs.count {
+                                                    let out = curatedDeckOutputs[idx]
+                                                    return RealPhotoArtboardEngine.hitTestPhotoToken(
+                                                        atNormalizedPoint: norm,
+                                                        in: out.document,
+                                                        tokenMap: out.photoNodeTokenMap
+                                                    ) ?? out.heroToken
+                                                }
+                                                return nil
+                                            }()
+                                            if let token {
+                                                FolioHaptics.selection()
+                                                selectedAssetToken = (selectedAssetToken == token) ? nil : token
+                                            }
+                                        }
+                                } else {
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(palette.surface)
+                                        .frame(width: cardWidth, height: cardH)
+                                        .overlay(
+                                            VStack(spacing: 8) {
+                                                ProgressView()
+                                                Text(pageDoc.direction.title)
+                                                    .font(.system(size: 12.5, weight: .medium))
+                                                    .foregroundStyle(palette.secondaryText)
+                                            }
+                                        )
+                                }
+                            }
+                            .scrollTransition(.interactive, axis: .horizontal) { content, phase in
+                                content
+                                    .scaleEffect((reduceMotion || phase.isIdentity) ? 1.0 : 0.94)
+                                    .opacity((reduceMotion || phase.isIdentity) ? 1.0 : 0.86)
+                            }
+                            .id(idx)
+                        }
+                    }
+                    .scrollTargetLayout()
+                    .padding(.horizontal, sidePad)
+                    .padding(.vertical, 6)
+                }
+                .scrollTargetBehavior(.viewAligned)
+                .scrollPosition(id: $activeSlideIndex)
+            } else if slides.count == 1, let onlySlide = slides.first {
                 let spec = EditorialPageSpec.build(for: onlySlide, dna: currentDNA)
                 HStack {
                     Spacer(minLength: 0)
@@ -534,10 +684,131 @@ public struct EditorialCarouselView: View {
         }
     }
 
+    private func aiDeckControlBar(trigger: @escaping (String?) -> Void) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                FolioHaptics.selection()
+                showAIDeckPromptSheet = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.copperAccent)
+                    Text(curatedDeck == nil ? "AI 自由现画多页刊" : "换个想法现画多页刊")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(palette.primaryText)
+                }
+                .padding(.horizontal, 12)
+                .frame(minHeight: 36)
+                .background(palette.surface)
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(palette.copperStroke, lineWidth: 1.0 / max(1.0, displayScale))
+                )
+            }
+            .buttonStyle(.plain)
+
+            if curatedDeck != nil {
+                Button {
+                    FolioHaptics.selection()
+                    store.cycleArtboardToneVariant()
+                } label: {
+                    Text("换纸感")
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 34)
+                        .background(palette.surface)
+                        .foregroundStyle(palette.secondaryText)
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(palette.border, lineWidth: 1.0 / max(1.0, displayScale))
+                        )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    FolioHaptics.selection()
+                    store.clearCuratedArtboardDeck()
+                } label: {
+                    Text("切回离线版")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(palette.secondaryText)
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var aiDeckPromptSheetView: some View {
+        let suggestions = [
+            "独立画刊：封面大字穿插人像景深，内页留白对页与票根收尾",
+            "暗调夜墨胶片集：高反差暗房质感，节奏克制",
+            "建筑与街巷漫游手记：竖排宋体刊头 + 现场观察细线",
+            "萌宠与日常拍立得活页手账：轻松温暖",
+        ]
+        return NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("大模型会基于每张照片的构图留白、人像前景景深与影调，直接为你现画整套 3:4 多页自由图元画刊（原图 0 字节离开手机），并同步写好小红书配文。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(palette.secondaryText)
+
+                TextField("说说你想要的多页刊气质（留空则由 AI 读懂画面自由发挥）", text: $aiDeckPromptDraft, axis: .vertical)
+                    .lineLimit(2...4)
+                    .padding(12)
+                    .background(palette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(suggestions, id: \.self) { chip in
+                            Button {
+                                FolioHaptics.selection()
+                                aiDeckPromptDraft = chip
+                            } label: {
+                                Text(chip)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .background(palette.surface)
+                                    .foregroundStyle(palette.primaryText)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                Button {
+                    FolioHaptics.lightImpact()
+                    let submitted = aiDeckPromptDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    showAIDeckPromptSheet = false
+                    onRequestArtboardDeckAIDirect?(submitted.isEmpty ? nil : submitted)
+                } label: {
+                    Text("开始自由现画多页刊")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(palette.primaryButtonBg)
+                        .foregroundStyle(palette.primaryButtonFg)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Spacer(minLength: 0)
+            }
+            .padding(18)
+            .navigationTitle("AI 自由现画多页刊")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
     private var pageIndicatorRow: some View {
         HStack(spacing: 6) {
             Spacer()
-            ForEach(0..<slides.count, id: \.self) { idx in
+            ForEach(0..<totalPageCount, id: \.self) { idx in
                 let isCurrent = idx == (activeSlideIndex ?? 0)
                 Capsule()
                     .fill(isCurrent ? palette.copperAccent : palette.border)

@@ -122,7 +122,22 @@ const ALLOWED_FRAME_KEYS = new Set([
   "containsPortrait",
   "ambientKeywords",
   "localCaption",
+  "negativeSpaceZones",
+  "supportsPersonMatte",
+  "containsPet",
+  "groupScale",
 ]);
+const ALLOWED_NEGATIVE_SPACE_ZONES = new Set([
+  "top_left",
+  "top_center",
+  "top_right",
+  "middle_left",
+  "middle_right",
+  "bottom_left",
+  "bottom_center",
+  "bottom_right",
+]);
+const ALLOWED_GROUP_SCALES = new Set(["none", "solo", "duo_trio", "group"]);
 const ALLOWED_SALIENCY_KEYS = new Set(["x", "y", "width", "height"]);
 const ALLOWED_GRADE_KEYS = new Set(["tempDeltaK", "contrast", "fade", "grain", "exposureEv"]);
 const ALLOWED_TONE_PROFILE_KEYS = new Set(["highlightRatio", "midtoneRatio", "shadowRatio", "keyMood"]);
@@ -664,6 +679,55 @@ export function validateArtboardPack(pack) {
   return Array.from(new Set(errors));
 }
 
+export function validateArtboardDeck(deck, options = {}) {
+  const errors = [];
+  if (!deck || typeof deck !== "object" || Array.isArray(deck)) {
+    return ["INVALID_ARTBOARD_DECK_OBJECT"];
+  }
+  scanForbiddenRecursive(deck, errors);
+  const expectedDeckSchema = artboardSchema.deckSchemaId ?? "foliozero.artboard-deck/1.0";
+  if (deck.schema !== expectedDeckSchema) {
+    errors.push(`INVALID_ARTBOARD_DECK_SCHEMA:${deck.schema}`);
+  }
+  if (typeof deck.id !== "string" || deck.id.trim().length === 0 || deck.id.length > 80) {
+    errors.push(`INVALID_ARTBOARD_DECK_ID:${deck.id}`);
+  }
+  if (typeof deck.title !== "string" || deck.title.trim().length === 0 || deck.title.length > 80) {
+    errors.push("INVALID_ARTBOARD_DECK_TITLE");
+  }
+  if (typeof deck.concept !== "string" || deck.concept.trim().length === 0 || deck.concept.length > 240) {
+    errors.push("INVALID_ARTBOARD_DECK_CONCEPT");
+  }
+  const maxPages = ARTBOARD_BUDGETS.maxDeckPages ?? 12;
+  if (!Array.isArray(deck.pages) || deck.pages.length < 1 || deck.pages.length > maxPages) {
+    errors.push("INVALID_ARTBOARD_DECK_PAGES_COUNT");
+    return Array.from(new Set(errors));
+  }
+  const seenPageIds = new Set();
+  for (const page of deck.pages) {
+    if (page?.id && seenPageIds.has(page.id)) {
+      errors.push(`DUPLICATE_ARTBOARD_ID:${page.id}`);
+    }
+    if (page?.id) seenPageIds.add(page.id);
+    errors.push(...validateArtboardDocument(page, options));
+  }
+  if (deck.post !== undefined) {
+    if (!deck.post || typeof deck.post !== "object" || typeof deck.post.caption !== "string" || deck.post.caption.trim().length === 0) {
+      errors.push("INVALID_ARTBOARD_DECK_POST");
+    } else {
+      scanTextForSensitiveContent(deck.post.caption, "deck.post.caption", errors);
+      if (deck.post.title !== undefined) {
+        if (typeof deck.post.title !== "string" || deck.post.title.length > 80) {
+          errors.push("INVALID_ARTBOARD_DECK_POST_TITLE");
+        } else {
+          scanTextForSensitiveContent(deck.post.title, "deck.post.title", errors);
+        }
+      }
+    }
+  }
+  return Array.from(new Set(errors));
+}
+
 function collectArtboardPhotos(nodes, out = []) {
   if (!Array.isArray(nodes)) return out;
   for (const node of nodes) {
@@ -925,6 +989,24 @@ export function validatePrivacyPayload(payload) {
         }
       }
     }
+    if (frame.negativeSpaceZones !== undefined) {
+      if (
+        !Array.isArray(frame.negativeSpaceZones) ||
+        frame.negativeSpaceZones.length > 4 ||
+        !frame.negativeSpaceZones.every((z) => typeof z === "string" && ALLOWED_NEGATIVE_SPACE_ZONES.has(z))
+      ) {
+        errors.push("INVALID_NEGATIVE_SPACE_ZONES");
+      }
+    }
+    if (frame.supportsPersonMatte !== undefined && typeof frame.supportsPersonMatte !== "boolean") {
+      errors.push("INVALID_SUPPORTS_PERSON_MATTE");
+    }
+    if (frame.containsPet !== undefined && typeof frame.containsPet !== "boolean") {
+      errors.push("INVALID_CONTAINS_PET");
+    }
+    if (frame.groupScale !== undefined && (typeof frame.groupScale !== "string" || !ALLOWED_GROUP_SCALES.has(frame.groupScale))) {
+      errors.push("INVALID_GROUP_SCALE");
+    }
   }
 
   return Array.from(new Set(errors));
@@ -985,6 +1067,7 @@ export function validateStreamEvents(events) {
   const createdSurfaces = new Map(); // surfaceId -> { rootComponentId, deleted }
   const surfaceComponents = new Map(); // surfaceId -> Map<id, { compName, props }>
   const surfaceArtboards = new Map(); // surfaceId -> ArtboardDocument
+  const surfaceArtboardDecks = new Map(); // surfaceId -> ArtboardDeck
   const lockedCovers = new Map(); // surfaceId | "*" -> { assetToken, manualGrade? }
   const lockedAssets = new Map(); // assetToken -> { role?, manualGrade? }
 
@@ -1108,6 +1191,44 @@ export function validateStreamEvents(events) {
             checkLockedArtboardHero(patched, lockedCover, errors);
             if (docErrs.length === 0) {
               surfaceArtboards.set(surfaceId, patched);
+            }
+          }
+        } else if (kind === "updateArtboardDeck") {
+          const { surfaceId, deck } = msg.updateArtboardDeck || {};
+          if (!surfaceId || typeof surfaceId !== "string") {
+            errors.push("MISSING_SURFACE_ID");
+            continue;
+          }
+          const deckErrs = validateArtboardDeck(deck, { requireOpaqueAssetTokens: true });
+          errors.push(...deckErrs);
+          const lockedCover = lockedCovers.get(surfaceId) ?? lockedCovers.get("*");
+          checkLockedArtboardHero(deck?.pages?.[0], lockedCover, errors);
+          if (deckErrs.length === 0) {
+            surfaceArtboardDecks.set(surfaceId, JSON.parse(JSON.stringify(deck)));
+          }
+        } else if (kind === "patchArtboardDeck") {
+          const { surfaceId, patches } = msg.patchArtboardDeck || {};
+          if (!surfaceId || typeof surfaceId !== "string") {
+            errors.push("MISSING_SURFACE_ID");
+            continue;
+          }
+          if (!Array.isArray(patches) || patches.length === 0) {
+            errors.push("INVALID_ARTBOARD_PATCH_ARRAY");
+            continue;
+          }
+          const existingDeck = surfaceArtboardDecks.get(surfaceId);
+          if (!existingDeck) {
+            errors.push(`MISSING_ARTBOARD_DECK_FOR_PATCH:${surfaceId}`);
+            continue;
+          }
+          const patchedDeck = applyRfc6902JsonPatch(existingDeck, patches, errors);
+          if (patchedDeck) {
+            const deckErrs = validateArtboardDeck(patchedDeck, { requireOpaqueAssetTokens: true });
+            errors.push(...deckErrs);
+            const lockedCover = lockedCovers.get(surfaceId) ?? lockedCovers.get("*");
+            checkLockedArtboardHero(patchedDeck?.pages?.[0], lockedCover, errors);
+            if (deckErrs.length === 0) {
+              surfaceArtboardDecks.set(surfaceId, patchedDeck);
             }
           }
         }

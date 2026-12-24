@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 import XCTest
 @testable import FolioZeroKit
 
@@ -736,5 +737,254 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
         // Explicit switch to an offline starter layout exits curated mode intentionally
         store.setArtboardLayoutKind(.thisMoment)
         XCTAssertNil(store.snapshot.curatedArtboardDocument)
+    }
+
+    // MARK: - 10. Spatial Signals + 3-Layer Person-Matte Depth Sandwich + Bespoke Post Copy + Multi-Page Free-Form ArtboardDeck
+
+    @MainActor
+    func testSpatialNegativeSpacePersonMatteSandwichAndMultiPageArtboardDeckPipeline() async throws {
+        let dir = makeTempDir("SpatialDeck")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let assetStore = LocalAssetStore(baseDirectory: dir.appendingPathComponent("assets"))
+        let store = SurfaceStore(
+            storageURL: dir.appendingPathComponent("folio.json"),
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false,
+            startWithEmptyLandingWhenNoUserProject: true
+        )
+
+        // 1. Verify 8-zone negative-space detector finds calm top quadrants and avoids protected face boxes
+        let width = 480
+        let height = 640
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        // Calm upper sky, busy lower checkerboard clutter (note: CGContext Y=0 is bottom in CoreGraphics!)
+        ctx.setFillColor(red: 0.88, green: 0.91, blue: 0.95, alpha: 1.0)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.setFillColor(red: 0.12, green: 0.14, blue: 0.18, alpha: 1.0)
+        for py in stride(from: 0, to: height / 2, by: 8) {
+            for px in stride(from: 0, to: width, by: 8) where ((px + py) / 8) % 2 == 0 {
+                ctx.fill(CGRect(x: px, y: py, width: 6, height: 6))
+            }
+        }
+        let calmTopCG = try XCTUnwrap(ctx.makeImage())
+        let detectedZones = OnDevicePhotoAnalyzer.computeNegativeSpaceZones(
+            cgImage: calmTopCG,
+            saliencyBox: SaliencyBox(x: 0.25, y: 0.45, width: 0.50, height: 0.50),
+            protectedBoxes: [ArtboardFaceBox(box: [0.68, 0.04, 0.24, 0.24], kind: .human)]
+        )
+        XCTAssertTrue(detectedZones.contains(.topLeft) || detectedZones.contains(.topCenter), "Calm top sky must be surfaced as negative space")
+        XCTAssertFalse(detectedZones.contains(.topRight), "Top-right quadrant overlapping a protected face box must never be marked negative space")
+
+        // 2. Import 3 real synthetic JPEGs through streaming analyzer and enrich portrait hero spatial metadata
+        let j1 = try makeSyntheticJPEG(width: 1080, height: 1440, r: 0.26, g: 0.36, b: 0.48)
+        let j2 = try makeSyntheticJPEG(width: 1440, height: 1080, r: 0.72, g: 0.56, b: 0.42)
+        let j3 = try makeSyntheticJPEG(width: 1080, height: 1440, r: 0.20, g: 0.28, b: 0.24)
+        await store.importStreamingPhotoBatch(items: [(j1, "jpg"), (j2, "jpg"), (j3, "jpg")], createNewProject: true)
+
+        XCTAssertEqual(store.snapshot.eligibleFrames.count, 3)
+        let tok0 = store.snapshot.eligibleFrames[0].assetToken
+        let tok1 = store.snapshot.eligibleFrames[1].assetToken
+        let tok2 = store.snapshot.eligibleFrames[2].assetToken
+
+        // Mark tok0 as a portrait hero supporting person matte, and tok1 as a non-portrait landscape frame
+        store.snapshot.frames[0].containsPortrait = true
+        store.snapshot.frames[0].supportsPersonMatte = true
+        store.snapshot.frames[0].negativeSpaceZones = [.topLeft, .topCenter]
+        store.snapshot.frames[0].groupScale = .solo
+        store.snapshot.frames[1].containsPortrait = false
+        store.snapshot.frames[1].supportsPersonMatte = false
+        store.snapshot.frames[1].containsPet = true
+        store.snapshot.frames[1].groupScale = SubjectGroupScale.none
+        store.setPublishMode(.xiaohongshuCarousel)
+        store.pinArtboardHero(assetToken: tok0)
+        _ = store.setNarrativeAnchor("天台微风与毛孩子")
+
+        // Verify PrivacyFirewall passes new spatial signals with 0 raw image bytes and 0 prohibited L1 keys
+        let outbound = store.buildOutboundPrivacyPayload(editorialGoal: "自由现画多页刊", confirmedOverride: true)
+        let (wireDataOpt, report) = PrivacyFirewall.encodeAndInspectOutboundPayload(outbound)
+        let wireData = try XCTUnwrap(wireDataOpt)
+        XCTAssertTrue(report.isAllowed, "Outbound spatial signals must pass PrivacyFirewall: \(report.violations)")
+        XCTAssertEqual(report.rawImageBytes, 0)
+        let wireJSON = try XCTUnwrap(String(data: wireData, encoding: .utf8))
+        XCTAssertTrue(wireJSON.contains("negativeSpaceZones"))
+        XCTAssertTrue(wireJSON.contains("supportsPersonMatte"))
+        XCTAssertTrue(wireJSON.contains("groupScale"))
+        for forbiddenLocalKey in ["classifiedTags", "sceneBrief", "peopleCountBucket", "detectedFaceCount"] {
+            XCTAssertFalse(wireJSON.contains(forbiddenLocalKey), "Must never leak local-only L1 key \(forbiddenLocalKey)")
+        }
+
+        // 3. Stream a multi-page `foliozero.artboard-deck/1.0` whose Page 1 uses the 3-layer `matte: .person` Depth Sandwich
+        let deckDirector = OnDeviceFoundationModelArtboardDeckDirector(
+            assetStore: assetStore,
+            fallbackToOfflineWhenUnavailable: false
+        ) { _, _, _, _ in
+            let ds = ArtboardDesignSystem(
+                palette: ["paper": "#F5F0E6", "ink": "#201D1A", "muted": "#6D655B", "accent": "#B84A39"],
+                fonts: [
+                    "mast": ArtboardFontStyle(family: .Didot, weight: .bold, size: 84, letterSpacing: 6, fill: "#FFFDF8"),
+                    "headline": ArtboardFontStyle(family: .SongtiSC, weight: .bold, size: 48, fill: "ink"),
+                    "body": ArtboardFontStyle(family: .PingFangSC, weight: .regular, size: 24, fill: "muted"),
+                ]
+            )
+            let page1 = ArtboardDocument(
+                id: "zine_p1_cover",
+                direction: ArtboardDirection(
+                    title: "天台微风",
+                    concept: "3层人物前景景深穿插封面",
+                    voice: "独立杂志",
+                    why: "利用 top_center 留白放置刊头并用 matte:person 前景压字",
+                    axes: ArtboardDirectionAxes(layout: "cover_depth_sandwich", palette: "warm_zine", type: "Didot+SongtiSC", material: "washi", density: .airy, voice: "cover")
+                ),
+                canvas: ArtboardCanvas(width: 1200, height: 1600, publishMode: .carousel34, background: "paper", safeInset: 48),
+                designSystem: ds,
+                nodes: [
+                    .photo(ArtboardPhotoNode(id: "hero_base", role: .hero, x: 96, y: 120, w: 1008, h: 1080, asset: tok0, cropIntent: .keepAllFaces)),
+                    .text(ArtboardTextNode(id: "cover_depth_masthead", role: .title, x: 140, y: 156, w: 920, h: 110, text: "ROOFTOP ISSUE", style: "mast", align: .center, maxLines: 1)),
+                    .photo(ArtboardPhotoNode(id: "hero_matte_fg", role: .detail, x: 96, y: 120, w: 1008, h: 1080, asset: tok0, cropIntent: .keepAllFaces, matte: .person)),
+                    .text(ArtboardTextNode(id: "cover_cn_title", role: .headline, x: 96, y: 1260, w: 920, h: 84, text: "天台微风与毛孩子", style: "headline", bind: ArtboardTextBind(key: .userTitle))),
+                ]
+            )
+            let page2 = ArtboardDocument(
+                id: "zine_p2_spread",
+                direction: ArtboardDirection(
+                    title: "天台伙伴",
+                    concept: "内页双图错落对页",
+                    voice: "温暖松弛",
+                    why: "内页自由展示第 2 与第 3 帧而不受第 1 页封面锁限制",
+                    axes: ArtboardDirectionAxes(layout: "asymmetric_diptych", palette: "warm_zine", type: "SongtiSC", material: "washi", density: .balanced, voice: "spread")
+                ),
+                canvas: ArtboardCanvas(width: 1200, height: 1600, publishMode: .carousel34, background: "paper", safeInset: 48),
+                designSystem: ds,
+                nodes: [
+                    .photo(ArtboardPhotoNode(id: "p2_hero", role: .hero, x: 96, y: 120, w: 1008, h: 640, asset: tok1, cropIntent: .salientCenter)),
+                    .photo(ArtboardPhotoNode(id: "p2_sub", role: .support, x: 480, y: 810, w: 624, h: 580, asset: tok2, cropIntent: .salientCenter)),
+                    .text(ArtboardTextNode(id: "p2_note", role: .caption, x: 96, y: 860, w: 340, h: 160, text: "斜阳落在露台木板上", style: "body", maxLines: 3)),
+                ]
+            )
+            let deck = ArtboardDeck(
+                id: "zine_deck_01",
+                title: "天台微风与毛孩子",
+                concept: "双页独立杂志自由分镜",
+                pages: [page1, page2],
+                post: ArtboardDeckPost(
+                    title: "天台微风与毛孩子",
+                    caption: "吹着傍晚五点的风，把两页小刊留给今天。",
+                    hashtags: ["#零印", "天台人像"]
+                )
+            )
+            return OnDeviceFreeformArtboardDeckOutput(
+                deck: deck,
+                reasoningSummary: "第 1 页启用人物前景抠像叠字，第 2 页采用错落双图对页。",
+                assistantSummary: "已为你现画 2 页独立小刊与专属小红书文案。"
+            )
+        }
+
+        let deckRes = try await store.runArtboardDeckDirector(deckDirector, prompt: "独立杂志双页刊")
+        XCTAssertTrue(deckRes.committed, "Multi-page ArtboardDeck must commit atomically: \(deckRes.errors)")
+        let committedDeck = try XCTUnwrap(store.snapshot.curatedArtboardDeck)
+        XCTAssertEqual(committedDeck.pages.count, 2)
+        XCTAssertEqual(
+            committedDeck.post?.formattedSocialCopy,
+            "天台微风与毛孩子\n吹着傍晚五点的风，把两页小刊留给今天。\n#零印 #天台人像"
+        )
+
+        // 4. Verify page-granular RFC 6902 `patchArtboardDeck` commits valid updates AND rejects Page 1 locked cover hijack
+        let validPatchEvents: [AgUiEvent] = [
+            AgUiEvent(type: "RUN_STARTED", seq: 1, timestamp: 100, threadId: store.snapshot.threadId, runId: "run_deck_patch"),
+            AgUiEvent(
+                type: "CUSTOM",
+                seq: 2,
+                timestamp: 110,
+                threadId: store.snapshot.threadId,
+                runId: "run_deck_patch",
+                name: CatalogRegistry.artboardNamespace,
+                value: .object([
+                    "patchArtboardDeck": .object([
+                        "surfaceId": .string(store.snapshot.surfaceId),
+                        "patches": .array([
+                            .object([
+                                "op": .string("replace"),
+                                "path": .string("/title"),
+                                "value": .string("天台微风 · 夜墨修订刊"),
+                            ]),
+                        ]),
+                    ]),
+                ])
+            ),
+            AgUiEvent(type: "RUN_FINISHED", seq: 3, timestamp: 120, threadId: store.snapshot.threadId, runId: "run_deck_patch"),
+        ]
+        let patchRes = store.applyEventBatchAtomically(validPatchEvents)
+        XCTAssertTrue(patchRes.committed)
+        XCTAssertEqual(store.snapshot.curatedArtboardDeck?.title, "天台微风 · 夜墨修订刊")
+
+        var hijackedPage1 = committedDeck.pages[0]
+        hijackedPage1.nodes = [
+            .photo(ArtboardPhotoNode(id: "hijacked_hero", role: .hero, x: 96, y: 120, w: 1008, h: 1080, asset: tok1, cropIntent: .salientCenter)),
+        ]
+        let hijackedPage1JSON = try JSONValue.fromEncodable(hijackedPage1)
+        let hijackEvents: [AgUiEvent] = [
+            AgUiEvent(type: "RUN_STARTED", seq: 1, timestamp: 200, threadId: store.snapshot.threadId, runId: "run_deck_hijack"),
+            AgUiEvent(
+                type: "CUSTOM",
+                seq: 2,
+                timestamp: 210,
+                threadId: store.snapshot.threadId,
+                runId: "run_deck_hijack",
+                name: CatalogRegistry.artboardNamespace,
+                value: .object([
+                    "patchArtboardDeck": .object([
+                        "surfaceId": .string(store.snapshot.surfaceId),
+                        "patches": .array([
+                            .object([
+                                "op": .string("replace"),
+                                "path": .string("/pages/0"),
+                                "value": hijackedPage1JSON,
+                            ]),
+                        ]),
+                    ]),
+                ])
+            ),
+            AgUiEvent(type: "RUN_FINISHED", seq: 3, timestamp: 220, threadId: store.snapshot.threadId, runId: "run_deck_hijack"),
+        ]
+        let hijackRes = store.applyEventBatchAtomically(hijackEvents, recordUndo: false, persistAfter: false)
+        XCTAssertFalse(hijackRes.committed, "Hijacking Page 1 locked cover must roll back atomically")
+        XCTAssertTrue(hijackRes.errors.contains(where: { $0.hasPrefix("LOCKED_FRAME_OVERWRITE_FORBIDDEN") }))
+
+        // 5. Export all pages as verified 1200x1600 Display P3 JPEGs (including Page 1's 3-layer matte:person depth sandwich!)
+        let exported = try XCTUnwrap(
+            RealPhotoArtboardEngine.exportStrictCuratedDeck1200x1600JPEGs(from: store.snapshot, assetStore: assetStore)
+        )
+        XCTAssertEqual(exported.fileURLs.count, 2)
+        for (idx, url) in exported.fileURLs.enumerated() {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+            XCTAssertTrue(exported.reports[idx].unresolvedViolations.isEmpty)
+            let src = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+            let cg = try XCTUnwrap(CGImageSourceCreateImageAtIndex(src, 0, nil))
+            XCTAssertEqual(cg.width, 1200)
+            XCTAssertEqual(cg.height, 1600)
+        }
+        try? FileManager.default.removeItem(at: exported.fileURLs[0].deletingLastPathComponent())
+
+        // 6. Swapping Page 1 portrait hero onto a non-portrait landscape frame (`tok1`) prunes redundant `matte: .person` overlay cleanly
+        store.replaceArtboardPhoto(oldToken: tok0, with: tok1, keepNote: false)
+        let page1PhotosAfterSwap = store.snapshot.curatedArtboardDeck?.pages[0].nodes.compactMap { node -> ArtboardPhotoNode? in
+            if case .photo(let p) = node { return p }
+            return nil
+        } ?? []
+        XCTAssertFalse(page1PhotosAfterSwap.isEmpty)
+        XCTAssertFalse(
+            page1PhotosAfterSwap.contains(where: { $0.matte == .person }),
+            "Swapping onto non-portrait frame must prune redundant matte:person clone"
+        )
     }
 }

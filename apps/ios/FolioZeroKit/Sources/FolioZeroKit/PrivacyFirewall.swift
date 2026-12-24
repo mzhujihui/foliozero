@@ -108,18 +108,26 @@ public enum PrivacyFirewall {
         "sceneCategory", "semanticTags", "dominantPalette", "saliencyBox", "clusterId",
         "isCulled", "cullReason", "relativeStopLabel", "capturedTimeBucket", "locked", "manualGrade",
         "toneProfile", "subjectCoverage", "containsPortrait", "ambientKeywords", "localCaption",
+        "negativeSpaceZones", "supportsPersonMatte", "containsPet", "groupScale",
     ]
     private static let allowedSaliencyKeys: Set<String> = ["x", "y", "width", "height"]
     private static let allowedGradeKeys: Set<String> = ["tempDeltaK", "contrast", "fade", "grain", "exposureEv"]
     private static let allowedToneProfileKeys: Set<String> = ["highlightRatio", "midtoneRatio", "shadowRatio", "keyMood"]
     private static let allowedToneKeyMoods: Set<String> = ["high_key", "balanced", "low_key", "high_contrast"]
+    private static let allowedNegativeSpaceZones: Set<String> = [
+        "top_left", "top_center", "top_right",
+        "middle_left", "middle_right",
+        "bottom_left", "bottom_center", "bottom_right",
+    ]
+    private static let allowedGroupScales: Set<String> = ["none", "solo", "duo_trio", "group"]
     private static let allowedOrientations: Set<String> = ["portrait", "landscape", "square"]
     private static let allowedSceneCategories: Set<String> = ["daylight", "golden_hour", "night_scene", "indoor", "portrait"]
     private static let allowedNarrativeStyles: Set<String> = [
         "editorial_classic", "minimal_whitespace", "cinematic_contact", "architectural_zine",
     ]
     private static let allowedUpstreamActions: Set<String> = [
-        "lock_cover", "unlock_cover", "apply_manual_grade", "relayout_narrative", "relayout_artboard",
+        "lock_cover", "unlock_cover", "apply_manual_grade", "relayout_narrative",
+        "relayout_artboard", "relayout_artboard_deck",
         "grade_strategy", "cull_frame", "restore_frame", "stop_run", "undo_grade",
     ]
 
@@ -592,6 +600,36 @@ public enum PrivacyFirewall {
                     errors.append(contentsOf: validateSensitiveText(cap, fieldLabel: "localCaption", maxLength: 80))
                 } else {
                     errors.append("INVALID_LOCAL_CAPTION")
+                }
+            }
+
+            if let negZonesVal = frame["negativeSpaceZones"], negZonesVal != .null {
+                if let list = negZonesVal.arrayValue, list.count <= 4,
+                   list.allSatisfy({ $0.stringValue.map(allowedNegativeSpaceZones.contains) == true })
+                {
+                    // valid
+                } else {
+                    errors.append("INVALID_NEGATIVE_SPACE_ZONES")
+                }
+            }
+
+            if let matteVal = frame["supportsPersonMatte"], matteVal != .null {
+                if matteVal.boolValue == nil {
+                    errors.append("INVALID_SUPPORTS_PERSON_MATTE")
+                }
+            }
+
+            if let petVal = frame["containsPet"], petVal != .null {
+                if petVal.boolValue == nil {
+                    errors.append("INVALID_CONTAINS_PET")
+                }
+            }
+
+            if let scaleVal = frame["groupScale"], scaleVal != .null {
+                if let scale = scaleVal.stringValue, allowedGroupScales.contains(scale) {
+                    // valid
+                } else {
+                    errors.append("INVALID_GROUP_SCALE")
                 }
             }
         }

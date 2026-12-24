@@ -110,48 +110,77 @@ extension FolioZeroRootView {
             }
 
         case .xiaohongshuCarousel:
-            let slides = snap.plannedCarouselSlides()
-            let isTriptych = slides.count == 1 && slides.first?.kind == .triptychPlate
-            let useArtboardCover = snap.resolvedArtboardDraft().useAsCarouselCover && slides.count >= 2
-            exportProgressMessage = isTriptych ? "正在生成展板成片…" : "正在生成 \(slides.count) 页多页刊…"
-            let mono = snap.monochromeAssets
-            Task.detached(priority: .userInitiated) {
-                do {
-                    var coverOverride: CGImage?
-                    if useArtboardCover {
-                        guard let output = RealPhotoArtboardEngine.buildArtboard(from: snap) else {
-                            throw DarkroomRenderer.ExportError.contextAllocationFailed
+            if let curatedDeck = snap.curatedArtboardDeck, !curatedDeck.pages.isEmpty {
+                exportProgressMessage = "正在核验并生成 \(curatedDeck.pages.count) 页自由画刊…"
+                Task.detached(priority: .userInitiated) {
+                    if let exported = RealPhotoArtboardEngine.exportStrictCuratedDeck1200x1600JPEGs(from: snap) {
+                        let bundle = RenderedExportBundle(
+                            id: taskID,
+                            binding: binding,
+                            fileURLs: exported.fileURLs,
+                            previewThumbURLs: exported.fileURLs,
+                            itemCount: exported.fileURLs.count,
+                            unitLabel: "页画刊"
+                        )
+                        await MainActor.run {
+                            self.handleRenderedBundle(bundle, taskID: taskID)
                         }
-                        let (cg, report) = RealPhotoArtboardEngine.render(output: output, scale: 1.0, strict: true)
-                        guard let cg, report.unresolvedViolations.isEmpty else {
-                            throw DarkroomRenderer.ExportError.contextAllocationFailed
+                    } else {
+                        await MainActor.run {
+                            self.isSavingExport = false
+                            self.store.recordExportFailure(
+                                forTaskID: taskID,
+                                message: "多页画刊有照片暂时读不到原图或未通过 R1 护脸校验，已拦下导出。",
+                                clearPendingBundle: true
+                            )
+                            FolioHaptics.notifyError()
                         }
-                        coverOverride = cg
                     }
-                    let result = try DarkroomRenderer.shared.exportEditorialCarouselBatch(
-                        slides: slides,
-                        monochromeAssets: mono,
-                        isDarkTheme: paper.isDark,
-                        styleDNA: dna,
-                        coverOverrideCGImage: coverOverride
-                    )
-                    let unit = isTriptych ? "张展板" : "页"
-                    let bundle = RenderedExportBundle(
-                        id: taskID,
-                        binding: binding,
-                        fileURLs: result.allFileURLs,
-                        previewThumbURLs: result.allFileURLs,
-                        itemCount: result.slides.count,
-                        unitLabel: unit
-                    )
-                    await MainActor.run {
-                        self.handleRenderedBundle(bundle, taskID: taskID)
-                    }
-                } catch {
-                    await MainActor.run {
-                        self.isSavingExport = false
-                        self.store.recordExportFailure(forTaskID: taskID, message: error.localizedDescription, clearPendingBundle: true)
-                        FolioHaptics.notifyError()
+                }
+            } else {
+                let slides = snap.plannedCarouselSlides()
+                let isTriptych = slides.count == 1 && slides.first?.kind == .triptychPlate
+                let useArtboardCover = snap.resolvedArtboardDraft().useAsCarouselCover && slides.count >= 2
+                exportProgressMessage = isTriptych ? "正在生成展板成片…" : "正在生成 \(slides.count) 页多页刊…"
+                let mono = snap.monochromeAssets
+                Task.detached(priority: .userInitiated) {
+                    do {
+                        var coverOverride: CGImage?
+                        if useArtboardCover {
+                            guard let output = RealPhotoArtboardEngine.buildArtboard(from: snap) else {
+                                throw DarkroomRenderer.ExportError.contextAllocationFailed
+                            }
+                            let (cg, report) = RealPhotoArtboardEngine.render(output: output, scale: 1.0, strict: true)
+                            guard let cg, report.unresolvedViolations.isEmpty else {
+                                throw DarkroomRenderer.ExportError.contextAllocationFailed
+                            }
+                            coverOverride = cg
+                        }
+                        let result = try DarkroomRenderer.shared.exportEditorialCarouselBatch(
+                            slides: slides,
+                            monochromeAssets: mono,
+                            isDarkTheme: paper.isDark,
+                            styleDNA: dna,
+                            coverOverrideCGImage: coverOverride
+                        )
+                        let unit = isTriptych ? "张展板" : "页"
+                        let bundle = RenderedExportBundle(
+                            id: taskID,
+                            binding: binding,
+                            fileURLs: result.allFileURLs,
+                            previewThumbURLs: result.allFileURLs,
+                            itemCount: result.slides.count,
+                            unitLabel: unit
+                        )
+                        await MainActor.run {
+                            self.handleRenderedBundle(bundle, taskID: taskID)
+                        }
+                    } catch {
+                        await MainActor.run {
+                            self.isSavingExport = false
+                            self.store.recordExportFailure(forTaskID: taskID, message: error.localizedDescription, clearPendingBundle: true)
+                            FolioHaptics.notifyError()
+                        }
                     }
                 }
             }
@@ -442,14 +471,70 @@ extension FolioZeroRootView {
         }
     }
 
+    func requestArtboardDeckAIDirect(prompt: String?) {
+        guard !isRelayoutRunning else { return }
+        let eligibleCount = store.snapshot.eligibleFrames.count
+        guard eligibleCount > 0 else {
+            presentToast("请先挑选至少 1 张照片")
+            return
+        }
+        let effectivePrompt = (prompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? prompt!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : "按这组照片的节奏自由现画一套 3:4 多页独立画刊，每页独立自由构图，严格保留第 1 页已钉住的封面与调色参数"
+
+        if store.serverConnected && eligibleCount <= 60 {
+            let isRelayout = store.hasActiveVerifiedRemoteSessionForCurrentHost && store.snapshot.curatedArtboardDeck != nil
+            let actionId = isRelayout ? "relayout_artboard_deck" : "curate_artboard_deck_stream"
+            if store.hasValidSessionConsent(editorialGoal: effectivePrompt, actionId: actionId) {
+                executeApprovedRemoteRelayout(prompt: effectivePrompt)
+            } else {
+                pendingRemotePromptForAudit = effectivePrompt
+                pendingRemoteAnchorForAudit = nil
+                showPrivacySheet = true
+            }
+            return
+        }
+
+        pendingRemotePromptForAudit = effectivePrompt
+        pendingRemoteAnchorForAudit = nil
+        showPrivacySheet = true
+    }
+
+    func runLocalArtboardDeckDirectorFallback(prompt: String?) {
+        guard !isRelayoutRunning else { return }
+        isRelayoutRunning = true
+        Task {
+            defer { isRelayoutRunning = false }
+            let router = ArtboardDirectorRouter()
+            let director = router.selectDeckDirector(preferRemoteBYOK: false)
+            do {
+                let res = try await store.runArtboardDeckDirector(director, prompt: prompt)
+                if res.committed {
+                    let pageCount = store.snapshot.curatedArtboardDeck?.pages.count ?? 1
+                    FolioHaptics.notifySuccess()
+                    presentToast("已在本机排好 \(pageCount) 页自由画刊")
+                } else {
+                    FolioHaptics.notifyError()
+                }
+            } catch {
+                store.setStatusBanner(error.localizedDescription)
+                FolioHaptics.notifyError()
+            }
+        }
+    }
+
     func executeApprovedRemoteRelayout(prompt: String) {
         guard !isRelayoutRunning else { return }
         let eligibleCount = store.snapshot.eligibleFrames.count
-        let isArtboardMode = (store.snapshot.publishMode == .artboardPoster)
+        let mode = store.snapshot.publishMode
+        let isArtboardMode = (mode == .artboardPoster)
+        let isDeckMode = (mode == .xiaohongshuCarousel)
         guard eligibleCount > 0 && eligibleCount <= 60 else {
             store.setOutboundState(.blocked(reasons: ["INVALID_FRAMES_COUNT"]))
             if isArtboardMode {
                 runLocalArtboardDirectorFallback(prompt: prompt)
+            } else if isDeckMode {
+                runLocalArtboardDeckDirectorFallback(prompt: prompt)
             } else {
                 _ = store.performOfflineRelayout(prompt: prompt, preserveLockedCover: true)
             }
@@ -498,6 +583,54 @@ extension FolioZeroRootView {
                 } catch {
                     store.setOutboundState(.unconfirmedTimeout(host: host, reason: error.localizedDescription))
                     store.setStatusBanner("远端现画未完成，原画报保持不变")
+                    FolioHaptics.notifyError()
+                }
+            }
+            return
+        }
+
+        if isDeckMode {
+            let isRelayoutAction = store.hasActiveVerifiedRemoteSessionForCurrentHost && store.snapshot.curatedArtboardDeck != nil
+            let actionId = isRelayoutAction ? "relayout_artboard_deck" : "curate_artboard_deck_stream"
+            guard let grant = store.activeConsentGrant,
+                  store.hasValidSessionConsent(editorialGoal: prompt, actionId: actionId)
+            else {
+                store.setOutboundState(.blocked(reasons: ["CONSENT_DIGEST_MISMATCH"]))
+                return
+            }
+
+            isRelayoutRunning = true
+            let host = store.normalizedServerHost
+            let remoteDeckDirector = RemoteAgUiArtboardDeckDirector(client: agUiClient)
+            Task {
+                defer { isRelayoutRunning = false }
+                do {
+                    let res = try await store.runArtboardDeckDirector(
+                        remoteDeckDirector,
+                        prompt: prompt,
+                        consentGrant: grant,
+                        requireConsentGrant: true
+                    )
+                    if res.committed {
+                        let pageCount = store.snapshot.curatedArtboardDeck?.pages.count ?? 1
+                        presentToast("已现画 \(pageCount) 页自由画刊 · 原片零外发")
+                        FolioHaptics.notifySuccess()
+                    } else {
+                        store.setOutboundState(.blocked(reasons: res.errors))
+                        FolioHaptics.notifyError()
+                    }
+                } catch let error as AgUiClient.ClientError {
+                    switch error {
+                    case .privacyFirewallBlocked(let errs):
+                        store.setOutboundState(.blocked(reasons: errs))
+                    default:
+                        store.setOutboundState(.unconfirmedTimeout(host: host, reason: error.localizedDescription))
+                    }
+                    store.setStatusBanner("远端大模型未响应，原多页刊保持不变")
+                    FolioHaptics.notifyError()
+                } catch {
+                    store.setOutboundState(.unconfirmedTimeout(host: host, reason: error.localizedDescription))
+                    store.setStatusBanner("远端多页刊现画未完成，原样保留")
                     FolioHaptics.notifyError()
                 }
             }

@@ -707,6 +707,7 @@ public enum RealPhotoArtboardEngine {
         from snapshot: FolioSnapshot,
         detectedScene: RealPhotoSceneDetection,
         draft: RealPhotoArtboardDraft,
+        enforceLockedHero: Bool = true,
         assetStore: LocalAssetStore,
         imageProvider: ((String) -> CGImage?)?
     ) -> RealPhotoArtboardOutput? {
@@ -760,7 +761,7 @@ public enum RealPhotoArtboardEngine {
                     if seenTokens.insert(p.asset).inserted {
                         referencedTokens.append(p.asset)
                     }
-                    if p.role == .hero && primaryHeroToken == nil {
+                    if p.role == .hero && p.matte != .person && primaryHeroToken == nil {
                         primaryHeroToken = p.asset
                     }
                     let isMono = snapshot.monochromeAssets.contains(p.asset)
@@ -848,7 +849,8 @@ public enum RealPhotoArtboardEngine {
         }
 
         let heroToken = primaryHeroToken ?? referencedTokens[0]
-        if let pinned = snapshot.userLockedCoverToken,
+        if enforceLockedHero,
+           let pinned = snapshot.userLockedCoverToken,
            eligibleByToken[pinned] != nil,
            heroToken != pinned
         {
@@ -1022,6 +1024,90 @@ public enum RealPhotoArtboardEngine {
         } catch {
             return nil
         }
+    }
+
+    /// Builds hydrated R1–R4-ready `RealPhotoArtboardOutput` pages for an active multi-page `curatedArtboardDeck`.
+    public static func buildCuratedDeckOutputs(
+        from snapshot: FolioSnapshot,
+        assetStore: LocalAssetStore = .shared,
+        imageProvider: ((String) -> CGImage?)? = nil
+    ) -> [RealPhotoArtboardOutput]? {
+        guard let deck = snapshot.curatedArtboardDeck, !deck.pages.isEmpty else { return nil }
+        let detectedScene = detectScene(from: snapshot)
+        let draft = snapshot.resolvedArtboardDraft()
+        var outputs: [RealPhotoArtboardOutput] = []
+        for (idx, pageDoc) in deck.pages.enumerated() {
+            guard let hydrated = hydrateCuratedArtboard(
+                pageDoc,
+                from: snapshot,
+                detectedScene: detectedScene,
+                draft: draft,
+                enforceLockedHero: idx == 0,
+                assetStore: assetStore,
+                imageProvider: imageProvider
+            ) else {
+                return nil
+            }
+            outputs.append(hydrated)
+        }
+        return outputs
+    }
+
+    /// Exports every page of `curatedArtboardDeck` as a strictly verified 1200x1600 Display P3 JPEG.
+    /// Fails closed if any page has missing/undecodable assets or unresolved R1 violations.
+    public static func exportStrictCuratedDeck1200x1600JPEGs(
+        from snapshot: FolioSnapshot,
+        assetStore: LocalAssetStore = .shared,
+        imageProvider: ((String) -> CGImage?)? = nil
+    ) -> (fileURLs: [URL], datas: [Data], reports: [ArtboardSolverResult])? {
+        guard let outputs = buildCuratedDeckOutputs(
+            from: snapshot,
+            assetStore: assetStore,
+            imageProvider: imageProvider
+        ), !outputs.isEmpty else {
+            return nil
+        }
+
+        let exportDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZeroExports", isDirectory: true)
+            .appendingPathComponent("ArtboardDeck-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+        } catch {
+            return nil
+        }
+
+        var urls: [URL] = []
+        var datas: [Data] = []
+        var reports: [ArtboardSolverResult] = []
+
+        for (idx, pageOut) in outputs.enumerated() {
+            let (cgOpt, report) = render(
+                output: pageOut,
+                scale: 1.0,
+                strict: true,
+                assetStore: assetStore,
+                imageProvider: imageProvider
+            )
+            guard let cg = cgOpt,
+                  report.unresolvedViolations.isEmpty,
+                  let jpegData = ArtboardNativeRenderer.shared.exportDisplayP3JPEGData(from: cg, quality: 0.93)
+            else {
+                try? FileManager.default.removeItem(at: exportDir)
+                return nil
+            }
+            let fileURL = exportDir.appendingPathComponent(String(format: "foliozero-deck-p%02d.jpg", idx + 1))
+            do {
+                try jpegData.write(to: fileURL, options: [.atomic])
+            } catch {
+                try? FileManager.default.removeItem(at: exportDir)
+                return nil
+            }
+            urls.append(fileURL)
+            datas.append(jpegData)
+            reports.append(report)
+        }
+        return (urls, datas, reports)
     }
 
     // MARK: - Interactive Hit-Testing (Normalized 0...1 View Point -> Canvas 1200x1600)

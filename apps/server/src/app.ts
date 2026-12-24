@@ -11,11 +11,14 @@ import {
   undoGradePlan,
 } from "../../../scripts/checks/grading-engine.mjs";
 import {
+  computeArtboardDeckRFC6902Patches,
   computeArtboardRFC6902Patches,
   normalizeAndVerifyFreeformArtboard,
+  normalizeAndVerifyFreeformArtboardDeck,
 } from "./artboard-schema.js";
 import {
   A2UI_NAMESPACE,
+  ARTBOARD_DECK_SCHEMA_ID,
   ARTBOARD_NAMESPACE,
   ARTBOARD_SCHEMA_ID,
   CATALOG_ID,
@@ -68,6 +71,7 @@ export function createApp(deps: ServerDeps = {}) {
         a2ui: "1.0",
         catalogId: CATALOG_ID,
         artboardSchemaId: ARTBOARD_SCHEMA_ID,
+        artboardDeckSchemaId: ARTBOARD_DECK_SCHEMA_ID,
       },
       rawImageUploadAllowed: false,
     });
@@ -83,8 +87,6 @@ export function createApp(deps: ServerDeps = {}) {
 
   /**
    * Downstream SSE endpoint carrying official AG-UI 1.0 events + A2UI v1.0 CUSTOM envelopes.
-   * Streams reasoning & assistant deltas live as tokens arrive via `curateStream` (`streamObject`),
-   * followed by STATE_SNAPSHOT -> createSurface -> updateDataModel -> updateComponents -> STATE_DELTA -> RUN_FINISHED.
    */
   app.post("/v1/runs/stream", async (c) => {
     const rawText = await c.req.text();
@@ -149,7 +151,6 @@ export function createApp(deps: ServerDeps = {}) {
               {
                 onReasoningChunk: async (chunk) => {
                   if (isStopped()) return;
-                  // Keep reasoning strictly before TEXT_MESSAGE_START
                   if (!textStreamOpened) {
                     await emit({
                       type: "CUSTOM",
@@ -204,7 +205,6 @@ export function createApp(deps: ServerDeps = {}) {
         await emit({ type: "TEXT_MESSAGE_END", messageId });
         if (await finishIfStopped()) return;
 
-        // Phase 4: Deterministic A2UI v1.0 projection
         const projected = projectEditorialSurface(surfaceId, rec.payload, plan);
         rec.coverAssetToken = projected.coverAssetToken;
         rec.narrativeStyle = plan.narrativeStyle;
@@ -280,9 +280,7 @@ export function createApp(deps: ServerDeps = {}) {
   });
 
   /**
-   * Downstream SSE endpoint carrying official AG-UI 1.0 events + `foliozero.artboard.v1` envelopes.
-   * Zero-raw-image Artboard Art Director: streams incremental reasoning & assistant commentary,
-   * then emits a machine-validated `foliozero.artboard/1.0` document with honest `bind` placeholders.
+   * Downstream SSE endpoint carrying official AG-UI 1.0 events + `foliozero.artboard.v1` (`updateArtboard`).
    */
   app.post("/v1/artboards/stream", async (c) => {
     const rawText = await c.req.text();
@@ -442,6 +440,187 @@ export function createApp(deps: ServerDeps = {}) {
               op: "replace",
               path: "/status",
               value: outcome.emptyState || !verifiedDoc ? "empty" : "ready",
+            },
+          ],
+        });
+
+        rec.status = "finished";
+        await emit({ type: "RUN_FINISHED" });
+      } catch (err) {
+        if (isStopped()) {
+          rec.status = "stopped";
+          await emit({ type: "RUN_FINISHED" });
+          return;
+        }
+        rec.status = "error";
+        const msg = err instanceof Error ? err.message : "UNKNOWN_SERVER_ERROR";
+        await emit({ type: "RUN_ERROR", code: "RUN_EXECUTION_FAILED", message: msg });
+      } finally {
+        c.req.raw.signal.removeEventListener("abort", onClientAbort);
+      }
+    });
+  });
+
+  /**
+   * Downstream SSE endpoint carrying official AG-UI 1.0 events + `foliozero.artboard.v1` (`updateArtboardDeck`).
+   * Unrestricted Zero-Raw-Image Multi-Page Zine Director (Tab 2 小红书 3:4 多页刊).
+   */
+  app.post("/v1/artboard-decks/stream", async (c) => {
+    const rawText = await c.req.text();
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(rawText);
+    } catch {
+      return c.json({ ok: false, code: "INVALID_JSON_BODY" }, 400);
+    }
+
+    const fw = inspectPrivacyPayload(parsedJson, Buffer.byteLength(rawText, "utf8"));
+    if (!fw.ok) {
+      return c.json({ ok: false, code: fw.code, details: fw.details }, 400);
+    }
+
+    const runId = `run_${crypto.randomBytes(6).toString("hex")}`;
+    const threadId = `thread_${fw.payload.tripId}`;
+    const surfaceId = `surf_${fw.payload.tripId}`;
+    const rec = store.create(runId, threadId, surfaceId, fw.audit, fw.payload);
+
+    c.header("X-FolioZero-Run-Id", runId);
+    c.header("X-FolioZero-Raw-Image-Bytes", "0");
+    c.header("X-FolioZero-Payload-Bytes", String(fw.audit.structuredPayloadBytes));
+
+    return streamSSE(c, async (stream) => {
+      const emit = async (partial: Parameters<RunStore["appendEvent"]>[1]) => {
+        const ev = store.appendEvent(rec, partial);
+        await stream.writeSSE({
+          id: String(ev.seq),
+          event: ev.type,
+          data: JSON.stringify(ev),
+        });
+      };
+
+      const onClientAbort = () => {
+        if (!rec.abortController.signal.aborted) {
+          rec.abortController.abort(new Error("CLIENT_DISCONNECTED"));
+        }
+      };
+      c.req.raw.signal.addEventListener("abort", onClientAbort, { once: true });
+
+      const isStopped = () => rec.stopRequested || rec.abortController.signal.aborted;
+      const finishIfStopped = async (): Promise<boolean> => {
+        if (!isStopped()) return false;
+        rec.status = "stopped";
+        await emit({ type: "RUN_FINISHED" });
+        return true;
+      };
+
+      try {
+        await emit({ type: "RUN_STARTED" });
+
+        const messageId = `msg_${runId}`;
+        let textStreamOpened = false;
+
+        const deckStreamFn =
+          curator.curateArtboardDeckStream?.bind(curator) ??
+          fallbackArtboardCurator.curateArtboardDeckStream.bind(fallbackArtboardCurator);
+
+        const outcome = await deckStreamFn(
+          fw.payload,
+          {
+            onReasoningChunk: async (chunk) => {
+              if (isStopped() || textStreamOpened) return;
+              await emit({
+                type: "CUSTOM",
+                name: REASONING_NAMESPACE,
+                value: { delta: chunk },
+              });
+            },
+            onAssistantChunk: async (chunk) => {
+              if (isStopped()) return;
+              if (!textStreamOpened) {
+                textStreamOpened = true;
+                await emit({ type: "TEXT_MESSAGE_START", messageId, role: "assistant" });
+              }
+              await emit({
+                type: "TEXT_MESSAGE_CONTENT",
+                messageId,
+                delta: chunk,
+              });
+            },
+          },
+          rec.abortController.signal,
+        );
+
+        if (await finishIfStopped()) return;
+
+        if (!textStreamOpened) {
+          await emit({ type: "TEXT_MESSAGE_START", messageId, role: "assistant" });
+        }
+        await emit({ type: "TEXT_MESSAGE_END", messageId });
+        if (await finishIfStopped()) return;
+
+        const firstLockedEntry = [...rec.lockedAssets.entries()].find(
+          ([, info]) => info.role === "cover",
+        );
+
+        let verifiedDeck: Record<string, unknown> | null = null;
+        let coverAssetToken: string | null = null;
+        let pageCount = 0;
+        let deckConcept = "empty";
+
+        if (!outcome.emptyState && outcome.rawDeck) {
+          const verified = normalizeAndVerifyFreeformArtboardDeck(
+            outcome.rawDeck,
+            rec.payload,
+            firstLockedEntry
+              ? { assetToken: firstLockedEntry[0], record: firstLockedEntry[1] }
+              : null,
+          );
+          verifiedDeck = verified.deck;
+          coverAssetToken = verified.coverAssetToken;
+          pageCount = verified.pageCount;
+          deckConcept = String(verifiedDeck.concept ?? "freeform-deck");
+        }
+
+        rec.coverAssetToken = coverAssetToken;
+        rec.artboardDeckConcept = deckConcept;
+        rec.artboardDeck = verifiedDeck;
+
+        await emit({
+          type: "STATE_SNAPSHOT",
+          snapshot: {
+            tripId: rec.payload.tripId,
+            surfaceId,
+            status: "projecting",
+            artboardDeckConcept: deckConcept,
+            artboardDeckPageCount: pageCount,
+            emptyState: outcome.emptyState || !verifiedDeck,
+            eligibleCount: fw.audit.eligibleFrameCount,
+            culledCount: fw.audit.culledFrameCount,
+            coverAssetToken,
+            lockedAssets: serializeLockedAssets(rec),
+          },
+        });
+
+        if (verifiedDeck) {
+          await emit({
+            type: "CUSTOM",
+            name: ARTBOARD_NAMESPACE,
+            value: {
+              updateArtboardDeck: {
+                surfaceId,
+                deck: verifiedDeck,
+              },
+            },
+          });
+        }
+
+        await emit({
+          type: "STATE_DELTA",
+          delta: [
+            {
+              op: "replace",
+              path: "/status",
+              value: outcome.emptyState || !verifiedDeck ? "empty" : "ready",
             },
           ],
         });
@@ -834,6 +1013,123 @@ export function createApp(deps: ServerDeps = {}) {
         preservedManualGrade: lockedCover?.manualGrade ?? null,
         assistantSummary: relayoutOutcome.assistantSummary,
         document: verified.document,
+        patches,
+        events: emitted,
+      });
+    }
+
+    // 4c. Page-granular RFC 6902 Patch-in-Place ArtboardDeck relayout (`patchArtboardDeck`) with Page 1 locked cover protection
+    if (action.actionId === "relayout_artboard_deck") {
+      const prompt = typeof action.payload.prompt === "string" ? action.payload.prompt.trim() : "";
+      if (!prompt) {
+        return c.json({ ok: false, code: "MISSING_RELAYOUT_PROMPT" }, 400);
+      }
+
+      const eligible = rec.payload.frames.filter((f) => !f.isCulled);
+      if (eligible.length === 0 || !rec.coverAssetToken) {
+        return c.json({ ok: false, code: "NO_ELIGIBLE_FRAMES" }, 409);
+      }
+
+      const lockedCover = rec.lockedAssets.get(rec.coverAssetToken);
+      const requestedOverrideCover =
+        typeof action.payload.overrideCoverAssetToken === "string"
+          ? action.payload.overrideCoverAssetToken
+          : null;
+      const requestedResetGrade = action.payload.resetManualGrade === true;
+
+      if (
+        lockedCover &&
+        ((requestedOverrideCover && requestedOverrideCover !== rec.coverAssetToken) ||
+          requestedResetGrade)
+      ) {
+        return c.json(
+          {
+            ok: false,
+            code: "LOCKED_FRAME_OVERWRITE_FORBIDDEN",
+            details: [
+              `Locked cover ${rec.coverAssetToken} and its manualGrade cannot be overwritten on Page 1 during deck relayout.`,
+            ],
+          },
+          400,
+        );
+      }
+
+      const relayoutDeckFn =
+        curator.relayoutArtboardDeck?.bind(curator) ??
+        fallbackArtboardCurator.relayoutArtboardDeck.bind(fallbackArtboardCurator);
+
+      const relayoutOutcome = await relayoutDeckFn({
+        tripId: rec.payload.tripId,
+        prompt,
+        currentDeck: rec.artboardDeck ?? null,
+        narrativeAnchor: rec.payload.narrativeAnchor,
+        lockedCoverToken: lockedCover ? rec.coverAssetToken : null,
+        lockedManualGrade: lockedCover?.manualGrade,
+        eligibleFrames: eligible,
+      });
+
+      const verified = normalizeAndVerifyFreeformArtboardDeck(
+        relayoutOutcome.rawDeck,
+        rec.payload,
+        lockedCover ? { assetToken: rec.coverAssetToken, record: lockedCover } : null,
+      );
+
+      const prevDeck = rec.artboardDeck ?? null;
+      const hadExistingDeck = Boolean(prevDeck);
+      const patches = computeArtboardDeckRFC6902Patches(prevDeck, verified.deck);
+      const deckConcept = String(verified.deck.concept ?? "freeform-deck");
+
+      rec.coverAssetToken = verified.coverAssetToken;
+      rec.artboardDeckConcept = deckConcept;
+      rec.artboardDeck = verified.deck;
+
+      const emitted: AgUiEvent[] = [];
+      emitted.push(
+        store.appendEvent(rec, {
+          type: "CUSTOM",
+          name: REASONING_NAMESPACE,
+          value: { delta: relayoutOutcome.reasoningSummary },
+        }),
+      );
+      emitted.push(
+        store.appendEvent(rec, {
+          type: "STATE_DELTA",
+          delta: [
+            { op: "replace", path: "/artboardDeckConcept", value: deckConcept },
+            { op: "replace", path: "/artboardDeckPageCount", value: verified.pageCount },
+          ],
+        }),
+      );
+      emitted.push(
+        store.appendEvent(rec, {
+          type: "CUSTOM",
+          name: ARTBOARD_NAMESPACE,
+          value: hadExistingDeck
+            ? {
+                patchArtboardDeck: {
+                  surfaceId: rec.surfaceId,
+                  patches,
+                },
+              }
+            : {
+                updateArtboardDeck: {
+                  surfaceId: rec.surfaceId,
+                  deck: verified.deck,
+                },
+              },
+        }),
+      );
+
+      return c.json({
+        ok: true,
+        runId,
+        surfaceId: rec.surfaceId,
+        deckConcept,
+        pageCount: verified.pageCount,
+        preservedCoverToken: lockedCover ? rec.coverAssetToken : verified.coverAssetToken,
+        preservedManualGrade: lockedCover?.manualGrade ?? null,
+        assistantSummary: relayoutOutcome.assistantSummary,
+        deck: verified.deck,
         patches,
         events: emitted,
       });

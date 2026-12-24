@@ -232,6 +232,7 @@
             "apply_manual_grade",
             "relayout_narrative",
             "relayout_artboard",
+            "relayout_artboard_deck",
             "grade_strategy",
             "cull_frame",
             "restore_frame",

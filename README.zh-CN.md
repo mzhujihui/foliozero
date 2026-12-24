@@ -6,11 +6,11 @@
 [![Live Protocol Inspector](https://img.shields.io/badge/Live_Inspector-GitHub_Pages-0A0A0B?style=flat&logo=githubpages)](https://mzhujihui.github.io/foliozero/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-[在线协议回放台（Live Inspector）](https://mzhujihui.github.io/foliozero/) · [English](./README.md) · [ADR-001: 协议与隐私边界](./docs/ADR-001-protocol-and-privacy.md) · [ADR-002: Local-First 与原地重排](./docs/ADR-002-local-first-and-patch-in-place.md)
+[在线协议回放台（Live Inspector）](https://mzhujihui.github.io/foliozero/) · [English](./README.md) · [ADR-001: 协议与隐私边界](./docs/ADR-001-protocol-and-privacy.md) · [ADR-002: Local-First 与原地重排](./docs/ADR-002-local-first-and-patch-in-place.md) · [ADR-003: 无预设原语与物理求解](./docs/ADR-003-freeform-primitives-and-physical-solver.md)
 
 ---
 
-**零印（FolioZero）** 是一套零像素隐私优先的日常照片现画画报与画刊引擎：**在 0 字节原图、0 精确 GPS 坐标离开设备的前提下**，自动读懂聚餐美食、周末萌宠、城市漫游与日常人像，把随手拍现场排印成有纸感温度的单页画报（小票单、萌宠记、打卡券、纪念票根、时间分镜、画刊页）、小红书 3:4 多页刊与朋友圈九宫格。
+**零印（FolioZero）** 是一套零像素隐私优先的日常照片现画画报与多页画刊引擎：**在 0 字节原图、0 人脸/宠物坐标、0 精确 GPS 坐标离开设备的前提下**，由云端或端侧大模型不套预设模板、直接用矢量与排版原语自由创作有纸感温度的单页画报（`foliozero.artboard/1.0`，支持 3 层杂志封面级人像前景抠像景深叠字）、小红书 3:4 多页自由画刊（`foliozero.artboard-deck/1.0`）与朋友圈九宫格，并由端侧 R1–R4 物理排版约束求解器兜底防裁脸、碰撞退避与对比度可读性。
 
 所有视觉美学评分、连拍/糊片预筛、主色调色卡与主体显著框提取均在端侧完成；云端或可插拔智能体仅接收经用户确认的脱敏语义 JSON 摘要（约 3.4 KB），通过标准 **AG-UI 1.0** 流式推送叙事与 **A2UI v1.0** 杂志排版描述；而高帧率交互调色、阻尼计算与夜景/人像保护则全部由端侧确定性引擎执行。
 
@@ -96,9 +96,9 @@
 | **协议与契约** | 5 份 JSON Schema（`ag-ui-events`、`a2ui-catalog.v1`、`artboard.v1`、`privacy-payload`、`grading-math`） | **已实现（Implemented）** | 由 `pnpm run check:spec` 自动校验 |
 | **黄金剧本与混沌门禁** | Kyoto 15 帧初次编排 + 10 帧原地重排 + 12 张内置画报 + 18 项混沌/防火墙反例 | **已实现（Implemented）** | 零依赖门禁 + `Spec ↔ Server ↔ Swift` 三方组件与画报图元双向差集校验 |
 | **确定性调色引擎** | `scripts/checks/grading-engine.mjs` 与 Swift `GradingEngine.swift` 同组阻尼与原子撤销 | **已实现（Implemented）** | JS/Swift 双端 1:1 一致，自动排除 `night_scene` 与 `portrait`，零网络请求 |
-| **参考服务端** | Hono SSE `/v1/runs/stream`、`/v1/artboards/stream`、离散动作 `/v1/runs/:runId/actions`、`/mcp`（含 `curate_artboard`） | **已实现（Implemented）** | 无预设大模型直出 `foliozero.artboard/1.0` 原语树、`streamObject` 真流式推送、RFC 6902 `patchArtboard` 最小差分、`RunStore` LRU/TTL 回收 |
+| **参考服务端** | Hono SSE `/v1/runs/stream`、`/v1/artboards/stream`、`/v1/artboard-decks/stream`、`/v1/runs/:runId/actions`、`/mcp`（含 `curate_artboard` 与 `curate_artboard_deck`） | **已实现（Implemented）** | 无预设大模型直出单页 `foliozero.artboard/1.0` 与多页 `foliozero.artboard-deck/1.0`（支持 3 层 `matte: "person"` 景深叠字）、`streamObject` 真流式推送、页级 RFC 6902 `patchArtboard` / `patchArtboardDeck`、`RunStore` LRU/TTL 回收 |
 | **Web 体验与物理透视台** | 零后端暗房主页、AG-UI 1.0 × A2UI v1.0 协议台与 **「R1–R4 物理避让透视实验室」**（`apps/inspector/`） | **已实现（Implemented）** | 60fps 拖拽标题碰撞退避、实时 `16×16` OKLCH 对比度求解、15s 自动巡航演示、零外部 CDN |
-| **iOS 原生端（零印 · FolioZero）** | `apps/ios/FolioZeroKit` 与 `FolioZeroApp`（模块化 `SurfaceStore` 内核、无预设大模型自由现画 + 端侧 Apple `FoundationModels` 原语构图 + 离线无网速排兜底、协作微调原地保留 AI 节点树、R1–R4 端侧物理排版约束求解器、Display P3 1200×1600 / 2048px 严格导出、SHA-256 字节绑定 `ConsentGrant`） | **已实现（Implemented）** | 86 项 SwiftPM 单元测试覆盖核心契约、无预设自由画报与物理渲染，已完成模拟器与真机实测 |
+| **iOS 原生端（零印 · FolioZero）** | `apps/ios/FolioZeroKit` 与 `FolioZeroApp`（模块化 `SurfaceStore` 内核、8 方位空间留白提取与 3 层人像抠像景深叠字、单页与 3:4 多页自由画刊双通道 AI 现画 + 端侧 Apple `FoundationModels` 原语构图 + 离线无网速排兜底、AI 定制社交配文直通分享、R1–R4 物理排版约束求解器、Display P3 1200×1600 批量高清导出） | **已实现（Implemented）** | 87 项 SwiftPM 单元测试覆盖核心契约、空间景深叠字、多页自由画刊与物理渲染，已完成模拟器与真机实测 |
 | **端侧小模型接缝（台阶 2）** | Swift `VisionCaptionProvider` 可插拔协议接口（对接 FastVLM / MLX Swift 本地眼睛） | **接缝就绪 / 规划中** | 协议与默认 `NoOpVisionCaptionProvider` 已落地；可选量化权重下载规划在 v1.1（详见 ADR-002） |
 | **系统扩展与写回** | iOS Share Extension 系统分享扩展 | **规划中（Planned）** | Share Extension 规划中；当前通过 PhotoKit 仅追加写入 Display P3 高清成片并记录 `SelfExportLedger`，永不修改或删除系统相册原照片 |
 
@@ -115,12 +115,13 @@ foliozero/
 ├── assets/samples/        # 12 张洁净室 35mm 混合样片（9 张跨场景精选含人像与双夜景 + 3 张真运动模糊/连拍废片）
 ├── scripts/checks/        # 零依赖契约门禁、确定性调色引擎与 Spec↔Server↔Swift 三方注册表双向校验
 ├── apps/
-│   ├── ios/               # 原生 SwiftUI：FolioZeroKit（85 项单测）+ FolioZeroApp（零印 · 场景自适应画报 & R1–R4 求解器）
-│   ├── server/            # Hono SSE 服务端、BYOK/Fake 策展器、隐私防火墙、原地重排与 /mcp
-│   └── inspector/         # 零后端体验优先展示页与协议透视台（已上线 GitHub Pages）
+│   ├── ios/               # 原生 SwiftUI：FolioZeroKit（87 项单测）+ FolioZeroApp（零印 · 无预设单页画报/多页画刊 & R1–R4 求解器）
+│   ├── server/            # Hono SSE 服务端、无预设单页/多页 BYOK & Fake 策展器、隐私防火墙、原地重排与 /mcp
+│   └── inspector/         # 零后端体验优先展示页与 R1–R4 物理避让透视台（已上线 GitHub Pages）
 └── docs/
     ├── ADR-001-protocol-and-privacy.md
-    └── ADR-002-local-first-and-patch-in-place.md
+    ├── ADR-002-local-first-and-patch-in-place.md
+    └── ADR-003-freeform-primitives-and-physical-solver.md
 ```
 
 ---
@@ -137,12 +138,12 @@ swift test --package-path apps/ios/FolioZeroKit
 ```
 
 `pnpm run verify` 与 `swift test` 依次执行全仓 6 段校验：
-1. `check:spec`：校验 5 份官方 Schema（含 `artboard.v1`）、Kyoto 黄金剧本、12 张内置画报、18 项混沌反例与 `Spec ↔ Server ↔ Swift CatalogRegistry.swift` 三方注册表。
+1. `check:spec`：校验 5 份官方 Schema（含单页 `foliozero.artboard/1.0` 与多页 `foliozero.artboard-deck/1.0`）、Kyoto 黄金剧本、12 张内置画报、18 项混沌反例与 `Spec ↔ Server ↔ Swift CatalogRegistry.swift` 三方注册表。
 2. `check:inspector`：校验静态体验台的 `data/scenarios.js`、`grading-engine.js` 与 6 张实拍样片零漂移。
-3. `test:checks`：确定性调色算法、原子撤销快照与 A2UI / Artboard v1 校验器单测（7/7）。
+3. `test:checks`：确定性调色算法、空间留白隐私契约、原子撤销快照与 A2UI / Artboard / ArtboardDeck 校验器单测（12/12）。
 4. `test:inspector`：回放状态机、Patch-in-Place 锁图保留、R1–R4 物理避让透视实验室、零外部 CDN 与混沌拦截单测（7/7）。
-5. `test:server`：TypeScript 类型检查与无预设大模型直出 `foliozero.artboard/1.0` 节点树、`streamObject` 真流式 SSE、RFC 6902 `relayout_artboard`、`RunStore` LRU/TTL 与 `/mcp`（含 `curate_artboard`）集成测试（13/13）。
-6. `swift test`：原生 SwiftPM 单元测试，覆盖无预设自由画报原语生成与协作微调原地保留、统一 `ArtboardDirectorProvider` 接缝、离线无网兜底路由、R1–R4 物理约束求解器、模块化 `SurfaceStore` 子系统、百张流式导入 SHA-256 去重、Display P3 严格导出、字节绑定 `ConsentGrant` 与统一单一撤销（86/86）。
+5. `test:server`：TypeScript 类型检查与无预设单页 `foliozero.artboard/1.0` / 多页 `foliozero.artboard-deck/1.0` 直出、3 层 `matte: "person"` 景深叠字、`streamObject` 真流式 SSE、页级 RFC 6902 `relayout_artboard` / `relayout_artboard_deck`、`RunStore` LRU/TTL 与 `/mcp` 集成测试（14/14）。
+6. `swift test`：原生 SwiftPM 单元测试，覆盖 8 方位空间留白提取、3 层人像抠像景深叠字与非人像换图自动剪枝、多页自由画刊流式渲染与 Display P3 1200×1600 批量导出、协作微调原地保留、R1–R4 物理约束求解器、模块化 `SurfaceStore` 子系统、百张流式导入 SHA-256 去重、字节绑定 `ConsentGrant` 与统一单一撤销（87/87）。
 
 ### 2. 运行原生 iOS App（零印 · FolioZero）
 
@@ -167,10 +168,13 @@ pnpm run dev:server
 # 默认监听 http://127.0.0.1:8787
 # GET  /health
 # GET  /v1/catalog
+# GET  /v1/artboard-schema
 # POST /v1/runs/stream
+# POST /v1/artboards/stream
+# POST /v1/artboard-decks/stream
 # POST /v1/runs/:runId/actions
 # GET  /v1/runs/:runId/replay.jsonl
-# POST /mcp  （暴露 curate_folio 与 inspect_privacy_payload 工具）
+# POST /mcp  （暴露 curate_folio、curate_artboard、curate_artboard_deck 与 inspect_privacy_payload 工具）
 ```
 
 ---
@@ -179,6 +183,7 @@ pnpm run dev:server
 
 - [ADR-001: AG-UI 1.0 × A2UI v1.0 官方协议对齐与「看得懂内容、摸不到像素」隐私边界](./docs/ADR-001-protocol-and-privacy.md)
 - [ADR-002: Local-First 本地持久化、Patch-in-Place 锁图保护、原子回滚与端云智能体接缝](./docs/ADR-002-local-first-and-patch-in-place.md)
+- [ADR-003: 无预设自由原语直出、零像素空间景深信号与端侧 R1–R4 物理排版约束求解](./docs/ADR-003-freeform-primitives-and-physical-solver.md)
 - [Web 协议回放台使用说明](./apps/inspector/README.md)
 
 ## License

@@ -276,6 +276,47 @@ extension SurfaceStore {
                                 working.artboardDraft = draft
                             }
                         }
+                    } else if kind == "updateArtboardDeck" {
+                        guard let rawDeckVal = body["deck"] else {
+                            errors.append("INVALID_ARTBOARD_DECK_OBJECT")
+                            continue
+                        }
+                        if let decodedDeck = Self.validateAndDecodeStreamedArtboardDeck(
+                            rawDeckVal,
+                            snapshot: working,
+                            enforcedLockedAssets: enforcedLockedAssets,
+                            errors: &errors
+                        ) {
+                            working.surfaceId = sid
+                            working.curatedArtboardDeck = decodedDeck
+                        }
+                    } else if kind == "patchArtboardDeck" {
+                        guard let patchOps = body["patches"]?.arrayValue, !patchOps.isEmpty else {
+                            errors.append("INVALID_ARTBOARD_DECK_PATCH_ARRAY")
+                            continue
+                        }
+                        guard let existingDeck = working.curatedArtboardDeck,
+                              let baseDeckVal = try? JSONValue.fromEncodable(existingDeck)
+                        else {
+                            errors.append("MISSING_ARTBOARD_DECK_FOR_PATCH:\(sid)")
+                            continue
+                        }
+                        if let patchedVal = Self.applyRFC6902PatchToJSONValue(
+                            base: baseDeckVal,
+                            patches: patchOps,
+                            allowedOps: allowedPatchOps,
+                            errors: &errors
+                        ),
+                           let decodedDeck = Self.validateAndDecodeStreamedArtboardDeck(
+                               patchedVal,
+                               snapshot: working,
+                               enforcedLockedAssets: enforcedLockedAssets,
+                               errors: &errors
+                           )
+                        {
+                            working.surfaceId = sid
+                            working.curatedArtboardDeck = decodedDeck
+                        }
                     }
                     continue
                 }
@@ -1230,10 +1271,77 @@ extension SurfaceStore {
         return result
     }
 
+    /// Runs any `ArtboardDeckDirectorProvider` (`.offlineSceneBrief`, `.onDeviceFoundationModels`, or `.remoteBYOK`)
+    /// through the unified AG-UI `foliozero.artboard.v1` (`updateArtboardDeck` / `patchArtboardDeck`) transaction gate.
+    @discardableResult
+    public func runArtboardDeckDirector(
+        _ director: any ArtboardDeckDirectorProvider,
+        prompt: String? = nil,
+        consentGrant: ConsentGrant? = nil,
+        requireConsentGrant: Bool = false
+    ) async throws -> BatchValidationResult {
+        let expectedRev = snapshot.projectRevision
+        let trimmedPrompt = prompt?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveGoal = (trimmedPrompt?.isEmpty == false)
+            ? trimmedPrompt!
+            : "按这组照片的节奏自由现画一套 3:4 多页独立画刊，每页独立自由构图，严格保留第 1 页已钉住的封面与调色参数"
+        let resolvedGrant = consentGrant ?? activeConsentGrant
+        let payload = buildOutboundPrivacyPayload(
+            editorialGoal: effectiveGoal,
+            confirmedOverride: snapshot.userConfirmedAudit || (resolvedGrant != nil)
+        )
+        let activeDeckRunId: String? = (
+            director.backendKind == .remoteBYOK
+            && hasActiveVerifiedRemoteSessionForCurrentHost
+            && snapshot.curatedArtboardDeck != nil
+            && (trimmedPrompt?.isEmpty == false)
+        ) ? verifiedRemoteRunId : nil
+
+        let input = ArtboardDirectorInput(
+            snapshot: snapshot,
+            sceneBrief: snapshot.localSceneBrief(),
+            outboundPayload: payload,
+            userPrompt: effectiveGoal,
+            serverBaseURL: snapshot.serverBaseURL,
+            existingRunId: activeDeckRunId,
+            consentGrant: resolvedGrant,
+            requireConsentGrant: requireConsentGrant
+        )
+
+        if director.backendKind == .remoteBYOK {
+            outboundState = .sending(host: normalizedServerHost)
+        }
+
+        let output = try await director.directArtboardDeck(input: input)
+        let result = applyEventBatchAtomically(
+            output.events,
+            recordUndo: true,
+            persistAfter: true,
+            expectedRevision: expectedRev
+        )
+
+        if director.backendKind == .remoteBYOK && result.committed {
+            markVerifiedRemoteSession(runId: output.runId, host: normalizedServerHost)
+            outboundState = .serverConfirmed(
+                host: normalizedServerHost,
+                sentBytes: output.sentWireBytes,
+                frameCount: payload.frames.count,
+                at: Date()
+            )
+        }
+        if result.committed {
+            let pageCount = snapshot.curatedArtboardDeck?.pages.count ?? 0
+            let concept = snapshot.curatedArtboardDeck?.concept ?? output.backend.displayName
+            statusBanner = "已现画 \(pageCount) 页画刊 · \(concept)"
+        }
+        return result
+    }
+
     static func validateAndDecodeStreamedArtboard(
         _ rawDocVal: JSONValue,
         snapshot: FolioSnapshot,
         enforcedLockedAssets: [String: LockedAssetRecord],
+        enforceLockedHero: Bool = true,
         errors: inout [String]
     ) -> ArtboardDocument? {
         guard case .object(let root) = rawDocVal else {
@@ -1346,7 +1454,7 @@ extension SurfaceStore {
             return nil
         }()
 
-        if let lockedHero = lockedCoverToken {
+        if enforceLockedHero, let lockedHero = lockedCoverToken {
             var collectedPhotos: [ArtboardPhotoNode] = []
             func collectPhotos(_ list: [ArtboardNode]) {
                 for item in list {
@@ -1358,8 +1466,10 @@ extension SurfaceStore {
                 }
             }
             collectPhotos(doc.nodes)
-            let heroCandidates = collectedPhotos.filter { $0.role == .hero }
-            let primaryHero = heroCandidates.first ?? collectedPhotos.first
+            let basePhotos = collectedPhotos.filter { $0.matte != .person }
+            let pool = basePhotos.isEmpty ? collectedPhotos : basePhotos
+            let heroCandidates = pool.filter { $0.role == .hero }
+            let primaryHero = heroCandidates.first ?? pool.first
             if primaryHero?.asset != lockedHero {
                 errors.append("LOCKED_FRAME_OVERWRITE_FORBIDDEN:\(lockedHero)")
                 return nil
@@ -1367,6 +1477,78 @@ extension SurfaceStore {
         }
 
         return doc
+    }
+
+    static func validateAndDecodeStreamedArtboardDeck(
+        _ rawDeckVal: JSONValue,
+        snapshot: FolioSnapshot,
+        enforcedLockedAssets: [String: LockedAssetRecord],
+        errors: inout [String]
+    ) -> ArtboardDeck? {
+        guard case .object(let root) = rawDeckVal else {
+            errors.append("INVALID_ARTBOARD_DECK_OBJECT")
+            return nil
+        }
+        let schemaStr = root["schema"]?.stringValue ?? ""
+        if schemaStr != CatalogRegistry.artboardDeckSchemaId {
+            errors.append("INVALID_ARTBOARD_DECK_SCHEMA:\(schemaStr)")
+        }
+        guard let idStr = root["id"]?.stringValue, !idStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            errors.append("MISSING_ARTBOARD_DECK_ID")
+            return nil
+        }
+        guard let titleStr = root["title"]?.stringValue, !titleStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            errors.append("MISSING_ARTBOARD_DECK_TITLE")
+            return nil
+        }
+        guard let conceptStr = root["concept"]?.stringValue, !conceptStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            errors.append("MISSING_ARTBOARD_DECK_CONCEPT")
+            return nil
+        }
+        guard let pagesArr = root["pages"]?.arrayValue, !pagesArr.isEmpty, pagesArr.count <= 12 else {
+            errors.append("INVALID_ARTBOARD_DECK_PAGES_COUNT")
+            return nil
+        }
+
+        var seenPageIds = Set<String>()
+        var decodedPages: [ArtboardDocument] = []
+        for (pIdx, pageVal) in pagesArr.enumerated() {
+            guard let pageDoc = validateAndDecodeStreamedArtboard(
+                pageVal,
+                snapshot: snapshot,
+                enforcedLockedAssets: enforcedLockedAssets,
+                enforceLockedHero: pIdx == 0,
+                errors: &errors
+            ) else {
+                return nil
+            }
+            if !seenPageIds.insert(pageDoc.id).inserted {
+                errors.append("DUPLICATE_ARTBOARD_DECK_PAGE_ID:\(pageDoc.id)")
+                return nil
+            }
+            decodedPages.append(pageDoc)
+        }
+
+        var decodedPost: ArtboardDeckPost?
+        if let postVal = root["post"], postVal != .null {
+            guard let p = try? postVal.decode(ArtboardDeckPost.self),
+                  !p.caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else {
+                errors.append("INVALID_ARTBOARD_DECK_POST")
+                return nil
+            }
+            decodedPost = p
+        }
+
+        guard errors.isEmpty else { return nil }
+        return ArtboardDeck(
+            schema: schemaStr,
+            id: idStr,
+            title: titleStr,
+            concept: conceptStr,
+            pages: decodedPages,
+            post: decodedPost
+        )
     }
 
     static func applyRFC6902PatchToJSONValue(
