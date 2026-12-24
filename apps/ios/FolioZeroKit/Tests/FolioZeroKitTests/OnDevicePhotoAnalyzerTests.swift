@@ -306,6 +306,122 @@ final class OnDevicePhotoAnalyzerTests: XCTestCase {
         XCTAssertGreaterThan(roiSharpness, 0.50, "Sharp subject with smooth bokeh must never be flagged as blurry")
     }
 
+    // MARK: - Gate 0 Bugfix Regression: Smiling Squint & Group Photo EAR Tolerance
+
+    func testSmilingSquintAndGroupPhotoNotMisclassifiedAsClosedEyes() {
+        // 1. Open-mouth laughing lips & wide smile lips are detected cleanly
+        let laughingOuterLips: [CGPoint] = [
+            CGPoint(x: 0.28, y: 0.34),
+            CGPoint(x: 0.50, y: 0.38),
+            CGPoint(x: 0.72, y: 0.34),
+            CGPoint(x: 0.50, y: 0.20),
+        ]
+        let laughingInnerLips: [CGPoint] = [
+            CGPoint(x: 0.34, y: 0.31),
+            CGPoint(x: 0.50, y: 0.34),
+            CGPoint(x: 0.66, y: 0.31),
+            CGPoint(x: 0.50, y: 0.23),
+        ]
+        XCTAssertTrue(
+            OnDevicePhotoAnalyzer.detectSmile(outerLipPoints: laughingOuterLips, innerLipPoints: laughingInnerLips),
+            "Big open-mouth laugh should be detected as smiling"
+        )
+
+        let neutralClosedLips: [CGPoint] = [
+            CGPoint(x: 0.38, y: 0.28),
+            CGPoint(x: 0.50, y: 0.30),
+            CGPoint(x: 0.62, y: 0.28),
+            CGPoint(x: 0.50, y: 0.26),
+        ]
+        XCTAssertFalse(
+            OnDevicePhotoAnalyzer.detectSmile(outerLipPoints: neutralClosedLips),
+            "Neutral relaxed mouth must not be misclassified as smiling"
+        )
+
+        // 2. Rotation-invariant EAR handles tilted head without shrinking eye aspect ratio
+        let tiltedOpenEye: [CGPoint] = [
+            CGPoint(x: 0.20, y: 0.50),
+            CGPoint(x: 0.30, y: 0.58),
+            CGPoint(x: 0.40, y: 0.60),
+            CGPoint(x: 0.32, y: 0.51),
+        ]
+        let tiltedEAR = OnDevicePhotoAnalyzer.computeEyeAspectRatio(points: tiltedOpenEye) ?? 0
+        XCTAssertGreaterThan(tiltedEAR, 0.18, "Tilted open eye should keep EAR above open threshold")
+
+        // 3. Laughing squint (EAR 0.115 with smile) must NEVER be flagged as eyes closed (false)
+        let soloLaughingSquint = OnDevicePhotoAnalyzer.evaluateEyesOpenDecision(faceSignals: [
+            .init(averageEAR: 0.115, isSmiling: true, faceAreaRatio: 0.08),
+        ])
+        XCTAssertNotEqual(soloLaughingSquint, false, "Laughing squint portrait must not be marked eyesOpenDetected == false")
+
+        // 4. Natural narrow/almond eyes (EAR 0.125 without smile) must not be falsely flagged closed under relaxed floor (0.105)
+        let naturalNarrowEyes = OnDevicePhotoAnalyzer.evaluateEyesOpenDecision(faceSignals: [
+            .init(averageEAR: 0.125, isSmiling: false, faceAreaRatio: 0.07),
+        ])
+        XCTAssertNotEqual(naturalNarrowEyes, false, "Moderate narrow eyes (EAR 0.125) must not be treated as blinked")
+
+        // 5. Group photo where largest foreground friend laughs with squinty eyes (0.10) while 2 friends are open (0.24)
+        let groupLaughingDecision = OnDevicePhotoAnalyzer.evaluateEyesOpenDecision(faceSignals: [
+            .init(averageEAR: 0.10, isSmiling: true, faceAreaRatio: 0.06),
+            .init(averageEAR: 0.24, isSmiling: true, faceAreaRatio: 0.04),
+            .init(averageEAR: 0.23, isSmiling: false, faceAreaRatio: 0.035),
+        ])
+        XCTAssertEqual(groupLaughingDecision, true, "Happy group photo with laughing squint and open companions must remain eyes-open")
+
+        // 6. Small distant face in group shot (area < 0.025 on 512px buffer) must not trigger false closed-eye verdict
+        let tinyFaceDecision = OnDevicePhotoAnalyzer.evaluateEyesOpenDecision(faceSignals: [
+            .init(averageEAR: 0.09, isSmiling: false, faceAreaRatio: 0.015),
+        ])
+        XCTAssertNotEqual(tinyFaceDecision, false, "Low-resolution small face landmarks must not falsely cull as closed eyes")
+
+        // 7. Genuine solo non-smiling tight blink (EAR 0.07, large face) still flags closed eyes
+        let genuineSoloBlink = OnDevicePhotoAnalyzer.evaluateEyesOpenDecision(faceSignals: [
+            .init(averageEAR: 0.07, isSmiling: false, faceAreaRatio: 0.09),
+        ])
+        XCTAssertEqual(genuineSoloBlink, false, "Clear solo non-smiling blink must still be detected as closed eyes")
+
+        // 8. Standalone multi-person group photo is NEVER auto-culled as "眼睛闭了", even if eyesOpenDetected were false
+        let groupFrame = SemanticFrame(
+            assetToken: "asset://gate0/group_laugh",
+            aspectRatio: 1.33,
+            orientation: .landscape,
+            aestheticsScore: 0.82,
+            sharpnessScore: 0.78,
+            sceneCategory: .portrait,
+            semanticTags: ["people", "dining_room"],
+            dominantPalette: ["#222222", "#888888", "#CCCCCC", "#AA7755", "#EFEFEF"],
+            saliencyBox: SaliencyBox(x: 0.1, y: 0.1, width: 0.8, height: 0.8),
+            clusterId: "cluster_01",
+            relativeStopLabel: "第 01 张 · 人像",
+            capturedTimeBucket: "19:00-20:00",
+            containsPortrait: true,
+            groupScale: .group
+        )
+        let groupMeta = FrameLocalMetadata(
+            hasReliableCaptureTime: true,
+            eyesOpenDetected: false,
+            detectedFaceCount: 3,
+            peopleCountBucket: .smallGroup
+        )
+        XCTAssertFalse(
+            OnDevicePhotoAnalyzer.shouldAutoCullForClosedEyes(frame: groupFrame, metadata: groupMeta, remainingSelectedCount: 4),
+            "Unique multi-person group photo must never be auto-culled as 眼睛闭了"
+        )
+
+        var soloFrame = groupFrame
+        soloFrame.groupScale = .solo
+        let soloMeta = FrameLocalMetadata(
+            hasReliableCaptureTime: true,
+            eyesOpenDetected: false,
+            detectedFaceCount: 1,
+            peopleCountBucket: .solo
+        )
+        XCTAssertTrue(
+            OnDevicePhotoAnalyzer.shouldAutoCullForClosedEyes(frame: soloFrame, metadata: soloMeta, remainingSelectedCount: 4),
+            "Clear solo closed-eye portrait in a multi-photo batch can still be culled"
+        )
+    }
+
     // MARK: - Synthetic Image Helpers
 
     private func makeJPEGData(from cgImage: CGImage, exifDateTimeOriginal: String?) throws -> Data {

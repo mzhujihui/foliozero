@@ -598,6 +598,140 @@ final class SchemeCArtboardTests: XCTestCase {
         XCTAssertGreaterThan(b2, 235)
     }
 
+    // MARK: - Gate 0 Bugfix Regression: R4 Dark-Background Light Headline Preservation
+
+    func testR4DarkPosterLightHeadlineNeverDarkenedByBrightCornerOverlapOrTranslucentScrim() throws {
+        // Case A: Dark poster (#14161C) with bright cream headline (#F4EFE6) whose bottom-right corner clips a bright highlight rect,
+        // plus Case B: Dark poster with a translucent light glass panel (#FFFFFF1E) behind a bright headline,
+        // plus Case C: Dark poster with a transparent-white -> dark gradient scrim behind a bright headline at the bottom,
+        // plus Case D: Dark poster with a warm medium-light headline over a dark-midtone band (must brighten upward, never darken).
+        let ds = ArtboardDesignSystem(
+            palette: [
+                "darkBg": "#14161C",
+                "cream": "#F4EFE6",
+                "warmSand": "#B89A72",
+                "brightPatch": "#EAEAEA",
+                "glassTint": "color(display-p3 1 1 1 / 0.14)",
+                "darkMid": "#4B4E56",
+                "whiteCard": "#F5F2EA",
+                "softLight": "#E6E2D8",
+            ],
+            gradients: [
+                "bottomDarkScrim": ArtboardGradient(
+                    x1: 0, y1: 0, x2: 0, y2: 1,
+                    stops: [
+                        ArtboardGradientStop(offset: 0.0, color: "#FFFFFF", opacity: 0.0),
+                        ArtboardGradientStop(offset: 1.0, color: "#0D0F14", opacity: 0.92),
+                    ]
+                ),
+            ],
+            fonts: [
+                "hero": ArtboardFontStyle(family: .SongtiSC, weight: .bold, size: 78, fill: "cream"),
+                "heroWarm": ArtboardFontStyle(family: .SongtiSC, weight: .bold, size: 72, fill: "warmSand"),
+                "cardCap": ArtboardFontStyle(family: .PingFangSC, weight: .regular, size: 26, fill: "softLight"),
+            ]
+        )
+
+        let doc = ArtboardDocument(
+            id: "r4-dark-poster-headline-regression",
+            direction: ArtboardDirection(
+                title: "深色底亮标题回归测试",
+                concept: "验证深色海报上浅色大标题不被 R4 误压暗",
+                voice: "客观",
+                why: "回归测试",
+                axes: ArtboardDirectionAxes(layout: "海报", palette: "深底亮字", type: "宋体", material: "无", density: .airy, voice: "测试")
+            ),
+            canvas: ArtboardCanvas(width: 1200, height: 1600, publishMode: .carousel34, background: "darkBg"),
+            designSystem: ds,
+            nodes: [
+                // Isolated bright highlight touching only the bottom-right corner of headline A
+                .rect(ArtboardRectNode(id: "corner-highlight", x: 860, y: 180, w: 220, h: 100, fill: "brightPatch")),
+                .text(ArtboardTextNode(
+                    id: "headline-corner-overlap",
+                    role: .headline,
+                    x: 80, y: 80, w: 960, h: 160,
+                    text: "夜色街头纪行",
+                    style: "hero"
+                )),
+                // Translucent glass panel on dark canvas behind headline B
+                .rect(ArtboardRectNode(id: "glass-panel", x: 80, y: 320, w: 960, h: 170, fill: "glassTint")),
+                .text(ArtboardTextNode(
+                    id: "headline-over-glass",
+                    role: .headline,
+                    x: 100, y: 340, w: 920, h: 130,
+                    text: "半透磨砂亮标题",
+                    style: "hero"
+                )),
+                // Transparent-white -> opaque-dark gradient scrim with headline C over the dark bottom
+                .rect(ArtboardRectNode(id: "scrim-rect", x: 80, y: 560, w: 960, h: 320, fill: "bottomDarkScrim")),
+                .text(ArtboardTextNode(
+                    id: "headline-over-scrim",
+                    role: .headline,
+                    x: 100, y: 740, w: 920, h: 120,
+                    text: "渐暗底托主标题",
+                    style: "hero"
+                )),
+                // Warm sand headline over a dark-midtone band (must brighten upward, never darken to muddy brown)
+                .rect(ArtboardRectNode(id: "mid-dark-band", x: 80, y: 940, w: 960, h: 160, fill: "darkMid")),
+                .text(ArtboardTextNode(
+                    id: "headline-warm-brighten",
+                    role: .headline,
+                    x: 100, y: 960, w: 920, h: 120,
+                    text: "暖沙色应提亮而非压暗",
+                    style: "heroWarm"
+                )),
+                // Control case: light caption sitting completely inside a solid white card MUST still darken for contrast
+                .rect(ArtboardRectNode(id: "solid-white-card", x: 80, y: 1180, w: 960, h: 140, fill: "whiteCard")),
+                .text(ArtboardTextNode(
+                    id: "caption-on-white-card",
+                    role: .caption,
+                    x: 100, y: 1210, w: 920, h: 60,
+                    text: "白底卡片上的浅字仍应压深以保证可读性",
+                    style: "cardCap"
+                )),
+            ]
+        )
+
+        let report = ArtboardConstraintSolver.solve(document: doc, assets: [:])
+        let darkBgLum = try XCTUnwrap(ArtboardColor.parse("#14161C")).relativeLuminance
+        let whiteCardLum = try XCTUnwrap(ArtboardColor.parse("#F5F2EA")).relativeLuminance
+
+        func resolvedFillColor(id: String) throws -> ArtboardColor {
+            let node = try XCTUnwrap(report.document.nodes.compactMap { n -> ArtboardTextNode? in
+                if case .text(let t) = n, t.id == id { return t }
+                return nil
+            }.first)
+            let style = report.document.resolveTextStyle(for: node)
+            return report.document.designSystem.resolveSolidColor(style.fill)
+        }
+
+        // Case A: Must remain bright cream (luminance >= 0.75) and high contrast against dark background
+        let colA = try resolvedFillColor(id: "headline-corner-overlap")
+        XCTAssertGreaterThanOrEqual(colA.relativeLuminance, 0.75, "Dark poster headline with corner highlight overlap must stay bright, got lum=\(colA.relativeLuminance)")
+        XCTAssertGreaterThanOrEqual(ArtboardColor.contrastRatio(colA.relativeLuminance, darkBgLum), 10.0)
+
+        // Case B: Translucent white glass tint over dark canvas must NOT fool R4 into darkening the light headline
+        let colB = try resolvedFillColor(id: "headline-over-glass")
+        XCTAssertGreaterThanOrEqual(colB.relativeLuminance, 0.75, "Headline over translucent dark glass must stay bright, got lum=\(colB.relativeLuminance)")
+
+        // Case C: Transparent-white -> dark gradient scrim must NOT darken the light headline at the dark bottom
+        let colC = try resolvedFillColor(id: "headline-over-scrim")
+        XCTAssertGreaterThanOrEqual(colC.relativeLuminance, 0.75, "Headline over bottom dark gradient scrim must stay bright, got lum=\(colC.relativeLuminance)")
+
+        // Case D: Warm sand headline on dark-midtone band must brighten upward (not darken into muddy brown)
+        let originalWarmLum = try XCTUnwrap(ArtboardColor.parse("#B89A72")).relativeLuminance
+        let colD = try resolvedFillColor(id: "headline-warm-brighten")
+        XCTAssertGreaterThanOrEqual(colD.relativeLuminance, originalWarmLum, "Headline on dark-mid band on dark poster must brighten upward, not darken")
+
+        // Control case: Light caption completely on solid white card must still darken to >= 4.5:1
+        let colWhiteCard = try resolvedFillColor(id: "caption-on-white-card")
+        XCTAssertGreaterThanOrEqual(
+            ArtboardColor.contrastRatio(colWhiteCard.relativeLuminance, whiteCardLum),
+            4.45,
+            "Light caption inside solid white card must still be darkened for WCAG AA contrast"
+        )
+    }
+
     private func sampleRGB(from cgImage: CGImage, atTopLeftX x: Int, y: Int) throws -> (UInt8, UInt8, UInt8) {
         let w = cgImage.width
         let h = cgImage.height

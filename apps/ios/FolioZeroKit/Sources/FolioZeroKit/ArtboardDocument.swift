@@ -1587,14 +1587,18 @@ public struct ArtboardColor: Sendable, Equatable {
 
     /// R4 OKLCH lightness-preserving adjustment: holds hue constant, minimally moves lightness until
     /// WCAG contrast >= targetRatio, reducing chroma if needed to remain inside Display P3 gamut.
-    public func adjustedForContrast(against bgLuminance: Double, targetRatio: Double) -> (deltaL: Double, color: ArtboardColor)? {
+    public func adjustedForContrast(
+        against bgLuminance: Double,
+        targetRatio: Double,
+        allowedDirections: [Double] = [-1.0, 1.0]
+    ) -> (deltaL: Double, color: ArtboardColor)? {
         let (lr, lg, lb) = toLinearSRGB()
         let lab = Self.linearSRGBToOKLab(lr, lg, lb)
         let C = hypot(lab.a, lab.b)
         let H = atan2(lab.b, lab.a)
 
         var best: (Double, ArtboardColor)?
-        for dir in [-1.0, 1.0] {
+        for dir in allowedDirections {
             var lo = 0.0
             var hi = 1.0
             var lastP3: (Double, Double, Double) = (0, 0, 0)

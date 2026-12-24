@@ -1681,43 +1681,140 @@ public enum ArtboardConstraintSolver {
         violations: inout [ArtboardSolverViolation]
     ) {
         let ds = doc.designSystem
+        let canvasRect = CGRect(x: 0, y: 0, width: doc.canvas.width, height: doc.canvas.height)
+
+        func interpolateGradient(
+            _ g: ArtboardGradient,
+            at localPt: CGPoint,
+            in bbox: CGRect,
+            currentColor: String?,
+            nodeOpacity: Double
+        ) -> (lum: Double, alpha: Double) {
+            let sortedStops = g.stops.sorted { $0.offset < $1.offset }
+            guard !sortedStops.isEmpty else { return (0.0, 0.0) }
+
+            let sx = Double(bbox.minX) + g.x1 * Double(bbox.width)
+            let sy = Double(bbox.minY) + g.y1 * Double(bbox.height)
+            let ex = Double(bbox.minX) + g.x2 * Double(bbox.width)
+            let ey = Double(bbox.minY) + g.y2 * Double(bbox.height)
+            let vx = ex - sx
+            let vy = ey - sy
+            let lenSq = vx * vx + vy * vy
+            let t: Double
+            if lenSq > 1e-6 {
+                let rawT = ((Double(localPt.x) - sx) * vx + (Double(localPt.y) - sy) * vy) / lenSq
+                t = min(1.0, max(0.0, rawT))
+            } else {
+                t = 0.5
+            }
+
+            func stopLumAndAlpha(_ stop: ArtboardGradientStop) -> (Double, Double) {
+                let c = ds.resolveSolidColor(stop.color, currentColor: currentColor)
+                let a = min(1.0, max(0.0, c.a * (stop.opacity ?? 1.0) * nodeOpacity))
+                return (c.relativeLuminance, a)
+            }
+
+            if t <= sortedStops.first!.offset {
+                return stopLumAndAlpha(sortedStops.first!)
+            }
+            if t >= sortedStops.last!.offset {
+                return stopLumAndAlpha(sortedStops.last!)
+            }
+            for i in 0..<(sortedStops.count - 1) {
+                let s0 = sortedStops[i]
+                let s1 = sortedStops[i + 1]
+                if t >= s0.offset && t <= s1.offset {
+                    let span = max(1e-6, s1.offset - s0.offset)
+                    let frac = (t - s0.offset) / span
+                    let (l0, a0) = stopLumAndAlpha(s0)
+                    let (l1, a1) = stopLumAndAlpha(s1)
+                    return (l0 + (l1 - l0) * frac, a0 + (a1 - a0) * frac)
+                }
+            }
+            return stopLumAndAlpha(sortedStops.last!)
+        }
+
+        func paintSample(
+            _ paintToken: String?,
+            at localPt: CGPoint,
+            in bbox: CGRect,
+            currentColor: String?,
+            nodeOpacity: Double
+        ) -> (lum: Double, alpha: Double) {
+            switch ds.resolvePaint(paintToken, currentColor: currentColor) {
+            case .solid(let c):
+                return (c.relativeLuminance, min(1.0, max(0.0, c.a * nodeOpacity)))
+            case .gradient(let g):
+                return interpolateGradient(g, at: localPt, in: bbox, currentColor: currentColor, nodeOpacity: nodeOpacity)
+            case .none:
+                return (0.0, 0.0)
+            }
+        }
 
         func paintLuminances(_ paintToken: String?, currentColor: String?) -> [Double] {
             switch ds.resolvePaint(paintToken, currentColor: currentColor) {
             case .solid(let c):
                 return [c.relativeLuminance]
             case .gradient(let g):
-                return g.stops.map { ds.resolveSolidColor($0.color, currentColor: currentColor).relativeLuminance }
+                let visible = g.stops.compactMap { stop -> Double? in
+                    let c = ds.resolveSolidColor(stop.color, currentColor: currentColor)
+                    let a = c.a * (stop.opacity ?? 1.0)
+                    return a >= 0.15 ? c.relativeLuminance : nil
+                }
+                return visible.isEmpty ? [0.0] : visible
             case .none:
                 return [0.0]
             }
         }
 
-        enum BackgroundHit {
-            case paint(String, String?)
-            case photo(ArtboardPhotoNode, CGPoint, FlattenedItem)
-        }
+        let canvasCenterPt = CGPoint(x: doc.canvas.width * 0.5, y: doc.canvas.height * 0.5)
+        let canvasBgLum = paintSample(
+            doc.canvas.background,
+            at: canvasCenterPt,
+            in: canvasRect,
+            currentColor: nil,
+            nodeOpacity: 1.0
+        ).lum
 
-        func backgroundAt(_ canvasPt: CGPoint, belowZ z: Int) -> BackgroundHit {
+        func compositedBackgroundLuminance(
+            at canvasPt: CGPoint,
+            belowZ z: Int,
+            fgLum: Double,
+            textW: Double,
+            textH: Double
+        ) -> Double {
+            var overlays: [(lum: Double, alpha: Double)] = []
+            var baseLum: Double?
+
             for idx in stride(from: min(z - 1, flat.count - 1), through: 0, by: -1) {
                 let it = flat[idx]
-                guard it.opacity >= 0.5 else { continue }
+                guard it.opacity >= 0.03 else { continue }
                 let inv = it.transform.inverted()
                 let localPt = canvasPt.applying(inv)
 
                 switch it.node {
                 case .rect(let r):
-                    if let fill = r.fill, fill != "none",
-                       CGRect(x: r.x, y: r.y, width: r.w, height: r.h).contains(localPt)
-                    {
-                        return .paint(fill, it.currentColor)
+                    let rect = CGRect(x: r.x, y: r.y, width: r.w, height: r.h)
+                    if let fill = r.fill, fill != "none", rect.contains(localPt) {
+                        let sample = paintSample(fill, at: localPt, in: rect, currentColor: it.currentColor, nodeOpacity: it.opacity)
+                        if sample.alpha >= 0.98 {
+                            baseLum = sample.lum
+                        } else if sample.alpha >= 0.03 {
+                            overlays.append(sample)
+                        }
                     }
                 case .ellipse(let e):
                     if let fill = e.fill, fill != "none" {
                         let dx = (Double(localPt.x) - e.cx) / max(1e-6, e.rx)
                         let dy = (Double(localPt.y) - e.cy) / max(1e-6, e.ry)
                         if dx * dx + dy * dy <= 1.0 {
-                            return .paint(fill, it.currentColor)
+                            let bbox = CGRect(x: e.cx - e.rx, y: e.cy - e.ry, width: 2 * e.rx, height: 2 * e.ry)
+                            let sample = paintSample(fill, at: localPt, in: bbox, currentColor: it.currentColor, nodeOpacity: it.opacity)
+                            if sample.alpha >= 0.98 {
+                                baseLum = sample.lum
+                            } else if sample.alpha >= 0.03 {
+                                overlays.append(sample)
+                            }
                         }
                     }
                 case .path(let p):
@@ -1725,27 +1822,86 @@ public enum ArtboardConstraintSolver {
                        let parsed = try? ArtboardSVGPathParser.parse(p.d),
                        parsed.polygons.contains(where: { pointInPolygon(localPt, $0) })
                     {
-                        return .paint(fill, it.currentColor)
+                        let bbox = leafLocalBBox(for: it.node)
+                        let sample = paintSample(fill, at: localPt, in: bbox, currentColor: it.currentColor, nodeOpacity: it.opacity)
+                        if sample.alpha >= 0.98 {
+                            baseLum = sample.lum
+                        } else if sample.alpha >= 0.03 {
+                            overlays.append(sample)
+                        }
                     }
                 case .text(let t):
-                    if let badge = t.badge, leafLocalBBox(for: it.node).contains(localPt) {
-                        return .paint(badge.fill, it.currentColor)
+                    let bbox = leafLocalBBox(for: it.node)
+                    if let badge = t.badge, bbox.contains(localPt) {
+                        let sample = paintSample(badge.fill, at: localPt, in: bbox, currentColor: it.currentColor, nodeOpacity: it.opacity)
+                        if sample.alpha >= 0.98 {
+                            baseLum = sample.lum
+                        } else if sample.alpha >= 0.03 {
+                            overlays.append(sample)
+                        }
                     }
                 case .photo(let p):
                     let (win, mask) = ArtboardMaskGeometry.photoWindow(for: p)
                     if win.contains(localPt) {
-                        return .photo(p, localPt, it)
-                    }
-                    if (mask.shape == .polaroid || mask.shape == .stampNotch) &&
+                        let photoLum: Double
+                        if let asset = assets[p.asset],
+                           let cgImage = imageProvider?(asset.file) ?? ArtboardBuiltInLibrary.loadCGImage(for: asset.file)
+                        {
+                            let crop = photoCrops[pathKey(it.path)]
+                                ?? (p.id.flatMap { photoCrops[$0] })
+                                ?? computeCropRect(photo: p, asset: asset).crop
+                            let s = Double(win.width) / max(1, Double(crop.width))
+                            let sx = Double(crop.minX) + (Double(localPt.x) - Double(win.minX)) / s
+                            let sy = Double(crop.minY) + (Double(localPt.y) - Double(win.minY)) / s
+                            let rw = max(8, textW / 3.0 / s)
+                            let rh = max(8, textH / 3.0 / s)
+                            let sampleRect = CGRect(x: sx - rw * 0.5, y: sy - rh * 0.5, width: rw, height: rh)
+                            let (meanLum, stdLum) = sampleImageRegionLuminance(
+                                cgImage: cgImage,
+                                assetPixelSize: asset.cgPixelSize,
+                                rect: sampleRect,
+                                grade: p.grade
+                            )
+                            let extreme = fgLum < meanLum ? min(1, meanLum + stdLum * 0.6) : max(0, meanLum - stdLum * 0.6)
+                            photoLum = meanLum + (extreme - meanLum) * 0.5
+                        } else {
+                            photoLum = 0.25
+                        }
+                        if it.opacity >= 0.98 {
+                            baseLum = photoLum
+                        } else {
+                            overlays.append((photoLum, it.opacity))
+                        }
+                    } else if (mask.shape == .polaroid || mask.shape == .stampNotch) &&
                         CGRect(x: p.x, y: p.y, width: p.w, height: p.h).contains(localPt)
                     {
-                        return .paint(mask.frameFill, it.currentColor)
+                        let bbox = CGRect(x: p.x, y: p.y, width: p.w, height: p.h)
+                        let sample = paintSample(mask.frameFill, at: localPt, in: bbox, currentColor: it.currentColor, nodeOpacity: it.opacity)
+                        if sample.alpha >= 0.98 {
+                            baseLum = sample.lum
+                        } else if sample.alpha >= 0.03 {
+                            overlays.append(sample)
+                        }
                     }
                 default:
                     break
                 }
+
+                if baseLum != nil { break }
             }
-            return .paint(doc.canvas.background, nil)
+
+            var lum = baseLum ?? paintSample(
+                doc.canvas.background,
+                at: canvasPt,
+                in: canvasRect,
+                currentColor: nil,
+                nodeOpacity: 1.0
+            ).lum
+
+            for layer in overlays.reversed() {
+                lum = layer.alpha * layer.lum + (1.0 - layer.alpha) * lum
+            }
+            return lum
         }
 
         for item in flat {
@@ -1763,68 +1919,148 @@ public enum ArtboardConstraintSolver {
             let fgColor = ds.resolveSolidColor(style.fill, currentColor: item.currentColor)
             let fgLum = fgColor.relativeLuminance
 
-            var worstContrast = Double.greatestFiniteMagnitude
-            var worstBgLum = 0.5
-
+            var sampleLums: [Double] = []
             if let stroke = tNode.stroke, stroke.width >= 2 {
-                for bLum in paintLuminances(stroke.color, currentColor: item.currentColor) {
-                    let c = ArtboardColor.contrastRatio(fgLum, bLum)
-                    if c < worstContrast { worstContrast = c; worstBgLum = bLum }
-                }
+                sampleLums = paintLuminances(stroke.color, currentColor: item.currentColor)
             } else if let badge = tNode.badge {
-                for bLum in paintLuminances(badge.fill, currentColor: item.currentColor) {
-                    let c = ArtboardColor.contrastRatio(fgLum, bLum)
-                    if c < worstContrast { worstContrast = c; worstBgLum = bLum }
-                }
+                sampleLums = paintLuminances(badge.fill, currentColor: item.currentColor)
             } else {
                 let uSamples = [0.1, 0.5, 0.9]
                 let vSamples = [0.2, 0.5, 0.8]
+                sampleLums.reserveCapacity(uSamples.count * vSamples.count)
                 for u in uSamples {
                     for v in vSamples {
                         let localSample = CGPoint(x: tNode.x + tNode.w * u, y: tNode.y + tNode.h * v)
                         let canvasSample = localSample.applying(item.transform)
-                        switch backgroundAt(canvasSample, belowZ: item.z) {
-                        case .paint(let pToken, let curCol):
-                            for bLum in paintLuminances(pToken, currentColor: curCol) {
-                                let c = ArtboardColor.contrastRatio(fgLum, bLum)
-                                if c < worstContrast { worstContrast = c; worstBgLum = bLum }
-                            }
-                        case .photo(let photoNode, let localPt, let photoItem):
-                            guard let asset = assets[photoNode.asset],
-                                  let cgImage = imageProvider?(asset.file) ?? ArtboardBuiltInLibrary.loadCGImage(for: asset.file)
-                            else {
-                                // Without image bytes, estimate conservative neutral midtone
-                                let c = ArtboardColor.contrastRatio(fgLum, 0.25)
-                                if c < worstContrast { worstContrast = c; worstBgLum = 0.25 }
-                                continue
-                            }
-                            let crop = photoCrops[pathKey(photoItem.path)]
-                                ?? (photoNode.id.flatMap { photoCrops[$0] })
-                                ?? computeCropRect(photo: photoNode, asset: asset).crop
-                            let (win, _) = ArtboardMaskGeometry.photoWindow(for: photoNode)
-                            let s = Double(win.width) / max(1, Double(crop.width))
-                            let sx = Double(crop.minX) + (Double(localPt.x) - Double(win.minX)) / s
-                            let sy = Double(crop.minY) + (Double(localPt.y) - Double(win.minY)) / s
-                            let rw = max(8, tNode.w / 3.0 / s)
-                            let rh = max(8, tNode.h / 3.0 / s)
-                            let sampleRect = CGRect(x: sx - rw * 0.5, y: sy - rh * 0.5, width: rw, height: rh)
-                            let (meanLum, stdLum) = sampleImageRegionLuminance(
-                                cgImage: cgImage,
-                                assetPixelSize: asset.cgPixelSize,
-                                rect: sampleRect,
-                                grade: photoNode.grade
-                            )
-                            let extreme = fgLum < meanLum ? min(1, meanLum + stdLum * 0.6) : max(0, meanLum - stdLum * 0.6)
-                            let lw = meanLum + (extreme - meanLum) * 0.5
-                            let c = ArtboardColor.contrastRatio(fgLum, lw)
-                            if c < worstContrast { worstContrast = c; worstBgLum = lw }
-                        }
+                        let bLum = compositedBackgroundLuminance(
+                            at: canvasSample,
+                            belowZ: item.z,
+                            fgLum: fgLum,
+                            textW: tNode.w,
+                            textH: tNode.h
+                        )
+                        sampleLums.append(bLum)
                     }
                 }
             }
 
-            if worstContrast < targetRatio - 0.01 {
-                if let fixed = fgColor.adjustedForContrast(against: worstBgLum, targetRatio: targetRatio + 0.05) {
+            guard !sampleLums.isEmpty else { continue }
+
+            var worstContrast = Double.greatestFiniteMagnitude
+            var worstBgLum = sampleLums[0]
+            for bLum in sampleLums {
+                let c = ArtboardColor.contrastRatio(fgLum, bLum)
+                if c < worstContrast {
+                    worstContrast = c
+                    worstBgLum = bLum
+                }
+            }
+
+            guard worstContrast < targetRatio - 0.01 else { continue }
+
+            let sortedLums = sampleLums.sorted()
+            let medianBgLum = sortedLums[sortedLums.count / 2]
+            let p75BgLum = sortedLums[min(sortedLums.count - 1, (sortedLums.count * 3) / 4)]
+            let isDarkBackground = (medianBgLum < 0.24) || (canvasBgLum < 0.14 && medianBgLum < 0.32)
+            let isLightHeadline = isLarge && fgLum >= 0.45
+
+            if isDarkBackground {
+                // On a dark poster / predominantly dark background, light headlines must NEVER be reverse-darkened
+                // into muddy dark gray-brown due to isolated bright highlights or midtone overlaps.
+                let passCount = sampleLums.filter { ArtboardColor.contrastRatio(fgLum, $0) >= targetRatio - 0.05 }.count
+                let medianPasses = ArtboardColor.contrastRatio(fgLum, medianBgLum) >= targetRatio - 0.05
+                if isLightHeadline && medianPasses && passCount * 3 >= sampleLums.count * 2 {
+                    // Already bright and clearly legible over >= 2/3 of its dark footprint; only nudge brighter if helpful.
+                    if fgLum < 0.85,
+                       let brightened = fgColor.adjustedForContrast(
+                           against: p75BgLum,
+                           targetRatio: targetRatio + 0.05,
+                           allowedDirections: [1.0]
+                       ),
+                       brightened.color.relativeLuminance > fgLum + 0.02
+                    {
+                        let fromStr = style.fill
+                        let toStr = brightened.color.cssString
+                        tNode.fill = toStr
+                        mutateNode(in: &doc.nodes, at: item.path) { $0 = .text(tNode) }
+                        changes.append(ArtboardSolverChange(
+                            rule: .R4,
+                            nodeId: label,
+                            action: "lightness",
+                            detail: String(format: "Brightened OKLCH lightness on dark background (contrast %.2f -> >= %.1f)", worstContrast, targetRatio),
+                            fromValue: fromStr,
+                            toValue: toStr
+                        ))
+                    }
+                    continue
+                }
+
+                // Prefer brightening strictly upward so text on dark backgrounds stays luminous and legible.
+                let brightenTargetLum = isLightHeadline ? max(medianBgLum, p75BgLum) : worstBgLum
+                if let brightened = fgColor.adjustedForContrast(
+                    against: worstBgLum,
+                    targetRatio: targetRatio + 0.05,
+                    allowedDirections: [1.0]
+                ) ?? (brightenTargetLum < worstBgLum
+                    ? fgColor.adjustedForContrast(
+                        against: brightenTargetLum,
+                        targetRatio: targetRatio + 0.05,
+                        allowedDirections: [1.0]
+                    )
+                    : nil),
+                    ArtboardColor.contrastRatio(brightened.color.relativeLuminance, medianBgLum) >= targetRatio - 0.05
+                {
+                    let fromStr = style.fill
+                    let toStr = brightened.color.cssString
+                    tNode.fill = toStr
+                    mutateNode(in: &doc.nodes, at: item.path) { $0 = .text(tNode) }
+                    changes.append(ArtboardSolverChange(
+                        rule: .R4,
+                        nodeId: label,
+                        action: "lightness",
+                        detail: String(format: "Adjusted OKLCH lightness upward on dark background (contrast %.2f -> >= %.1f)", worstContrast, targetRatio),
+                        fromValue: fromStr,
+                        toValue: toStr
+                    ))
+                } else {
+                    // Background crosses bright highlights on a dark poster -> use a dark translucent scrim plate
+                    // so the headline stays crisp and bright rather than turning muddy dark gray-brown.
+                    let darkPlateBase: ArtboardColor = {
+                        if case .solid(let canvasCol) = ds.resolvePaint(doc.canvas.background, currentColor: nil),
+                           canvasCol.relativeLuminance < 0.14
+                        {
+                            return canvasCol
+                        }
+                        return ArtboardColor(space: .displayP3, r: 0.08, g: 0.09, b: 0.11, a: 1.0)
+                    }()
+                    let scrimFill = darkPlateBase.withAlpha(0.84).cssString
+                    tNode.badge = ArtboardTextBadge(fill: scrimFill, padX: 12, padY: 6, radius: 10)
+                    let badgeLum = darkPlateBase.relativeLuminance
+                    if ArtboardColor.contrastRatio(fgLum, badgeLum) < targetRatio,
+                       let lightFix = fgColor.adjustedForContrast(
+                           against: badgeLum,
+                           targetRatio: targetRatio + 0.05,
+                           allowedDirections: [1.0]
+                       )
+                    {
+                        tNode.fill = lightFix.color.cssString
+                    }
+                    mutateNode(in: &doc.nodes, at: item.path) { $0 = .text(tNode) }
+                    changes.append(ArtboardSolverChange(
+                        rule: .R4,
+                        nodeId: label,
+                        action: "autoBadge",
+                        detail: "Added dark translucent scrim plate to keep light text readable >= \(targetRatio)"
+                    ))
+                }
+                continue
+            }
+
+            // Light or bright background context: allow normal OKLCH lightness shift when it satisfies all sampled regions.
+            if let fixed = fgColor.adjustedForContrast(against: worstBgLum, targetRatio: targetRatio + 0.05) {
+                let fixedLum = fixed.color.relativeLuminance
+                let fixedWorstContrast = sampleLums.map { ArtboardColor.contrastRatio(fixedLum, $0) }.min() ?? 0
+                if fixedWorstContrast >= targetRatio - 0.15 || fixedWorstContrast > worstContrast + 0.25 {
                     let fromStr = style.fill
                     let toStr = fixed.color.cssString
                     tNode.fill = toStr
@@ -1837,27 +2073,28 @@ public enum ArtboardConstraintSolver {
                         fromValue: fromStr,
                         toValue: toStr
                     ))
-                } else {
-                    // Background too busy for pure lightness fix -> auto add translucent paper badge
-                    let paperFill = doc.designSystem.palette["paper"] != nil
-                        ? (ArtboardColor.parse(doc.designSystem.palette["paper"] ?? "#F5F2EA") ?? .white).withAlpha(0.85).cssString
-                        : "color(display-p3 0.96 0.95 0.92 / 0.85)"
-                    tNode.badge = ArtboardTextBadge(fill: paperFill, padX: 12, padY: 6, radius: 10)
-                    let badgeLum = (ArtboardColor.parse(paperFill) ?? .white).relativeLuminance
-                    if ArtboardColor.contrastRatio(fgLum, badgeLum) < targetRatio,
-                       let darkFix = fgColor.adjustedForContrast(against: badgeLum, targetRatio: targetRatio + 0.05)
-                    {
-                        tNode.fill = darkFix.color.cssString
-                    }
-                    mutateNode(in: &doc.nodes, at: item.path) { $0 = .text(tNode) }
-                    changes.append(ArtboardSolverChange(
-                        rule: .R4,
-                        nodeId: label,
-                        action: "autoBadge",
-                        detail: "Added translucent badge plate to guarantee WCAG contrast >= \(targetRatio)"
-                    ))
+                    continue
                 }
             }
+
+            // Background too busy for pure lightness fix -> auto add translucent paper badge
+            let paperFill = doc.designSystem.palette["paper"] != nil
+                ? (ArtboardColor.parse(doc.designSystem.palette["paper"] ?? "#F5F2EA") ?? .white).withAlpha(0.85).cssString
+                : "color(display-p3 0.96 0.95 0.92 / 0.85)"
+            tNode.badge = ArtboardTextBadge(fill: paperFill, padX: 12, padY: 6, radius: 10)
+            let badgeLum = (ArtboardColor.parse(paperFill) ?? .white).relativeLuminance
+            if ArtboardColor.contrastRatio(fgLum, badgeLum) < targetRatio,
+               let darkFix = fgColor.adjustedForContrast(against: badgeLum, targetRatio: targetRatio + 0.05)
+            {
+                tNode.fill = darkFix.color.cssString
+            }
+            mutateNode(in: &doc.nodes, at: item.path) { $0 = .text(tNode) }
+            changes.append(ArtboardSolverChange(
+                rule: .R4,
+                nodeId: label,
+                action: "autoBadge",
+                detail: "Added translucent badge plate to guarantee WCAG contrast >= \(targetRatio)"
+            ))
         }
     }
 

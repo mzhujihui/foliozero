@@ -244,10 +244,11 @@ public final class OnDevicePhotoAnalyzer: Sendable {
                 rawEntries[idx].frame.cullReason = "有点糊"
                 rawEntries[idx].metadata.cullReasonTag = "有点糊"
                 blurryCount += 1
-            } else if rawEntries[idx].frame.containsPortrait == true,
-                      rawEntries[idx].metadata.eyesOpenDetected == false,
-                      rawEntries.filter({ !$0.frame.isCulled }).count > 1
-            {
+            } else if Self.shouldAutoCullForClosedEyes(
+                frame: rawEntries[idx].frame,
+                metadata: rawEntries[idx].metadata,
+                remainingSelectedCount: rawEntries.filter({ !$0.frame.isCulled }).count
+            ) {
                 rawEntries[idx].frame.isCulled = true
                 rawEntries[idx].frame.cullReason = "眼睛闭了"
                 rawEntries[idx].metadata.cullReasonTag = "眼睛闭了"
@@ -839,17 +840,26 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         let containsPrimaryPortrait = !faceObservations.isEmpty
             && (maxAreaRatio >= primaryPortraitAreaThreshold || maxEdgeRatio >= primaryPortraitEdgeThreshold)
 
-        // Optional 0 MB on-device eye-openness check for primary portraits (landmarks discarded immediately)
+        // Optional 0 MB on-device eye-openness check for primary portraits (landmarks discarded immediately).
+        // Evaluates all major faces with smile-squint and group-photo awareness so laughing group shots are never misculled.
         var eyesOpenDetected: Bool? = nil
         if containsPrimaryPortrait {
             let landmarksReq = VNDetectFaceLandmarksRequest()
-            if (try? handler.perform([landmarksReq])) != nil,
-               let primaryLandmarkFace = (landmarksReq.results ?? []).max(by: {
-                   ($0.boundingBox.width * $0.boundingBox.height) < ($1.boundingBox.width * $1.boundingBox.height)
-               }),
-               let landmarks = primaryLandmarkFace.landmarks
-            {
-                eyesOpenDetected = Self.estimateEyesOpen(from: landmarks)
+            if (try? handler.perform([landmarksReq])) != nil {
+                let majorLandmarkFaces = (landmarksReq.results ?? []).filter { face in
+                    let w = Double(face.boundingBox.width)
+                    let h = Double(face.boundingBox.height)
+                    return (w * h) >= primaryPortraitAreaThreshold * 0.5 || max(w, h) >= primaryPortraitEdgeThreshold * 0.8
+                }
+                let targetFaces: [VNFaceObservation] = majorLandmarkFaces.isEmpty
+                    ? Array((landmarksReq.results ?? []).prefix(1))
+                    : majorLandmarkFaces
+                let signals: [FaceEyeSmileSignal] = targetFaces.compactMap { face in
+                    guard let landmarks = face.landmarks else { return nil }
+                    let area = Double(face.boundingBox.width * face.boundingBox.height)
+                    return Self.extractFaceEyeSmileSignal(from: landmarks, faceAreaRatio: area)
+                }
+                eyesOpenDetected = Self.evaluateEyesOpenDecision(faceSignals: signals)
             }
         }
 
@@ -1027,25 +1037,162 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             .map(\.zone)
     }
 
-    /// Computes Eye Aspect Ratio (EAR) locally and immediately discards all landmark coordinates.
-    private static func estimateEyesOpen(from landmarks: VNFaceLandmarks2D) -> Bool? {
-        func eyeAspectRatio(_ region: VNFaceLandmarkRegion2D?) -> Double? {
-            guard let pts = region?.normalizedPoints, pts.count >= 4 else { return nil }
-            let xs = pts.map { Double($0.x) }
-            let ys = pts.map { Double($0.y) }
-            guard let minX = xs.min(), let maxX = xs.max(),
-                  let minY = ys.min(), let maxY = ys.max()
-            else { return nil }
-            let width = maxX - minX
-            guard width > 0.001 else { return nil }
-            return (maxY - minY) / width
-        }
+    /// Transient on-device summary of a face's eye openness & smile cues; landmark coordinates are discarded immediately.
+    struct FaceEyeSmileSignal: Sendable, Equatable {
+        let averageEAR: Double
+        let isSmiling: Bool
+        let faceAreaRatio: Double
+    }
 
-        let ears = [eyeAspectRatio(landmarks.leftEye), eyeAspectRatio(landmarks.rightEye)].compactMap { $0 }
+    static let openEyesEARThreshold: Double = 0.18
+    /// Stricter closed-eye floor (relaxed from 0.14 -> 0.105) so almond/smiling eyes are not misflagged as blinked.
+    static let strictClosedEyesEARThreshold: Double = 0.105
+    /// Below ~16%×16% face area on a 512px analysis buffer, eye height is only 2–3px and unreliable for closed-eye culling.
+    static let minReliableFaceAreaForClosedCheck: Double = 0.025
+
+    /// Standalone non-duplicate closed-eye culling only applies to solo portraits with high-confidence closed eyes,
+    /// never auto-hiding unique multi-person group photos.
+    static func shouldAutoCullForClosedEyes(
+        frame: SemanticFrame,
+        metadata: FrameLocalMetadata,
+        remainingSelectedCount: Int
+    ) -> Bool {
+        guard remainingSelectedCount > 1 else { return false }
+        guard frame.containsPortrait == true else { return false }
+        guard metadata.eyesOpenDetected == false else { return false }
+        if (metadata.detectedFaceCount ?? 0) >= 2 || frame.groupScale == .duoTrio || frame.groupScale == .group {
+            return false
+        }
+        return true
+    }
+
+    /// Rotation-invariant Eye Aspect Ratio (EAR) from eye contour points.
+    static func computeEyeAspectRatio(points: [CGPoint]) -> Double? {
+        guard points.count >= 4,
+              let leftMost = points.min(by: { $0.x < $1.x }),
+              let rightMost = points.max(by: { $0.x < $1.x })
+        else { return nil }
+        let dx = Double(rightMost.x - leftMost.x)
+        let dy = Double(rightMost.y - leftMost.y)
+        let eyeWidth = hypot(dx, dy)
+        guard eyeWidth > 0.001 else { return nil }
+        let nx = -dy / eyeWidth
+        let ny = dx / eyeWidth
+        var minProj = Double.greatestFiniteMagnitude
+        var maxProj = -Double.greatestFiniteMagnitude
+        for pt in points {
+            let proj = Double(pt.x - leftMost.x) * nx + Double(pt.y - leftMost.y) * ny
+            minProj = min(minProj, proj)
+            maxProj = max(maxProj, proj)
+        }
+        return max(0.0, (maxProj - minProj) / eyeWidth)
+    }
+
+    /// Detects wide smiles, upturned mouth corners, or open-mouth laughs from normalized face-box lip landmarks (bottom-left origin).
+    static func detectSmile(outerLipPoints: [CGPoint], innerLipPoints: [CGPoint] = []) -> Bool {
+        guard outerLipPoints.count >= 4,
+              let leftCorner = outerLipPoints.min(by: { $0.x < $1.x }),
+              let rightCorner = outerLipPoints.max(by: { $0.x < $1.x })
+        else { return false }
+
+        let ys = outerLipPoints.map { Double($0.y) }
+        guard let minY = ys.min(), let maxY = ys.max() else { return false }
+
+        let mouthWidth = Double(rightCorner.x - leftCorner.x)
+        let mouthHeight = maxY - minY
+        guard mouthWidth > 0.01 else { return false }
+
+        let cornerY = Double(leftCorner.y + rightCorner.y) * 0.5
+        let midY = (minY + maxY) * 0.5
+
+        // 1. Wide horizontal smile without drooping corners
+        if mouthWidth >= 0.36 && cornerY >= minY + mouthHeight * 0.42 {
+            return true
+        }
+        // 2. Open-mouth laugh from inner or outer lip opening
+        if innerLipPoints.count >= 4 {
+            let innerYs = innerLipPoints.map { Double($0.y) }
+            if let iMinY = innerYs.min(), let iMaxY = innerYs.max() {
+                let innerOpenRatio = (iMaxY - iMinY) / mouthWidth
+                if innerOpenRatio >= 0.14 && mouthWidth >= 0.30 {
+                    return true
+                }
+            }
+        }
+        if (mouthHeight / mouthWidth) >= 0.34 && mouthWidth >= 0.32 {
+            return true
+        }
+        // 3. Clearly upturned smile corners
+        if mouthWidth >= 0.32 && (cornerY - midY) / mouthWidth >= 0.03 {
+            return true
+        }
+        return false
+    }
+
+    private static func extractFaceEyeSmileSignal(
+        from landmarks: VNFaceLandmarks2D,
+        faceAreaRatio: Double
+    ) -> FaceEyeSmileSignal? {
+        let ears = [
+            landmarks.leftEye.flatMap { computeEyeAspectRatio(points: $0.normalizedPoints) },
+            landmarks.rightEye.flatMap { computeEyeAspectRatio(points: $0.normalizedPoints) },
+        ].compactMap { $0 }
         guard !ears.isEmpty else { return nil }
         let avgEAR = ears.reduce(0, +) / Double(ears.count)
-        if avgEAR >= 0.19 { return true }
-        if avgEAR <= 0.14 { return false }
+        let smiling = detectSmile(
+            outerLipPoints: landmarks.outerLips?.normalizedPoints ?? [],
+            innerLipPoints: landmarks.innerLips?.normalizedPoints ?? []
+        )
+        return FaceEyeSmileSignal(averageEAR: avgEAR, isSmiling: smiling, faceAreaRatio: faceAreaRatio)
+    }
+
+    /// Evaluates eye-openness across one or more faces with smiling-squint and group-photo protection.
+    /// Returns `true` when eyes are clearly open, `false` only on high-confidence non-smiling blinks,
+    /// and `nil` (neutral, never auto-culled) for laughing squints, ambiguous narrow eyes, or mixed group shots.
+    static func evaluateEyesOpenDecision(faceSignals: [FaceEyeSmileSignal]) -> Bool? {
+        guard !faceSignals.isEmpty else { return nil }
+
+        enum FaceEyeState {
+            case open
+            case smilingSquint
+            case closed
+            case uncertain
+        }
+
+        let states: [FaceEyeState] = faceSignals.map { signal in
+            if signal.averageEAR >= openEyesEARThreshold {
+                return .open
+            }
+            if signal.isSmiling {
+                return .smilingSquint
+            }
+            if signal.faceAreaRatio >= minReliableFaceAreaForClosedCheck
+                && signal.averageEAR <= strictClosedEyesEARThreshold
+            {
+                return .closed
+            }
+            return .uncertain
+        }
+
+        if states.count == 1 {
+            switch states[0] {
+            case .open: return true
+            case .closed: return false
+            case .smilingSquint, .uncertain: return nil
+            }
+        }
+
+        // Group photo (2+ faces): never classify a happy/squinting or partially open group shot as "眼睛闭了".
+        let openCount = states.filter { $0 == .open }.count
+        let smilingSquintCount = states.filter { $0 == .smilingSquint }.count
+        let closedCount = states.filter { $0 == .closed }.count
+
+        if closedCount == 0 && openCount > 0 && (openCount + smilingSquintCount) * 2 >= states.count {
+            return true
+        }
+        if closedCount == states.count {
+            return false
+        }
         return nil
     }
 
