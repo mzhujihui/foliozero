@@ -134,7 +134,7 @@ public final class AgUiClient: Sendable {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        req.timeoutInterval = 20
+        req.timeoutInterval = 90
         req.httpBody = bodyData
 
         let (data, resp) = try await session.data(for: req)
@@ -222,7 +222,7 @@ public final class AgUiClient: Sendable {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.timeoutInterval = 15
+        req.timeoutInterval = 60
         req.httpBody = bodyData
 
         let (data, resp) = try await session.data(for: req)

@@ -1,5 +1,5 @@
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { streamObject } from "ai";
+import { streamObject, streamText } from "ai";
 import { z } from "zod";
 import {
   detectRequestedArtboardArchetype,
@@ -11,10 +11,6 @@ import {
 import {
   buildFreeformArtboardDeckSystemPrompt,
   buildFreeformArtboardSystemPrompt,
-  FreeformArtboardDeckRelayoutStreamSchema,
-  FreeformArtboardDeckStreamSchema,
-  FreeformArtboardRelayoutStreamSchema,
-  FreeformArtboardStreamSchema,
 } from "./artboard-schema.js";
 import { ARTBOARD_DECK_SCHEMA_ID } from "./catalog.js";
 import type {
@@ -135,11 +131,14 @@ export interface StreamChunkCallbacks {
   onAssistantChunk?: (chunk: string) => Promise<void> | void;
 }
 
+export type ReasoningEffortLevel = "low" | "medium" | "high" | "off";
+
 export interface ProviderConfig {
   mode: "fake" | "openai-compatible";
   baseUrl?: string;
   apiKey?: string;
   modelId?: string;
+  reasoningEffort?: ReasoningEffortLevel;
 }
 
 export interface FolioCurator {
@@ -1053,13 +1052,93 @@ export class DeterministicFakeCurator implements FolioCurator {
   }
 }
 
+function extractJsonObjectFromLLMText(raw: string): Record<string, unknown> {
+  const cleaned = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  try {
+    const direct = JSON.parse(cleaned);
+    if (direct && typeof direct === "object" && !Array.isArray(direct)) {
+      return direct as Record<string, unknown>;
+    }
+  } catch {
+    // Fall through to balanced brace slice
+  }
+  const firstBrace = cleaned.indexOf("{");
+  const lastBrace = cleaned.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    const sliced = cleaned.slice(firstBrace, lastBrace + 1);
+    const parsed = JSON.parse(sliced);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  }
+  throw new Error("LLM_JSON_PARSE_FAILED: response did not contain a valid JSON object.");
+}
+
+function extractCompletedStringArrayElements(partialJson: string, key: string): string[] {
+  const marker = new RegExp(`"${key}"\\s*:\\s*\\[`);
+  const match = marker.exec(partialJson);
+  if (!match) return [];
+  let i = match.index + match[0].length;
+  const results: string[] = [];
+  while (i < partialJson.length) {
+    while (i < partialJson.length && /[\s,]/.test(partialJson[i])) i++;
+    if (i >= partialJson.length || partialJson[i] === "]") break;
+    if (partialJson[i] !== "\"") break;
+    let j = i + 1;
+    let escaped = false;
+    let closed = false;
+    while (j < partialJson.length) {
+      const ch = partialJson[j];
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === "\"") {
+        closed = true;
+        break;
+      }
+      j++;
+    }
+    if (!closed) break;
+    try {
+      const val = JSON.parse(partialJson.slice(i, j + 1));
+      if (typeof val === "string" && val.trim().length > 0) {
+        results.push(val.trim());
+      }
+    } catch {
+      // Ignore incomplete escape
+    }
+    i = j + 1;
+  }
+  return results;
+}
+
+function toStringList(value: unknown, fallback: string[]): string[] {
+  if (Array.isArray(value)) {
+    const cleaned = value
+      .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+      .map((x) => x.trim());
+    if (cleaned.length > 0) return cleaned;
+  } else if (typeof value === "string" && value.trim().length > 0) {
+    return [value.trim()];
+  }
+  return fallback;
+}
+
 /**
- * BYOK provider backed by Vercel AI SDK v5 `streamObject`.
- * Both single-canvas Artboards (`curateArtboardStream` & `relayoutArtboard`) and multi-page Zine Decks
- * (`curateArtboardDeckStream` & `relayoutArtboardDeck`) are 100% UNCONSTRAINED by preset scene/slide enums.
+ * BYOK provider backed by Vercel AI SDK v5.
+ * Free-form Artboards (`curateArtboardStream` & `relayoutArtboard`) and multi-page Zine Decks
+ * (`curateArtboardDeckStream` & `relayoutArtboardDeck`) stream raw JSON directly into the 7-stage
+ * Auto-Healing Normalizer so minor LLM formatting drift never aborts generation prematurely.
  */
 export class OpenAICompatibleCurator implements FolioCurator {
-  private readonly cfg: Required<Pick<ProviderConfig, "baseUrl" | "apiKey" | "modelId">>;
+  private readonly cfg: Required<Pick<ProviderConfig, "baseUrl" | "apiKey" | "modelId">> & {
+    reasoningEffort: ReasoningEffortLevel;
+  };
 
   constructor(cfg: ProviderConfig) {
     if (!cfg.baseUrl || !cfg.apiKey || !cfg.modelId) {
@@ -1067,7 +1146,12 @@ export class OpenAICompatibleCurator implements FolioCurator {
         "BYOK_CONFIG_INCOMPLETE: LLM_BASE_URL, LLM_API_KEY, and LLM_MODEL are all required when LLM_MODE=openai-compatible (no silent fallback).",
       );
     }
-    this.cfg = { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, modelId: cfg.modelId };
+    this.cfg = {
+      baseUrl: cfg.baseUrl,
+      apiKey: cfg.apiKey,
+      modelId: cfg.modelId,
+      reasoningEffort: cfg.reasoningEffort ?? "low",
+    };
   }
 
   private getModel() {
@@ -1077,6 +1161,71 @@ export class OpenAICompatibleCurator implements FolioCurator {
       apiKey: this.cfg.apiKey,
     });
     return provider.chatModel(this.cfg.modelId);
+  }
+
+  private getProviderOptions(): Record<string, Record<string, string>> | undefined {
+    if (this.cfg.reasoningEffort === "off") return undefined;
+    return {
+      "foliozero-byok": {
+        reasoningEffort: this.cfg.reasoningEffort,
+      },
+    };
+  }
+
+  private async streamJsonObject(
+    system: string,
+    prompt: string,
+    callbacks: StreamChunkCallbacks,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const result = streamText({
+      model: this.getModel(),
+      maxRetries: 0,
+      abortSignal: signal,
+      providerOptions: this.getProviderOptions(),
+      system,
+      prompt,
+    });
+
+    let accumulated = "";
+    let emittedReasoning = 0;
+    let emittedAssistant = 0;
+
+    for await (const delta of result.textStream) {
+      if (!delta) continue;
+      accumulated += delta;
+      if (callbacks.onReasoningChunk) {
+        const rList = extractCompletedStringArrayElements(accumulated, "reasoningChunks");
+        while (emittedReasoning < rList.length) {
+          await callbacks.onReasoningChunk(rList[emittedReasoning]);
+          emittedReasoning += 1;
+        }
+      }
+      if (callbacks.onAssistantChunk) {
+        const aList = extractCompletedStringArrayElements(accumulated, "assistantChunks");
+        while (emittedAssistant < aList.length) {
+          await callbacks.onAssistantChunk(aList[emittedAssistant]);
+          emittedAssistant += 1;
+        }
+      }
+    }
+
+    const parsed = extractJsonObjectFromLLMText(accumulated);
+    if (callbacks.onReasoningChunk) {
+      const rList = toStringList(parsed.reasoningChunks, []);
+      while (emittedReasoning < rList.length) {
+        await callbacks.onReasoningChunk(rList[emittedReasoning]);
+        emittedReasoning += 1;
+      }
+    }
+    if (callbacks.onAssistantChunk) {
+      const aList = toStringList(parsed.assistantChunks, []);
+      while (emittedAssistant < aList.length) {
+        await callbacks.onAssistantChunk(aList[emittedAssistant]);
+        emittedAssistant += 1;
+      }
+    }
+    return parsed;
   }
 
   async curateStream(
@@ -1092,7 +1241,9 @@ export class OpenAICompatibleCurator implements FolioCurator {
     const result = streamObject({
       model: this.getModel(),
       schema: EditorialPlanSchema,
+      maxRetries: 0,
       abortSignal: signal,
+      providerOptions: this.getProviderOptions(),
       system: [
         "You are FolioZero's zero-raw-image editorial photo curator.",
         "You NEVER see pixels or GPS coordinates. You ONLY receive opaque asset://<tripId>/<frameId> tokens and on-device Vision/CoreImage summaries.",
@@ -1145,7 +1296,9 @@ export class OpenAICompatibleCurator implements FolioCurator {
     const result = streamObject({
       model: this.getModel(),
       schema: RelayoutPlanSchema,
+      maxRetries: 0,
       abortSignal: signal,
+      providerOptions: this.getProviderOptions(),
       system: [
         "You are FolioZero's Patch-in-Place editorial relayout director.",
         "You MUST preserve the user's locked cover assetToken and manualGrade untouched.",
@@ -1167,55 +1320,27 @@ export class OpenAICompatibleCurator implements FolioCurator {
       return new DeterministicFakeCurator().curateArtboardStream(payload, callbacks, signal);
     }
 
-    const result = streamObject({
-      model: this.getModel(),
-      schema: FreeformArtboardStreamSchema,
-      abortSignal: signal,
-      system: buildFreeformArtboardSystemPrompt("curate"),
-      prompt: JSON.stringify({
-        tripId: payload.tripId,
-        editorialGoal: payload.editorialGoal,
-        narrativeAnchor: payload.narrativeAnchor,
-        eligibleFrames: eligible,
-      }),
+    const system =
+      buildFreeformArtboardSystemPrompt("curate") +
+      '\n\nOutput ONLY one raw JSON object (no markdown fences) with keys in this exact order: {"reasoningChunks": ["..."], "assistantChunks": ["..."], "document": { "id": string, "direction": { "title": string, "concept": string, "voice": string, "why": string, "axes": { "layout": string, "palette": string, "type": string, "material": string, "density": "airy"|"balanced"|"dense", "voice": string } }, "canvas": { "width": 1200, "height": 1600, "publishMode": "carousel_3_4", "background": string, "safeInset": 48 }, "designSystem": { "palette": Record<string,string>, "fonts": Record<string, any>, "textures": any[] }, "nodes": any[] }}.';
+    const prompt = JSON.stringify({
+      tripId: payload.tripId,
+      editorialGoal: payload.editorialGoal,
+      narrativeAnchor: payload.narrativeAnchor,
+      eligibleFrames: eligible,
     });
 
-    let emittedReasoning = 0;
-    let emittedAssistant = 0;
-    for await (const partial of result.partialObjectStream) {
-      emittedReasoning = await emitCompletedArrayElements(
-        partial.reasoningChunks,
-        emittedReasoning,
-        false,
-        callbacks.onReasoningChunk,
-      );
-      emittedAssistant = await emitCompletedArrayElements(
-        partial.assistantChunks,
-        emittedAssistant,
-        false,
-        callbacks.onAssistantChunk,
-      );
-    }
-
-    const finalObj = await result.object;
-    await emitCompletedArrayElements(
-      finalObj.reasoningChunks,
-      emittedReasoning,
-      true,
-      callbacks.onReasoningChunk,
-    );
-    await emitCompletedArrayElements(
-      finalObj.assistantChunks,
-      emittedAssistant,
-      true,
-      callbacks.onAssistantChunk,
-    );
+    const parsed = await this.streamJsonObject(system, prompt, callbacks, signal);
+    const rawDoc =
+      parsed.document && typeof parsed.document === "object" && !Array.isArray(parsed.document)
+        ? (parsed.document as Record<string, unknown>)
+        : parsed;
 
     return {
       emptyState: false,
-      rawDocument: finalObj.document as unknown as Record<string, unknown>,
-      reasoningChunks: finalObj.reasoningChunks,
-      assistantChunks: finalObj.assistantChunks,
+      rawDocument: rawDoc,
+      reasoningChunks: toStringList(parsed.reasoningChunks, ["已完成自由构图策划。"]),
+      assistantChunks: toStringList(parsed.assistantChunks, ["已为你自由现画一版画报。"]),
     };
   }
 
@@ -1223,27 +1348,35 @@ export class OpenAICompatibleCurator implements FolioCurator {
     input: ArtboardRelayoutInput,
     signal?: AbortSignal,
   ): Promise<ArtboardRelayoutOutcome> {
-    const result = streamObject({
-      model: this.getModel(),
-      schema: FreeformArtboardRelayoutStreamSchema,
-      abortSignal: signal,
-      system: buildFreeformArtboardSystemPrompt("relayout"),
-      prompt: JSON.stringify({
-        tripId: input.tripId,
-        prompt: input.prompt,
-        narrativeAnchor: input.narrativeAnchor,
-        lockedCoverToken: input.lockedCoverToken,
-        lockedManualGrade: input.lockedManualGrade,
-        eligibleFrames: input.eligibleFrames,
-        currentDocument: input.currentDocument,
-      }),
+    const system =
+      buildFreeformArtboardSystemPrompt("relayout") +
+      '\n\nOutput ONLY one raw JSON object (no markdown fences) with keys: {"reasoningSummary": string, "assistantSummary": string, "document": { "id": string, "direction": object, "canvas": object, "designSystem": object, "nodes": any[] }}.';
+    const prompt = JSON.stringify({
+      tripId: input.tripId,
+      prompt: input.prompt,
+      narrativeAnchor: input.narrativeAnchor,
+      lockedCoverToken: input.lockedCoverToken,
+      lockedManualGrade: input.lockedManualGrade,
+      eligibleFrames: input.eligibleFrames,
+      currentDocument: input.currentDocument,
     });
 
-    const finalObj = await result.object;
+    const parsed = await this.streamJsonObject(system, prompt, {}, signal);
+    const rawDoc =
+      parsed.document && typeof parsed.document === "object" && !Array.isArray(parsed.document)
+        ? (parsed.document as Record<string, unknown>)
+        : parsed;
+
     return {
-      rawDocument: finalObj.document as unknown as Record<string, unknown>,
-      reasoningSummary: finalObj.reasoningSummary,
-      assistantSummary: finalObj.assistantSummary,
+      rawDocument: rawDoc,
+      reasoningSummary:
+        typeof parsed.reasoningSummary === "string" && parsed.reasoningSummary.trim()
+          ? parsed.reasoningSummary.trim()
+          : `已按「${input.prompt}」重排自由画报。`,
+      assistantSummary:
+        typeof parsed.assistantSummary === "string" && parsed.assistantSummary.trim()
+          ? parsed.assistantSummary.trim()
+          : `已按「${input.prompt}」更新画报版式。`,
     };
   }
 
@@ -1257,55 +1390,27 @@ export class OpenAICompatibleCurator implements FolioCurator {
       return new DeterministicFakeCurator().curateArtboardDeckStream(payload, callbacks, signal);
     }
 
-    const result = streamObject({
-      model: this.getModel(),
-      schema: FreeformArtboardDeckStreamSchema,
-      abortSignal: signal,
-      system: buildFreeformArtboardDeckSystemPrompt("curate"),
-      prompt: JSON.stringify({
-        tripId: payload.tripId,
-        editorialGoal: payload.editorialGoal,
-        narrativeAnchor: payload.narrativeAnchor,
-        eligibleFrames: eligible,
-      }),
+    const system =
+      buildFreeformArtboardDeckSystemPrompt("curate") +
+      '\n\nOutput ONLY one raw JSON object (no markdown fences) with keys in this exact order: {"reasoningChunks": ["..."], "assistantChunks": ["..."], "deck": { "schema": "foliozero.artboard-deck/1.0", "id": string, "title": string, "concept": string, "pages": [ ...ArtboardDocument ], "post": { "title": string, "caption": string, "hashtags": string[] } }}.';
+    const prompt = JSON.stringify({
+      tripId: payload.tripId,
+      editorialGoal: payload.editorialGoal,
+      narrativeAnchor: payload.narrativeAnchor,
+      eligibleFrames: eligible,
     });
 
-    let emittedReasoning = 0;
-    let emittedAssistant = 0;
-    for await (const partial of result.partialObjectStream) {
-      emittedReasoning = await emitCompletedArrayElements(
-        partial.reasoningChunks,
-        emittedReasoning,
-        false,
-        callbacks.onReasoningChunk,
-      );
-      emittedAssistant = await emitCompletedArrayElements(
-        partial.assistantChunks,
-        emittedAssistant,
-        false,
-        callbacks.onAssistantChunk,
-      );
-    }
-
-    const finalObj = await result.object;
-    await emitCompletedArrayElements(
-      finalObj.reasoningChunks,
-      emittedReasoning,
-      true,
-      callbacks.onReasoningChunk,
-    );
-    await emitCompletedArrayElements(
-      finalObj.assistantChunks,
-      emittedAssistant,
-      true,
-      callbacks.onAssistantChunk,
-    );
+    const parsed = await this.streamJsonObject(system, prompt, callbacks, signal);
+    const rawDeck =
+      parsed.deck && typeof parsed.deck === "object" && !Array.isArray(parsed.deck)
+        ? (parsed.deck as Record<string, unknown>)
+        : parsed;
 
     return {
       emptyState: false,
-      rawDeck: finalObj.deck as unknown as Record<string, unknown>,
-      reasoningChunks: finalObj.reasoningChunks,
-      assistantChunks: finalObj.assistantChunks,
+      rawDeck,
+      reasoningChunks: toStringList(parsed.reasoningChunks, ["已完成多页自由画刊策划。"]),
+      assistantChunks: toStringList(parsed.assistantChunks, ["已为你自由现画一套多页画刊。"]),
     };
   }
 
@@ -1313,27 +1418,35 @@ export class OpenAICompatibleCurator implements FolioCurator {
     input: ArtboardDeckRelayoutInput,
     signal?: AbortSignal,
   ): Promise<ArtboardDeckRelayoutOutcome> {
-    const result = streamObject({
-      model: this.getModel(),
-      schema: FreeformArtboardDeckRelayoutStreamSchema,
-      abortSignal: signal,
-      system: buildFreeformArtboardDeckSystemPrompt("relayout"),
-      prompt: JSON.stringify({
-        tripId: input.tripId,
-        prompt: input.prompt,
-        narrativeAnchor: input.narrativeAnchor,
-        lockedCoverToken: input.lockedCoverToken,
-        lockedManualGrade: input.lockedManualGrade,
-        eligibleFrames: input.eligibleFrames,
-        currentDeck: input.currentDeck,
-      }),
+    const system =
+      buildFreeformArtboardDeckSystemPrompt("relayout") +
+      '\n\nOutput ONLY one raw JSON object (no markdown fences) with keys: {"reasoningSummary": string, "assistantSummary": string, "deck": { "schema": "foliozero.artboard-deck/1.0", "id": string, "title": string, "concept": string, "pages": [ ...ArtboardDocument ], "post": { "title": string, "caption": string, "hashtags": string[] } }}.';
+    const prompt = JSON.stringify({
+      tripId: input.tripId,
+      prompt: input.prompt,
+      narrativeAnchor: input.narrativeAnchor,
+      lockedCoverToken: input.lockedCoverToken,
+      lockedManualGrade: input.lockedManualGrade,
+      eligibleFrames: input.eligibleFrames,
+      currentDeck: input.currentDeck,
     });
 
-    const finalObj = await result.object;
+    const parsed = await this.streamJsonObject(system, prompt, {}, signal);
+    const rawDeck =
+      parsed.deck && typeof parsed.deck === "object" && !Array.isArray(parsed.deck)
+        ? (parsed.deck as Record<string, unknown>)
+        : parsed;
+
     return {
-      rawDeck: finalObj.deck as unknown as Record<string, unknown>,
-      reasoningSummary: finalObj.reasoningSummary,
-      assistantSummary: finalObj.assistantSummary,
+      rawDeck,
+      reasoningSummary:
+        typeof parsed.reasoningSummary === "string" && parsed.reasoningSummary.trim()
+          ? parsed.reasoningSummary.trim()
+          : `已按「${input.prompt}」重排多页自由画刊。`,
+      assistantSummary:
+        typeof parsed.assistantSummary === "string" && parsed.assistantSummary.trim()
+          ? parsed.assistantSummary.trim()
+          : `已按「${input.prompt}」更新多页画刊。`,
     };
   }
 }
@@ -1344,11 +1457,17 @@ export function createCuratorFromEnv(env: NodeJS.ProcessEnv = process.env): Foli
     return new DeterministicFakeCurator();
   }
   if (mode === "openai-compatible") {
+    const rawEffort = (env.LLM_REASONING_EFFORT || "low").trim().toLowerCase();
+    const reasoningEffort: ReasoningEffortLevel =
+      rawEffort === "low" || rawEffort === "medium" || rawEffort === "high" || rawEffort === "off"
+        ? rawEffort
+        : "low";
     return new OpenAICompatibleCurator({
       mode: "openai-compatible",
       baseUrl: env.LLM_BASE_URL?.trim(),
       apiKey: env.LLM_API_KEY?.trim(),
       modelId: env.LLM_MODEL?.trim(),
+      reasoningEffort,
     });
   }
   throw new Error(`UNSUPPORTED_LLM_MODE: ${mode}`);

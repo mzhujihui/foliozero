@@ -63,6 +63,16 @@ export function createApp(deps: ServerDeps = {}) {
     fs.readFileSync(path.join(REPO_ROOT, "spec/artboard.v1.schema.json"), "utf8"),
   );
 
+  app.use("*", async (c, next) => {
+    const startedAt = Date.now();
+    await next();
+    if (process.env.NODE_ENV !== "test") {
+      console.log(
+        `[foliozero-server] ${c.req.method} ${c.req.path} -> ${c.res.status} (${Date.now() - startedAt}ms)`,
+      );
+    }
+  });
+
   app.get("/health", (c) => {
     const isRealLLM = curator instanceof OpenAICompatibleCurator;
     const llmMode = isRealLLM
@@ -75,11 +85,15 @@ export function createApp(deps: ServerDeps = {}) {
       : llmMode === "fake"
         ? "deterministic-fake"
         : "custom";
+    const llmReasoningEffort = isRealLLM
+      ? (process.env.LLM_REASONING_EFFORT?.trim() || "low")
+      : "none";
     return c.json({
       ok: true,
       service: "foliozero-server",
       llmMode,
       llmModel,
+      llmReasoningEffort,
       protocol: {
         agUi: "1.0",
         a2ui: "1.0",
