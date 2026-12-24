@@ -232,6 +232,7 @@ public struct EditorialCarouselView: View {
     @State private var curatedDeckImages: [Int: UIImage] = [:]
     @State private var curatedDeckOutputs: [RealPhotoArtboardOutput] = []
     @State private var curatedDeckRenderKey: String?
+    @State private var failedDeckPageIndices: Set<Int> = []
     @State private var showAIDeckPromptSheet: Bool = false
     @State private var aiDeckPromptDraft: String = ""
 
@@ -325,7 +326,10 @@ public struct EditorialCarouselView: View {
         let snap = store.snapshot
         Task.detached(priority: .userInitiated) {
             guard let output = RealPhotoArtboardEngine.buildArtboard(from: snap) else { return }
-            let (cg, _) = RealPhotoArtboardEngine.render(output: output, scale: 0.65, strict: true)
+            var (cg, _) = RealPhotoArtboardEngine.render(output: output, scale: 0.65, strict: true)
+            if cg == nil {
+                cg = RealPhotoArtboardEngine.render(output: output, scale: 0.65, strict: false).image
+            }
             let ui = cg.map { UIImage(cgImage: $0) }
             await MainActor.run {
                 if let ui {
@@ -341,23 +345,32 @@ public struct EditorialCarouselView: View {
             curatedDeckImages = [:]
             curatedDeckOutputs = []
             curatedDeckRenderKey = nil
+            failedDeckPageIndices = []
             return
         }
         let sig = curatedDeckSignature
         guard sig != curatedDeckRenderKey || curatedDeckImages.isEmpty else { return }
         let snap = store.snapshot
+        failedDeckPageIndices = []
         Task.detached(priority: .userInitiated) {
             guard let outputs = RealPhotoArtboardEngine.buildCuratedDeckOutputs(from: snap) else { return }
             var rendered: [Int: UIImage] = [:]
+            var failed: Set<Int> = []
             for (idx, pageOut) in outputs.enumerated() {
-                let (cg, _) = RealPhotoArtboardEngine.render(output: pageOut, scale: 0.65, strict: true)
+                var (cg, _) = RealPhotoArtboardEngine.render(output: pageOut, scale: 0.65, strict: true)
+                if cg == nil {
+                    cg = RealPhotoArtboardEngine.render(output: pageOut, scale: 0.65, strict: false).image
+                }
                 if let cg {
                     rendered[idx] = UIImage(cgImage: cg)
+                } else {
+                    failed.insert(idx)
                 }
             }
             await MainActor.run {
                 self.curatedDeckOutputs = outputs
                 self.curatedDeckImages = rendered
+                self.failedDeckPageIndices = failed
                 self.curatedDeckRenderKey = sig
             }
         }
@@ -578,6 +591,26 @@ public struct EditorialCarouselView: View {
                                                 selectedAssetToken = (selectedAssetToken == token) ? nil : token
                                             }
                                         }
+                                } else if failedDeckPageIndices.contains(idx) {
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(palette.surface)
+                                        .frame(width: cardWidth, height: cardH)
+                                        .overlay(
+                                            VStack(spacing: 8) {
+                                                Image(systemName: "photo.badge.exclamationmark")
+                                                    .font(.system(size: 20, weight: .light))
+                                                    .foregroundStyle(palette.secondaryText)
+                                                Text("第 \(idx + 1) 页预览未加载成功")
+                                                    .font(.system(size: 12.5, weight: .medium))
+                                                    .foregroundStyle(palette.secondaryText)
+                                                Button("重试") {
+                                                    curatedDeckRenderKey = nil
+                                                    refreshCuratedDeckIfNeeded()
+                                                }
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundStyle(palette.copperAccent)
+                                            }
+                                        )
                                 } else {
                                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                                         .fill(palette.surface)

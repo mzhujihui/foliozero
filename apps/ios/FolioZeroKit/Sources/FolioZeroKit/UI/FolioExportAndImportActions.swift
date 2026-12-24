@@ -343,7 +343,15 @@ extension FolioZeroRootView {
         return await withCheckedContinuation { continuation in
             let resumeLock = NSLock()
             var resumed = false
-            PHImageManager.default().requestImage(
+            var requestID: PHImageRequestID = PHInvalidImageRequestID
+            let settle: (CGImage?) -> Void = { cg in
+                resumeLock.lock()
+                defer { resumeLock.unlock() }
+                guard !resumed else { return }
+                resumed = true
+                continuation.resume(returning: cg)
+            }
+            requestID = PHImageManager.default().requestImage(
                 for: asset,
                 targetSize: CGSize(width: 384, height: 384),
                 contentMode: .aspectFill,
@@ -358,12 +366,18 @@ extension FolioZeroRootView {
                 if isDegraded && cg == nil && !isCancelled && !hasError && !isCloud {
                     return
                 }
-
+                settle((isCancelled || hasError) ? nil : cg)
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 4.0) {
                 resumeLock.lock()
-                defer { resumeLock.unlock() }
-                guard !resumed else { return }
-                resumed = true
-                continuation.resume(returning: (isCancelled || hasError) ? nil : cg)
+                let alreadyResumed = resumed
+                resumeLock.unlock()
+                if !alreadyResumed {
+                    if requestID != PHInvalidImageRequestID {
+                        PHImageManager.default().cancelImageRequest(requestID)
+                    }
+                    settle(nil)
+                }
             }
         }
     }
@@ -552,10 +566,26 @@ extension FolioZeroRootView {
             }
 
             isRelayoutRunning = true
+            relayoutStatusMessage = "正在连向 \(store.normalizedServerHost) 自由现画…"
             let host = store.normalizedServerHost
+            let baseURL = store.snapshot.serverBaseURL
             let remoteDirector = RemoteAgUiArtboardDirector(client: agUiClient)
-            Task {
-                defer { isRelayoutRunning = false }
+            activeRelayoutTask?.cancel()
+            activeRelayoutTask = Task {
+                defer {
+                    isRelayoutRunning = false
+                    activeRelayoutTask = nil
+                }
+                let reachable = await agUiClient.checkHealth(baseURLString: baseURL)
+                store.setServerConnected(reachable)
+                guard !Task.isCancelled else { return }
+                guard reachable else {
+                    store.setOutboundState(.unconfirmedTimeout(host: host, reason: "2 秒探测未连通，请确认手机与 Mac 在同一 Wi-Fi 且已允许本地网络权限"))
+                    store.setStatusBanner("连不上 \(host)，请确认手机与 Mac 在同一 Wi-Fi 并允许本地网络")
+                    FolioHaptics.notifyError()
+                    return
+                }
+                relayoutStatusMessage = "大模型正在自由现画（约 15–25 秒 · 0 原图外发）…"
                 do {
                     let res = try await store.runArtboardDirector(
                         remoteDirector,
@@ -563,6 +593,7 @@ extension FolioZeroRootView {
                         consentGrant: grant,
                         requireConsentGrant: true
                     )
+                    guard !Task.isCancelled else { return }
                     if res.committed {
                         let concept = store.snapshot.curatedArtboardDocument?.direction.concept ?? "自由画报"
                         presentToast("已现画「\(concept)」· 原片零外发")
@@ -571,6 +602,8 @@ extension FolioZeroRootView {
                         store.setOutboundState(.blocked(reasons: res.errors))
                         FolioHaptics.notifyError()
                     }
+                } catch is CancellationError {
+                    return
                 } catch let error as AgUiClient.ClientError {
                     switch error {
                     case .privacyFirewallBlocked(let errs):
@@ -600,10 +633,26 @@ extension FolioZeroRootView {
             }
 
             isRelayoutRunning = true
+            relayoutStatusMessage = "正在连向 \(store.normalizedServerHost) 现画多页刊…"
             let host = store.normalizedServerHost
+            let baseURL = store.snapshot.serverBaseURL
             let remoteDeckDirector = RemoteAgUiArtboardDeckDirector(client: agUiClient)
-            Task {
-                defer { isRelayoutRunning = false }
+            activeRelayoutTask?.cancel()
+            activeRelayoutTask = Task {
+                defer {
+                    isRelayoutRunning = false
+                    activeRelayoutTask = nil
+                }
+                let reachable = await agUiClient.checkHealth(baseURLString: baseURL)
+                store.setServerConnected(reachable)
+                guard !Task.isCancelled else { return }
+                guard reachable else {
+                    store.setOutboundState(.unconfirmedTimeout(host: host, reason: "2 秒探测未连通，请确认手机与 Mac 在同一 Wi-Fi 且已允许本地网络权限"))
+                    store.setStatusBanner("连不上 \(host)，请确认手机与 Mac 在同一 Wi-Fi 并允许本地网络")
+                    FolioHaptics.notifyError()
+                    return
+                }
+                relayoutStatusMessage = "大模型正在自由现画多页刊（0 原图外发）…"
                 do {
                     let res = try await store.runArtboardDeckDirector(
                         remoteDeckDirector,
@@ -611,6 +660,7 @@ extension FolioZeroRootView {
                         consentGrant: grant,
                         requireConsentGrant: true
                     )
+                    guard !Task.isCancelled else { return }
                     if res.committed {
                         let pageCount = store.snapshot.curatedArtboardDeck?.pages.count ?? 1
                         presentToast("已现画 \(pageCount) 页自由画刊 · 原片零外发")
@@ -619,6 +669,8 @@ extension FolioZeroRootView {
                         store.setOutboundState(.blocked(reasons: res.errors))
                         FolioHaptics.notifyError()
                     }
+                } catch is CancellationError {
+                    return
                 } catch let error as AgUiClient.ClientError {
                     switch error {
                     case .privacyFirewallBlocked(let errs):

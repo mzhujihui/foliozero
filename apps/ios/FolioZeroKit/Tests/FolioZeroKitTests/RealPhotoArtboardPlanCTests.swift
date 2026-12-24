@@ -1060,4 +1060,106 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
             "Swapping onto non-portrait frame must prune redundant matte:person clone"
         )
     }
+
+    // MARK: - 11. Preview Render Fallback Prevents Infinite Loading Spinner When Strict R1 Rejects Tight Multi-Face Crop
+
+    func testPreviewRenderFallbackRecoversWhenStrictR1RejectsEdgeFaceCrop() throws {
+        let tallCG = try makeSyntheticCGImage(width: 900, height: 1600, r: 0.36, g: 0.48, b: 0.62)
+        let token = "asset://preview_fallback/tall_group"
+        let doc = ArtboardDocument(
+            id: "tall_group_r1_fallback_test",
+            direction: ArtboardDirection(
+                title: "多人合照",
+                concept: "竖向多人合照进底部宽槽兜底回归",
+                voice: "clean",
+                why: "验证预览层在严格 R1 告警时不会返回 nil 导致永久转圈",
+                axes: ArtboardDirectionAxes(
+                    layout: "single",
+                    palette: "paper",
+                    type: "PingFangSC",
+                    material: "paper",
+                    density: .balanced,
+                    voice: "clean"
+                )
+            ),
+            canvas: ArtboardCanvas(width: 1200, height: 1600, publishMode: .carousel34, background: "#F4F2ED", safeInset: 48),
+            designSystem: ArtboardDesignSystem(
+                palette: ["paper": "#F4F2ED", "ink": "#1C1B1A"],
+                fonts: ["body": ArtboardFontStyle(family: .PingFangSC, weight: .regular, size: 24, fill: "ink")],
+                textures: []
+            ),
+            nodes: [
+                .photo(ArtboardPhotoNode(
+                    id: "group_hero",
+                    role: .hero,
+                    x: 150,
+                    y: 1350,
+                    w: 900,
+                    h: 200,
+                    asset: token,
+                    mask: ArtboardPhotoMask(shape: .rect),
+                    cropIntent: .keepAllFaces
+                )),
+            ]
+        )
+        let assets: [String: ArtboardAssetMeta] = [
+            token: ArtboardAssetMeta(
+                file: token,
+                pixelSize: [900, 1600],
+                originalPixelSize: [900, 1600],
+                faces: [
+                    ArtboardFaceBox(box: [0.35, 0.04, 0.20, 0.14], kind: .human),
+                    ArtboardFaceBox(box: [0.35, 0.80, 0.20, 0.14], kind: .human),
+                ],
+                salient: [ArtboardSalientBox(label: "group", box: [0.2, 0.05, 0.6, 0.9])],
+                observed: ["people"]
+            ),
+        ]
+        let output = RealPhotoArtboardOutput(
+            document: doc,
+            assets: assets,
+            layoutKind: .thisMoment,
+            includedTokens: [token],
+            heroToken: token,
+            photoNodeTokenMap: ["group_hero": token],
+            textNodeBindingMap: [:],
+            cacheKey: ArtboardRenderCacheKey(
+                projectId: "preview_fallback",
+                projectRevision: 1,
+                documentId: doc.id,
+                scale: 0.85,
+                contentSignature: "sig"
+            ),
+            usesAuthenticDate: false,
+            usedToneName: "paper",
+            detectedScene: RealPhotoSceneDetection(
+                kind: .portrait,
+                recommendedLayout: .thisMoment,
+                badgeText: "合照",
+                confidence: 0.9
+            ),
+            bindContext: .empty,
+            isDirectorCurated: false
+        )
+
+        let strictResult = RealPhotoArtboardEngine.render(
+            output: output,
+            scale: 0.85,
+            strict: true,
+            imageProvider: { _ in tallCG }
+        )
+        XCTAssertTrue(
+            strictResult.report.unresolvedViolations.contains(where: { $0.rule == ArtboardRule.R1 }),
+            "Tight multi-face photo in bottom-clamped wide slot triggers R1 violation"
+        )
+        XCTAssertNil(strictResult.image, "Strict mode must reject unresolved R1 for export integrity")
+
+        let previewFallback = RealPhotoArtboardEngine.render(
+            output: output,
+            scale: 0.85,
+            strict: false,
+            imageProvider: { _ in tallCG }
+        )
+        XCTAssertNotNil(previewFallback.image, "Interactive preview fallback must still produce a valid image instead of spinning forever")
+    }
 }

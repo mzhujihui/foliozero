@@ -118,11 +118,22 @@ public struct PrivacyAuditSheetView: View {
         }
         .onAppear {
             serverDraftURL = store.snapshot.serverBaseURL
+            let configuredURL = store.snapshot.serverBaseURL
+            let usesLoopback = FolioSnapshot.isLoopbackServerURL(configuredURL)
             if pendingRemotePrompt != nil {
-                let usesLoopback = store.snapshot.serverBaseURL.contains("127.0.0.1")
-                    || store.snapshot.serverBaseURL.contains("localhost")
                 if !store.serverConnected || usesLoopback {
                     showDeveloperOptions = true
+                }
+            }
+            if !usesLoopback && !store.serverConnected && !isProbingServer {
+                Task {
+                    isProbingServer = true
+                    let ok = await onTestServerConnection(configuredURL)
+                    store.setServerConnected(ok)
+                    isProbingServer = false
+                    if !ok {
+                        serverProbeMessage = "未连通 \(store.normalizedServerHost)，请确认手机与 Mac 在同一 Wi-Fi 且已允许本地网络"
+                    }
                 }
             }
         }

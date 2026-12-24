@@ -61,6 +61,8 @@ public struct FolioZeroRootView: View {
     @State var draftAnchor: String = ""
     @State var draftError: String?
     @State var isRelayoutRunning: Bool = false
+    @State var activeRelayoutTask: Task<Void, Never>?
+    @State var relayoutStatusMessage: String = "大模型正在自由现画…"
 
     // Direct Save / Completion UI state (authoritative binding lives on SurfaceStore!)
     @State var isSavingExport: Bool = false
@@ -318,6 +320,41 @@ public struct FolioZeroRootView: View {
                     )
                 } else if store.isBusy || isSavingExport {
                     busyOverlay
+                } else if isRelayoutRunning {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(Color(hex: "#F6C383"))
+                        Text(relayoutStatusMessage)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Color(hex: "#F4F2ED"))
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Button("取消") {
+                            FolioHaptics.selection()
+                            activeRelayoutTask?.cancel()
+                            activeRelayoutTask = nil
+                            isRelayoutRunning = false
+                            store.setStatusBanner("已取消远端自由现画")
+                        }
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Color(hex: "#F6C383"))
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 28)
+                        .background(Color.white.opacity(0.12))
+                        .clipShape(Capsule())
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Color(hex: "#16171B").opacity(0.95))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(Color.white.opacity(0.14), lineWidth: 0.75)
+                    )
+                    .padding(.horizontal, metrics.horizontalMargin)
+                    .padding(.bottom, 86)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
         }
@@ -326,6 +363,17 @@ public struct FolioZeroRootView: View {
             applyLaunchOverridesIfPresent()
             // Passive status check ONLY (never triggers authorization alert on cold launch!)
             recommendationController.handleForegroundActive()
+            let configuredURL = store.snapshot.serverBaseURL
+            if !FolioSnapshot.isLoopbackServerURL(configuredURL), !store.serverConnected {
+                Task {
+                    let ok = await agUiClient.checkHealth(baseURLString: configuredURL)
+                    await MainActor.run {
+                        if store.snapshot.serverBaseURL == configuredURL {
+                            store.setServerConnected(ok)
+                        }
+                    }
+                }
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {

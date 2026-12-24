@@ -1917,7 +1917,15 @@ public final class SystemPhotoLibraryRecommendationProvider: NSObject, PhotoLibr
         let cgImage: CGImage? = await withCheckedContinuation { continuation in
             var resumed = false
             let resumeLock = NSLock()
-            imageManager.requestImage(
+            var requestID: PHImageRequestID = PHInvalidImageRequestID
+            let settle: (CGImage?) -> Void = { cg in
+                resumeLock.lock()
+                defer { resumeLock.unlock() }
+                guard !resumed else { return }
+                resumed = true
+                continuation.resume(returning: cg)
+            }
+            requestID = imageManager.requestImage(
                 for: asset,
                 targetSize: targetSize,
                 contentMode: .aspectFill,
@@ -1940,12 +1948,18 @@ public final class SystemPhotoLibraryRecommendationProvider: NSObject, PhotoLibr
                 if isDegraded && extractedCG == nil && !isCancelled && !hasError && !isCloud {
                     return
                 }
-
+                settle((isCancelled || hasError) ? nil : extractedCG)
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 4.0) { [imageManager] in
                 resumeLock.lock()
-                defer { resumeLock.unlock() }
-                guard !resumed else { return }
-                resumed = true
-                continuation.resume(returning: (isCancelled || hasError) ? nil : extractedCG)
+                let alreadyResumed = resumed
+                resumeLock.unlock()
+                if !alreadyResumed {
+                    if requestID != PHInvalidImageRequestID {
+                        imageManager.cancelImageRequest(requestID)
+                    }
+                    settle(nil)
+                }
             }
         }
 

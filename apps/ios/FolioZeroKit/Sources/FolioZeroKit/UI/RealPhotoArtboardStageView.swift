@@ -47,6 +47,7 @@ public struct RealPhotoArtboardStageView: View {
     @State private var lastReport: ArtboardSolverResult?
     @State private var lastRenderedKey: String?
     @State private var isRendering: Bool = false
+    @State private var renderFailedMessage: String?
     @State private var renderTask: Task<Void, Never>?
 
     // Micro-interaction 1: Hold 「原片」 X-Ray peek
@@ -275,12 +276,37 @@ public struct RealPhotoArtboardStageView: View {
                         ZStack {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .fill(palette.surface)
-                            VStack(spacing: 10) {
-                                ProgressView()
-                                    .tint(palette.copperAccent)
-                                Text("正在读懂画面，为你排一版…")
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(palette.secondaryText)
+                            if let failMsg = renderFailedMessage, !isRendering {
+                                VStack(spacing: 10) {
+                                    Image(systemName: "photo.badge.exclamationmark")
+                                        .font(.system(size: 22, weight: .light))
+                                        .foregroundStyle(palette.secondaryText)
+                                    Text(failMsg)
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .foregroundStyle(palette.secondaryText)
+                                        .multilineTextAlignment(.center)
+                                        .padding(.horizontal, 20)
+                                    Button("重新渲染") {
+                                        FolioHaptics.selection()
+                                        lastRenderedKey = nil
+                                        renderFailedMessage = nil
+                                        scheduleRender(triggerHeroGuardFeedback: false)
+                                    }
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(palette.copperAccent)
+                                    .padding(.horizontal, 14)
+                                    .frame(minHeight: 32)
+                                    .background(palette.copperFill)
+                                    .clipShape(Capsule())
+                                }
+                            } else {
+                                VStack(spacing: 10) {
+                                    ProgressView()
+                                        .tint(palette.copperAccent)
+                                    Text("正在读懂画面，为你排一版…")
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .foregroundStyle(palette.secondaryText)
+                                }
                             }
                         }
                         .frame(width: cardW, height: cardH)
@@ -1154,19 +1180,33 @@ public struct RealPhotoArtboardStageView: View {
 
         renderTask?.cancel()
         isRendering = true
+        renderFailedMessage = nil
 
         renderTask = Task.detached(priority: .userInitiated) {
             guard let output = RealPhotoArtboardEngine.buildArtboard(from: snap) else {
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     self.isRendering = false
+                    self.renderFailedMessage = "暂时无法生成画报预览，点下方重试或换一张主角"
                 }
                 return
             }
-            let (cgOpt, report) = RealPhotoArtboardEngine.render(
+            var (cgOpt, report) = RealPhotoArtboardEngine.render(
                 output: output,
                 scale: 0.85,
                 strict: true
             )
+            // Interactive preview must never spin forever when strict R1 rejects a tight face/pet crop;
+            // export path (`exportStrict1200x1600JPEG`) still enforces strict=true.
+            if cgOpt == nil {
+                let fallback = RealPhotoArtboardEngine.render(
+                    output: output,
+                    scale: 0.85,
+                    strict: false
+                )
+                cgOpt = fallback.image
+                report = fallback.report
+            }
             let uiImg = cgOpt.map { UIImage(cgImage: $0) }
             guard !Task.isCancelled else { return }
             await MainActor.run {
@@ -1175,8 +1215,10 @@ public struct RealPhotoArtboardStageView: View {
                 self.lastReport = report
                 self.lastRenderedKey = sig
                 if let uiImg {
-                    // Keep prior good image if a transient strict decode fails
                     self.renderedImage = uiImg
+                    self.renderFailedMessage = nil
+                } else if self.renderedImage == nil {
+                    self.renderFailedMessage = "照片预览读取失败，点下方重试"
                 }
                 if report.protectedFaceCount > 0 && self.lastFaceHaloSignature != sig {
                     self.lastFaceHaloSignature = sig
