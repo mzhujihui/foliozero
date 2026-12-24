@@ -108,7 +108,7 @@ public enum PrivacyFirewall {
         "sceneCategory", "semanticTags", "dominantPalette", "saliencyBox", "clusterId",
         "isCulled", "cullReason", "relativeStopLabel", "capturedTimeBucket", "locked", "manualGrade",
         "toneProfile", "subjectCoverage", "containsPortrait", "ambientKeywords", "localCaption",
-        "negativeSpaceZones", "supportsPersonMatte", "containsPet", "groupScale",
+        "negativeSpaceZones", "supportsPersonMatte", "containsPet", "groupScale", "headroomRatio",
     ]
     private static let allowedSaliencyKeys: Set<String> = ["x", "y", "width", "height"]
     private static let allowedGradeKeys: Set<String> = ["tempDeltaK", "contrast", "fade", "grain", "exposureEv"]
@@ -630,6 +630,14 @@ public enum PrivacyFirewall {
                     // valid
                 } else {
                     errors.append("INVALID_GROUP_SCALE")
+                }
+            }
+
+            if let headroomVal = frame["headroomRatio"], headroomVal != .null {
+                if let hr = headroomVal.doubleValue, hr.isFinite, hr >= 0, hr <= 1 {
+                    // valid
+                } else {
+                    errors.append("INVALID_HEADROOM_RATIO")
                 }
             }
         }

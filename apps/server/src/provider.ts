@@ -293,6 +293,13 @@ function upgradeDocumentWithSpatialDepthSandwich(
   mastheadLabel: string,
 ): Record<string, unknown> | null {
   if (!rawDoc || !heroFrame.supportsPersonMatte) return rawDoc;
+  if (heroFrame.headroomRatio !== undefined && heroFrame.headroomRatio < 0.12) return rawDoc;
+  const zones: NegativeSpaceZone[] = heroFrame.negativeSpaceZones ?? ["top_center"];
+  const upperZone = zones.find(
+    (z) => z === "top_center" || z === "top_left" || z === "top_right",
+  );
+  if (!upperZone) return rawDoc;
+
   const doc = structuredClone(rawDoc) as Record<string, any>;
   if (!Array.isArray(doc.nodes)) return doc;
 
@@ -307,11 +314,7 @@ function upgradeDocumentWithSpatialDepthSandwich(
   if (heroIdx < 0) return doc;
 
   const heroNode = doc.nodes[heroIdx] as Record<string, any>;
-  const zones: NegativeSpaceZone[] = heroFrame.negativeSpaceZones ?? ["top_center"];
-  const preferredZone =
-    zones.find((z) => z === "top_center" || z === "top_left" || z === "top_right") ??
-    zones[0] ??
-    "top_center";
+  const preferredZone = upperZone;
 
   const hx = Number(heroNode.x ?? 104);
   const hy = Number(heroNode.y ?? 184);
@@ -1150,7 +1153,7 @@ export class OpenAICompatibleCurator implements FolioCurator {
       baseUrl: cfg.baseUrl,
       apiKey: cfg.apiKey,
       modelId: cfg.modelId,
-      reasoningEffort: cfg.reasoningEffort ?? "low",
+      reasoningEffort: cfg.reasoningEffort ?? "off",
     };
   }
 
@@ -1163,13 +1166,57 @@ export class OpenAICompatibleCurator implements FolioCurator {
     return provider.chatModel(this.cfg.modelId);
   }
 
-  private getProviderOptions(): Record<string, Record<string, string>> | undefined {
-    if (this.cfg.reasoningEffort === "off") return undefined;
+  private getProviderOptions(
+    omitReasoningOverride = false,
+  ): Record<string, Record<string, string>> | undefined {
+    if (omitReasoningOverride) return undefined;
+    // Explicitly pass `reasoningEffort: "none"` when `off` so Gemini/OpenAI thinking endpoints
+    // disable 16s+ internal CoT latency instead of silently falling back to dynamic thinking.
+    const wireEffort = this.cfg.reasoningEffort === "off" ? "none" : this.cfg.reasoningEffort;
     return {
       "foliozero-byok": {
-        reasoningEffort: this.cfg.reasoningEffort,
+        reasoningEffort: wireEffort,
       },
     };
+  }
+
+  private async consumeJsonTextStream(
+    system: string,
+    prompt: string,
+    callbacks: StreamChunkCallbacks,
+    omitReasoningOverride: boolean,
+    signal?: AbortSignal,
+    progress = { emittedReasoning: 0, emittedAssistant: 0 },
+  ): Promise<string> {
+    const result = streamText({
+      model: this.getModel(),
+      maxRetries: 0,
+      abortSignal: signal,
+      providerOptions: this.getProviderOptions(omitReasoningOverride),
+      system,
+      prompt,
+    });
+
+    let accumulated = "";
+    for await (const delta of result.textStream) {
+      if (!delta) continue;
+      accumulated += delta;
+      if (callbacks.onReasoningChunk) {
+        const rList = extractCompletedStringArrayElements(accumulated, "reasoningChunks");
+        while (progress.emittedReasoning < rList.length) {
+          await callbacks.onReasoningChunk(rList[progress.emittedReasoning]);
+          progress.emittedReasoning += 1;
+        }
+      }
+      if (callbacks.onAssistantChunk) {
+        const aList = extractCompletedStringArrayElements(accumulated, "assistantChunks");
+        while (progress.emittedAssistant < aList.length) {
+          await callbacks.onAssistantChunk(aList[progress.emittedAssistant]);
+          progress.emittedAssistant += 1;
+        }
+      }
+    }
+    return accumulated;
   }
 
   private async streamJsonObject(
@@ -1178,51 +1225,36 @@ export class OpenAICompatibleCurator implements FolioCurator {
     callbacks: StreamChunkCallbacks,
     signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
-    const result = streamText({
-      model: this.getModel(),
-      maxRetries: 0,
-      abortSignal: signal,
-      providerOptions: this.getProviderOptions(),
-      system,
-      prompt,
-    });
-
+    const progress = { emittedReasoning: 0, emittedAssistant: 0 };
     let accumulated = "";
-    let emittedReasoning = 0;
-    let emittedAssistant = 0;
-
-    for await (const delta of result.textStream) {
-      if (!delta) continue;
-      accumulated += delta;
-      if (callbacks.onReasoningChunk) {
-        const rList = extractCompletedStringArrayElements(accumulated, "reasoningChunks");
-        while (emittedReasoning < rList.length) {
-          await callbacks.onReasoningChunk(rList[emittedReasoning]);
-          emittedReasoning += 1;
-        }
-      }
-      if (callbacks.onAssistantChunk) {
-        const aList = extractCompletedStringArrayElements(accumulated, "assistantChunks");
-        while (emittedAssistant < aList.length) {
-          await callbacks.onAssistantChunk(aList[emittedAssistant]);
-          emittedAssistant += 1;
-        }
+    try {
+      accumulated = await this.consumeJsonTextStream(system, prompt, callbacks, false, signal, progress);
+    } catch (err) {
+      if (
+        this.cfg.reasoningEffort === "off" &&
+        !signal?.aborted &&
+        progress.emittedReasoning === 0 &&
+        progress.emittedAssistant === 0
+      ) {
+        accumulated = await this.consumeJsonTextStream(system, prompt, callbacks, true, signal, progress);
+      } else {
+        throw err;
       }
     }
 
     const parsed = extractJsonObjectFromLLMText(accumulated);
     if (callbacks.onReasoningChunk) {
       const rList = toStringList(parsed.reasoningChunks, []);
-      while (emittedReasoning < rList.length) {
-        await callbacks.onReasoningChunk(rList[emittedReasoning]);
-        emittedReasoning += 1;
+      while (progress.emittedReasoning < rList.length) {
+        await callbacks.onReasoningChunk(rList[progress.emittedReasoning]);
+        progress.emittedReasoning += 1;
       }
     }
     if (callbacks.onAssistantChunk) {
       const aList = toStringList(parsed.assistantChunks, []);
-      while (emittedAssistant < aList.length) {
-        await callbacks.onAssistantChunk(aList[emittedAssistant]);
-        emittedAssistant += 1;
+      while (progress.emittedAssistant < aList.length) {
+        await callbacks.onAssistantChunk(aList[progress.emittedAssistant]);
+        progress.emittedAssistant += 1;
       }
     }
     return parsed;
@@ -1322,7 +1354,8 @@ export class OpenAICompatibleCurator implements FolioCurator {
 
     const system =
       buildFreeformArtboardSystemPrompt("curate") +
-      '\n\nOutput ONLY one raw JSON object (no markdown fences) with keys in this exact order: {"reasoningChunks": ["..."], "assistantChunks": ["..."], "document": { "id": string, "direction": { "title": string, "concept": string, "voice": string, "why": string, "axes": { "layout": string, "palette": string, "type": string, "material": string, "density": "airy"|"balanced"|"dense", "voice": string } }, "canvas": { "width": 1200, "height": 1600, "publishMode": "carousel_3_4", "background": string, "safeInset": 48 }, "designSystem": { "palette": Record<string,string>, "fonts": Record<string, any>, "textures": any[] }, "nodes": any[] }}.';
+      '\n\nLATENCY BUDGET: Keep `reasoningChunks` to 1-2 short clauses (<= 24 chars each), `assistantChunks` to 1 short sentence (<= 28 chars), and `nodes` lean (6-11 purposeful nodes total; zero decorative filler dots).' +
+      '\nOutput ONLY one raw JSON object (no markdown fences) with keys in this exact order: {"reasoningChunks": ["..."], "assistantChunks": ["..."], "document": { "id": string, "direction": { "title": string, "concept": string, "voice": string, "why": string, "axes": { "layout": string, "palette": string, "type": string, "material": string, "density": "airy"|"balanced"|"dense", "voice": string } }, "canvas": { "width": 1200, "height": 1600, "publishMode": "carousel_3_4", "background": string, "safeInset": 48 }, "designSystem": { "palette": Record<string,string>, "fonts": Record<string, any>, "textures": any[] }, "nodes": any[] }}.';
     const prompt = JSON.stringify({
       tripId: payload.tripId,
       editorialGoal: payload.editorialGoal,
@@ -1392,7 +1425,8 @@ export class OpenAICompatibleCurator implements FolioCurator {
 
     const system =
       buildFreeformArtboardDeckSystemPrompt("curate") +
-      '\n\nOutput ONLY one raw JSON object (no markdown fences) with keys in this exact order: {"reasoningChunks": ["..."], "assistantChunks": ["..."], "deck": { "schema": "foliozero.artboard-deck/1.0", "id": string, "title": string, "concept": string, "pages": [ ...ArtboardDocument ], "post": { "title": string, "caption": string, "hashtags": string[] } }}.';
+      '\n\nLATENCY BUDGET: Keep `reasoningChunks` to 1-2 short clauses (<= 24 chars each), `assistantChunks` to 1 short sentence (<= 28 chars), and each page `nodes` lean (5-10 purposeful nodes per page).' +
+      '\nOutput ONLY one raw JSON object (no markdown fences) with keys in this exact order: {"reasoningChunks": ["..."], "assistantChunks": ["..."], "deck": { "schema": "foliozero.artboard-deck/1.0", "id": string, "title": string, "concept": string, "pages": [ ...ArtboardDocument ], "post": { "title": string, "caption": string, "hashtags": string[] } }}.';
     const prompt = JSON.stringify({
       tripId: payload.tripId,
       editorialGoal: payload.editorialGoal,
@@ -1457,11 +1491,11 @@ export function createCuratorFromEnv(env: NodeJS.ProcessEnv = process.env): Foli
     return new DeterministicFakeCurator();
   }
   if (mode === "openai-compatible") {
-    const rawEffort = (env.LLM_REASONING_EFFORT || "low").trim().toLowerCase();
+    const rawEffort = (env.LLM_REASONING_EFFORT || "off").trim().toLowerCase();
     const reasoningEffort: ReasoningEffortLevel =
       rawEffort === "low" || rawEffort === "medium" || rawEffort === "high" || rawEffort === "off"
         ? rawEffort
-        : "low";
+        : "off";
     return new OpenAICompatibleCurator({
       mode: "openai-compatible",
       baseUrl: env.LLM_BASE_URL?.trim(),

@@ -126,6 +126,7 @@ const ALLOWED_FRAME_KEYS = new Set([
   "supportsPersonMatte",
   "containsPet",
   "groupScale",
+  "headroomRatio",
 ]);
 const ALLOWED_NEGATIVE_SPACE_ZONES = new Set([
   "top_left",
@@ -1007,6 +1008,16 @@ export function validatePrivacyPayload(payload) {
     if (frame.groupScale !== undefined && (typeof frame.groupScale !== "string" || !ALLOWED_GROUP_SCALES.has(frame.groupScale))) {
       errors.push("INVALID_GROUP_SCALE");
     }
+    if (frame.headroomRatio !== undefined) {
+      if (
+        typeof frame.headroomRatio !== "number" ||
+        !Number.isFinite(frame.headroomRatio) ||
+        frame.headroomRatio < 0 ||
+        frame.headroomRatio > 1
+      ) {
+        errors.push(`INVALID_HEADROOM_RATIO:${frame.headroomRatio}`);
+      }
+    }
   }
 
   return Array.from(new Set(errors));
@@ -1504,7 +1515,7 @@ function main() {
     artboardSchema.schemaId !== "foliozero.artboard/1.0" ||
     artboardSchema.agUiNamespace !== "foliozero.artboard.v1" ||
     ALLOWED_ARTBOARD_NODE_TYPES.size !== 8 ||
-    Object.keys(ARTBOARD_FONT_WEIGHTS).length !== 18 ||
+    Object.keys(ARTBOARD_FONT_WEIGHTS).length !== 21 ||
     ALLOWED_ARTBOARD_MASK_SHAPES.size !== 6 ||
     ALLOWED_ARTBOARD_BIND_KEYS.size !== 6
   ) {

@@ -451,16 +451,9 @@ extension FolioZeroRootView {
             return
         }
 
-        // 2. On-device Apple Foundation Models available -> compose free-form graphic primitives with 0 wire bytes
-        if OnDeviceFoundationModelArtboardDirector.isSystemFoundationModelAvailable {
-            runLocalArtboardDirectorFallback(prompt: effectivePrompt)
-            return
-        }
-
-        // 3. Neither cloud server connected nor Apple Intelligence enabled -> open Privacy & BYOK connection sheet
-        pendingRemotePromptForAudit = effectivePrompt
-        pendingRemoteAnchorForAudit = nil
-        showPrivacySheet = true
+        // 2. Zero-API-key C-end primary path: generate on-device immediately (<1.5s, 0 wire bytes)
+        // via Apple Foundation Models when available or deterministic offline editorial director + R1-R4 solver.
+        runLocalArtboardDirectorFallback(prompt: effectivePrompt)
     }
 
     func runLocalArtboardDirectorFallback(prompt: String?) {
@@ -509,9 +502,8 @@ extension FolioZeroRootView {
             return
         }
 
-        pendingRemotePromptForAudit = effectivePrompt
-        pendingRemoteAnchorForAudit = nil
-        showPrivacySheet = true
+        // Zero-API-key C-end primary path: generate multi-page 3:4 zine deck on-device immediately (<1.5s, 0 wire bytes)
+        runLocalArtboardDeckDirectorFallback(prompt: effectivePrompt)
     }
 
     func runLocalArtboardDeckDirectorFallback(prompt: String?) {

@@ -136,6 +136,7 @@ export const SemanticFrameSchema = z
     supportsPersonMatte: z.boolean().optional(),
     containsPet: z.boolean().optional(),
     groupScale: SubjectGroupScaleSchema.optional(),
+    headroomRatio: z.number().min(0).max(1).optional(),
   })
   .strict();
 

@@ -86,7 +86,7 @@ export function createApp(deps: ServerDeps = {}) {
         ? "deterministic-fake"
         : "custom";
     const llmReasoningEffort = isRealLLM
-      ? (process.env.LLM_REASONING_EFFORT?.trim() || "low")
+      ? (process.env.LLM_REASONING_EFFORT?.trim() || "off")
       : "none";
     return c.json({
       ok: true,

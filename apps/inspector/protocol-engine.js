@@ -134,6 +134,11 @@ const ALLOWED_FRAME_KEYS = new Set([
   "containsPortrait",
   "ambientKeywords",
   "localCaption",
+  "negativeSpaceZones",
+  "supportsPersonMatte",
+  "containsPet",
+  "groupScale",
+  "headroomRatio",
 ]);
 const ALLOWED_SALIENCY_KEYS = new Set(["x", "y", "width", "height"]);
 const ALLOWED_GRADE_KEYS = new Set(["tempDeltaK", "contrast", "fade", "grain", "exposureEv"]);

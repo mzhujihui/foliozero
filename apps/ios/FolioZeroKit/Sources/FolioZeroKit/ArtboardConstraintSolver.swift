@@ -653,17 +653,44 @@ public enum ArtboardConstraintSolver {
                     scaleRatio = (Double(win.width) / max(1, Double(crop.width))) * (PW / max(1, OW)) * exportScale
                 }
                 if scaleRatio > 1.0001 {
-                    // Shrink slot around center proportionally
                     let shrink = 1.0 / scaleRatio
+                    let oldX = photo.x
+                    let oldY = photo.y
                     let oldW = photo.w
                     let oldH = photo.h
-                    let cx = photo.x + oldW * 0.5
-                    let cy = photo.y + oldH * 0.5
+                    let oldMaxY = oldY + oldH
+                    let cx = oldX + oldW * 0.5
+                    let cy = oldY + oldH * 0.5
                     photo.w = oldW * shrink
                     photo.h = oldH * shrink
                     photo.x = cx - photo.w * 0.5
                     photo.y = cy - photo.h * 0.5
                     mutateNode(in: &doc.nodes, at: item.path) { $0 = .photo(photo) }
+
+                    // Keep companion Polaroid washi tape & bottom-chin labels attached when a low-res photo shrinks
+                    let newMaxY = photo.y + photo.h
+                    for idx in doc.nodes.indices {
+                        switch doc.nodes[idx] {
+                        case .use(var u) where u.symbol == "tape":
+                            if abs(u.x - cx) <= 28 && abs(u.y - (oldY + 4)) <= 28 {
+                                u.y = photo.y + 4
+                                doc.nodes[idx] = .use(u)
+                            }
+                        case .text(var t):
+                            if t.x >= oldX - 12 && (t.x + t.w) <= (oldX + oldW + 12) &&
+                                t.y >= oldMaxY - 126 && t.y <= oldMaxY + 8
+                            {
+                                let relX = (t.x - oldX) * shrink
+                                t.x = photo.x + relX
+                                t.w = max(84, t.w * shrink)
+                                t.y += (newMaxY - oldMaxY)
+                                doc.nodes[idx] = .text(t)
+                            }
+                        default:
+                            break
+                        }
+                    }
+
                     changes.append(ArtboardSolverChange(
                         rule: .R1,
                         nodeId: label,
@@ -1542,8 +1569,34 @@ public enum ArtboardConstraintSolver {
             if let best = bestShift {
                 let dx = Double(best.delta.x.rounded())
                 let dy = Double(best.delta.y.rounded())
+                var oldPhotoRect: CGRect?
+                if case .photo(let p) = item.node {
+                    oldPhotoRect = CGRect(x: p.x, y: p.y, width: p.w, height: p.h)
+                }
                 mutateNode(in: &doc.nodes, at: item.path) { target in
                     translateNode(&target, dx: dx, dy: dy)
+                }
+                if let pRect = oldPhotoRect {
+                    for idx in doc.nodes.indices {
+                        switch doc.nodes[idx] {
+                        case .use(var u) where u.symbol == "tape":
+                            if abs(u.x - Double(pRect.midX)) <= 28 && abs(u.y - (Double(pRect.minY) + 4)) <= 28 {
+                                u.x += dx
+                                u.y += dy
+                                doc.nodes[idx] = .use(u)
+                            }
+                        case .text(var t):
+                            if t.x >= Double(pRect.minX) - 12 && (t.x + t.w) <= Double(pRect.maxX) + 12 &&
+                                t.y >= Double(pRect.maxY) - 126 && t.y <= Double(pRect.maxY) + 8
+                            {
+                                t.x += dx
+                                t.y += dy
+                                doc.nodes[idx] = .text(t)
+                            }
+                        default:
+                            break
+                        }
+                    }
                 }
                 changes.append(ArtboardSolverChange(
                     rule: .R2,
@@ -2024,7 +2077,7 @@ public enum ArtboardConstraintSolver {
                     ))
                 } else {
                     // Background crosses bright highlights on a dark poster -> use a dark translucent scrim plate
-                    // so the headline stays crisp and bright rather than turning muddy dark gray-brown.
+                    // and lift text directly to crisp editorial off-white (>= 9.5:1) instead of murky dark charcoal grey.
                     let darkPlateBase: ArtboardColor = {
                         if case .solid(let canvasCol) = ds.resolvePaint(doc.canvas.background, currentColor: nil),
                            canvasCol.relativeLuminance < 0.14
@@ -2036,21 +2089,24 @@ public enum ArtboardConstraintSolver {
                     let scrimFill = darkPlateBase.withAlpha(0.84).cssString
                     tNode.badge = ArtboardTextBadge(fill: scrimFill, padX: 12, padY: 6, radius: 10)
                     let badgeLum = darkPlateBase.relativeLuminance
-                    if ArtboardColor.contrastRatio(fgLum, badgeLum) < targetRatio,
-                       let lightFix = fgColor.adjustedForContrast(
-                           against: badgeLum,
-                           targetRatio: targetRatio + 0.05,
-                           allowedDirections: [1.0]
-                       )
-                    {
-                        tNode.fill = lightFix.color.cssString
+                    let highContrastOnDarkTarget = max(targetRatio, 14.5)
+                    if ArtboardColor.contrastRatio(fgLum, badgeLum) < highContrastOnDarkTarget {
+                        if let lightFix = fgColor.adjustedForContrast(
+                            against: badgeLum,
+                            targetRatio: highContrastOnDarkTarget + 0.25,
+                            allowedDirections: [1.0]
+                        ), ArtboardColor.contrastRatio(lightFix.color.relativeLuminance, badgeLum) >= highContrastOnDarkTarget - 0.1 {
+                            tNode.fill = lightFix.color.cssString
+                        } else {
+                            tNode.fill = "#FAF7F2"
+                        }
                     }
                     mutateNode(in: &doc.nodes, at: item.path) { $0 = .text(tNode) }
                     changes.append(ArtboardSolverChange(
                         rule: .R4,
                         nodeId: label,
                         action: "autoBadge",
-                        detail: "Added dark translucent scrim plate to keep light text readable >= \(targetRatio)"
+                        detail: "Added dark translucent scrim plate and lifted text to high-contrast off-white (>= \(String(format: "%.1f", highContrastOnDarkTarget)))"
                     ))
                 }
                 continue
@@ -2077,23 +2133,30 @@ public enum ArtboardConstraintSolver {
                 }
             }
 
-            // Background too busy for pure lightness fix -> auto add translucent paper badge
+            // Background too busy for pure lightness fix -> auto add translucent paper badge with crisp dark ink (>= 7.0:1)
             let paperFill = doc.designSystem.palette["paper"] != nil
                 ? (ArtboardColor.parse(doc.designSystem.palette["paper"] ?? "#F5F2EA") ?? .white).withAlpha(0.85).cssString
                 : "color(display-p3 0.96 0.95 0.92 / 0.85)"
             tNode.badge = ArtboardTextBadge(fill: paperFill, padX: 12, padY: 6, radius: 10)
             let badgeLum = (ArtboardColor.parse(paperFill) ?? .white).relativeLuminance
-            if ArtboardColor.contrastRatio(fgLum, badgeLum) < targetRatio,
-               let darkFix = fgColor.adjustedForContrast(against: badgeLum, targetRatio: targetRatio + 0.05)
-            {
-                tNode.fill = darkFix.color.cssString
+            let highContrastOnPaperTarget = max(targetRatio, 7.0)
+            if ArtboardColor.contrastRatio(fgLum, badgeLum) < highContrastOnPaperTarget {
+                if let darkFix = fgColor.adjustedForContrast(
+                    against: badgeLum,
+                    targetRatio: highContrastOnPaperTarget + 0.25,
+                    allowedDirections: [-1.0]
+                ), ArtboardColor.contrastRatio(darkFix.color.relativeLuminance, badgeLum) >= highContrastOnPaperTarget - 0.1 {
+                    tNode.fill = darkFix.color.cssString
+                } else {
+                    tNode.fill = "#1E1C1A"
+                }
             }
             mutateNode(in: &doc.nodes, at: item.path) { $0 = .text(tNode) }
             changes.append(ArtboardSolverChange(
                 rule: .R4,
                 nodeId: label,
                 action: "autoBadge",
-                detail: "Added translucent badge plate to guarantee WCAG contrast >= \(targetRatio)"
+                detail: "Added translucent badge plate and darkened ink for crisp editorial contrast (>= \(String(format: "%.1f", highContrastOnPaperTarget)))"
             ))
         }
     }
