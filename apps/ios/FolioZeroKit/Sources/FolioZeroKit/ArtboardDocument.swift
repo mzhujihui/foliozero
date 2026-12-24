@@ -360,6 +360,9 @@ public enum ArtboardFontFamily: String, Codable, Sendable, CaseIterable {
     case PingFangSC
     case SongtiSC
     case KaitiSC
+    case SmileySans
+    case InstrumentSerif
+    case JetBrainsMono
     case HelveticaNeue
     case AvenirNext
     case AvenirNextCondensed
@@ -1039,6 +1042,12 @@ public struct ArtboardFocusPoint: Codable, Sendable, Equatable {
     }
 }
 
+public enum ArtboardFilmLUT: String, Codable, Sendable, CaseIterable {
+    case portraWarm = "portra_warm"
+    case fujiClean = "fuji_clean"
+    case kodakCinema = "kodak_cinema"
+}
+
 public struct ArtboardPhotoGrade: Codable, Sendable, Equatable {
     public let exposure: Double?
     public let temperature: Double?
@@ -1046,6 +1055,9 @@ public struct ArtboardPhotoGrade: Codable, Sendable, Equatable {
     public let saturation: Double?
     public let contrast: Double?
     public let fade: Double?
+    public let lut: ArtboardFilmLUT?
+    public let lutIntensity: Double?
+    public let agxRollOff: Double?
 
     public init(
         exposure: Double? = nil,
@@ -1053,7 +1065,10 @@ public struct ArtboardPhotoGrade: Codable, Sendable, Equatable {
         tint: Double? = nil,
         saturation: Double? = nil,
         contrast: Double? = nil,
-        fade: Double? = nil
+        fade: Double? = nil,
+        lut: ArtboardFilmLUT? = nil,
+        lutIntensity: Double? = nil,
+        agxRollOff: Double? = nil
     ) {
         self.exposure = exposure
         self.temperature = temperature
@@ -1061,12 +1076,16 @@ public struct ArtboardPhotoGrade: Codable, Sendable, Equatable {
         self.saturation = saturation
         self.contrast = contrast
         self.fade = fade
+        self.lut = lut
+        self.lutIntensity = lutIntensity
+        self.agxRollOff = agxRollOff
     }
 }
 
 public enum ArtboardMatteMode: String, Codable, Sendable {
     case none
     case person
+    case subject
 }
 
 public struct ArtboardPhotoNode: Codable, Sendable, Equatable {
@@ -1800,6 +1819,35 @@ public enum ArtboardFontRegistry {
             ],
             italicWeights: [:]
         ),
+        .SmileySans: FamilySpec(
+            cjkCascade: .PingFangSC,
+            weights: [
+                .regular: "SmileySans-Oblique",
+                .bold: "SmileySans-Oblique",
+            ],
+            italicWeights: [
+                .regular: "SmileySans-Oblique",
+                .bold: "SmileySans-Oblique",
+            ]
+        ),
+        .InstrumentSerif: FamilySpec(
+            cjkCascade: .SongtiSC,
+            weights: [
+                .regular: "InstrumentSerif-Regular",
+            ],
+            italicWeights: [
+                .regular: "InstrumentSerif-Italic",
+            ]
+        ),
+        .JetBrainsMono: FamilySpec(
+            cjkCascade: .PingFangSC,
+            weights: [
+                .regular: "JetBrainsMono-Regular",
+                .medium: "JetBrainsMono-Medium",
+                .bold: "JetBrainsMono-Bold",
+            ],
+            italicWeights: [:]
+        ),
         .HelveticaNeue: FamilySpec(
             cjkCascade: .PingFangSC,
             weights: [
@@ -1970,12 +2018,47 @@ public enum ArtboardFontRegistry {
         ),
     ]
 
+    private static let bundledFontFileBaseNames: [String] = [
+        "SmileySans-Oblique",
+        "InstrumentSerif-Regular",
+        "InstrumentSerif-Italic",
+        "JetBrainsMono-Regular",
+        "JetBrainsMono-Medium",
+        "JetBrainsMono-Bold",
+    ]
+
+    private static let bundledFontsRegistrationOnce: Int = {
+        var registeredCount = 0
+        let candidateBundles: [Bundle] = [Bundle.module, Bundle.main]
+        var registeredPaths = Set<String>()
+        for name in bundledFontFileBaseNames {
+            for bundle in candidateBundles {
+                let url = bundle.url(forResource: name, withExtension: "ttf", subdirectory: "Fonts")
+                    ?? bundle.url(forResource: name, withExtension: "ttf")
+                if let url, registeredPaths.insert(url.path).inserted {
+                    if CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil) {
+                        registeredCount += 1
+                    }
+                }
+            }
+        }
+        return registeredCount
+    }()
+
+    /// Idempotently registers bundled SIL OFL-1.1 editorial fonts (`SmileySans`, `InstrumentSerif`, `JetBrainsMono`)
+    /// in-process via CoreText so both SwiftPM and iOS app targets render with zero fallback drift.
+    @discardableResult
+    public static func ensureBundledFontsRegistered() -> Int {
+        bundledFontsRegistrationOnce
+    }
+
     public static func isWeightAvailable(_ weight: ArtboardFontWeight, for family: ArtboardFontFamily) -> Bool {
         specs[family]?.weights[weight] != nil
     }
 
-    /// Triggers silent on-demand Core Text download of SongtiSC & KaitiSC on iOS (no-op if already installed).
+    /// Registers bundled OFL editorial fonts and triggers silent on-demand Core Text download of SongtiSC & KaitiSC.
     public static func prefetchOnDemandChineseFonts() {
+        _ = ensureBundledFontsRegistered()
         let names = [
             "STSongti-SC-Regular",
             "STSongti-SC-Bold",
@@ -2003,7 +2086,8 @@ public enum ArtboardFontRegistry {
         }
     }
 
-    private static func isInstalledFont(postScriptName: String) -> Bool {
+    public static func isInstalledFont(postScriptName: String) -> Bool {
+        _ = ensureBundledFontsRegistered()
         let desc = CTFontDescriptorCreateWithNameAndSize(postScriptName as CFString, 16)
         guard let matched = CTFontDescriptorCreateMatchingFontDescriptor(desc, nil) else {
             return false

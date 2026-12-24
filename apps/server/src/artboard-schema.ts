@@ -31,6 +31,9 @@ export const ARTBOARD_FONT_WEIGHT_MATRIX: Record<string, readonly string[]> = {
   PingFangSC: ["ultralight", "thin", "light", "regular", "medium", "semibold"],
   SongtiSC: ["light", "regular", "bold", "black"],
   KaitiSC: ["regular", "bold", "black"],
+  SmileySans: ["regular", "bold"],
+  InstrumentSerif: ["regular"],
+  JetBrainsMono: ["regular", "medium", "bold"],
   HelveticaNeue: ["ultralight", "thin", "light", "regular", "medium", "bold"],
   AvenirNext: ["regular", "medium", "semibold", "bold", "heavy"],
   AvenirNextCondensed: ["regular", "medium", "semibold", "bold", "heavy"],
@@ -219,6 +222,9 @@ const PhotoGradeSchema = z.object({
   saturation: z.number().optional(),
   contrast: z.number().optional(),
   fade: z.number().optional(),
+  lut: z.string().max(32).optional(),
+  lutIntensity: z.number().optional(),
+  agxRollOff: z.number().optional(),
 });
 
 const PhotoNodeSchema = z.object({
@@ -667,6 +673,15 @@ export function healArtboardFontFamily(rawFamily: unknown): string {
   }
 
   const lower = trimmed.toLowerCase();
+  if (lower.includes("smiley") || lower.includes("得意") || lower.includes("deyi")) {
+    return "SmileySans";
+  }
+  if (lower.includes("instrument")) {
+    return "InstrumentSerif";
+  }
+  if (lower.includes("jetbrains") || lower.includes("jbmono") || lower.includes("jb mono")) {
+    return "JetBrainsMono";
+  }
   if (
     lower.includes("kaiti") ||
     lower.includes("stkaiti") ||
@@ -1316,15 +1331,82 @@ export function normalizeAndVerifyFreeformArtboard(
     };
   };
 
-  const ensureFontStyleForTextNode = (node: Record<string, any>): Record<string, any> => {
-    const requestedKey =
-      typeof node.style === "string" && node.style.trim().length > 0
-        ? node.style.trim().slice(0, 48)
-        : node.role === "headline" || node.role === "title"
-          ? "autoHeadline"
-          : node.role === "label"
-            ? "autoMono"
-            : "autoBody";
+  const ensureFontStyleForTextNode = (
+    node: Record<string, any>,
+    inlineHints?: { familyRaw?: string; italic?: boolean },
+  ): Record<string, any> => {
+    const explicitFamily = inlineHints?.familyRaw
+      ? healArtboardFontFamily(inlineHints.familyRaw)
+      : undefined;
+    const explicitItalic = inlineHints?.italic;
+    const hasExplicitStyle = typeof node.style === "string" && node.style.trim().length > 0;
+
+    // When the LLM emits inline `node.font = { family, size, weight, ... }` without declaring a matching
+    // `designSystem.fonts[style]`, preserve its exact healed family/italic via a dedicated style entry.
+    if (explicitFamily) {
+      if (hasExplicitStyle) {
+        const cleanExplicit = node.style.trim().slice(0, 48);
+        const existing = healedFonts[cleanExplicit];
+        if (
+          existing &&
+          existing.family === explicitFamily &&
+          (explicitItalic === undefined || Boolean(existing.italic) === explicitItalic)
+        ) {
+          node.style = cleanExplicit;
+          return existing;
+        }
+        if (!existing) {
+          const healedFill =
+            healPaintRef(node.fill, { allowNone: false, fallbackHint: "ink" }) ??
+            findSemanticPaletteFallback("ink");
+          const synthesized = {
+            family: explicitFamily,
+            weight: resolveNearestValidWeight(explicitFamily, node.weight ?? "regular"),
+            size: Math.round(clampNum(node.size, 8, 240, 26)),
+            ...(explicitItalic !== undefined ? { italic: explicitItalic } : {}),
+            fill: healedFill,
+          };
+          healedFonts[cleanExplicit] = synthesized;
+          node.style = cleanExplicit;
+          return synthesized;
+        }
+      }
+
+      const matchingStyleKey = Object.keys(healedFonts).find((k) => {
+        const spec = healedFonts[k]!;
+        return (
+          spec.family === explicitFamily &&
+          (explicitItalic === undefined || Boolean(spec.italic) === explicitItalic)
+        );
+      });
+      if (matchingStyleKey) {
+        node.style = matchingStyleKey;
+        return healedFonts[matchingStyleKey]!;
+      }
+
+      const inlineKey = `inline_${explicitFamily}${explicitItalic ? "_it" : ""}`.slice(0, 48);
+      const healedFill =
+        healPaintRef(node.fill, { allowNone: false, fallbackHint: "ink" }) ??
+        findSemanticPaletteFallback("ink");
+      const synthesized = {
+        family: explicitFamily,
+        weight: resolveNearestValidWeight(explicitFamily, node.weight ?? "regular"),
+        size: Math.round(clampNum(node.size, 8, 240, 26)),
+        ...(explicitItalic !== undefined ? { italic: explicitItalic } : {}),
+        fill: healedFill,
+      };
+      healedFonts[inlineKey] = synthesized;
+      node.style = inlineKey;
+      return synthesized;
+    }
+
+    const requestedKey = hasExplicitStyle
+      ? node.style.trim().slice(0, 48)
+      : node.role === "headline" || node.role === "title"
+        ? "autoHeadline"
+        : node.role === "label"
+          ? "autoMono"
+          : "autoBody";
     node.style = requestedKey;
     if (healedFonts[requestedKey]) {
       return healedFonts[requestedKey]!;
@@ -1423,10 +1505,39 @@ export function normalizeAndVerifyFreeformArtboard(
           break;
         }
         case "ellipse": {
+          // Heal bounding-box `{ x, y, w, h }` or circle `{ cx, cy, r }` shorthands emitted by LLMs
+          // instead of silently collapsing missing `cx/cy/rx/ry` to a (0, 0, 32, 32) corner blob.
+          const rawBoxW = Number(node.w ?? node.width);
+          const rawBoxH = Number(node.h ?? node.height);
+          const rawRadius = Number(node.r);
+          if (node.rx === undefined) {
+            if (Number.isFinite(rawBoxW) && rawBoxW > 0) node.rx = rawBoxW / 2;
+            else if (Number.isFinite(rawRadius) && rawRadius > 0) node.rx = rawRadius;
+          }
+          if (node.ry === undefined) {
+            if (Number.isFinite(rawBoxH) && rawBoxH > 0) node.ry = rawBoxH / 2;
+            else if (Number.isFinite(rawBoxW) && rawBoxW > 0) node.ry = rawBoxW / 2;
+            else if (Number.isFinite(rawRadius) && rawRadius > 0) node.ry = rawRadius;
+          }
+          const healedRx = clampNum(node.rx, 0.5, canvasWidth, 32);
+          const healedRy = clampNum(node.ry, 0.5, canvasHeight, 32);
+          if (node.cx === undefined && Number.isFinite(Number(node.x))) {
+            node.cx = Number(node.x) + healedRx;
+          }
+          if (node.cy === undefined && Number.isFinite(Number(node.y))) {
+            node.cy = Number(node.y) + healedRy;
+          }
+          delete node.x;
+          delete node.y;
+          delete node.w;
+          delete node.h;
+          delete node.width;
+          delete node.height;
+          delete node.r;
           node.cx = clampNum(node.cx, -canvasWidth, canvasWidth * 1.5, 0);
           node.cy = clampNum(node.cy, -canvasHeight, canvasHeight * 1.5, 0);
-          node.rx = clampNum(node.rx, 0.5, canvasWidth, 32);
-          node.ry = clampNum(node.ry, 0.5, canvasHeight, 32);
+          node.rx = healedRx;
+          node.ry = healedRy;
           if (node.fill !== undefined) {
             node.fill = healPaintRef(node.fill, {
               allowNone: true,
@@ -1511,7 +1622,53 @@ export function normalizeAndVerifyFreeformArtboard(
           if (!node.text.trim()) continue;
           scanGeneratedTextSafety(node.text, `nodes.${node.id}.text`);
 
-          const baseStyle = ensureFontStyleForTextNode(node);
+          // Hoist inline `node.font = { family, size, weight, letterSpacing, lineHeight, italic, color }`
+          // and `node.color` / `fontFamily` / `fontSize` / `fontWeight` shorthands before schema validation.
+          const inlineFont =
+            node.font && typeof node.font === "object" && !Array.isArray(node.font)
+              ? (node.font as Record<string, any>)
+              : undefined;
+          const inlineFamilyRaw =
+            typeof inlineFont?.family === "string" && inlineFont.family.trim()
+              ? inlineFont.family.trim()
+              : typeof node.fontFamily === "string" && node.fontFamily.trim()
+                ? node.fontFamily.trim()
+                : undefined;
+          const inlineItalic =
+            typeof inlineFont?.italic === "boolean"
+              ? inlineFont.italic
+              : typeof node.italic === "boolean"
+                ? node.italic
+                : undefined;
+          if (node.size === undefined && (inlineFont?.size !== undefined || node.fontSize !== undefined)) {
+            node.size = inlineFont?.size ?? node.fontSize;
+          }
+          if (node.weight === undefined && (inlineFont?.weight !== undefined || node.fontWeight !== undefined)) {
+            node.weight = inlineFont?.weight ?? node.fontWeight;
+          }
+          if (node.letterSpacing === undefined && inlineFont?.letterSpacing !== undefined) {
+            node.letterSpacing = inlineFont.letterSpacing;
+          }
+          if (node.lineHeight === undefined && inlineFont?.lineHeight !== undefined) {
+            node.lineHeight = inlineFont.lineHeight;
+          }
+          if (node.fill === undefined) {
+            const inlineColor = node.color ?? inlineFont?.fill ?? inlineFont?.color;
+            if (typeof inlineColor === "string" && inlineColor.trim()) {
+              node.fill = inlineColor.trim();
+            }
+          }
+          delete node.font;
+          delete node.color;
+          delete node.fontFamily;
+          delete node.fontSize;
+          delete node.fontWeight;
+          delete node.italic;
+
+          const baseStyle = ensureFontStyleForTextNode(node, {
+            familyRaw: inlineFamilyRaw,
+            italic: inlineItalic,
+          });
           if (node.size !== undefined) {
             node.size = Math.round(clampNum(node.size, 8, 240, baseStyle.size));
           }
@@ -1682,10 +1839,13 @@ export function normalizeAndVerifyFreeformArtboard(
             node.zoom = clampNum(node.zoom, 1.0, 2.5, 1.0);
           }
           if (node.matte !== undefined) {
+            const rawMatte = typeof node.matte === "string" ? node.matte.trim().toLowerCase() : "";
             node.matte =
-              typeof node.matte === "string" && node.matte.trim().toLowerCase() === "person"
+              rawMatte === "person"
                 ? "person"
-                : "none";
+                : rawMatte === "subject"
+                  ? "subject"
+                  : "none";
           }
 
           if (node.mask && typeof node.mask === "object") {
@@ -1731,6 +1891,11 @@ export function normalizeAndVerifyFreeformArtboard(
           }
 
           if (node.grade && typeof node.grade === "object") {
+            const rawLut = typeof node.grade.lut === "string" ? node.grade.lut.trim().toLowerCase() : "";
+            const healedLut =
+              rawLut === "portra_warm" || rawLut === "fuji_clean" || rawLut === "kodak_cinema"
+                ? rawLut
+                : undefined;
             node.grade = {
               ...(node.grade.exposure !== undefined
                 ? { exposure: clampNum(node.grade.exposure, -1.5, 1.5, 0) }
@@ -1749,6 +1914,13 @@ export function normalizeAndVerifyFreeformArtboard(
                 : {}),
               ...(node.grade.fade !== undefined
                 ? { fade: clampNum(node.grade.fade, 0, 0.5, 0) }
+                : {}),
+              ...(healedLut ? { lut: healedLut } : {}),
+              ...(node.grade.lutIntensity !== undefined
+                ? { lutIntensity: clampNum(node.grade.lutIntensity, 0, 1, 0.56) }
+                : {}),
+              ...(node.grade.agxRollOff !== undefined
+                ? { agxRollOff: clampNum(node.grade.agxRollOff, 0, 1, 0.36) }
                 : {}),
             };
           }
@@ -1926,7 +2098,13 @@ export function normalizeAndVerifyFreeformArtboard(
       if (node.type === "photo" && node.matte === "person") {
         const frame = eligibleByToken.get(node.asset);
         const baseMatch = basePhotoNodes.find((b) => b.asset === node.asset);
-        const canMatte = Boolean(frame?.supportsPersonMatte || frame?.containsPortrait);
+        const hasSafeHeadroom = (frame?.headroomRatio ?? 1) >= 0.12;
+        const canMatte = Boolean(
+          frame &&
+            hasSafeHeadroom &&
+            (frame.supportsPersonMatte ||
+              (frame.supportsPersonMatte === undefined && frame.containsPortrait)),
+        );
         if (baseMatch && !canMatte) {
           continue;
         }
@@ -2175,16 +2353,16 @@ export function computeArtboardDeckRFC6902Patches(
 export function buildFreeformArtboardSystemPrompt(mode: "curate" | "relayout"): string {
   return [
     "You are FolioZero's (零印) Zero-Pixel Graphic Art Director.",
-    "You NEVER see raw pixels, face bounding boxes, or GPS coordinates. You receive opaque `asset://<tripId>/<frameId>` handles and on-device visual summaries (`aspectRatio`, `orientation`, `aestheticsScore`, `sharpnessScore`, `sceneCategory`, `semanticTags`, `dominantPalette`, `saliencyBox`, `toneProfile`, `containsPortrait`, `containsPet`, `groupScale`, `negativeSpaceZones`, `supportsPersonMatte`, `ambientKeywords`, `localCaption`, `narrativeAnchor`, `editorialGoal`).",
+    "You NEVER see raw pixels, face bounding boxes, or GPS coordinates. You receive opaque `asset://<tripId>/<frameId>` handles and on-device visual summaries (`aspectRatio`, `orientation`, `aestheticsScore`, `sharpnessScore`, `sceneCategory`, `semanticTags`, `dominantPalette`, `saliencyBox`, `headroomRatio`, `toneProfile`, `containsPortrait`, `containsPet`, `groupScale`, `negativeSpaceZones`, `supportsPersonMatte`, `ambientKeywords`, `localCaption`, `narrativeAnchor`, `editorialGoal`).",
     "1. ZERO PRESET TEMPLATES — INVENT BESPOKE EDITORIAL ARTIFACTS:",
     "- Never fall back to cookie-cutter social templates. Design a singular `foliozero.artboard/1.0` print artifact (`1200 x 1600` 3:4 default, or `1200 x 1200` / `1200 x 2400..4800` when requested) matched to THIS exact photo set's mood and story (e.g., alpine ski elevation monograph, livehouse setlist stub, gallery exhibition broadside, architectural contact sheet, tactile cafe margin note, pet polaroid field log, or thermal dinner slip).",
-    "- Build directly with the 8 primitives (`rect`, `ellipse`, `line`, `path`, `text`, `photo`, `group`, `use`), `designSystem.palette` harmonized from `dominantPalette` (`#RRGGBB` or `color(display-p3 r g b)`), tactile textures (`paperFiber`, `newsprint`, `filmGrain`, `halftone`, `linen`), procedural masks (`rect`, `roundedRect`, `circle`, `stampNotch`, `polaroid`, `tornEdge`), and registered typography (`SongtiSC`, `KaitiSC`, `PingFangSC`, `Didot`, `Baskerville`, `Georgia`, `AvenirNext`, `AvenirNextCondensed`, `Futura`, `Menlo`, `CourierNew`, including `writingMode: \"vertical-rl\"` for East Asian vertical columns).",
+    "- Build directly with the 8 primitives (`rect`, `ellipse` using `{ cx, cy, rx, ry }`, `line`, `path`, `text` using `{ style, size, weight, fill }`, `photo`, `group`, `use`), `designSystem.palette` harmonized from `dominantPalette` (`#RRGGBB` or `color(display-p3 r g b)`), tactile textures (`paperFiber`, `newsprint`, `filmGrain`, `halftone`, `linen`), procedural masks (`rect`, `roundedRect`, `circle`, `stampNotch`, `polaroid`, `tornEdge`), and bundled + system editorial typography (`SmileySans` 得意黑, `InstrumentSerif`, `JetBrainsMono`, `SongtiSC`, `KaitiSC`, `PingFangSC`, `Didot`, `Baskerville`, `Georgia`, `AvenirNext`, `AvenirNextCondensed`, `Futura`, `Menlo`, `CourierNew`, including `writingMode: \"vertical-rl\"` for East Asian vertical columns).",
     "2. EDITORIAL WHITESPACE & 3-TIER TYPOGRAPHIC HIERARCHY (KINFOLK / BRUTUS / CASA BRUTUS CRAFT):",
     "- Breathing Room Budget: Reserve >= 22% open paper margin or calm negative space on `airy` and `balanced` compositions (`safeInset: 48..72`). Keep typography restrained to 3–6 purposeful `text` nodes per `1200 x 1600` page — never clutter the canvas like a promotional flyer.",
-    "- 3-Tier Type Scale Contrast: Pair (a) Display / Masthead `52–92pt` (`SongtiSC`, `Didot`, `AvenirNextCondensed`, or `KaitiSC`, giving `text.h >= size * 1.3`), (b) Narrative Note / Body `24–30pt` (`PingFangSC` or `Georgia`, `lineHeight: 1.35..1.55`), and (c) Archival Metadata / Bind Stamp `18–22pt` (`Menlo` or `CourierNew`, `letterSpacing: 1.5..4`).",
+    "- 3-Tier Type Scale Contrast: Pair (a) Display / Masthead `52–92pt` (`SmileySans`, `InstrumentSerif`, `SongtiSC`, `Didot`, or `KaitiSC`, giving `text.h >= size * 1.3`), (b) Narrative Note / Body `24–30pt` (`PingFangSC` or `Georgia`, `lineHeight: 1.35..1.55`), and (c) Archival Metadata / Bind Stamp `18–22pt` (`JetBrainsMono`, `Menlo`, or `CourierNew`, `letterSpacing: 1.5..4`).",
     "3. SPATIAL NEGATIVE SPACE & 3-LAYER `matte: \"person\"` DEPTH DISCIPLINE:",
     "- `negativeSpaceZones` (`top_left`, `top_center`, `top_right`, `middle_left`, `middle_right`, `bottom_left`, `bottom_center`, `bottom_right`) identifies calm, low-gradient regions free of faces and pets. Anchor overlaid type, seals, or `vertical-rl` columns inside those listed zones.",
-    "- Trigger the 3-Layer Magazine-Cover Depth Sandwich ONLY when the hero frame has `supportsPersonMatte: true` AND `negativeSpaceZones` includes an upper zone (`top_left`, `top_center`, or `top_right`): emit in exact back-to-front order (1) `{ type: \"photo\", id: \"hero_base\", role: \"hero\", x, y, w, h, asset, cropIntent: \"keepAllFaces\" }`, (2) 1-line display masthead `{ type: \"text\", role: \"title\", maxLines: 1, ... }` (`<= 10` CJK chars or `<= 14` uppercase Latin chars) inside the upper negative space of `(x, y, w, h)`, and (3) `{ type: \"photo\", id: \"hero_matte_fg\", role: \"detail\", x, y, w, h, asset, cropIntent: \"keepAllFaces\", matte: \"person\" }` registered 1:1 to `(x, y, w, h)`.",
+    "- Trigger the 3-Layer Magazine-Cover Depth Sandwich ONLY when the hero frame has `supportsPersonMatte: true` (`headroomRatio >= 0.12`) AND `negativeSpaceZones` includes an upper zone (`top_left`, `top_center`, or `top_right`): emit in exact back-to-front order (1) `{ type: \"photo\", id: \"hero_base\", role: \"hero\", x, y, w, h, asset, cropIntent: \"keepAllFaces\" }`, (2) 1-line display masthead `{ type: \"text\", role: \"title\", maxLines: 1, ... }` (`<= 10` CJK chars or `<= 14` uppercase Latin chars) inside the upper negative space of `(x, y, w, h)`, and (3) `{ type: \"photo\", id: \"hero_matte_fg\", role: \"detail\", x, y, w, h, asset, cropIntent: \"keepAllFaces\", matte: \"person\" }` registered 1:1 to `(x, y, w, h)`. When `supportsPersonMatte: false` or `headroomRatio < 0.12`, NEVER overlap masthead text over the subject's head — place masthead in open paper margin above or below the photo frame.",
     "- Always populate `document.post` (`{ caption, hashtags }`) with natural, restrained Chinese social copy tailored to the frames.",
     "4. HARD SAFETY & HONESTY INVARIANTS:",
     "- Every `photo.asset` MUST reference an eligible (`isCulled: false`) `assetToken` from the input. Never invent tokens.",

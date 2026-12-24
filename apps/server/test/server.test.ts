@@ -14,6 +14,7 @@ import {
 } from "../src/artboard-schema.js";
 import { RunStore } from "../src/protocol.js";
 import {
+  createCuratorFromEnv,
   DeterministicFakeCurator,
   OpenAICompatibleCurator,
   type FolioCurator,
@@ -1598,10 +1599,168 @@ test("Auto-Healing Normalizer never weakens PrivacyFirewall, eligible assetToken
   assert.match(singlePrompt, />= 22%/);
   assert.match(singlePrompt, /52–92pt/);
   assert.match(singlePrompt, /supportsPersonMatte: true/);
+  assert.match(singlePrompt, /headroomRatio/);
   assert.match(singlePrompt, /top_left/);
 
   const deckPrompt = buildFreeformArtboardDeckSystemPrompt("curate");
   assert.match(deckPrompt, /NEVER repeat identical/);
   assert.match(deckPrompt, /Colophon/);
   assert.match(deckPrompt, /pages\[0\]/);
+});
+
+test("Gate 0 Step-0 regressions: inline text.font/color hoisting, ellipse x/y/w/h healing, headroomRatio matte pruning, and default reasoningEffort off", async () => {
+  const payload = structuredClone(readFixture("fixtures/golden/kyoto-citywalk-input.json"));
+  // Simulate 03-park portrait whose hair touches top edge (headroomRatio = 0.03, supportsPersonMatte = false)
+  payload.frames[0].containsPortrait = true;
+  payload.frames[0].supportsPersonMatte = false;
+  payload.frames[0].headroomRatio = 0.03;
+  const heroToken = payload.frames[0].assetToken;
+
+  const rawGate0LikeDoc = {
+    id: "gate0_park_heal_regression",
+    direction: {
+      title: "草坪即舞台",
+      concept: "Park acoustic session",
+      voice: "restrained",
+      why: "Preserve inline typography and dot markers",
+    },
+    canvas: {
+      width: 1200,
+      height: 1600,
+      publishMode: "carousel_3_4",
+      background: "#F4F1EA",
+      safeInset: 56,
+    },
+    designSystem: {
+      palette: {
+        bg: "#F4F1EA",
+        ink: "#181C20",
+        muted: "#4F584A",
+        accent: "#68733A",
+      },
+      fonts: {},
+    },
+    nodes: [
+      {
+        id: "header_left",
+        type: "text",
+        x: 72,
+        y: 64,
+        w: 420,
+        h: 32,
+        text: "PARK ACOUSTIC SESSION // ISSUE 03",
+        font: { family: "Menlo", size: 18, weight: "regular", letterSpacing: 2 },
+        color: "#4F584A",
+      },
+      {
+        id: "hero_base",
+        type: "photo",
+        role: "hero",
+        x: 96,
+        y: 260,
+        w: 1008,
+        h: 980,
+        asset: heroToken,
+        cropIntent: "keepAllFaces",
+      },
+      {
+        id: "hero_title_masthead",
+        type: "text",
+        role: "title",
+        x: 96,
+        y: 132,
+        w: 1008,
+        h: 112,
+        text: "草坪即舞台",
+        font: { family: "SongtiSC", size: 84, weight: "bold", letterSpacing: 4 },
+        color: "#181C20",
+      },
+      {
+        id: "hero_matte_fg",
+        type: "photo",
+        role: "detail",
+        x: 96,
+        y: 260,
+        w: 1008,
+        h: 980,
+        asset: heroToken,
+        matte: "person",
+      },
+      {
+        id: "side_accent_dot",
+        type: "ellipse",
+        x: 816,
+        y: 364,
+        w: 10,
+        h: 10,
+        fill: "#68733A",
+      },
+      {
+        id: "circle_shorthand_dot",
+        type: "ellipse",
+        cx: 400,
+        cy: 500,
+        r: 8,
+        fill: "#68733A",
+      },
+    ],
+  };
+
+  const verified = normalizeAndVerifyFreeformArtboard(rawGate0LikeDoc, payload);
+  const doc = verified.document as Record<string, any>;
+  assert.deepEqual(validateArtboardDocument(doc, { requireOpaqueAssetTokens: true }), []);
+
+  // 1. Inline `font` & `color` preserved on both masthead (84pt SongtiSC) and metadata (18pt Menlo)
+  const masthead = doc.nodes.find((n: any) => n.id === "hero_title_masthead");
+  assert.ok(masthead);
+  assert.equal(masthead.size, 84);
+  assert.equal(masthead.weight, "bold");
+  assert.equal(masthead.letterSpacing, 4);
+  assert.equal(masthead.fill, "#181C20");
+  assert.equal(doc.designSystem.fonts[masthead.style].family, "SongtiSC");
+
+  const headerLeft = doc.nodes.find((n: any) => n.id === "header_left");
+  assert.ok(headerLeft);
+  assert.equal(headerLeft.size, 18);
+  assert.equal(headerLeft.letterSpacing, 2);
+  assert.equal(headerLeft.fill, "#4F584A");
+  assert.equal(doc.designSystem.fonts[headerLeft.style].family, "Menlo");
+
+  // 2. Bounding-box ellipse `{ x: 816, y: 364, w: 10, h: 10 }` healed to `(cx: 821, cy: 369, rx: 5, ry: 5)`
+  const accentDot = doc.nodes.find((n: any) => n.id === "side_accent_dot");
+  assert.ok(accentDot);
+  assert.equal(accentDot.cx, 821);
+  assert.equal(accentDot.cy, 369);
+  assert.equal(accentDot.rx, 5);
+  assert.equal(accentDot.ry, 5);
+  assert.equal("x" in accentDot, false);
+
+  const circleDot = doc.nodes.find((n: any) => n.id === "circle_shorthand_dot");
+  assert.ok(circleDot);
+  assert.equal(circleDot.rx, 8);
+  assert.equal(circleDot.ry, 8);
+  assert.equal("r" in circleDot, false);
+
+  // 3. `matte: "person"` overlay pruned when `headroomRatio < 0.12` / `supportsPersonMatte === false`
+  const matteOverlay = doc.nodes.find((n: any) => n.id === "hero_matte_fg");
+  assert.equal(matteOverlay, undefined);
+
+  // 4. BYOK OpenAI-compatible curator defaults to `off` reasoning effort to prevent 16s+ CoT stall
+  const prevEffort = process.env.LLM_REASONING_EFFORT;
+  delete process.env.LLM_REASONING_EFFORT;
+  try {
+    const byokCurator = createCuratorFromEnv({
+      LLM_MODE: "openai-compatible",
+      LLM_BASE_URL: "https://example.com/v1",
+      LLM_API_KEY: "sk-unit-test",
+      LLM_MODEL: "gemini-4-neon",
+    });
+    const { app } = createApp({ curator: byokCurator, store: new RunStore() });
+    const healthRes = await app.request("/health");
+    assert.equal(healthRes.status, 200);
+    const healthJson = (await healthRes.json()) as Record<string, unknown>;
+    assert.equal(healthJson.llmReasoningEffort, "off");
+  } finally {
+    if (prevEffort !== undefined) process.env.LLM_REASONING_EFFORT = prevEffort;
+  }
 });

@@ -967,6 +967,12 @@ export const SCHEMAS = {
               "group"
             ],
             "description": "Coarse subject count scale (0, 1, 2-3, 4+) without exposing exact face counts or coordinates."
+          },
+          "headroomRatio": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "Normalized top clearance ratio [0, 1] above the primary subject or human head crown; low values (<0.12) suppress top-edge 3-layer depth masthead overlays."
           }
         },
         "additionalProperties": false
@@ -1239,6 +1245,18 @@ export const SCHEMAS = {
         "regular",
         "bold",
         "black"
+      ],
+      "SmileySans": [
+        "regular",
+        "bold"
+      ],
+      "InstrumentSerif": [
+        "regular"
+      ],
+      "JetBrainsMono": [
+        "regular",
+        "medium",
+        "bold"
       ],
       "HelveticaNeue": [
         "ultralight",
@@ -1652,6 +1670,9 @@ export const SCHEMAS = {
               "PingFangSC",
               "SongtiSC",
               "KaitiSC",
+              "SmileySans",
+              "InstrumentSerif",
+              "JetBrainsMono",
               "HelveticaNeue",
               "AvenirNext",
               "AvenirNextCondensed",
