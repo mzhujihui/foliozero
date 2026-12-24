@@ -6,6 +6,8 @@ build/
 DerivedData/
 *.xcuserstate
 *.xcworkspace/xcuserdata/
+xcuserdata/
+.swiftpm/
 .env
 .env.*
 !.env.example

@@ -12,7 +12,14 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
         return dir
     }
 
-    private func makeSyntheticJPEG(width: Int, height: Int, r: CGFloat, g: CGFloat, b: CGFloat) throws -> Data {
+    private func makeSyntheticJPEG(
+        width: Int,
+        height: Int,
+        r: CGFloat,
+        g: CGFloat,
+        b: CGFloat,
+        pattern: Int = 0
+    ) throws -> Data {
         let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
             data: nil,
@@ -25,22 +32,88 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
         ) else {
             throw NSError(domain: "PlanCTest", code: 1)
         }
+        let w = CGFloat(width)
+        let h = CGFloat(height)
         ctx.setFillColor(CGColor(red: r, green: g, blue: b, alpha: 1))
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        // Add crisp center texture detail so Laplacian ROI sharpness exceeds blur-cull threshold
-        let cx0 = Int(Double(width) * 0.35)
-        let cx1 = Int(Double(width) * 0.65)
-        let cy0 = Int(Double(height) * 0.35)
-        let cy1 = Int(Double(height) * 0.65)
-        let step = 8
-        for y in stride(from: cy0, to: cy1, by: step) {
-            for x in stride(from: cx0, to: cx1, by: step) {
-                let alt = ((x / step) + (y / step)) % 2 == 0
-                let dr: CGFloat = alt ? min(1, r + 0.16) : max(0, r - 0.18)
-                let dg: CGFloat = alt ? min(1, g + 0.14) : max(0, g - 0.16)
-                let db: CGFloat = alt ? max(0, b - 0.14) : min(1, b + 0.16)
-                ctx.setFillColor(CGColor(red: dr, green: dg, blue: db, alpha: 1))
-                ctx.fill(CGRect(x: x, y: y, width: step, height: step))
+
+        switch pattern % 4 {
+        case 1:
+            // Horizon split + warm sun disk + vertical architectural stripes
+            ctx.setFillColor(CGColor(red: min(1, r * 0.45 + 0.35), green: max(0, g * 0.55), blue: max(0, b * 0.35), alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h * 0.46))
+            ctx.setFillColor(CGColor(red: 0.96, green: 0.78, blue: 0.24, alpha: 1))
+            ctx.fillEllipse(in: CGRect(x: w * 0.56, y: h * 0.56, width: min(w, h) * 0.30, height: min(w, h) * 0.30))
+            for i in 0..<18 {
+                let x = w * 0.08 + CGFloat(i) * (w * 0.84 / 18.0)
+                let colH = h * (0.20 + CGFloat((i * 7) % 5) * 0.08)
+                ctx.setFillColor(CGColor(
+                    red: i % 2 == 0 ? 0.14 : 0.86,
+                    green: i % 2 == 0 ? 0.22 : 0.62,
+                    blue: i % 2 == 0 ? 0.30 : 0.26,
+                    alpha: 1
+                ))
+                ctx.fill(CGRect(x: x, y: h * 0.08, width: w * 0.032, height: colH))
+            }
+        case 2:
+            // Mountain triangles + bold concentric rings + diagonal bands
+            ctx.setFillColor(CGColor(red: 0.16, green: 0.34, blue: 0.22, alpha: 1))
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: 0, y: h * 0.12))
+            ctx.addLine(to: CGPoint(x: w * 0.38, y: h * 0.72))
+            ctx.addLine(to: CGPoint(x: w * 0.76, y: h * 0.12))
+            ctx.closePath()
+            ctx.fillPath()
+            ctx.setFillColor(CGColor(red: 0.82, green: 0.28, blue: 0.24, alpha: 1))
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: w * 0.32, y: h * 0.12))
+            ctx.addLine(to: CGPoint(x: w * 0.74, y: h * 0.82))
+            ctx.addLine(to: CGPoint(x: w, y: h * 0.12))
+            ctx.closePath()
+            ctx.fillPath()
+            for ring in 1...7 {
+                let radius = min(w, h) * CGFloat(ring) * 0.045
+                ctx.setStrokeColor(CGColor(
+                    red: ring % 2 == 0 ? 0.95 : 0.10,
+                    green: ring % 2 == 0 ? 0.92 : 0.15,
+                    blue: ring % 2 == 0 ? 0.82 : 0.22,
+                    alpha: 1
+                ))
+                ctx.setLineWidth(10)
+                ctx.strokeEllipse(in: CGRect(x: w * 0.28 - radius, y: h * 0.62 - radius, width: radius * 2, height: radius * 2))
+            }
+        case 3:
+            // Four-quadrant color block + horizontal crisp scan bars + rotated diamond
+            ctx.setFillColor(CGColor(red: 0.78, green: 0.32, blue: 0.52, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: h * 0.5, width: w * 0.5, height: h * 0.5))
+            ctx.setFillColor(CGColor(red: 0.18, green: 0.58, blue: 0.54, alpha: 1))
+            ctx.fill(CGRect(x: w * 0.5, y: 0, width: w * 0.5, height: h * 0.5))
+            for idx in 0..<24 {
+                let y = h * 0.18 + CGFloat(idx) * (h * 0.64 / 24.0)
+                ctx.setFillColor(CGColor(
+                    red: idx % 2 == 0 ? 0.96 : 0.12,
+                    green: idx % 2 == 0 ? 0.86 : 0.14,
+                    blue: idx % 2 == 0 ? 0.32 : 0.20,
+                    alpha: 1
+                ))
+                ctx.fill(CGRect(x: w * 0.16, y: y, width: w * 0.68, height: h * 0.014))
+            }
+        default:
+            // Add crisp center texture detail so Laplacian ROI sharpness exceeds blur-cull threshold
+            let cx0 = Int(Double(width) * 0.35)
+            let cx1 = Int(Double(width) * 0.65)
+            let cy0 = Int(Double(height) * 0.35)
+            let cy1 = Int(Double(height) * 0.65)
+            let step = 8
+            for y in stride(from: cy0, to: cy1, by: step) {
+                for x in stride(from: cx0, to: cx1, by: step) {
+                    let alt = ((x / step) + (y / step)) % 2 == 0
+                    let dr: CGFloat = alt ? min(1, r + 0.16) : max(0, r - 0.18)
+                    let dg: CGFloat = alt ? min(1, g + 0.14) : max(0, g - 0.16)
+                    let db: CGFloat = alt ? max(0, b - 0.14) : min(1, b + 0.16)
+                    ctx.setFillColor(CGColor(red: dr, green: dg, blue: db, alpha: 1))
+                    ctx.fill(CGRect(x: x, y: y, width: step, height: step))
+                }
             }
         }
         let cg = try XCTUnwrap(ctx.makeImage())
@@ -312,8 +385,8 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
             (0.80, 0.70, 0.40, 1200, 900),
         ]
         var batch: [(data: Data, fileExtension: String)] = []
-        for (r, g, b, w, h) in colors {
-            batch.append((try makeSyntheticJPEG(width: w, height: h, r: r, g: g, b: b), "jpg"))
+        for (idx, (r, g, b, w, h)) in colors.enumerated() {
+            batch.append((try makeSyntheticJPEG(width: w, height: h, r: r, g: g, b: b, pattern: idx), "jpg"))
         }
 
         await store.importStreamingPhotoBatch(items: batch, createNewProject: true)
@@ -581,9 +654,9 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
             startWithEmptyLandingWhenNoUserProject: true
         )
 
-        let j1 = try makeSyntheticJPEG(width: 1080, height: 1440, r: 0.78, g: 0.84, b: 0.90)
-        let j2 = try makeSyntheticJPEG(width: 1440, height: 1080, r: 0.24, g: 0.36, b: 0.48)
-        let j3 = try makeSyntheticJPEG(width: 1200, height: 1200, r: 0.56, g: 0.64, b: 0.72)
+        let j1 = try makeSyntheticJPEG(width: 1080, height: 1440, r: 0.78, g: 0.84, b: 0.90, pattern: 0)
+        let j2 = try makeSyntheticJPEG(width: 1440, height: 1080, r: 0.24, g: 0.36, b: 0.48, pattern: 1)
+        let j3 = try makeSyntheticJPEG(width: 1200, height: 1200, r: 0.56, g: 0.64, b: 0.72, pattern: 2)
         await store.importStreamingPhotoBatch(items: [(j1, "jpg"), (j2, "jpg"), (j3, "jpg")], createNewProject: true)
 
         let frames = store.snapshot.eligibleFrames
@@ -786,9 +859,9 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
         XCTAssertFalse(detectedZones.contains(.topRight), "Top-right quadrant overlapping a protected face box must never be marked negative space")
 
         // 2. Import 3 real synthetic JPEGs through streaming analyzer and enrich portrait hero spatial metadata
-        let j1 = try makeSyntheticJPEG(width: 1080, height: 1440, r: 0.26, g: 0.36, b: 0.48)
-        let j2 = try makeSyntheticJPEG(width: 1440, height: 1080, r: 0.72, g: 0.56, b: 0.42)
-        let j3 = try makeSyntheticJPEG(width: 1080, height: 1440, r: 0.20, g: 0.28, b: 0.24)
+        let j1 = try makeSyntheticJPEG(width: 1080, height: 1440, r: 0.26, g: 0.36, b: 0.48, pattern: 0)
+        let j2 = try makeSyntheticJPEG(width: 1440, height: 1080, r: 0.72, g: 0.56, b: 0.42, pattern: 1)
+        let j3 = try makeSyntheticJPEG(width: 1080, height: 1440, r: 0.20, g: 0.28, b: 0.24, pattern: 2)
         await store.importStreamingPhotoBatch(items: [(j1, "jpg"), (j2, "jpg"), (j3, "jpg")], createNewProject: true)
 
         XCTAssertEqual(store.snapshot.eligibleFrames.count, 3)

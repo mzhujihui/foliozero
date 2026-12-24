@@ -29,6 +29,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>连接同一局域网下的零印排版服务时使用，仅发送画面文字摘要，原图永不离开手机。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>把你选择保存的照片、拼图或长图存到相册，不会修改原照片。</string>
 	<key>NSPhotoLibraryUsageDescription</key>

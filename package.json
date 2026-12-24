@@ -10,6 +10,7 @@
   },
   "scripts": {
     "dev:server": "pnpm --filter @foliozero/server dev",
+    "dev:server:lan": "HOST=0.0.0.0 pnpm --filter @foliozero/server dev",
     "build:inspector": "node apps/inspector/build.mjs",
     "check:spec": "node scripts/checks/validate-spec.mjs",
     "check:inspector": "node apps/inspector/build.mjs --check",

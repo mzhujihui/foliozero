@@ -118,6 +118,13 @@ public struct PrivacyAuditSheetView: View {
         }
         .onAppear {
             serverDraftURL = store.snapshot.serverBaseURL
+            if pendingRemotePrompt != nil {
+                let usesLoopback = store.snapshot.serverBaseURL.contains("127.0.0.1")
+                    || store.snapshot.serverBaseURL.contains("localhost")
+                if !store.serverConnected || usesLoopback {
+                    showDeveloperOptions = true
+                }
+            }
         }
     }
 
