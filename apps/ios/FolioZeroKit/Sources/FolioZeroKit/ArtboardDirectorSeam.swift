@@ -241,6 +241,18 @@ enum ArtboardAgUiEnvelopeBuilder {
             return nil
         }()
         let layout: RealPhotoArtboardLayoutKind? = {
+            if lower.contains("满版") || lower.contains("封面") || lower.contains("bleed") || lower.contains("cover") {
+                return .coverBleed
+            }
+            if lower.contains("白边") || lower.contains("polaroid") {
+                return .polaroidNote
+            }
+            if lower.contains("双联") || lower.contains("画册") || lower.contains("对页") || lower.contains("diptych") {
+                return .editorialDiptych
+            }
+            if lower.contains("印样") || lower.contains("胶片") || lower.contains("底片") || lower.contains("contact") {
+                return .contactSheet
+            }
             if lower.contains("小票") || lower.contains("receipt") || lower.contains("清单") {
                 return .diningReceipt
             }
@@ -1154,6 +1166,10 @@ public extension RealPhotoArtboardLayoutKind {
         }
         switch raw {
         case "thisMoment": return .thisMoment
+        case "coverBleed": return .coverBleed
+        case "polaroidNote": return .polaroidNote
+        case "editorialDiptych": return .editorialDiptych
+        case "contactSheet": return .contactSheet
         case "diningReceipt": return .diningReceipt
         case "petJournal": return .petJournal
         case "outingTicket": return .outingTicket
@@ -1257,10 +1273,11 @@ public struct OfflineSceneBriefArtboardDeckDirector: ArtboardDeckDirectorProvide
         }
 
         let rhythm: [RealPhotoArtboardLayoutKind] = [
-            parsed.layout ?? .magazinePage,
-            .fromStart,
+            parsed.layout ?? .coverBleed,
+            .editorialDiptych,
+            .polaroidNote,
             detected.recommendedLayout,
-            .thisMoment,
+            .contactSheet,
             .outingTicket,
         ]
 
@@ -1270,7 +1287,7 @@ public struct OfflineSceneBriefArtboardDeckDirector: ArtboardDeckDirectorProvide
             var draft = pageSnap.resolvedArtboardDraft()
             draft.selectedTokens = slice.map(\.assetToken)
             draft.layoutKind = pIdx == 0
-                ? (parsed.layout ?? .magazinePage)
+                ? (parsed.layout ?? .coverBleed)
                 : (pIdx == slices.count - 1 && slices.count > 1 ? .outingTicket : rhythm[pIdx % rhythm.count])
             if let tone = parsed.toneVariant {
                 draft.toneVariantIndex = tone

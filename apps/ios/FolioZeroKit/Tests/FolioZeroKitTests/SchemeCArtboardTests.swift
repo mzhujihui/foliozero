@@ -732,6 +732,273 @@ final class SchemeCArtboardTests: XCTestCase {
         )
     }
 
+    func testGate0Step0DeterministicFixes() throws {
+        // 1. Non-portrait fallbackTags must emit orientation shape tokens rather than `"portrait"`
+        let goldenFallback = OnDevicePhotoAnalyzer.fallbackTags(for: .goldenHour, orientation: .portrait)
+        XCTAssertFalse(goldenFallback.contains("portrait"))
+        XCTAssertTrue(goldenFallback.contains("vertical_frame"))
+
+        // 2. Dark serving tray under daytime coffee must NOT misclassify as `.nightScene`
+        let cafeTrayCategory = OnDevicePhotoAnalyzer.inferSceneCategory(
+            tags: ["tableware", "utensil", "cup", "drink", "coffee"],
+            containsPrimaryPortrait: false,
+            averageLuminance: 0.28,
+            warmthRatio: 1.08,
+            darkPixelFraction: 0.67,
+            toneProfile: ToneProfile(highlightRatio: 0.13, midtoneRatio: 0.20, shadowRatio: 0.67, keyMood: .lowKey),
+            containsPet: false
+        )
+        XCTAssertEqual(cafeTrayCategory, .daylight)
+
+        // True outdoor night street frame without tabletop/pet exemption still classifies as `.nightScene`
+        let nightStreetCategory = OnDevicePhotoAnalyzer.inferSceneCategory(
+            tags: ["street", "building", "urban"],
+            containsPrimaryPortrait: false,
+            averageLuminance: 0.24,
+            warmthRatio: 1.02,
+            darkPixelFraction: 0.62
+        )
+        XCTAssertEqual(nightStreetCategory, .nightScene)
+
+        // 3. `computeHeadroomRatio` penalizes hair-crown proximity to top edge
+        let tightHeadroom = OnDevicePhotoAnalyzer.computeHeadroomRatio(
+            saliencyBox: SaliencyBox(x: 0.18, y: 0.03, width: 0.64, height: 0.88),
+            protectedBoxes: [ArtboardFaceBox(box: [0.38, 0.11, 0.24, 0.24], kind: .human)]
+        )
+        XCTAssertLessThan(tightHeadroom, 0.12)
+
+        // 4. R4 dark translucent scrim `autoBadge` lifts foreground text to high-contrast off-white (>= 9:1)
+        var darkPixels = [UInt8](repeating: 255, count: 64 * 64 * 4)
+        for i in 0..<(64 * 64) {
+            // Busy dark photo texture with local micro-highlights so R4 triggers dark `autoBadge` scrim
+            let v: UInt8 = (i % 7 == 0) ? 148 : 22
+            darkPixels[i * 4 + 0] = v
+            darkPixels[i * 4 + 1] = v
+            darkPixels[i * 4 + 2] = v
+            darkPixels[i * 4 + 3] = 255
+        }
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let darkCtx = try XCTUnwrap(CGContext(
+            data: &darkPixels,
+            width: 64,
+            height: 64,
+            bitsPerComponent: 8,
+            bytesPerRow: 64 * 4,
+            space: srgb,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let darkPhotoCG = try XCTUnwrap(darkCtx.makeImage())
+        let docJSON = """
+        {
+          "schema": "foliozero.artboard/1.0",
+          "id": "gate0-r4-dark-scrim-test",
+          "direction": {
+            "title": "Dark Scrim Badge Contrast",
+            "concept": "R4 high-contrast off-white",
+            "voice": "clean",
+            "why": "regression",
+            "axes": { "layout": "poster", "palette": "dark", "type": "serif", "material": "matte", "density": "airy", "voice": "clean" }
+          },
+          "canvas": { "width": 1200, "height": 1600, "publishMode": "carousel34", "background": "#F5F2EB", "safeInset": 48 },
+          "designSystem": {
+            "palette": { "ink": "#2C2E30", "paper": "#F5F2EB" },
+            "fonts": {
+              "title": { "family": "SongtiSC", "weight": "bold", "size": 64, "fill": "ink" }
+            }
+          },
+          "nodes": [
+            { "type": "photo", "id": "hero", "role": "hero", "x": 0, "y": 0, "w": 1200, "h": 1600, "asset": "asset://t/dark_hero", "cropIntent": "fill" },
+            { "type": "text", "id": "over_dark_photo", "role": "title", "x": 96, "y": 1220, "w": 920, "h": 110, "text": "夜风与琥珀光", "style": "title" }
+          ]
+        }
+        """
+        let doc = try JSONDecoder().decode(ArtboardDocument.self, from: Data(docJSON.utf8))
+        let meta = ArtboardAssetMeta(file: "asset://t/dark_hero", pixelSize: [1200, 1600], originalPixelSize: [1200, 1600])
+        let report = ArtboardConstraintSolver.solve(
+            document: doc,
+            assets: ["asset://t/dark_hero": meta],
+            imageProvider: { _ in darkPhotoCG }
+        )
+        let solvedText = try XCTUnwrap(report.document.nodes.compactMap { node -> ArtboardTextNode? in
+            if case .text(let t) = node, t.id == "over_dark_photo" { return t }
+            return nil
+        }.first)
+        let resolvedStyle = report.document.resolveTextStyle(for: solvedText)
+        let resolvedFill = report.document.designSystem.resolveSolidColor(resolvedStyle.fill)
+        XCTAssertGreaterThanOrEqual(resolvedFill.relativeLuminance, 0.78, "Dark scrim text must lift to crisp off-white, got lum=\(resolvedFill.relativeLuminance)")
+    }
+
+    func testStep1BundledEditorialFontsAndTenTopologicalSkeletons() throws {
+        // 1. All 6 bundled SIL OFL-1.1 faces register in CoreText with 0 fallback
+        _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
+        for ps in [
+            "SmileySans-Oblique",
+            "InstrumentSerif-Regular",
+            "InstrumentSerif-Italic",
+            "JetBrainsMono-Regular",
+            "JetBrainsMono-Medium",
+            "JetBrainsMono-Bold",
+        ] {
+            XCTAssertTrue(ArtboardFontRegistry.isInstalledFont(postScriptName: ps), "Missing bundled font \(ps)")
+        }
+
+        // 2. All 10 high-contrast topological skeletons build and strictly render 1200x1600 Display P3 with 0 violations
+        XCTAssertEqual(RealPhotoArtboardLayoutKind.allCases.count, 10)
+        var px = [UInt8](repeating: 255, count: 64 * 64 * 4)
+        for i in 0..<(64 * 64) { px[i * 4] = 146; px[i * 4 + 1] = 118; px[i * 4 + 2] = 96; px[i * 4 + 3] = 255 }
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let sampleImg = try XCTUnwrap(CGContext(
+            data: &px,
+            width: 64,
+            height: 64,
+            bitsPerComponent: 8,
+            bytesPerRow: 64 * 4,
+            space: srgb,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )?.makeImage())
+        let f1 = SemanticFrame(
+            assetToken: "asset://step1/f1",
+            aspectRatio: 0.75,
+            orientation: .portrait,
+            aestheticsScore: 0.86,
+            sharpnessScore: 0.82,
+            sceneCategory: .daylight,
+            semanticTags: ["coffee", "cup"],
+            dominantPalette: ["#927660", "#ECE6DC"],
+            saliencyBox: SaliencyBox(x: 0.2, y: 0.2, width: 0.6, height: 0.6),
+            clusterId: "c1",
+            isCulled: false,
+            relativeStopLabel: "01",
+            capturedTimeBucket: "下午",
+            headroomRatio: 0.20
+        )
+        let f2 = SemanticFrame(
+            assetToken: "asset://step1/f2",
+            aspectRatio: 1.33,
+            orientation: .landscape,
+            aestheticsScore: 0.83,
+            sharpnessScore: 0.80,
+            sceneCategory: .daylight,
+            semanticTags: ["park", "grass"],
+            dominantPalette: ["#5B7065", "#EAE7DF"],
+            saliencyBox: SaliencyBox(x: 0.2, y: 0.2, width: 0.6, height: 0.6),
+            clusterId: "c2",
+            isCulled: false,
+            relativeStopLabel: "02",
+            capturedTimeBucket: "下午",
+            headroomRatio: 0.20
+        )
+        for kind in RealPhotoArtboardLayoutKind.allCases {
+            var draft = RealPhotoArtboardDraft(layoutKind: kind)
+            draft.customTitle = "街角散步记"
+            let snap = FolioSnapshot(
+                tripId: "step1_matrix",
+                title: "街角散步记",
+                publishMode: .artboardPoster,
+                frames: [f1, f2],
+                userLockedCoverToken: f1.assetToken,
+                artboardDraft: draft
+            )
+            let out = try XCTUnwrap(RealPhotoArtboardEngine.buildArtboard(from: snap, layoutOverride: kind, imageProvider: { _ in sampleImg }))
+            let (cg, report) = RealPhotoArtboardEngine.render(output: out, scale: 1.0, strict: true, imageProvider: { _ in sampleImg })
+            XCTAssertNotNil(cg, "Failed to render \(kind)")
+            XCTAssertTrue(report.unresolvedViolations.isEmpty, "\(kind) had violations: \(report.unresolvedViolations)")
+            let bundledFallbacks = report.fontFallbacks.filter {
+                $0.contains("SmileySans") || $0.contains("InstrumentSerif") || $0.contains("JetBrainsMono")
+            }
+            XCTAssertTrue(bundledFallbacks.isEmpty, "\(kind) had bundled OFL font fallbacks: \(bundledFallbacks)")
+        }
+    }
+
+    func testStep2BundledFilmLUTsAgXRollOffAndHaloRiskGuard() throws {
+        // 1. All 3 bundled 33^3 .cube LUTs parse to exact 33 x 33 x 33 x 4 Float32 bytes (574,992 B)
+        for lut in ArtboardFilmLUT.allCases {
+            let loaded = try XCTUnwrap(ArtboardNativeRenderer.loadBundledCubeLUTData(lut), "Missing LUT \(lut.rawValue)")
+            XCTAssertEqual(loaded.dimension, 33)
+            XCTAssertEqual(loaded.data.count, 33 * 33 * 33 * 16)
+        }
+
+        // 2. AgX highlight roll-off + LUT softens near-clipping glare (250 -> < 248) without crushing blacks
+        let glareImg = try makeTwoBandTestImage(
+            width: 128,
+            height: 128,
+            topRGB: (250, 248, 244),
+            bottomRGB: (18, 18, 20),
+            splitY: 64
+        )
+        let graded = ArtboardNativeRenderer.shared.applyGrade(
+            ArtboardPhotoGrade(lut: .portraWarm, lutIntensity: 0.65, agxRollOff: 0.55),
+            to: glareImg,
+            cacheKeyPrefix: "step2-lut-agx"
+        )
+        let (hiR, _, _) = try sampleRGB(from: graded, atTopLeftX: 64, y: 20)
+        let (loR, _, _) = try sampleRGB(from: graded, atTopLeftX: 64, y: 100)
+        XCTAssertLessThan(hiR, 249, "AgX + Portra LUT must compress harsh highlight glare")
+        XCTAssertGreaterThan(loR, 10, "Film toe must not crush deep shadows to 0")
+
+        // 3. Foreground mask haloRisk guard accepts clean silhouette and rejects mushy high-clutter halo mask
+        var cleanMaskPx = [UInt8](repeating: 0, count: 64 * 64)
+        for y in 16..<52 {
+            for x in 18..<46 { cleanMaskPx[y * 64 + x] = 255 }
+        }
+        let grayCS = CGColorSpaceCreateDeviceGray()
+        let cleanMask = try XCTUnwrap(CGContext(
+            data: &cleanMaskPx, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 64,
+            space: grayCS, bitmapInfo: CGImageAlphaInfo.none.rawValue
+        )?.makeImage())
+        let cleanEval = ArtboardNativeRenderer.evaluateMaskHaloRisk(mask: cleanMask, source: glareImg)
+        XCTAssertTrue(cleanEval.isCleanForCutout, "Clean sharp silhouette must pass haloRisk guard, got \(cleanEval)")
+
+        var mushyMaskPx = [UInt8](repeating: 120, count: 64 * 64)
+        var checkerPx = [UInt8](repeating: 255, count: 64 * 64 * 4)
+        for i in 0..<(64 * 64) {
+            let v: UInt8 = ((i + (i / 64)) % 2 == 0) ? 255 : 0
+            checkerPx[i * 4] = v; checkerPx[i * 4 + 1] = v; checkerPx[i * 4 + 2] = v; checkerPx[i * 4 + 3] = 255
+        }
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let mushyMask = try XCTUnwrap(CGContext(
+            data: &mushyMaskPx, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 64,
+            space: grayCS, bitmapInfo: CGImageAlphaInfo.none.rawValue
+        )?.makeImage())
+        let checkerImg = try XCTUnwrap(CGContext(
+            data: &checkerPx, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 64 * 4,
+            space: srgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )?.makeImage())
+        let haloEval = ArtboardNativeRenderer.evaluateMaskHaloRisk(mask: mushyMask, source: checkerImg)
+        XCTAssertFalse(haloEval.isCleanForCutout, "Mushy high-contrast clutter mask must be rejected by haloRisk guard")
+    }
+
+    private func makeTwoBandTestImage(
+        width: Int,
+        height: Int,
+        topRGB: (UInt8, UInt8, UInt8),
+        bottomRGB: (UInt8, UInt8, UInt8),
+        splitY: Int
+    ) throws -> CGImage {
+        var px = [UInt8](repeating: 255, count: width * height * 4)
+        for y in 0..<height {
+            let c = y < splitY ? topRGB : bottomRGB
+            for x in 0..<width {
+                let i = (y * width + x) * 4
+                px[i] = c.0
+                px[i + 1] = c.1
+                px[i + 2] = c.2
+                px[i + 3] = 255
+            }
+        }
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let ctx = try XCTUnwrap(CGContext(
+            data: &px,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: srgb,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        return try XCTUnwrap(ctx.makeImage())
+    }
+
     private func sampleRGB(from cgImage: CGImage, atTopLeftX x: Int, y: Int) throws -> (UInt8, UInt8, UInt8) {
         let w = cgImage.width
         let h = cgImage.height

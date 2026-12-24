@@ -106,9 +106,13 @@ public enum PublishMode: String, Codable, Sendable, CaseIterable, Identifiable {
     }
 }
 
-/// Six structurally distinct offline narrative & scene-grounded layouts for the real-photo freeform artboard.
+/// Ten structurally distinct offline editorial & scene-grounded topological skeletons for the real-photo artboard.
 public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable, Identifiable {
     case thisMoment = "this_moment"
+    case coverBleed = "cover_bleed"
+    case polaroidNote = "polaroid_note"
+    case editorialDiptych = "editorial_diptych"
+    case contactSheet = "contact_sheet"
     case diningReceipt = "dining_receipt"
     case petJournal = "pet_journal"
     case outingTicket = "outing_ticket"
@@ -120,6 +124,10 @@ public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable
     public var displayTitle: String {
         switch self {
         case .thisMoment: return "这一刻"
+        case .coverBleed: return "满版封面"
+        case .polaroidNote: return "白边拍立得"
+        case .editorialDiptych: return "双联画册"
+        case .contactSheet: return "胶片印样"
         case .diningReceipt: return "小票单"
         case .petJournal: return "萌宠记"
         case .outingTicket: return "打卡券"
@@ -131,6 +139,10 @@ public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable
     public var subtitle: String {
         switch self {
         case .thisMoment: return "主角大画面 · 前后片段 · 票根收尾"
+        case .coverBleed: return "满幅出血主视觉 · 得意黑刊头 · 呼吸留白"
+        case .polaroidNote: return "宽底白边相纸 · 非对称叠放 · 胶带边注"
+        case .editorialDiptych: return "黄金分割对页 · 大小尺度反差 · 极简细线"
+        case .contactSheet: return "暗房接触印样 · 胶片边号 · 红圈勾片"
         case .diningReceipt: return "热敏锯齿纸带 · 实拍清单 · 印章条码"
         case .petJournal: return "活页点阵手账 · 和纸胶带 · 护脸防裁"
         case .outingTicket: return "齿孔入场票根 · 机位序号 · 打卡圆章"
@@ -143,7 +155,7 @@ public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable
         switch self {
         case .diningReceipt, .petJournal, .outingTicket:
             return true
-        case .thisMoment, .fromStart, .magazinePage:
+        case .thisMoment, .coverBleed, .polaroidNote, .editorialDiptych, .contactSheet, .fromStart, .magazinePage:
             return false
         }
     }
@@ -539,6 +551,7 @@ public struct SemanticFrame: Codable, Sendable, Equatable, Identifiable {
     public var supportsPersonMatte: Bool?
     public var containsPet: Bool?
     public var groupScale: SubjectGroupScale?
+    public var headroomRatio: Double?
 
     public init(
         assetToken: String,
@@ -565,7 +578,8 @@ public struct SemanticFrame: Codable, Sendable, Equatable, Identifiable {
         negativeSpaceZones: [NegativeSpaceZone]? = nil,
         supportsPersonMatte: Bool? = nil,
         containsPet: Bool? = nil,
-        groupScale: SubjectGroupScale? = nil
+        groupScale: SubjectGroupScale? = nil,
+        headroomRatio: Double? = nil
     ) {
         self.assetToken = assetToken
         self.aspectRatio = aspectRatio
@@ -592,6 +606,7 @@ public struct SemanticFrame: Codable, Sendable, Equatable, Identifiable {
         self.supportsPersonMatte = supportsPersonMatte
         self.containsPet = containsPet
         self.groupScale = groupScale
+        self.headroomRatio = headroomRatio
     }
 }
 

@@ -43,6 +43,7 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
     public static let shared = ArtboardNativeRenderer()
 
     private let ciContext: CIContext
+    private let softwareCIContext: CIContext
     private let p3ColorSpace: CGColorSpace
     private let cacheLock = NSLock()
     private var gradedImageCache: [String: CGImage] = [:]
@@ -57,6 +58,24 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
             .outputColorSpace: p3,
             .useSoftwareRenderer: false,
         ])
+        self.softwareCIContext = CIContext(options: [
+            .workingColorSpace: p3,
+            .outputColorSpace: p3,
+            .useSoftwareRenderer: true,
+        ])
+    }
+
+    private func makeCGImage(_ ciImage: CIImage, from rect: CGRect, format: CIFormat? = nil, colorSpace: CGColorSpace? = nil) -> CGImage? {
+        if let fmt = format {
+            if let gpu = ciContext.createCGImage(ciImage, from: rect, format: fmt, colorSpace: colorSpace) {
+                return gpu
+            }
+            return softwareCIContext.createCGImage(ciImage, from: rect, format: fmt, colorSpace: colorSpace)
+        }
+        if let gpu = ciContext.createCGImage(ciImage, from: rect) {
+            return gpu
+        }
+        return softwareCIContext.createCGImage(ciImage, from: rect)
     }
 
     public func clearCaches() {
@@ -1047,9 +1066,9 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         let windowPath = ArtboardMaskGeometry.windowCGPath(for: node)
         let outerRect = CGRect(x: node.x, y: node.y, width: node.w, height: node.h)
 
-        // Handle matte == .person foreground overlay (magazine masthead occlusion)
-        if node.matte == .person {
-            renderPersonMatteOverlay(node, path: path, win: win, windowPath: windowPath, in: ctx, state: state)
+        // Handle matte == .person / .subject foreground overlay (magazine masthead occlusion with haloRisk guard)
+        if let matteMode = node.matte, matteMode != .none {
+            renderForegroundMatteOverlay(node, mode: matteMode, path: path, win: win, windowPath: windowPath, in: ctx, state: state)
             return
         }
 
@@ -1147,8 +1166,148 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         }
     }
 
-    private func renderPersonMatteOverlay(
+    public struct ForegroundMaskQuality: Sendable, Equatable {
+        public let haloRisk: Double
+        public let coverage: Double
+        public let featherRatio: Double
+
+        public var isCleanForCutout: Bool {
+            coverage >= 0.035 && coverage <= 0.90 && haloRisk <= 0.62
+        }
+    }
+
+    /// Evaluates alpha-transition feathering and boundary background contrast to block ugly sticker halos.
+    public static func evaluateMaskHaloRisk(mask: CGImage, source: CGImage) -> ForegroundMaskQuality {
+        let n = 64
+        let grayCS = CGColorSpaceCreateDeviceGray()
+        var maskBuf = [UInt8](repeating: 0, count: n * n)
+        var srcBuf = [UInt8](repeating: 0, count: n * n)
+        guard let mCtx = CGContext(
+            data: &maskBuf,
+            width: n,
+            height: n,
+            bitsPerComponent: 8,
+            bytesPerRow: n,
+            space: grayCS,
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ), let sCtx = CGContext(
+            data: &srcBuf,
+            width: n,
+            height: n,
+            bitsPerComponent: 8,
+            bytesPerRow: n,
+            space: grayCS,
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else {
+            return ForegroundMaskQuality(haloRisk: 1.0, coverage: 0.0, featherRatio: 1.0)
+        }
+        mCtx.interpolationQuality = .low
+        sCtx.interpolationQuality = .low
+        mCtx.draw(mask, in: CGRect(x: 0, y: 0, width: n, height: n))
+        sCtx.draw(source, in: CGRect(x: 0, y: 0, width: n, height: n))
+
+        var fgCount = 0
+        var featherCount = 0
+        var boundaryGradSum = 0.0
+        var boundaryCount = 0.0
+
+        for y in 1..<(n - 1) {
+            let row = y * n
+            for x in 1..<(n - 1) {
+                let a = Int(maskBuf[row + x])
+                if a >= 96 { fgCount += 1 }
+                if a >= 24 && a <= 230 {
+                    featherCount += 1
+                }
+                let aRight = Int(maskBuf[row + x + 1])
+                let aDown = Int(maskBuf[(y + 1) * n + x])
+                if abs(a - aRight) >= 36 || abs(a - aDown) >= 36 || (a >= 24 && a <= 230) {
+                    let v = Double(srcBuf[row + x])
+                    let gx = abs(Double(srcBuf[row + x + 1]) - v)
+                    let gy = abs(Double(srcBuf[(y + 1) * n + x]) - v)
+                    boundaryGradSum += (gx + gy) * 0.5
+                    boundaryCount += 1.0
+                }
+            }
+        }
+
+        let totalInner = Double((n - 2) * (n - 2))
+        let coverage = Double(fgCount) / max(1.0, totalInner)
+        let featherRatio = Double(featherCount) / max(1.0, Double(fgCount))
+        let meanBoundaryGrad = boundaryCount > 0 ? (boundaryGradSum / boundaryCount) / 255.0 : 0.0
+        let haloRisk = min(1.0, max(0.0, featherRatio * 0.52 + meanBoundaryGrad * 0.85))
+        return ForegroundMaskQuality(haloRisk: haloRisk, coverage: coverage, featherRatio: featherRatio)
+    }
+
+    private static let cubeLock = NSLock()
+    private static var cubeCache: [ArtboardFilmLUT: (dimension: Int, data: Data)] = [:]
+
+    /// Loads and caches a bundled `33^3` `.cube` 3D LUT into premultiplied RGBA Float32 cube data for `CIColorCubeWithColorSpace`.
+    public static func loadBundledCubeLUTData(_ lut: ArtboardFilmLUT) -> (dimension: Int, data: Data)? {
+        cubeLock.lock()
+        if let cached = cubeCache[lut] {
+            cubeLock.unlock()
+            return cached
+        }
+        cubeLock.unlock()
+
+        let bundles: [Bundle] = [Bundle.module, Bundle.main]
+        var foundURL: URL?
+        for b in bundles {
+            if let u = b.url(forResource: lut.rawValue, withExtension: "cube", subdirectory: "LUTs")
+                ?? b.url(forResource: lut.rawValue, withExtension: "cube")
+            {
+                foundURL = u
+                break
+            }
+        }
+        guard let url = foundURL,
+              let content = try? String(contentsOf: url, encoding: .utf8)
+        else {
+            return nil
+        }
+
+        var dim = 0
+        var floats: [Float] = []
+        for rawLine in content.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") || line.hasPrefix("TITLE") || line.hasPrefix("DOMAIN_") {
+                continue
+            }
+            if line.hasPrefix("LUT_3D_SIZE") {
+                let parts = line.split(whereSeparator: \.isWhitespace)
+                if parts.count >= 2, let n = Int(parts[1]), n >= 2 && n <= 65 {
+                    dim = n
+                    floats.reserveCapacity(n * n * n * 4)
+                }
+                continue
+            }
+            let parts = line.split(whereSeparator: \.isWhitespace)
+            if parts.count >= 3,
+               let r = Float(parts[0]),
+               let g = Float(parts[1]),
+               let b = Float(parts[2])
+            {
+                floats.append(min(1.0, max(0.0, r)))
+                floats.append(min(1.0, max(0.0, g)))
+                floats.append(min(1.0, max(0.0, b)))
+                floats.append(1.0)
+            }
+        }
+        guard dim >= 2, floats.count == dim * dim * dim * 4 else {
+            return nil
+        }
+        let data = floats.withUnsafeBufferPointer { Data(buffer: $0) }
+        let entry = (dimension: dim, data: data)
+        cubeLock.lock()
+        cubeCache[lut] = entry
+        cubeLock.unlock()
+        return entry
+    }
+
+    private func renderForegroundMatteOverlay(
         _ node: ArtboardPhotoNode,
+        mode: ArtboardMatteMode,
         path: [Int],
         win: CGRect,
         windowPath: CGPath,
@@ -1165,8 +1324,8 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         }
 
         let contentFP = Self.imageContentFingerprint(for: rawImage)
-        let matteKey = "\(state.cacheNamespace)|\(asset.file)|\(contentFP)"
-        guard let maskCG = personSegmentationMask(for: rawImage, key: matteKey) else {
+        let matteKey = "\(state.cacheNamespace)|\(asset.file)|\(contentFP)|\(mode.rawValue)"
+        guard let maskCG = foregroundSegmentationMask(for: rawImage, mode: mode, key: matteKey) else {
             return
         }
 
@@ -1183,7 +1342,7 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         blendFilter.setValue(clearBG, forKey: kCIInputBackgroundImageKey)
         blendFilter.setValue(ciMask, forKey: kCIInputMaskImageKey)
         guard let outCI = blendFilter.outputImage,
-              let mattedCG = ciContext.createCGImage(outCI, from: ciPhoto.extent, format: .RGBA8, colorSpace: p3ColorSpace)
+              let mattedCG = makeCGImage(outCI, from: ciPhoto.extent, format: .RGBA8, colorSpace: p3ColorSpace)
         else { return }
 
         let pathKey = path.map(String.init).joined(separator: ".")
@@ -1207,7 +1366,7 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         ctx.restoreGState()
     }
 
-    private func personSegmentationMask(for image: CGImage, key: String) -> CGImage? {
+    private func foregroundSegmentationMask(for image: CGImage, mode: ArtboardMatteMode, key: String) -> CGImage? {
         cacheLock.lock()
         if let cached = matteMaskCache[key] {
             cacheLock.unlock()
@@ -1215,23 +1374,51 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         }
         cacheLock.unlock()
 
-        let request = VNGeneratePersonSegmentationRequest()
-        request.qualityLevel = .balanced
-        request.outputPixelFormat = kCVPixelFormatType_OneComponent8
         let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
-        do {
-            try handler.perform([request])
-            guard let pixelBuffer = request.results?.first?.pixelBuffer else { return nil }
-            let ciMask = CIImage(cvPixelBuffer: pixelBuffer)
-            guard let cgMask = ciContext.createCGImage(ciMask, from: ciMask.extent) else { return nil }
-            cacheLock.lock()
-            if matteMaskCache.count >= 24 { matteMaskCache.removeAll() }
-            matteMaskCache[key] = cgMask
-            cacheLock.unlock()
-            return cgMask
-        } catch {
-            return nil
+        var candidateMask: CGImage?
+
+        // 1. Dedicated person segmentation when mode == .person
+        if mode == .person {
+            let personReq = VNGeneratePersonSegmentationRequest()
+            personReq.qualityLevel = .balanced
+            personReq.outputPixelFormat = kCVPixelFormatType_OneComponent8
+            if (try? handler.perform([personReq])) != nil,
+               let pixelBuffer = personReq.results?.first?.pixelBuffer
+            {
+                let ciMask = CIImage(cvPixelBuffer: pixelBuffer)
+                if let cg = makeCGImage(ciMask, from: ciMask.extent) {
+                    let q = Self.evaluateMaskHaloRisk(mask: cg, source: image)
+                    if q.isCleanForCutout {
+                        candidateMask = cg
+                    }
+                }
+            }
         }
+
+        // 2. iOS 17+ / macOS 14+ arbitrary foreground subject mask (pets, coffee cups, dishes, objects)
+        if candidateMask == nil {
+            let subjectReq = VNGenerateForegroundInstanceMaskRequest()
+            if (try? handler.perform([subjectReq])) != nil,
+               let obs = subjectReq.results?.first,
+               !obs.allInstances.isEmpty,
+               let pixelBuffer = try? obs.generateScaledMaskForImage(forInstances: obs.allInstances, from: handler)
+            {
+                let ciMask = CIImage(cvPixelBuffer: pixelBuffer)
+                if let cg = makeCGImage(ciMask, from: ciMask.extent) {
+                    let q = Self.evaluateMaskHaloRisk(mask: cg, source: image)
+                    if q.isCleanForCutout {
+                        candidateMask = cg
+                    }
+                }
+            }
+        }
+
+        guard let validMask = candidateMask else { return nil }
+        cacheLock.lock()
+        if matteMaskCache.count >= 24 { matteMaskCache.removeAll() }
+        matteMaskCache[key] = validMask
+        cacheLock.unlock()
+        return validMask
     }
 
     private func drawImageFlipped(_ image: CGImage, in rect: CGRect, context ctx: CGContext) {
@@ -1242,7 +1429,7 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         ctx.restoreGState()
     }
 
-    private func applyGrade(_ grade: ArtboardPhotoGrade?, to image: CGImage, cacheKeyPrefix: String) -> CGImage {
+    public func applyGrade(_ grade: ArtboardPhotoGrade?, to image: CGImage, cacheKeyPrefix: String) -> CGImage {
         guard let g = grade else { return image }
         let exp = max(-0.5, min(0.5, g.exposure ?? 0))
         let temp = max(-1000, min(1000, g.temperature ?? 0))
@@ -1250,14 +1437,19 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         let sat = max(0, min(1.25, g.saturation ?? 1))
         let con = max(0.85, min(1.2, g.contrast ?? 1))
         let fade = max(0, min(0.25, g.fade ?? 0))
+        let lut = g.lut
+        let lutMix = max(0.0, min(1.0, g.lutIntensity ?? (lut != nil ? 0.56 : 0.0)))
+        let agx = max(0.0, min(1.0, g.agxRollOff ?? (lut != nil ? 0.36 : 0.0)))
 
         if abs(exp) < 1e-4 && abs(temp) < 1 && abs(tint) < 0.1 &&
-            abs(sat - 1) < 1e-4 && abs(con - 1) < 1e-4 && abs(fade) < 1e-4
+            abs(sat - 1) < 1e-4 && abs(con - 1) < 1e-4 && abs(fade) < 1e-4 &&
+            (lut == nil || lutMix < 1e-4) && agx < 1e-4
         {
             return image
         }
 
-        let key = "\(cacheKeyPrefix)|\(exp)|\(temp)|\(tint)|\(sat)|\(con)|\(fade)"
+        let lutTag = lut?.rawValue ?? "none"
+        let key = "\(cacheKeyPrefix)|\(exp)|\(temp)|\(tint)|\(sat)|\(con)|\(fade)|\(lutTag)|\(String(format: "%.2f", lutMix))|\(String(format: "%.2f", agx))"
         cacheLock.lock()
         if let cached = gradedImageCache[key] {
             cacheLock.unlock()
@@ -1284,9 +1476,51 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         if abs(temp) > 1 || abs(tint) > 0.1, let f = CIFilter(name: "CITemperatureAndTint") {
             f.setValue(ci, forKey: kCIInputImageKey)
             f.setValue(CIVector(x: 6500, y: 0), forKey: "inputNeutral")
-            // Positive temperature = warmer -> target neutral Kelvin lower than 6500
             f.setValue(CIVector(x: 6500 - CGFloat(temp), y: CGFloat(-tint)), forKey: "inputTargetNeutral")
             if let out = f.outputImage { ci = out }
+        }
+
+        // 1. Subtle 33^3 Display-P3 3D Film LUT (`portra_warm`, `fuji_clean`, `kodak_cinema`)
+        if let activeLUT = lut, lutMix > 1e-4,
+           let cube = Self.loadBundledCubeLUTData(activeLUT),
+           let cubeFilter = CIFilter(name: "CIColorCubeWithColorSpace")
+        {
+            cubeFilter.setValue(ci, forKey: kCIInputImageKey)
+            cubeFilter.setValue(cube.dimension, forKey: "inputCubeDimension")
+            cubeFilter.setValue(cube.data, forKey: "inputCubeData")
+            cubeFilter.setValue(p3ColorSpace, forKey: "inputColorSpace")
+            if let lutOut = cubeFilter.outputImage {
+                if lutMix >= 0.999 {
+                    ci = lutOut
+                } else if let blend = CIFilter(name: "CIDissolveTransition") {
+                    blend.setValue(ci, forKey: kCIInputImageKey)
+                    blend.setValue(lutOut, forKey: kCIInputTargetImageKey)
+                    blend.setValue(lutMix, forKey: kCIInputTimeKey)
+                    if let mixed = blend.outputImage?.cropped(to: extent) {
+                        ci = mixed
+                    }
+                }
+            }
+        }
+
+        // 2. Post-LUT AgX display shoulder roll-off & gentle film toe:
+        // prevents blown digital glare on tableware, skin, and neon without crushing deep shadows.
+        if agx > 1e-4 {
+            if let hs = CIFilter(name: "CIHighlightShadowAdjust") {
+                hs.setValue(ci, forKey: kCIInputImageKey)
+                hs.setValue(1.0 - 0.28 * agx, forKey: "inputHighlightAmount")
+                hs.setValue(0.05 * agx, forKey: "inputShadowAmount")
+                if let out = hs.outputImage { ci = out }
+            }
+            if let tc = CIFilter(name: "CIToneCurve") {
+                tc.setValue(ci, forKey: kCIInputImageKey)
+                tc.setValue(CIVector(x: 0.0, y: CGFloat(0.008 * agx)), forKey: "inputPoint0")
+                tc.setValue(CIVector(x: 0.25, y: CGFloat(0.25 + 0.004 * agx)), forKey: "inputPoint1")
+                tc.setValue(CIVector(x: 0.50, y: 0.502), forKey: "inputPoint2")
+                tc.setValue(CIVector(x: 0.76, y: CGFloat(0.76 - 0.022 * agx)), forKey: "inputPoint3")
+                tc.setValue(CIVector(x: 1.0, y: CGFloat(1.0 - 0.056 * agx)), forKey: "inputPoint4")
+                if let out = tc.outputImage { ci = out }
+            }
         }
 
         if fade > 1e-4, let f = CIFilter(name: "CIColorMatrix") {
@@ -1301,7 +1535,20 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
             if let out = f.outputImage { ci = out }
         }
 
-        if let outCG = ciContext.createCGImage(ci, from: extent, format: .RGBA8, colorSpace: p3ColorSpace) {
+        if let outCG = makeCGImage(ci, from: extent, format: .RGBA8, colorSpace: p3ColorSpace)
+            ?? applyGradeSoftwareP3(
+                image: image,
+                exp: exp,
+                temp: temp,
+                tint: tint,
+                sat: sat,
+                con: con,
+                fade: fade,
+                lut: lut,
+                lutMix: lutMix,
+                agx: agx
+            )
+        {
             cacheLock.lock()
             if gradedImageCache.count >= 64 { gradedImageCache.removeAll() }
             gradedImageCache[key] = outCG
@@ -1309,6 +1556,179 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
             return outCG
         }
         return image
+    }
+
+    /// Deterministic Display-P3 CPU fallback (trilinear 33^3 .cube LUT + post-LUT AgX shoulder roll-off)
+    /// used in headless CI / background iOS extensions where Metal Core Image shader compilation is unavailable.
+    private func applyGradeSoftwareP3(
+        image: CGImage,
+        exp: Double,
+        temp: Double,
+        tint: Double,
+        sat: Double,
+        con: Double,
+        fade: Double,
+        lut: ArtboardFilmLUT?,
+        lutMix: Double,
+        agx: Double
+    ) -> CGImage? {
+        let w = image.width
+        let h = image.height
+        guard w > 0, h > 0 else { return nil }
+        let totalPixels = w * h
+        var pixels = [UInt8](repeating: 0, count: totalPixels * 4)
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: p3ColorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        let expMul = Float(pow(2.0, exp))
+        let hasExp = abs(exp) > 1e-4
+        let hasSatCon = abs(sat - 1.0) > 1e-4 || abs(con - 1.0) > 1e-4
+        let satF = Float(sat)
+        let conF = Float(con)
+        let hasWB = abs(temp) > 1.0 || abs(tint) > 0.1
+        let tempShift = Float(temp / 1000.0) * 0.055
+        let tintShift = Float(tint / 20.0) * 0.028
+        let agxF = Float(agx)
+        let hasAgX = agxF > 1e-4
+        let fadeF = Float(fade)
+        let hasFade = fadeF > 1e-4
+        let lutEntry = (lut != nil && lutMix > 1e-4) ? Self.loadBundledCubeLUTData(lut!) : nil
+        let mixF = Float(lutMix)
+
+        func processBuffer(_ cubePtr: UnsafePointer<Float>?, _ dim: Int) {
+            let maxIdx = Float(max(1, dim - 1))
+            let strideG = dim * 4
+            let strideB = dim * dim * 4
+            let inv255: Float = 1.0 / 255.0
+
+            pixels.withUnsafeMutableBufferPointer { buf in
+                guard let base = buf.baseAddress else { return }
+                var offset = 0
+                let end = totalPixels * 4
+                while offset < end {
+                    let a = base[offset &+ 3]
+                    if a == 0 {
+                        offset &+= 4
+                        continue
+                    }
+                    let invA: Float = a == 255 ? inv255 : (1.0 / Float(a))
+                    var r = Float(base[offset]) * invA
+                    var g = Float(base[offset &+ 1]) * invA
+                    var b = Float(base[offset &+ 2]) * invA
+
+                    if hasExp {
+                        r *= expMul; g *= expMul; b *= expMul
+                    }
+                    if hasSatCon {
+                        let y: Float = 0.229 * r + 0.692 * g + 0.079 * b
+                        r = y + (r - y) * satF
+                        g = y + (g - y) * satF
+                        b = y + (b - y) * satF
+                        r = 0.5 + (r - 0.5) * conF
+                        g = 0.5 + (g - 0.5) * conF
+                        b = 0.5 + (b - 0.5) * conF
+                    }
+                    if hasWB {
+                        r += tempShift
+                        b -= tempShift
+                        g -= tintShift
+                    }
+
+                    r = min(1.0, max(0.0, r))
+                    g = min(1.0, max(0.0, g))
+                    b = min(1.0, max(0.0, b))
+
+                    if let cp = cubePtr, dim >= 2 {
+                        let rf = r * maxIdx
+                        let gf = g * maxIdx
+                        let bf = b * maxIdx
+                        let r0 = min(dim - 2, max(0, Int(rf)))
+                        let g0 = min(dim - 2, max(0, Int(gf)))
+                        let b0 = min(dim - 2, max(0, Int(bf)))
+                        let dr = rf - Float(r0)
+                        let dg = gf - Float(g0)
+                        let db = bf - Float(b0)
+
+                        let i000 = b0 * strideB + g0 * strideG + r0 * 4
+                        let i100 = i000 + 4
+                        let i010 = i000 + strideG
+                        let i110 = i010 + 4
+                        let i001 = i000 + strideB
+                        let i101 = i001 + 4
+                        let i011 = i001 + strideG
+                        let i111 = i011 + 4
+
+                        let w000 = (1 - dr) * (1 - dg) * (1 - db)
+                        let w100 = dr * (1 - dg) * (1 - db)
+                        let w010 = (1 - dr) * dg * (1 - db)
+                        let w110 = dr * dg * (1 - db)
+                        let w001 = (1 - dr) * (1 - dg) * db
+                        let w101 = dr * (1 - dg) * db
+                        let w011 = (1 - dr) * dg * db
+                        let w111 = dr * dg * db
+
+                        let lr = cp[i000] * w000 + cp[i100] * w100 + cp[i010] * w010 + cp[i110] * w110
+                            + cp[i001] * w001 + cp[i101] * w101 + cp[i011] * w011 + cp[i111] * w111
+                        let lg = cp[i000 + 1] * w000 + cp[i100 + 1] * w100 + cp[i010 + 1] * w010 + cp[i110 + 1] * w110
+                            + cp[i001 + 1] * w001 + cp[i101 + 1] * w101 + cp[i011 + 1] * w011 + cp[i111 + 1] * w111
+                        let lb = cp[i000 + 2] * w000 + cp[i100 + 2] * w100 + cp[i010 + 2] * w010 + cp[i110 + 2] * w110
+                            + cp[i001 + 2] * w001 + cp[i101 + 2] * w101 + cp[i011 + 2] * w011 + cp[i111 + 2] * w111
+
+                        r = r + (lr - r) * mixF
+                        g = g + (lg - g) * mixF
+                        b = b + (lb - b) * mixF
+                    }
+
+                    if hasAgX {
+                        @inline(__always) func roll(_ cIn: Float) -> Float {
+                            var c = cIn + agxF * 0.010 * (1.0 - cIn) * (1.0 - cIn)
+                            if c > 0.60 {
+                                let t = (c - 0.60) * 2.5
+                                c -= agxF * 0.078 * t * t
+                            }
+                            return min(1.0, max(0.0, c))
+                        }
+                        r = roll(r)
+                        g = roll(g)
+                        b = roll(b)
+                    }
+
+                    if hasFade {
+                        let slope = 1.0 - fadeF
+                        let bias = fadeF * 0.90
+                        r = r * slope + bias
+                        g = g * slope + bias
+                        b = b * slope + bias
+                    }
+
+                    let scaleA = Float(a)
+                    base[offset] = UInt8(min(255, max(0, Int((r * scaleA).rounded()))))
+                    base[offset &+ 1] = UInt8(min(255, max(0, Int((g * scaleA).rounded()))))
+                    base[offset &+ 2] = UInt8(min(255, max(0, Int((b * scaleA).rounded()))))
+                    offset &+= 4
+                }
+            }
+        }
+
+        if let entry = lutEntry {
+            entry.data.withUnsafeBytes { raw in
+                let ptr = raw.bindMemory(to: Float.self).baseAddress
+                processBuffer(ptr, entry.dimension)
+            }
+        } else {
+            processBuffer(nil, 0)
+        }
+        return ctx.makeImage()
     }
 
     // MARK: - Deterministic Procedural Textures (paperFiber, newsprint, filmGrain, halftone, linen)

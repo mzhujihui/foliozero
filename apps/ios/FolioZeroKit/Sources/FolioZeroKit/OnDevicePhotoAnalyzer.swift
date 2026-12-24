@@ -356,27 +356,45 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             max(0.0, GradingEngine.roundTo(visionOutput.saliencyBox.width * visionOutput.saliencyBox.height, decimals: 2))
         )
 
-        // 3.7 Calm 8-zone negative-space detection & 3D magazine-cover person-matte readiness
+        // 3.7 Top headroom ratio, calm 8-zone negative-space detection & 3D magazine-cover person-matte readiness
+        let headroomRatio = Self.computeHeadroomRatio(
+            saliencyBox: visionOutput.saliencyBox,
+            protectedBoxes: visionOutput.detectedFaceBoxes
+        )
         let negativeSpaceZones = Self.computeNegativeSpaceZones(
             cgImage: cgImage,
             saliencyBox: visionOutput.saliencyBox,
             protectedBoxes: visionOutput.detectedFaceBoxes
         )
+        let hasUpperNegativeSpace = negativeSpaceZones.contains { zone in
+            zone == .topLeft || zone == .topCenter || zone == .topRight
+        }
         let containsPet = visionOutput.containsPet
         let groupScale = SubjectGroupScale(faceCount: visionOutput.detectedFaceCount)
-        let supportsPersonMatte = visionOutput.containsPrimaryPortrait
+        let boundaryHaloRisk = Self.estimateBoundaryHaloRisk(
+            cgImage: cgImage,
+            saliencyBox: visionOutput.saliencyBox
+        )
+        let hasForegroundCutoutSubject = visionOutput.containsPrimaryPortrait
+            || containsPet
+            || (subjectCoverage >= 0.14 && subjectCoverage <= 0.74 && sharpness >= 0.42)
+        let supportsPersonMatte = hasForegroundCutoutSubject
             && sharpness >= 0.36
             && subjectCoverage >= 0.08
             && subjectCoverage <= 0.88
-            && !negativeSpaceZones.isEmpty
+            && headroomRatio >= 0.12
+            && hasUpperNegativeSpace
+            && boundaryHaloRisk <= 0.58
 
-        // 4. Scene category classification (distinguishing primary portraits from tiny distant passersby)
+        // 4. Scene category classification (distinguishing primary portraits, dark trays/coats, and true night scenes)
         let sceneCategory = Self.inferSceneCategory(
             tags: visionOutput.tags,
             containsPrimaryPortrait: visionOutput.containsPrimaryPortrait,
             averageLuminance: colorStats.averageLuminance,
             warmthRatio: colorStats.warmthRatio,
-            darkPixelFraction: colorStats.darkPixelFraction
+            darkPixelFraction: colorStats.darkPixelFraction,
+            toneProfile: toneProfile,
+            containsPet: containsPet
         )
 
         // 5. Aesthetics + utility (screenshot/document/QR) evaluation
@@ -440,7 +458,8 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             negativeSpaceZones: negativeSpaceZones.isEmpty ? nil : negativeSpaceZones,
             supportsPersonMatte: supportsPersonMatte,
             containsPet: containsPet,
-            groupScale: groupScale
+            groupScale: groupScale,
+            headroomRatio: headroomRatio
         )
 
         let metadata = FrameLocalMetadata(
@@ -797,8 +816,11 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             saliencyBox = SaliencyBox(x: 0.18, y: 0.16, width: 0.64, height: 0.68)
         }
 
-        // Preserve top-15 high-confidence real labels from Apple's 1,303-class VNClassifyImageRequest taxonomy
-        let classifiedTags: [ClassifiedSceneTag] = (classifyReq.results ?? [])
+        let animalResults = animalReq.results ?? []
+
+        // Preserve top-15 high-confidence real labels from Apple's 1,303-class VNClassifyImageRequest taxonomy,
+        // and backfill explicit Dog/Cat species from VNRecognizeAnimalsRequest or distributed breed probabilities.
+        let baseClassifiedTags: [ClassifiedSceneTag] = (classifyReq.results ?? [])
             .filter { $0.confidence >= 0.15 }
             .sorted { $0.confidence > $1.confidence }
             .compactMap { observation -> ClassifiedSceneTag? in
@@ -814,8 +836,12 @@ public final class OnDevicePhotoAnalyzer: Sendable {
                     confidence: GradingEngine.roundTo(Double(observation.confidence), decimals: 3)
                 )
             }
-            .prefix(15)
-            .map { $0 }
+
+        let classifiedTags = Self.mergeAnimalSpeciesTags(
+            baseTags: baseClassifiedTags,
+            animalObservations: animalResults,
+            allClassifications: classifyReq.results ?? []
+        )
 
         let tags: [String] = classifiedTags.map(\.identifier)
 
@@ -890,7 +916,6 @@ public final class OnDevicePhotoAnalyzer: Sendable {
                 note: "Vision face"
             ))
         }
-        let animalResults = animalReq.results ?? []
         for animal in animalResults {
             let bb = animal.boundingBox
             let topY = max(0.0, min(1.0, Double(1.0 - bb.origin.y - bb.size.height)))
@@ -928,8 +953,73 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         )
     }
 
+    /// Estimates edge halo risk [0, 1] along the upper and lateral perimeter of the salient subject
+    /// so backlit hair clutter or busy foliage edges never trigger ugly sticker cutouts.
+    public static func estimateBoundaryHaloRisk(
+        cgImage: CGImage,
+        saliencyBox: SaliencyBox
+    ) -> Double {
+        let gridN = 48
+        var gray = [UInt8](repeating: 0, count: gridN * gridN)
+        let cs = CGColorSpaceCreateDeviceGray()
+        guard let ctx = CGContext(
+            data: &gray,
+            width: gridN,
+            height: gridN,
+            bitsPerComponent: 8,
+            bytesPerRow: gridN,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else {
+            return 1.0
+        }
+        ctx.interpolationQuality = .low
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: gridN, height: gridN))
+
+        let x0 = max(1, min(gridN - 2, Int((saliencyBox.x * Double(gridN)).rounded())))
+        let x1 = max(x0, min(gridN - 2, Int(((saliencyBox.x + saliencyBox.width) * Double(gridN)).rounded())))
+        let y0 = max(1, min(gridN - 2, Int((saliencyBox.y * Double(gridN)).rounded())))
+        let y1 = max(y0, min(gridN - 2, Int(((saliencyBox.y + saliencyBox.height * 0.65) * Double(gridN)).rounded())))
+
+        var gradSum = 0.0
+        var samples = 0.0
+        func sampleAt(_ px: Int, _ py: Int) {
+            let v = Double(gray[py * gridN + px])
+            let gx = abs(Double(gray[py * gridN + px + 1]) - Double(gray[py * gridN + px - 1])) * 0.5
+            let gy = abs(Double(gray[(py + 1) * gridN + px]) - Double(gray[(py - 1) * gridN + px])) * 0.5
+            let local = (gx + gy) * 0.5
+            let extremeHighlightPenalty = v >= 242 ? 22.0 : 0.0
+            gradSum += local + extremeHighlightPenalty
+            samples += 1.0
+        }
+        for px in x0...x1 { sampleAt(px, y0) }
+        if y1 > y0 {
+            for py in y0...y1 {
+                sampleAt(x0, py)
+                sampleAt(x1, py)
+            }
+        }
+        guard samples > 0 else { return 0.0 }
+        return GradingEngine.roundTo(min(1.0, max(0.0, (gradSum / samples) / 108.0)), decimals: 2)
+    }
+
+    /// Computes normalized empty clearance [0, 1] above the primary subject and crown-adjusted face/pet boxes.
+    /// Prevents 3-layer magazine-cover `matte: "person"` titles from colliding with subjects whose head touches the top edge.
+    public static func computeHeadroomRatio(
+        saliencyBox: SaliencyBox,
+        protectedBoxes: [ArtboardFaceBox] = []
+    ) -> Double {
+        var minTop = max(0.0, min(1.0, saliencyBox.y))
+        for fb in protectedBoxes where fb.box.count == 4 {
+            let crownLift = (fb.kind == .human) ? 0.42 : 0.12
+            let adjustedTop = max(0.0, fb.box[1] - fb.box[3] * crownLift)
+            minTop = min(minTop, adjustedTop)
+        }
+        return GradingEngine.roundTo(max(0.0, min(1.0, minTop)), decimals: 2)
+    }
+
     /// Evaluates the 8 outer 3x3 compositional quadrants on a 48x48 grayscale downsample,
-    /// returning up to 4 calm, low-gradient negative-space zones free of faces/pets and primary subject mass.
+    /// returning up to 4 calm, low-gradient negative-space zones free of faces/pets (including hair crowns) and primary subject mass.
     public static func computeNegativeSpaceZones(
         cgImage: CGImage,
         saliencyBox: SaliencyBox,
@@ -960,7 +1050,10 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         )
         let faceRects: [CGRect] = protectedBoxes.compactMap { fb in
             guard fb.box.count == 4 else { return nil }
-            return CGRect(x: fb.box[0], y: fb.box[1], width: fb.box[2], height: fb.box[3])
+            let crownLift = (fb.kind == .human) ? fb.box[3] * 0.42 : fb.box[3] * 0.12
+            let adjY = max(0.0, fb.box[1] - crownLift)
+            let adjH = min(1.0 - adjY, fb.box[3] + (fb.box[1] - adjY))
+            return CGRect(x: fb.box[0], y: adjY, width: fb.box[2], height: adjH)
         }
 
         let zoneDefs: [(zone: NegativeSpaceZone, col: Int, row: Int)] = [
@@ -1537,12 +1630,108 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         "gym", "studio", "grocery_store", "shop", "store",
     ]
 
+    /// Daytime tabletop, cafe, food, pet, and greenery tags where a dark local surface (black tray, dark fur)
+    /// must not trigger a false `.nightScene` label unless the entire frame is genuinely pitch-dark.
+    private static let daytimeSubjectExemptionTags: Set<String> = [
+        "coffee", "drink", "cup", "mug", "espresso", "latte", "cappuccino", "tea",
+        "milkshake", "drinking_glass", "straw_drinking", "tableware", "utensil", "spoon",
+        "fork", "plate", "dish", "bowl", "food", "dessert", "cake", "pastry", "bread",
+        "breakfast", "lunch", "brunch", "cafe", "bakery", "grass", "lawn", "park",
+        "meadow", "daytime", "sunlight", "dog", "cat", "pet", "puppy", "kitten",
+    ]
+
+    private static let nonAnimalDogFalsePositives: Set<String> = [
+        "hot_dog", "hotdog", "corn_dog", "chili_dog", "prairie_dog",
+    ]
+
+    private static let canineBreedSubstrings: [String] = [
+        "terrier", "retriever", "spaniel", "poodle", "hound", "bulldog", "beagle",
+        "chihuahua", "corgi", "husky", "pug", "schnauzer", "shepherd", "shiba",
+        "dachshund", "maltese", "pomeranian", "yorkshire", "collie", "samoyed",
+    ]
+
+    public static func mergeAnimalSpeciesTags(
+        baseTags: [ClassifiedSceneTag],
+        animalObservations: [VNRecognizedObjectObservation],
+        allClassifications: [VNClassificationObservation]
+    ) -> [ClassifiedSceneTag] {
+        var byId: [String: Double] = [:]
+        for tag in baseTags {
+            byId[tag.identifier] = max(byId[tag.identifier] ?? 0, tag.confidence)
+        }
+
+        var injectedOrder: [String] = []
+        func upsertSpecies(_ id: String, confidence: Double) {
+            let clamped = GradingEngine.roundTo(min(1.0, max(0.20, confidence)), decimals: 3)
+            if byId[id] == nil {
+                injectedOrder.append(id)
+            }
+            byId[id] = max(byId[id] ?? 0, clamped)
+        }
+
+        for obs in animalObservations {
+            for label in obs.labels {
+                let lower = label.identifier.lowercased()
+                let conf = Double(label.confidence)
+                if lower == "dog" {
+                    upsertSpecies("dog", confidence: conf)
+                    upsertSpecies("pet", confidence: max(0.20, conf * 0.95))
+                } else if lower == "cat" {
+                    upsertSpecies("cat", confidence: conf)
+                    upsertSpecies("pet", confidence: max(0.20, conf * 0.95))
+                }
+            }
+        }
+
+        if byId["dog"] == nil && byId["cat"] == nil {
+            var canineSum: Double = 0
+            var felineSum: Double = 0
+            for obs in allClassifications where obs.confidence >= 0.012 {
+                let id = obs.identifier.lowercased().replacingOccurrences(of: " ", with: "_")
+                guard !nonAnimalDogFalsePositives.contains(id) else { continue }
+                let c = Double(obs.confidence)
+                if id == "dog" || id == "puppy" || id == "canine" || id.hasSuffix("_dog") || id.hasPrefix("dog_")
+                    || canineBreedSubstrings.contains(where: { id.contains($0) })
+                {
+                    canineSum += c
+                } else if id == "cat" || id == "kitten" || id == "feline" || id == "tabby"
+                    || id.hasSuffix("_cat") || id.hasPrefix("cat_")
+                {
+                    felineSum += c
+                }
+            }
+            if canineSum >= 0.22 && canineSum > felineSum * 1.35 {
+                upsertSpecies("dog", confidence: min(0.92, canineSum))
+                upsertSpecies("pet", confidence: min(0.88, max(0.20, canineSum * 0.92)))
+            } else if felineSum >= 0.22 && felineSum > canineSum * 1.35 {
+                upsertSpecies("cat", confidence: min(0.92, felineSum))
+                upsertSpecies("pet", confidence: min(0.88, max(0.20, felineSum * 0.92)))
+            }
+        }
+
+        var merged: [ClassifiedSceneTag] = []
+        var emitted: Set<String> = []
+        for id in injectedOrder {
+            if let conf = byId[id], emitted.insert(id).inserted {
+                merged.append(ClassifiedSceneTag(identifier: id, confidence: conf))
+            }
+        }
+        for tag in baseTags {
+            if let conf = byId[tag.identifier], emitted.insert(tag.identifier).inserted {
+                merged.append(ClassifiedSceneTag(identifier: tag.identifier, confidence: conf))
+            }
+        }
+        return Array(merged.prefix(15))
+    }
+
     public static func inferSceneCategory(
         tags: [String],
         containsPrimaryPortrait: Bool,
         averageLuminance: Double,
         warmthRatio: Double,
-        darkPixelFraction: Double
+        darkPixelFraction: Double,
+        toneProfile: ToneProfile? = nil,
+        containsPet: Bool = false
     ) -> SceneCategory {
         let normalizedTagSet = Set(tags.map { $0.lowercased().replacingOccurrences(of: " ", with: "_") })
 
@@ -1551,11 +1740,20 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             return .portrait
         }
 
-        // 2. Night scenes: genuine low luminance / high dark fraction or real Vision night identifiers.
-        if averageLuminance < 0.34
-            || darkPixelFraction > 0.45
-            || !normalizedTagSet.isDisjoint(with: realNightTaxonomyTags)
-        {
+        // 2. Night scenes: explicit night taxonomy always wins; for daytime tabletop/cafe/pet subjects with dark surfaces
+        // (e.g. black serving tray under iced latte or black dog coat on grass), require genuine pitch-dark global exposure.
+        if !normalizedTagSet.isDisjoint(with: realNightTaxonomyTags) {
+            return .nightScene
+        }
+        let hasDaytimeOrTabletopContext = containsPet
+            || !normalizedTagSet.isDisjoint(with: daytimeSubjectExemptionTags)
+            || !normalizedTagSet.isDisjoint(with: realIndoorTaxonomyTags)
+        if hasDaytimeOrTabletopContext {
+            let highlightRatio = toneProfile?.highlightRatio ?? 0.10
+            if averageLuminance < 0.16 && darkPixelFraction > 0.78 && highlightRatio < 0.05 {
+                return .nightScene
+            }
+        } else if averageLuminance < 0.34 || darkPixelFraction > 0.45 {
             return .nightScene
         }
 
@@ -1574,13 +1772,19 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         return .daylight
     }
 
-    private static func fallbackTags(for scene: SceneCategory, orientation: FrameOrientation) -> [String] {
+    public static func fallbackTags(for scene: SceneCategory, orientation: FrameOrientation) -> [String] {
+        let shapeTag: String
+        switch orientation {
+        case .portrait: shapeTag = "vertical_frame"
+        case .landscape: shapeTag = "horizontal_frame"
+        case .square: shapeTag = "square_frame"
+        }
         switch scene {
-        case .daylight: return ["daylight", orientation.rawValue, "editorial_frame"]
-        case .goldenHour: return ["golden_hour", "warm_light", orientation.rawValue]
-        case .nightScene: return ["night_scene", "ambient_glow", orientation.rawValue]
-        case .indoor: return ["indoor", "interior_light", orientation.rawValue]
-        case .portrait: return ["portrait", "natural_skin", orientation.rawValue]
+        case .daylight: return ["daylight", shapeTag, "editorial_frame"]
+        case .goldenHour: return ["golden_hour", "warm_light", shapeTag]
+        case .nightScene: return ["night_scene", "ambient_glow", shapeTag]
+        case .indoor: return ["indoor", "interior_light", shapeTag]
+        case .portrait: return ["portrait", "natural_skin", shapeTag]
         }
     }
 
