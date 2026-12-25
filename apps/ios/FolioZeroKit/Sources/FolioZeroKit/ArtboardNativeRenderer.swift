@@ -1268,19 +1268,86 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         )
     }
 
+    /// Measures exact foreground-alpha occlusion fraction (`0.0...1.0`) over a title bounding box in canvas coordinates.
+    /// Maps `titleBoxInCanvas` back through the photo's exact cover-crop transform into the segmentation `mask`
+    /// so depth-matte placement can enforce the strict `4%–22%` readable 2.5D overlap window.
+    public static func measureForegroundAlphaOcclusion(
+        mask: CGImage,
+        sourcePixelSize: CGSize,
+        cropRect: CGRect,
+        photoWindowRect: CGRect,
+        titleBoxInCanvas: CGRect
+    ) -> Double {
+        let inter = titleBoxInCanvas.intersection(photoWindowRect)
+        guard !inter.isNull, inter.width >= 2, inter.height >= 2 else { return 0.0 }
+        guard photoWindowRect.width >= 1, cropRect.width >= 1,
+              sourcePixelSize.width >= 1, sourcePixelSize.height >= 1
+        else { return 0.0 }
+
+        let s = Double(photoWindowRect.width) / Double(cropRect.width)
+        let srcX0 = Double(cropRect.minX) + Double(inter.minX - photoWindowRect.minX) / s
+        let srcY0 = Double(cropRect.minY) + Double(inter.minY - photoWindowRect.minY) / s
+        let srcX1 = Double(cropRect.minX) + Double(inter.maxX - photoWindowRect.minX) / s
+        let srcY1 = Double(cropRect.minY) + Double(inter.maxY - photoWindowRect.minY) / s
+
+        let nx0 = max(0.0, min(1.0, srcX0 / Double(sourcePixelSize.width)))
+        let ny0 = max(0.0, min(1.0, srcY0 / Double(sourcePixelSize.height)))
+        let nx1 = max(nx0, min(1.0, srcX1 / Double(sourcePixelSize.width)))
+        let ny1 = max(ny0, min(1.0, srcY1 / Double(sourcePixelSize.height)))
+        guard nx1 > nx0 + 1e-4, ny1 > ny0 + 1e-4 else { return 0.0 }
+
+        let gridW = 128
+        let gridH = 128
+        let grayCS = CGColorSpaceCreateDeviceGray()
+        var maskBuf = [UInt8](repeating: 0, count: gridW * gridH)
+        guard let mCtx = CGContext(
+            data: &maskBuf,
+            width: gridW,
+            height: gridH,
+            bitsPerComponent: 8,
+            bytesPerRow: gridW,
+            space: grayCS,
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else {
+            return 0.0
+        }
+        mCtx.interpolationQuality = .low
+        mCtx.draw(mask, in: CGRect(x: 0, y: 0, width: gridW, height: gridH))
+
+        let x0 = max(0, min(gridW - 1, Int((nx0 * Double(gridW)).rounded(.down))))
+        let x1 = max(x0 + 1, min(gridW, Int((nx1 * Double(gridW)).rounded(.up))))
+        let y0 = max(0, min(gridH - 1, Int((ny0 * Double(gridH)).rounded(.down))))
+        let y1 = max(y0 + 1, min(gridH, Int((ny1 * Double(gridH)).rounded(.up))))
+
+        var covered = 0
+        var total = 0
+        for y in y0..<y1 {
+            let row = y * gridW
+            for x in x0..<x1 {
+                if maskBuf[row + x] >= 96 {
+                    covered += 1
+                }
+                total += 1
+            }
+        }
+        guard total > 0 else { return 0.0 }
+        let interFracOfTitle = Double(inter.width * inter.height) / max(1.0, Double(titleBoxInCanvas.width * titleBoxInCanvas.height))
+        return (Double(covered) / Double(total)) * interFracOfTitle
+    }
+
     /// Pre-flight check used by the artboard layout engine so 2.5D magazine depth-matte only triggers when
     /// Vision actually produces a clean, halo-free (`haloRisk <= 0.45`) foreground cutout overlapping the masthead zone.
     /// The verified mask is cached and reused 1:1 during rendering with zero duplicate Vision cost.
     public func checkForegroundMatteAvailability(
         for image: CGImage,
         preferredMode: ArtboardMatteMode
-    ) -> (isAvailable: Bool, resolvedMode: ArtboardMatteMode, quality: ForegroundMaskQuality?) {
+    ) -> (isAvailable: Bool, resolvedMode: ArtboardMatteMode, quality: ForegroundMaskQuality?, mask: CGImage?) {
         let contentFP = Self.imageContentFingerprint(for: image)
         let key = "\(contentFP)|\(preferredMode.rawValue)"
         if let result = computeOrFetchForegroundMask(for: image, mode: preferredMode, key: key) {
-            return (true, result.resolvedMode, result.quality)
+            return (true, result.resolvedMode, result.quality, result.mask)
         }
-        return (false, preferredMode, nil)
+        return (false, preferredMode, nil, nil)
     }
 
     private static let cubeLock = NSLock()

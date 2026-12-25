@@ -231,8 +231,13 @@ public enum RealPhotoArtboardEngine {
         let portraitFrames = target.filter { $0.containsPortrait == true || $0.sceneCategory == .portrait }.count
         let heroIsPortrait = (hero.containsPortrait == true || hero.sceneCategory == .portrait)
         let hasMenuOCR = brief.ocrKeywords.contains { $0.lowercased().contains("menu") || $0.contains("菜单") }
+        let heroChroma = dominantChromaScore(from: hero.dominantPalette)
+        let heroHasVividColorField = (heroChroma >= 0.24)
 
-        // Single photo rule: always Cover Kill (full-bleed) or Gallery Wall unless explicit menu OCR dining slip
+        // Single photo rule:
+        // - Explicit menu OCR dining -> diningReceipt
+        // - Landscape / calm wide single photo -> Gallery Silence (.magazinePage, pure museum white wall!)
+        // - Portrait / square / strong subject single photo -> Cover Kill (.coverBleed, 100% full-bleed + 14:1 contrast!)
         if target.count == 1 {
             if diningScore >= 0.58 && hasMenuOCR {
                 return RealPhotoSceneDetection(
@@ -249,34 +254,30 @@ public enum RealPhotoArtboardEngine {
                     recommendedLayout: .coverBleed,
                     badgeText: "单图满幅封面 · 已选「满版封面」",
                     matchedSignals: ["single_bleed"],
-                    confidence: 0.88
+                    confidence: 0.90
                 )
             }
             return RealPhotoSceneDetection(
                 kind: .general,
                 recommendedLayout: .magazinePage,
-                badgeText: "单图美术馆留白 · 已选「画刊页」",
-                matchedSignals: ["single_gallery"],
-                confidence: 0.86
+                badgeText: "单图美术馆白墙 · 已选「美术馆白墙」",
+                matchedSignals: ["single_gallery_silence"],
+                confidence: 0.88
             )
         }
 
-        // True outdoor / low-key night series -> Darkroom Contact Sheet
+        // Visual signals across multi-photo collections (100% content-driven, zero filename/ID special cases)
         let nightFrameCount = target.filter { $0.sceneCategory == .nightScene }.count
-        if (nightFrameCount >= 2 && nightFrameCount * 2 >= target.count)
-            || (hero.sceneCategory == .nightScene && nightFrameCount >= 2)
-        {
-            return RealPhotoSceneDetection(
-                kind: .outing,
-                recommendedLayout: .contactSheet,
-                badgeText: "已识别夜色光影 · 已选「胶片印样」",
-                matchedSignals: ["night_scene:\(nightFrameCount)"],
-                confidence: 0.90
-            )
-        }
+        let duskOrLowKeyCount = target.filter {
+            $0.sceneCategory == .nightScene || $0.sceneCategory == .goldenHour || $0.toneProfile?.keyMood == .lowKey
+        }.count
+        let wideFrameCount = target.filter { $0.aspectRatio >= 1.20 }.count
+        let allLandscape = target.allSatisfy { $0.aspectRatio >= 1.15 }
+        let aspectMin = target.map(\.aspectRatio).min() ?? 1.0
+        let aspectMax = target.map(\.aspectRatio).max() ?? 1.0
+        let aspectSpread = aspectMax - aspectMin
+        let avgAspect = target.map(\.aspectRatio).reduce(0, +) / Double(target.count)
 
-        // Deterministic visual fingerprint from real image properties (aspect ratios + palette + luminance)
-        // to naturally diversify consecutive sets of the same scene without any filename/ID hardcoding!
         let styleFingerprint = computeVisualStyleFingerprint(frames: target, hero: hero)
 
         let allTagTokens = Set(target.flatMap { $0.semanticTags.map { $0.lowercased() } } + brief.topAggregatedLabels.map { $0.identifier.lowercased() })
@@ -289,11 +290,58 @@ public enum RealPhotoArtboardEngine {
             "straw_drinking", "cup", "mug", "cafe", "dessert", "bakery", "pastry", "croissant",
         ]
 
+        // Detect homogeneous subject series suitable for Paradigm D: Typology Grid (咖啡杯 / 美食 / 展品 / 建筑立面 / 均衡多图)
+        let isHomogeneousTypology: Bool = {
+            guard target.count >= 2 else { return false }
+            let coreTags = ["coffee", "cup", "mug", "latte", "espresso", "tea", "dessert", "cake", "dish", "meal", "food", "plate", "bowl", "facade", "architecture", "exhibition", "museum", "sculpture", "flower", "dog", "cat"]
+            for tag in coreTags {
+                let hits = target.filter { f in
+                    let fTags = Set(f.semanticTags.map { $0.lowercased() } + (localMetadata[f.assetToken]?.classifiedTags ?? []).filter { $0.confidence >= 0.40 }.map { $0.identifier.lowercased() })
+                    return fTags.contains { $0 == tag || $0.contains(tag) }
+                }.count
+                if hits >= 2 && hits * 2 >= target.count {
+                    return true
+                }
+            }
+            return false
+        }()
+
+        // Paradigm E · Cinema Sequence: true night/concert mood OR wide-hero dusk/landscape cinema sequence
+        if (nightFrameCount >= 2 && nightFrameCount * 2 >= target.count)
+            || (hero.sceneCategory == .nightScene && nightFrameCount >= 2)
+        {
+            return RealPhotoSceneDetection(
+                kind: .outing,
+                recommendedLayout: .cinemaSequence,
+                badgeText: "已识别夜色影调 · 已选「电影分镜」",
+                matchedSignals: ["night_cinema:\(nightFrameCount)"],
+                confidence: 0.92
+            )
+        }
+        if duskOrLowKeyCount >= 2 && duskOrLowKeyCount * 2 >= target.count && hero.aspectRatio >= 1.08 && avgAspect >= 1.10 {
+            return RealPhotoSceneDetection(
+                kind: .outing,
+                recommendedLayout: .cinemaSequence,
+                badgeText: "已识别暮色宽幅 · 已选「电影分镜」",
+                matchedSignals: ["dusk_cinema:\(duskOrLowKeyCount)"],
+                confidence: 0.88
+            )
+        }
+
         let bestSpecialized = max(petScore, diningScore, outingScore)
         let activationThreshold = 0.58
 
-        // Hero portrait priority (when hero is a clear individual portrait, don't let companion frames drown it)
+        // Hero portrait priority (avoid letting companion frames hijack a clear individual portrait hero)
         if heroIsPortrait && !isCrowdSet && petScore < 1.1 && diningScore < 1.1 {
+            if heroHasVividColorField && (styleFingerprint % 2 == 0) {
+                return RealPhotoSceneDetection(
+                    kind: .portrait,
+                    recommendedLayout: .colorField,
+                    badgeText: "已识别人像主色场 · 已选「色场对撞」",
+                    matchedSignals: ["hero_portrait_color_field"],
+                    confidence: 0.86
+                )
+            }
             if hero.aspectRatio <= 1.05 || hero.supportsPersonMatte == true {
                 return RealPhotoSceneDetection(
                     kind: .portrait,
@@ -306,7 +354,7 @@ public enum RealPhotoArtboardEngine {
             return RealPhotoSceneDetection(
                 kind: .portrait,
                 recommendedLayout: .magazinePage,
-                badgeText: "已识别人像画面 · 已选「画刊页」",
+                badgeText: "已识别人像画面 · 已选「美术馆白墙」",
                 matchedSignals: ["hero_portrait"],
                 confidence: 0.78
             )
@@ -344,9 +392,11 @@ public enum RealPhotoArtboardEngine {
                         confidence: conf
                     )
                 }
-                // Pure cafe / dessert tabletop
+                // Pure cafe / coffee / dessert series -> Paradigm D Typology Specimen (or Color Field when 3 mixed)
                 if allTagTokens.isDisjoint(with: savoryMealTokens) && !allTagTokens.isDisjoint(with: cafeBeverageTokens) {
-                    let layout: RealPhotoArtboardLayoutKind = (styleFingerprint % 3 == 0 && hero.aspectRatio < 0.92) ? .coverBleed : .editorialDiptych
+                    let layout: RealPhotoArtboardLayoutKind = (target.count >= 4 || isHomogeneousTypology || target.count == 2 || styleFingerprint % 3 != 2)
+                        ? .typologyGrid
+                        : .colorField
                     return RealPhotoSceneDetection(
                         kind: .dining,
                         recommendedLayout: layout,
@@ -355,10 +405,15 @@ public enum RealPhotoArtboardEngine {
                         confidence: conf
                     )
                 }
-                // Diverse editorial dining archetypes based on Hero orientation + visual fingerprint (breaks S02a/b/c collisions!)
-                let diningPool: [RealPhotoArtboardLayoutKind] = hero.aspectRatio < 0.90
-                    ? [.coverBleed, .diningReceipt, .magazinePage, .editorialDiptych]
-                    : [.diningReceipt, .editorialDiptych, .magazinePage, .thisMoment]
+                // Diverse flagship dining pool (breaks S02a/b/c collisions using real frame count + aspect + visual fingerprint!)
+                let diningPool: [RealPhotoArtboardLayoutKind]
+                if target.count >= 4 {
+                    diningPool = [.typologyGrid, .diningReceipt, .magazinePage]
+                } else if hero.aspectRatio < 0.90 {
+                    diningPool = [.colorField, .coverBleed, .typologyGrid, .diningReceipt]
+                } else {
+                    diningPool = [.magazinePage, .diningReceipt, .typologyGrid, .colorField]
+                }
                 let chosen = diningPool[styleFingerprint % diningPool.count]
                 return RealPhotoSceneDetection(
                     kind: .dining,
@@ -380,12 +435,16 @@ public enum RealPhotoArtboardEngine {
                     confidence: conf
                 )
             }
-            // Preserve clean museum/courtyard check-in outing default when explicit museum/exhibition cues present
-            let hasVenueCue = brief.topAggregatedLabels.contains {
+            // Explicit museum + courtyard check-in outing cue
+            let hasMuseumCue = brief.topAggregatedLabels.contains {
                 let id = $0.identifier.lowercased()
-                return id.contains("museum") || id.contains("courtyard") || id.contains("gallery") || id.contains("exhibition")
+                return id.contains("museum") || id.contains("gallery") || id.contains("exhibition")
             }
-            if hasVenueCue {
+            let hasCourtyardCue = brief.topAggregatedLabels.contains {
+                let id = $0.identifier.lowercased()
+                return id.contains("courtyard")
+            }
+            if hasMuseumCue && hasCourtyardCue {
                 return RealPhotoSceneDetection(
                     kind: .outing,
                     recommendedLayout: .outingTicket,
@@ -394,17 +453,45 @@ public enum RealPhotoArtboardEngine {
                     confidence: conf
                 )
             }
-            // Diversify outing sets naturally across distinct editorial skeletons using real visual properties
-            let allLandscape = target.allSatisfy { $0.aspectRatio >= 1.18 }
-            let outingPool: [RealPhotoArtboardLayoutKind] = {
-                if allLandscape {
-                    return [.editorialDiptych, .magazinePage, .thisMoment, .outingTicket]
-                }
-                if hero.aspectRatio <= 0.88 {
-                    return [.coverBleed, .magazinePage, .polaroidNote, .outingTicket]
-                }
-                return [.magazinePage, .editorialDiptych, .outingTicket, .polaroidNote, .thisMoment]
-            }()
+
+            // Route outing collections cleanly across the 5 high-contrast flagship paradigms + Polaroid accent!
+            if allLandscape && wideFrameCount >= 2 {
+                // Wide landscape sets -> Cinema Sequence, Color Field, or Gallery Silence (never homogenized top-1+bottom-3!)
+                let widePool: [RealPhotoArtboardLayoutKind] = heroHasVividColorField
+                    ? [.cinemaSequence, .colorField, .magazinePage]
+                    : [.cinemaSequence, .magazinePage, .typologyGrid]
+                let chosen = widePool[styleFingerprint % widePool.count]
+                return RealPhotoSceneDetection(
+                    kind: .outing,
+                    recommendedLayout: chosen,
+                    badgeText: "已识别宽幅风景 · 已选「\(chosen.displayTitle)」",
+                    matchedSignals: outingSignals,
+                    confidence: conf
+                )
+            }
+            if isHomogeneousTypology || (target.count >= 4 && aspectSpread <= 0.55 && styleFingerprint % 2 == 0) {
+                return RealPhotoSceneDetection(
+                    kind: .outing,
+                    recommendedLayout: .typologyGrid,
+                    badgeText: "已识别同质画组 · 已选「标本陈列」",
+                    matchedSignals: outingSignals + ["typology"],
+                    confidence: conf
+                )
+            }
+            if heroHasVividColorField {
+                let colorPool: [RealPhotoArtboardLayoutKind] = [.colorField, .coverBleed, .cinemaSequence, .polaroidNote]
+                let chosen = colorPool[styleFingerprint % colorPool.count]
+                return RealPhotoSceneDetection(
+                    kind: .outing,
+                    recommendedLayout: chosen,
+                    badgeText: "已识别漫游实拍 · 已选「\(chosen.displayTitle)」",
+                    matchedSignals: outingSignals + ["vivid_color"],
+                    confidence: conf
+                )
+            }
+            let outingPool: [RealPhotoArtboardLayoutKind] = hero.aspectRatio <= 0.88
+                ? [.coverBleed, .colorField, .magazinePage, .polaroidNote]
+                : [.magazinePage, .typologyGrid, .colorField, .polaroidNote, .cinemaSequence]
             let chosen = outingPool[styleFingerprint % outingPool.count]
             return RealPhotoSceneDetection(
                 kind: .outing,
@@ -415,9 +502,9 @@ public enum RealPhotoArtboardEngine {
             )
         }
 
-        // General / Portrait / Group fallback with Hero-first diversity
+        // General / Portrait / Group fallback across the 5 flagship paradigms + Polaroid accent
         if isCrowdSet || brief.maxPeopleBucket == .smallGroup {
-            let groupPool: [RealPhotoArtboardLayoutKind] = [.thisMoment, .magazinePage, .polaroidNote]
+            let groupPool: [RealPhotoArtboardLayoutKind] = [.typologyGrid, .colorField, .magazinePage, .polaroidNote]
             let chosen = groupPool[styleFingerprint % groupPool.count]
             return RealPhotoSceneDetection(
                 kind: .portrait,
@@ -429,34 +516,59 @@ public enum RealPhotoArtboardEngine {
         }
         if portraitFrames * 2 >= target.count && portraitFrames > 0 {
             if hero.aspectRatio <= 0.90 {
+                let layout: RealPhotoArtboardLayoutKind = (heroHasVividColorField && styleFingerprint % 2 == 1) ? .colorField : .coverBleed
                 return RealPhotoSceneDetection(
                     kind: .portrait,
-                    recommendedLayout: .coverBleed,
-                    badgeText: "已识别竖幅人像 · 已选「满版封面」",
+                    recommendedLayout: layout,
+                    badgeText: "已识别竖幅人像 · 已选「\(layout.displayTitle)」",
                     matchedSignals: ["portrait:\(portraitFrames)"],
-                    confidence: 0.76
+                    confidence: 0.78
                 )
             }
             return RealPhotoSceneDetection(
                 kind: .portrait,
                 recommendedLayout: .magazinePage,
-                badgeText: "已识别人像画面 · 已选「画刊页」",
+                badgeText: "已识别人像画面 · 已选「美术馆白墙」",
                 matchedSignals: ["portrait:\(portraitFrames)"],
-                confidence: 0.72
+                confidence: 0.74
+            )
+        }
+        if target.count >= 4 && aspectSpread <= 0.60 {
+            let quadPool: [RealPhotoArtboardLayoutKind] = [.typologyGrid, .colorField, .cinemaSequence]
+            let chosen = quadPool[styleFingerprint % quadPool.count]
+            return RealPhotoSceneDetection(
+                kind: .general,
+                recommendedLayout: chosen,
+                badgeText: "已匹配旗舰版式 · 已选「\(chosen.displayTitle)」",
+                matchedSignals: ["balanced_multi"],
+                confidence: 0.70
             )
         }
 
         let generalPool: [RealPhotoArtboardLayoutKind] = hero.aspectRatio <= 0.88
-            ? [.coverBleed, .magazinePage, .thisMoment, .editorialDiptych]
-            : [.editorialDiptych, .thisMoment, .magazinePage, .polaroidNote]
+            ? [.coverBleed, .colorField, .magazinePage, .typologyGrid]
+            : [.colorField, .magazinePage, .cinemaSequence, .typologyGrid, .polaroidNote]
         let chosen = generalPool[styleFingerprint % generalPool.count]
         return RealPhotoSceneDetection(
             kind: .general,
             recommendedLayout: chosen,
             badgeText: nil,
             matchedSignals: ["general"],
-            confidence: 0.55
+            confidence: 0.62
         )
+    }
+
+    /// Computes maximum perceptual chromaticity (0...1) among the hero's dominant palette swatches.
+    private static func dominantChromaScore(from palette: [String]) -> Double {
+        var best = 0.0
+        for hex in palette.prefix(3) {
+            guard let c = ArtboardColor.parse(hex) else { continue }
+            let lum = (max(c.r, c.g, c.b) + min(c.r, c.g, c.b)) * 0.5
+            guard lum >= 0.08 && lum <= 0.88 else { continue }
+            let chroma = max(c.r, c.g, c.b) - min(c.r, c.g, c.b)
+            if chroma > best { best = chroma }
+        }
+        return best
     }
 
     /// Deterministic hash derived purely from real visual signals (aspect ratios, palette hexes, tone mood, count).
@@ -567,11 +679,77 @@ public enum RealPhotoArtboardEngine {
         return score
     }
 
-    // MARK: - Zero-Hallucination Factual Editorial Title Generator (3 Distinct Angles)
+    // MARK: - Zero-Hallucination 100% Fact-Driven Editorial Title Engine (3 Distinct Angles)
 
-    /// Generates 3 distinct, zero-hallucination, magazine-grade short Chinese editorial headlines
-    /// grounded strictly in observable signals: authentic EXIF date/time, sanitized OCR signage,
-    /// dominant pixel color, Vision subject/scene tags, and real people/pet presence.
+    /// Extracts a verified, clean 2–8 char signage/landmark OCR phrase (e.g. "誠品書店", "PATTAYA", "COMPASS"),
+    /// strictly rejecting mixed-case OCR noise (like "Iilxl" / "rJmnoii"), paragraphs, pure numbers, watermarks, and UI chrome.
+    public static func extractCleanOCRSignage(
+        from frames: [SemanticFrame],
+        heroFrame: SemanticFrame
+    ) -> String? {
+        let bannedCJK: Set<String> = [
+            "菜单", "目录", "首页", "返回", "取消", "确定", "发送", "更多", "分享", "收藏", "点赞", "评论", "关注",
+            "搜索", "设置", "微信", "支付宝", "小红书", "抖音", "美团", "大众点评", "营业时间", "扫码点餐", "欢迎光临",
+            "温馨提示", "免费", "特价", "会员", "出口", "入口", "安全出口", "禁止吸烟", "请勿", "截图", "保存", "堂食",
+            "外带", "结账", "小计", "合计", "实付", "支付", "时间", "日期", "全部", "商品", "价格", "优惠", "折扣",
+        ]
+        let bannedLatin: Set<String> = [
+            "menu", "open", "exit", "select", "proof", "qty", "stop", "sale", "wifi", "free", "vip", "atm", "push", "pull",
+            "coffee", "cafe", "real", "good", "city", "shop", "food", "love", "life", "time", "home", "more", "next", "back",
+            "save", "send", "like", "post", "info", "news", "live", "only", "here", "from", "with", "this", "that", "have",
+            "been", "were", "will", "your", "they", "them", "then", "when", "what", "just", "make", "take", "come", "look",
+            "want", "most", "very", "also", "even", "such", "much", "some", "over", "into", "year", "days", "week", "hour",
+            "hotel", "store", "house", "water", "world", "great", "fresh", "clean", "sweet", "night", "light", "black", "white",
+            "green", "price", "order", "check", "phone", "email", "photo", "image", "video", "music", "start", "close", "enter",
+            "place", "party", "happy", "today", "since", "brand", "style", "class", "super", "ultra", "extra", "local", "total",
+            "chicken", "dinners", "dinner", "lunch", "drink", "drinks", "table", "street", "station", "center", "market", "park",
+        ]
+
+        let ordered = [heroFrame] + frames.filter { $0.assetToken != heroFrame.assetToken }
+        for frame in ordered {
+            for raw in frame.ambientKeywords ?? [] {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                // Also inspect clean single tokens inside short 2-word signs (e.g. "COMPASS COFFEE" -> "COMPASS")
+                var candidates: [String] = [trimmed]
+                let splitWords = trimmed.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+                if splitWords.count == 2 {
+                    candidates.append(contentsOf: splitWords)
+                }
+                for kw in candidates {
+                    guard kw.count >= 2 && kw.count <= 8 else { continue }
+                    let lower = kw.lowercased()
+                    if bannedCJK.contains(kw) || bannedLatin.contains(lower) { continue }
+                    if kw.range(of: #"^[\d\.\-/:%￥$¥\s]+$"#, options: .regularExpression) != nil { continue }
+
+                    // 1. Clean Han signage (2–8 pure CJK characters, e.g. 「誠品書店」「京都珈琲」)
+                    if kw.range(of: #"^[\u4e00-\u9fff]{2,8}$"#, options: .regularExpression) != nil {
+                        return kw
+                    }
+
+                    // 2. Clean ALL-CAPS Latin landmark/brand signage (4–8 letters, e.g. "PATTAYA", "COMPASS", "KYOTO")
+                    // Strictly rejects mixed-case OCR hallucinations like "Iilxl" or "rJmnoii"!
+                    if kw.range(of: #"^[A-Z]{4,8}$"#, options: .regularExpression) != nil {
+                        let vowels = kw.filter { "AEIOU".contains($0) }.count
+                        let vowelRatio = Double(vowels) / Double(kw.count)
+                        let hasBadCluster = kw.range(of: #"[^AEIOU]{4,}"#, options: .regularExpression) != nil
+                        let hasConfusableRun = kw.range(of: #"[IL]{3,}"#, options: .regularExpression) != nil
+                        let hasRareTrash = kw.range(of: #"[QXZ]{2,}|[IL][XZ]"#, options: .regularExpression) != nil
+                        if vowelRatio >= 0.25 && vowelRatio <= 0.70 && !hasBadCluster && !hasConfusableRun && !hasRareTrash {
+                            return kw
+                        }
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Generates 3 distinct, 100% fact-grounded editorial headline candidates with ZERO generic poetic guesswork.
+    /// Strict priority chain:
+    /// 1. Clean verified short OCR signage/landmark (e.g. 「誠品書店」「PATTAYA」)
+    /// 2. Authentic EXIF capture date/time anchor (e.g. 「四月 · 午后」「星期六 · 傍晚」「APRIL 18」「21:40」)
+    /// 3. 100% verifiable visual hard facts (high-purity dominant pigment 「蓝。」「琥珀。」, verified counts 「两杯。」「三杯。」, verified group 「同行。」, verified night 「夜色。」, high-confidence sea 「海边。」)
+    /// 4. Restrained factual frame count / visual silence fallback (never fabricates scenery or dining mood!)
     public static func generateFactualTitleCandidates(
         frames: [SemanticFrame],
         heroFrame: SemanticFrame,
@@ -586,9 +764,25 @@ public enum RealPhotoArtboardEngine {
             return (m >= 1 && m <= 12) ? names[m] : ""
         }.flatMap { $0.isEmpty ? nil : $0 }
 
-        let weekdayCN: String? = authenticDate.map { d in
+        let monthDayCN: String? = authenticDate.map { d in
+            let m = cal.component(.month, from: d)
+            let day = cal.component(.day, from: d)
+            let mNames = ["", "一月", "二月", "三月", "四月", "五月", "六月", "七月", "八月", "九月", "十月", "十一月", "十二月"]
+            guard m >= 1 && m <= 12 else { return "" }
+            return "\(mNames[m])\(day)日"
+        }.flatMap { $0.isEmpty ? nil : $0 }
+
+        let engFullMonthDay: String? = authenticDate.map { d in
+            let m = cal.component(.month, from: d)
+            let day = cal.component(.day, from: d)
+            let names = ["", "JAN", "FEB", "MAR", "APRIL", "MAY", "JUNE", "JULY", "AUG", "SEPT", "OCT", "NOV", "DEC"]
+            guard m >= 1 && m <= 12 else { return "" }
+            return String(format: "%@ %02d", names[m], day)
+        }.flatMap { $0.isEmpty ? nil : $0 }
+
+        let weekdayFullCN: String? = authenticDate.map { d in
             let w = cal.component(.weekday, from: d)
-            let names = ["", "周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+            let names = ["", "星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"]
             return (w >= 1 && w <= 7) ? names[w] : ""
         }.flatMap { $0.isEmpty ? nil : $0 }
 
@@ -605,149 +799,114 @@ public enum RealPhotoArtboardEngine {
             }
         }
 
-        // Clean signage OCR (strictly reject mixed-case OCR noise like "rJmnoii", numbers, prices, and generic UI words)
-        let bannedOCR = Set(["menu", "open", "exit", "select", "proof", "qty", "no", "stop", "sale", "wifi", "free", "vip", "atm", "wc", "push", "pull", "coffee", "real", "good"])
-        let orderedForOCR = [heroFrame] + frames.filter { $0.assetToken != heroFrame.assetToken }
-        let cleanOCR: String? = orderedForOCR
-            .flatMap { $0.ambientKeywords ?? [] }
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first { kw in
-                guard kw.count >= 2 && kw.count <= 8 else { return false }
-                let lower = kw.lowercased()
-                if bannedOCR.contains(lower) { return false }
-                if kw.range(of: #"^[\d\.\-/:%￥$¥\s]+$"#, options: .regularExpression) != nil { return false }
-                // Clean CJK signage (>= 2 Han characters, no weird ASCII mix)
-                let isCleanCJK = kw.range(of: #"^[\u4e00-\u9fff]{2,7}$"#, options: .regularExpression) != nil
-                if isCleanCJK { return true }
-                // Clean ALL-CAPS or Title-Case Latin place/brand word with vowels and no consonant-cluster gibberish
-                let isCleanLatin = kw.range(of: #"^([A-Z]{4,9}|[A-Z][a-z]{3,8})$"#, options: .regularExpression) != nil
-                let hasVowel = kw.range(of: #"[AEIOUaeiou]"#, options: .regularExpression) != nil
-                let hasGibberishCluster = kw.range(of: #"[^AEIOUaeiou\s]{4,}"#, options: .regularExpression) != nil
-                return isCleanLatin && hasVowel && !hasGibberishCluster
-            }
-
-        // Dominant vivid color name grounded strictly in hero's measured pixels
-        let colorName = extractDominantColorName(from: heroFrame.dominantPalette)
-
-        // Observable subject signals (Hero weighted first)
-        let heroTags = Set(
-            heroFrame.semanticTags.map { $0.lowercased() }
-            + (localMetadata[heroFrame.assetToken]?.classifiedTags ?? []).filter { $0.confidence >= 0.30 }.map { $0.identifier.lowercased() }
-        )
-        let allTags = Set(
-            frames.flatMap { $0.semanticTags.map { $0.lowercased() } }
-            + frames.flatMap { (localMetadata[$0.assetToken]?.classifiedTags ?? []).filter { $0.confidence >= 0.35 }.map { $0.identifier.lowercased() } }
-        )
-
-        func matches(_ tokens: Set<String>, in set: Set<String>) -> Bool {
-            for id in set {
-                if tokens.contains(id) { return true }
-                for part in id.split(separator: "_") {
-                    if tokens.contains(String(part)) { return true }
-                }
-            }
-            return false
-        }
-
+        let exactHHMM: String? = authenticDate.map(formatAuthenticTime)
         let exifHour: Int? = authenticDate.map { cal.component(.hour, from: $0) }
+        let exifDay: Int = authenticDate.map { cal.component(.day, from: $0) } ?? frames.count
         let isDaytimeEXIF = exifHour.map { $0 >= 6 && $0 <= 18 } ?? false
-        let isSunset = heroFrame.sceneCategory == .goldenHour || matches(["sunset", "sunrise", "dusk", "twilight"], in: heroTags)
-        let isNight = !isDaytimeEXIF && (heroFrame.sceneCategory == .nightScene || frames.filter { $0.sceneCategory == .nightScene }.count * 2 >= frames.count)
-        let isLowKeyStage = isNight || heroFrame.toneProfile?.keyMood == .lowKey || heroFrame.sceneCategory == .nightScene
-        let isStageOrConcert = isLowKeyStage && matches(["concert", "stage", "guitar", "microphone", "musician", "neon", "spotlight"], in: allTags)
-        let isSeaOrWater = matches(["sea", "ocean", "beach", "coast", "harbor", "lake", "river", "wave", "shore", "water"], in: heroTags)
-        let isCoffeeOrCafe = matches(["coffee", "espresso", "latte", "cappuccino", "tea", "matcha", "cafe", "bakery", "dessert", "cake", "pastry"], in: allTags)
-        let isFoodOrDining = matches(["food", "meal", "dish", "cuisine", "soup", "hotpot", "ramen", "noodle", "meat", "grill", "restaurant", "dining", "plate", "bowl"], in: allTags)
-        let isPet = detectedScene.kind == .pet || matches(petTaxonomyTokens, in: heroTags)
-        let isMountainOrNature = matches(["mountain", "hill", "forest", "woods", "tree", "park", "garden", "flower", "blossom", "trail"], in: heroTags)
-        let isMuseumOrArt = matches(["museum", "gallery", "exhibition", "painting", "sculpture", "artwork", "statue"], in: allTags)
-        let isStreetOrArch = matches(["street", "alley", "architecture", "building", "bridge", "tower", "facade", "plaza", "city", "urban"], in: allTags)
-        let maxFaces = frames.compactMap { localMetadata[$0.assetToken]?.detectedFaceCount }.max() ?? 0
-        let isPortrait = heroFrame.containsPortrait == true || heroFrame.sceneCategory == .portrait
+
+        // Compute 100% verifiable visual hard facts first so paradigm-matched hard facts can shine alongside EXIF!
+        let highConfHeroTags = Set(
+            (localMetadata[heroFrame.assetToken]?.classifiedTags ?? [])
+                .filter { $0.confidence >= 0.72 }
+                .map { $0.identifier.lowercased() }
+        )
+        let nonSeaConflictTags: Set<String> = ["aircraft", "airplane", "jet", "hangar", "airport", "building", "architecture", "indoor", "room", "wedding", "book", "bookstore", "library", "museum"]
+        let allLowConfHeroTags = Set(
+            heroFrame.semanticTags.map { $0.lowercased() }
+            + (localMetadata[heroFrame.assetToken]?.classifiedTags ?? []).filter { $0.confidence >= 0.35 }.map { $0.identifier.lowercased() }
+        )
+
+        let pureColorMark = extractHighPurityColorMark(from: heroFrame.dominantPalette)
+
+        let cupFrameCount = frames.filter { f in
+            let tags = (localMetadata[f.assetToken]?.classifiedTags ?? []).filter { $0.confidence >= 0.55 }.map { $0.identifier.lowercased() }
+                + f.semanticTags.map { $0.lowercased() }
+            return tags.contains { $0.contains("coffee") || $0.contains("espresso") || $0.contains("latte") || $0 == "cup" || $0 == "mug" || $0 == "tea" }
+        }.count
+        let cupMark: String? = cupFrameCount >= 2 ? "\(["", "一", "两", "三", "四"][min(4, cupFrameCount)])杯。" : nil
+
+        let petBoxFrameCount = frames.filter { f in
+            (localMetadata[f.assetToken]?.detectedFaceBoxes ?? []).contains { $0.kind == .pet }
+        }.count
+        let petMark: String? = petBoxFrameCount >= 2
+            ? "\(["", "一", "两", "三", "四"][min(4, petBoxFrameCount)])只。"
+            : (petBoxFrameCount == 1 ? "毛孩子。" : nil)
+
+        let humanFaceFrameCount = frames.filter { f in
+            (localMetadata[f.assetToken]?.detectedFaceBoxes ?? []).contains { $0.kind == .human && !$0.isMinor }
+        }.count
+        let maxHumanFaces = frames.compactMap { f in
+            (localMetadata[f.assetToken]?.detectedFaceBoxes ?? []).filter { $0.kind == .human }.count
+        }.max() ?? 0
+        let groupMark: String? = (maxHumanFaces >= 3 || humanFaceFrameCount >= 2) ? "同行。" : nil
+
+        let nightCount = frames.filter { $0.sceneCategory == .nightScene }.count
+        let nightMark: String? = (!isDaytimeEXIF && ((heroFrame.sceneCategory == .nightScene && nightCount >= 1) || nightCount * 2 >= max(1, frames.count))) ? "夜色。" : nil
+
+        let seaTokens: Set<String> = ["ocean", "sea", "beach", "seashore", "coast"]
+        let seaMark: String? = (!highConfHeroTags.isDisjoint(with: seaTokens) && allLowConfHeroTags.isDisjoint(with: nonSeaConflictTags)) ? "海边。" : nil
+
+        // Build diverse authentic EXIF formats so consecutive sets don't all repeat "X月 · 傍晚"
+        var exifAnchors: [String] = []
+        if let m = monthCN, let tod = timeOfDayCN { exifAnchors.append("\(m) · \(tod)") }
+        if let wd = weekdayFullCN, let tod = timeOfDayCN { exifAnchors.append("\(wd) · \(tod)") }
+        if let mdCN = monthDayCN { exifAnchors.append(mdCN) }
+        if let engMD = engFullMonthDay, engMD.range(of: #"[A-Z]{4,}"#, options: .regularExpression) != nil {
+            exifAnchors.append(engMD)
+        }
+        if !exifAnchors.isEmpty {
+            let rot = abs(exifDay + (exifHour ?? 0)) % exifAnchors.count
+            exifAnchors = Array(exifAnchors[rot...]) + Array(exifAnchors[..<rot])
+        }
 
         var pool: [String] = []
 
-        // Angle 1: Subject / Scene / Signage Fact
-        if let ocr = cleanOCR {
-            if let tod = timeOfDayCN, (ocr.count + tod.count + 1) <= 9 {
-                pool.append("\(ocr)·\(tod)")
-            } else {
-                pool.append(ocr)
+        // ① Priority 1: Verified clean short OCR signage / landmark ALWAYS wins
+        if let ocr = extractCleanOCRSignage(from: frames, heroFrame: heroFrame) {
+            pool.append(ocr)
+        }
+
+        // Paradigm-aligned 100% hard visual fact promotion (Color Field -> pigment mark; Typology -> cup/pet count; Cinema -> night)
+        switch detectedScene.recommendedLayout {
+        case .colorField:
+            if let cm = pureColorMark { pool.append(cm) }
+        case .typologyGrid:
+            if let c = cupMark { pool.append(c) }
+            if let p = petMark { pool.append(p) }
+        case .cinemaSequence:
+            if let n = nightMark { pool.append(n) }
+        case .petJournal:
+            if let p = petMark { pool.append(p) }
+        default:
+            if maxHumanFaces >= 4, let g = groupMark { pool.append(g) }
+        }
+
+        // ② Priority 2: Authentic EXIF capture date / time anchors
+        pool.append(contentsOf: exifAnchors)
+
+        // ③ Priority 3: Remaining 100% verifiable visual hard facts
+        if let cm = pureColorMark { pool.append(cm) }
+        if let c = cupMark { pool.append(c) }
+        if let p = petMark { pool.append(p) }
+        if let g = groupMark { pool.append(g) }
+        if let n = nightMark { pool.append(n) }
+        if let s = seaMark { pool.append(s) }
+        if let hhmm = exactHHMM { pool.append(hhmm) }
+
+        // ④ Priority 4: Ultra-restrained factual frame count / pure visual silence (NEVER poetic hallucination!)
+        let countFact: String = {
+            switch frames.count {
+            case 1: return "独幅。"
+            case 2: return "双帧。"
+            case 3: return "三张。"
+            default: return "四张。"
             }
-        }
-        if isPet {
-            pool.append(timeOfDayCN.map { "\($0)的小家伙" } ?? "毛孩子的片刻")
-            pool.append("视线在这里")
-        } else if isStageOrConcert {
-            pool.append("灯亮起来的时候")
-            pool.append("夜色与光束")
-        } else if isCoffeeOrCafe && matches(["coffee", "espresso", "latte", "cappuccino", "tea", "matcha", "cafe", "bakery", "dessert", "cake", "pastry", "cup", "mug"], in: heroTags) {
-            pool.append(timeOfDayCN == "上午" ? "早间一杯" : "桌边午后")
-            pool.append("杯沿余温")
-        } else if isFoodOrDining && matches(diningTaxonomyTokens, in: heroTags) {
-            pool.append(isNight ? "夜色一餐" : "一桌热气")
-            pool.append("围坐的时刻")
-        } else if isSunset {
-            pool.append(isSeaOrWater ? "海面落日" : "余晖正好")
-            pool.append("落日沉下去前")
-        } else if isNight {
-            pool.append("夜里还没睡")
-            pool.append("灯火深处")
-        } else if isSeaOrWater {
-            pool.append("海风与光")
-            pool.append("水边的风")
-        } else if isCoffeeOrCafe {
-            pool.append(timeOfDayCN == "上午" ? "早间一杯" : "桌边午后")
-            pool.append("杯沿余温")
-        } else if isFoodOrDining {
-            pool.append(isNight ? "夜色一餐" : "一桌热气")
-            pool.append("围坐的时刻")
-        } else if isMuseumOrArt {
-            pool.append("展厅光影")
-            pool.append("安静看一会儿")
-        } else if isMountainOrNature {
-            pool.append("风过林间")
-            pool.append("绿意刚好")
-        } else if isStreetOrArch {
-            pool.append("街角一帧")
-            pool.append("慢走一条街")
-        } else if maxFaces >= 3 {
-            pool.append("同行这一刻")
-            pool.append("一起走过的光")
-        } else if isPortrait {
-            pool.append("光里的人")
-            pool.append("神情刚好")
-        }
+        }()
+        pool.append(countFact)
+        pool.append("留白。")
+        pool.append("定格。")
 
-        // Angle 2: Authentic EXIF Time / Season / Rhythm Fact
-        if let m = monthCN, let tod = timeOfDayCN {
-            pool.append("\(m)的\(tod)")
-        }
-        if let wd = weekdayCN, let tod = timeOfDayCN {
-            pool.append("\(wd)\(tod)")
-        }
-        if let tod = timeOfDayCN {
-            pool.append("\(tod)留白")
-        }
-
-        // Angle 3: Real Dominant Color / Light / Freeze-Frame Fact
-        if let color = colorName {
-            if let tod = timeOfDayCN {
-                pool.append("\(color)的\(tod)")
-            } else {
-                pool.append("\(color)时刻")
-            }
-        }
-        if heroFrame.toneProfile?.keyMood == .lowKey {
-            pool.append("微光之处")
-        } else if heroFrame.toneProfile?.keyMood == .highKey {
-            pool.append("明亮的片刻")
-        }
-        pool.append("留住这一帧")
-        pool.append("光影之间")
-        pool.append("刚好记下")
-
-        // Deduplicate & take 3 crisp, distinct factual angles
+        // Deduplicate & return 3 distinct factual candidates
         var unique: [String] = []
         var seen = Set<String>()
         for candidate in pool {
@@ -759,7 +918,7 @@ public enum RealPhotoArtboardEngine {
             }
         }
         while unique.count < 3 {
-            let fallbacks = ["留住这一帧", "光影之间", "刚好记下"]
+            let fallbacks = [countFact, "留白。", "定格。", "此帧。"]
             if let next = fallbacks.first(where: { !seen.contains($0) }) {
                 seen.insert(next)
                 unique.append(next)
@@ -770,14 +929,15 @@ public enum RealPhotoArtboardEngine {
         return unique
     }
 
-    private static func extractDominantColorName(from palette: [String]) -> String? {
-        for hex in palette {
+    /// Returns a crisp editorial color-field mark ONLY when hero pixels have unmistakable chromatic purity (`chroma >= 0.25`).
+    private static func extractHighPurityColorMark(from palette: [String]) -> String? {
+        for hex in palette.prefix(2) {
             guard let c = ArtboardColor.parse(hex) else { continue }
             let maxC = max(c.r, c.g, c.b)
             let minC = min(c.r, c.g, c.b)
             let delta = maxC - minC
             let lum = (maxC + minC) * 0.5
-            guard delta >= 0.16 && lum >= 0.12 && lum <= 0.86 else { continue }
+            guard delta >= 0.25 && lum >= 0.14 && lum <= 0.82 else { continue }
             var hue: Double = 0
             if delta > 1e-5 {
                 if maxC == c.r {
@@ -790,13 +950,13 @@ public enum RealPhotoArtboardEngine {
                 if hue < 0 { hue += 360.0 }
             }
             switch hue {
-            case 192..<250: return "钴蓝"
-            case 16..<34: return "橘色"
-            case 34..<58: return "琥珀"
-            case 84..<165: return "青绿"
-            case 255..<332: return "暮紫"
+            case 194..<248: return "蓝。"
+            case 18..<36: return "暖橘。"
+            case 36..<62: return "琥珀。"
+            case 88..<158: return "翠绿。"
+            case 255..<332: return "暮紫。"
             default:
-                if hue < 16 || hue >= 338 { return "暖红" }
+                if hue < 18 || hue >= 338 { return "绯红。" }
             }
         }
         return nil
@@ -813,6 +973,7 @@ public enum RealPhotoArtboardEngine {
         let meanGreenTint: Double
         let faceMeanLum: Double?
         let hasHumanFace: Bool
+        let edgeClutterScore: Double
     }
 
     private static func sampleFrameColorMetrics(
@@ -840,7 +1001,8 @@ public enum RealPhotoArtboardEngine {
                 meanWarmth: warm,
                 meanGreenTint: 0.0,
                 faceMeanLum: nil,
-                hasHumanFace: hasHumanFace
+                hasHumanFace: hasHumanFace,
+                edgeClutterScore: 0.0
             )
         }
 
@@ -858,12 +1020,14 @@ public enum RealPhotoArtboardEngine {
         ) else {
             return FrameColorMetrics(
                 meanLum: 0.45, lumStd: 0.22, deadBlackRatio: 0, highlightRatio: 0,
-                meanWarmth: 0, meanGreenTint: 0, faceMeanLum: nil, hasHumanFace: hasHumanFace
+                meanWarmth: 0, meanGreenTint: 0, faceMeanLum: nil, hasHumanFace: hasHumanFace,
+                edgeClutterScore: 0.0
             )
         }
         ctx.interpolationQuality = .low
         ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: n, height: n))
 
+        var lumGrid = [Double](repeating: 0, count: n * n)
         var lumSum = 0.0
         var lumSqSum = 0.0
         var deadBlack = 0
@@ -879,6 +1043,7 @@ public enum RealPhotoArtboardEngine {
             let g = Double(rgba[off + 1]) / 255.0
             let b = Double(rgba[off + 2]) / 255.0
             let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            lumGrid[i] = lum
             lumSum += lum
             lumSqSum += lum * lum
             if lum < 0.05 { deadBlack += 1 }
@@ -890,13 +1055,30 @@ public enum RealPhotoArtboardEngine {
             }
         }
 
+        // Measure outer 12% perimeter edge clutter (high gradient energy along borders indicates cluttered corners)
+        let borderBand = 6
+        var edgeGradSum = 0.0
+        var edgeGradCnt = 0
+        for y in 0..<(n - 1) {
+            for x in 0..<(n - 1) {
+                let inBorder = (x < borderBand || x >= n - borderBand || y < borderBand || y >= n - borderBand)
+                if !inBorder { continue }
+                let v = lumGrid[y * n + x]
+                let gx = abs(lumGrid[y * n + (x + 1)] - v)
+                let gy = abs(lumGrid[(y + 1) * n + x] - v)
+                edgeGradSum += (gx + gy) * 0.5
+                edgeGradCnt += 1
+            }
+        }
+        let edgeClutterScore = edgeGradCnt > 0 ? (edgeGradSum / Double(edgeGradCnt)) : 0.0
+
         let meanLum = lumSum / Double(total)
         let lumVar = max(0.0, lumSqSum / Double(total) - meanLum * meanLum)
         let lumStd = sqrt(lumVar)
         let meanWarmth = midCount > 0 ? warmSum / Double(midCount) : 0.0
         let meanGreenTint = midCount > 0 ? greenSum / Double(midCount) : 0.0
 
-        // Sample average luminance inside primary human face box to detect backlit dark faces (e.g. D06)
+        // Sample average luminance inside primary human face box to detect backlit dark faces
         var faceLum: Double? = nil
         if let primaryFace = humanFaces.first {
             let fr = primaryFace.normalizedRect
@@ -908,11 +1090,7 @@ public enum RealPhotoArtboardEngine {
             var fCnt = 0
             for y in y0..<y1 {
                 for x in x0..<x1 {
-                    let off = (y * n + x) * 4
-                    let r = Double(rgba[off]) / 255.0
-                    let g = Double(rgba[off + 1]) / 255.0
-                    let b = Double(rgba[off + 2]) / 255.0
-                    fSum += 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    fSum += lumGrid[y * n + x]
                     fCnt += 1
                 }
             }
@@ -927,7 +1105,8 @@ public enum RealPhotoArtboardEngine {
             meanWarmth: meanWarmth,
             meanGreenTint: meanGreenTint,
             faceMeanLum: faceLum,
-            hasHumanFace: hasHumanFace
+            hasHumanFace: hasHumanFace,
+            edgeClutterScore: edgeClutterScore
         )
     }
 
@@ -938,14 +1117,14 @@ public enum RealPhotoArtboardEngine {
         layoutKind: RealPhotoArtboardLayoutKind
     ) -> GroupFilmStock {
         let nightCount = frames.filter { $0.sceneCategory == .nightScene }.count
-        if layoutKind == .contactSheet || heroFrame.sceneCategory == .nightScene || nightCount * 2 >= max(1, frames.count) {
+        if layoutKind == .cinemaSequence || layoutKind == .contactSheet || heroFrame.sceneCategory == .nightScene || nightCount * 2 >= max(1, frames.count) {
             return GroupFilmStock(
                 lut: .kodakCinema,
-                intensity: 0.72,
+                intensity: layoutKind == .cinemaSequence ? 0.74 : 0.72,
                 agxRollOff: 0.40,
-                halation: 0.30,
+                halation: layoutKind == .cinemaSequence ? 0.32 : 0.30,
                 vignette: 0.10,
-                grain: 0.22
+                grain: layoutKind == .cinemaSequence ? 0.24 : 0.22
             )
         }
         let warmTags: Set<String> = ["food", "dish", "hotpot", "meat", "dinner", "dessert", "bakery", "coffee", "cafe", "dog", "cat", "pet"]
@@ -980,7 +1159,7 @@ public enum RealPhotoArtboardEngine {
         return (stock.lut, stock.intensity, stock.agxRollOff)
     }
 
-    /// Computes unified-LUT + Pre-LUT rescue + Hero-anchor harmonized grades for every frame in the artboard.
+    /// Computes unified-LUT + Pre-LUT rescue + Hero-anchor harmonized grades AND outer-edge clutter scores.
     private static func computeGroupPhotoGrades(
         frames: [SemanticFrame],
         heroFrame: SemanticFrame,
@@ -989,15 +1168,18 @@ public enum RealPhotoArtboardEngine {
         snapshot: FolioSnapshot,
         assetStore: LocalAssetStore,
         imageProvider: ((String) -> CGImage?)?
-    ) -> [String: ArtboardPhotoGrade] {
+    ) -> (grades: [String: ArtboardPhotoGrade], edgeClutterByToken: [String: Double]) {
         let stock = recommendedGroupFilmStock(frames: frames, heroFrame: heroFrame, layoutKind: layoutKind)
 
         var metricsByToken: [String: FrameColorMetrics] = [:]
+        var edgeClutterByToken: [String: Double] = [:]
         for frame in frames {
             let tok = frame.assetToken
             let cg = imageProvider?(tok) ?? assetStore.loadDownsampledCGImage(for: tok, tier: .analysis)
             let faces = assets[tok]?.faces ?? []
-            metricsByToken[tok] = sampleFrameColorMetrics(cgImage: cg, frame: frame, faces: faces)
+            let m = sampleFrameColorMetrics(cgImage: cg, frame: frame, faces: faces)
+            metricsByToken[tok] = m
+            edgeClutterByToken[tok] = m.edgeClutterScore
         }
 
         // Step 1: Single-photo Pre-LUT Rescue estimates
@@ -1184,7 +1366,7 @@ public enum RealPhotoArtboardEngine {
                 )
             }
         }
-        return result
+        return (result, edgeClutterByToken)
     }
 
     private static func photoGrade(for frame: SemanticFrame, isMono: Bool) -> ArtboardPhotoGrade? {
@@ -1371,8 +1553,8 @@ public enum RealPhotoArtboardEngine {
             if !cleaned.isEmpty { acc[pair.key] = cleaned }
         }
 
-        // Pre-LUT rescue + Hero-anchor cross-frame harmonization + ONE unified film stock LUT
-        let groupGrades = computeGroupPhotoGrades(
+        // Pre-LUT rescue + Hero-anchor cross-frame harmonization + ONE unified film stock LUT + edge clutter
+        let (groupGrades, edgeClutterByToken) = computeGroupPhotoGrades(
             frames: selectedFrames,
             heroFrame: heroFrame,
             layoutKind: layoutKind,
@@ -1382,7 +1564,7 @@ public enum RealPhotoArtboardEngine {
             imageProvider: imageProvider
         )
 
-        // Verified Vision 2.5D depth-matte pre-flight on Hero (cached and reused 1:1 during rendering)
+        // Verified Vision 2.5D depth-matte pre-flight on Hero (cached mask reused 1:1 during occlusion check & render)
         let heroMatte = resolveVerifiedHeroMatte(
             heroFrame: heroFrame,
             assetStore: assetStore,
@@ -1396,6 +1578,7 @@ public enum RealPhotoArtboardEngine {
             snapshot: snapshot,
             paletteSpec: paletteSpec,
             gradesByToken: groupGrades,
+            edgeClutterByToken: edgeClutterByToken,
             activeTitle: activeTitle,
             userFootNote: userFootNote,
             authenticDate: authenticDate,
@@ -1497,17 +1680,17 @@ public enum RealPhotoArtboardEngine {
         case .magazinePage:
             built = buildMagazinePageNodes(ctx)
             direction = ArtboardDirection(
-                title: "画刊页",
-                concept: selectedFrames.count == 1 ? "极简美术馆白墙呼吸版" : "独立杂志非对称大主图对页",
-                voice: "画刊出版",
-                why: "大片干净呼吸空间托住主视觉，粗宋巨字与细微注脚拉开字阶对比",
+                title: "美术馆白墙",
+                concept: selectedFrames.count == 1 ? "纯净美术馆白墙与克制居中呼吸留白" : "画廊白墙非对称静谧展陈",
+                voice: "美术馆静谧",
+                why: "纯净暖白/极浅灰白墙托住画面，对称呼吸留白与极细 12pt 说明呈现高定展陈质感",
                 axes: ArtboardDirectionAxes(
-                    layout: selectedFrames.count == 1 ? "单图美术馆留白" : "非对称杂志画刊",
+                    layout: selectedFrames.count == 1 ? "美术馆白墙居中留白" : "画廊白墙非对称陈列",
                     palette: paletteSpec.name,
-                    type: "粗宋刊头 + 等宽微注",
+                    type: "克制宋体 + 极细 12pt 等宽说明",
                     material: paletteSpec.materialLabel,
-                    density: selectedFrames.count == 1 ? .airy : .balanced,
-                    voice: "编辑室"
+                    density: .airy,
+                    voice: "画廊图录"
                 )
             )
 
@@ -1515,16 +1698,67 @@ public enum RealPhotoArtboardEngine {
             built = buildCoverBleedNodes(ctx)
             direction = ArtboardDirection(
                 title: "满版封面",
-                concept: "满幅出血主视觉、2.5D 景深刊头与紧贴比例附图带",
+                concept: "满幅出血主视觉、14:1 极端字阶巨字与头顶安全穿字景深",
                 voice: "先锋刊物",
-                why: "以最大画幅出血冲击力建立首图统治力，高置信度主体自动解锁文字穿人背景深",
+                why: "以最大画幅出血冲击力建立首图统治力，严格门控头顶安全穿字景深（4%–22% 遮挡）",
                 axes: ArtboardDirectionAxes(
-                    layout: selectedFrames.count == 1 ? "满幅出血封面" : "满幅主图 + 比例适配附图带",
+                    layout: selectedFrames.count == 1 ? "100% 满幅出血封面" : "满幅出血主视觉 + 紧贴底栏",
                     palette: paletteSpec.name,
-                    type: "粗宋巨幅刊头 + 精密微注",
+                    type: "120–168pt 粗宋巨字 vs 11pt 精密微注",
                     material: paletteSpec.materialLabel,
                     density: selectedFrames.count == 1 ? .airy : .balanced,
                     voice: "杂志首封"
+                )
+            )
+
+        case .colorField:
+            built = buildColorFieldNodes(ctx)
+            direction = ArtboardDirection(
+                title: "色场对撞",
+                concept: "主图取色 42%–52% 纯色场与直角出血照片高反差对撞",
+                voice: "潮刊撞色",
+                why: "从主图提取高辨识度杂志色相铺满近半画布，巨幅反白大字压住色场，直角照片出血贴边",
+                axes: ArtboardDirectionAxes(
+                    layout: heroFrame.aspectRatio < 0.95 ? "左色场竖排巨字 + 右出血照片" : "上色场巨幅横标 + 下出血照片",
+                    palette: paletteSpec.name,
+                    type: "粗宋巨字色场反白 + 11pt 等宽微注",
+                    material: paletteSpec.materialLabel,
+                    density: .balanced,
+                    voice: "独立潮刊"
+                )
+            )
+
+        case .typologyGrid:
+            built = buildTypologyGridNodes(ctx)
+            direction = ArtboardDirection(
+                title: "标本陈列",
+                concept: "纯净白纸上完全等大的画廊标本方阵",
+                voice: "画廊标本",
+                why: "统一居中紧裁成等大方阵或品字陈列，让普通随手拍凭借秩序感跃升为画廊作品",
+                axes: ArtboardDirectionAxes(
+                    layout: selectedFrames.count == 4 ? "2×2 等大方阵标本" : (selectedFrames.count == 3 ? "品字等大三联标本" : "双联等大标本"),
+                    palette: paletteSpec.name,
+                    type: "粗宋对齐标题 + 12pt 标本微注",
+                    material: paletteSpec.materialLabel,
+                    density: .balanced,
+                    voice: "标本图录"
+                )
+            )
+
+        case .cinemaSequence:
+            built = buildCinemaSequenceNodes(ctx)
+            direction = ArtboardDirection(
+                title: "电影分镜",
+                concept: "深炭影院底 2.39:1 宽银幕叠帧与电影胶片光晕颗粒",
+                voice: "宽银幕电影",
+                why: "纯黑影院底纵向叠放 2.39:1 宽银幕画幅，搭配胶片红橙光晕、颗粒与克制白色微字幕",
+                axes: ArtboardDirectionAxes(
+                    layout: "2.39:1 宽银幕分镜叠帧",
+                    palette: paletteSpec.name,
+                    type: "影院反白标题 + 电影字幕微注",
+                    material: "哑光影院黑底",
+                    density: .balanced,
+                    voice: "电影分镜"
                 )
             )
 
@@ -1631,6 +1865,7 @@ public enum RealPhotoArtboardEngine {
         let mode: ArtboardMatteMode
         let upperBandCoverage: Double
         let lowerBandCoverage: Double
+        let mask: CGImage?
     }
 
     private static func resolveVerifiedHeroMatte(
@@ -1642,20 +1877,20 @@ public enum RealPhotoArtboardEngine {
             || (heroFrame.containsPortrait == true)
             || (heroFrame.containsPet == true)
         guard hasClearSubject, heroFrame.sharpnessScore >= 0.34 else {
-            return VerifiedHeroMatte(isAvailable: false, mode: .none, upperBandCoverage: 0, lowerBandCoverage: 0)
+            return VerifiedHeroMatte(isAvailable: false, mode: .none, upperBandCoverage: 0, lowerBandCoverage: 0, mask: nil)
         }
         guard let cg = imageProvider?(heroFrame.assetToken) ?? assetStore.loadDownsampledCGImage(for: heroFrame.assetToken, tier: .display) else {
-            return VerifiedHeroMatte(isAvailable: false, mode: .none, upperBandCoverage: 0, lowerBandCoverage: 0)
+            return VerifiedHeroMatte(isAvailable: false, mode: .none, upperBandCoverage: 0, lowerBandCoverage: 0, mask: nil)
         }
         let preferred: ArtboardMatteMode = (heroFrame.containsPortrait == true) ? .person : .subject
         let check = ArtboardNativeRenderer.shared.checkForegroundMatteAvailability(for: cg, preferredMode: preferred)
-        guard check.isAvailable, let q = check.quality, q.isCleanForCutout else {
-            return VerifiedHeroMatte(isAvailable: false, mode: .none, upperBandCoverage: 0, lowerBandCoverage: 0)
+        guard check.isAvailable, let q = check.quality, q.isCleanForCutout, let mask = check.mask else {
+            return VerifiedHeroMatte(isAvailable: false, mode: .none, upperBandCoverage: 0, lowerBandCoverage: 0, mask: nil)
         }
-        guard q.upperBandCoverage >= 0.05 && q.upperBandCoverage <= 0.78 else {
-            return VerifiedHeroMatte(isAvailable: false, mode: .none, upperBandCoverage: q.upperBandCoverage, lowerBandCoverage: q.lowerBandCoverage)
+        guard q.upperBandCoverage >= 0.04 && q.upperBandCoverage <= 0.72 else {
+            return VerifiedHeroMatte(isAvailable: false, mode: .none, upperBandCoverage: q.upperBandCoverage, lowerBandCoverage: q.lowerBandCoverage, mask: nil)
         }
-        return VerifiedHeroMatte(isAvailable: true, mode: check.resolvedMode, upperBandCoverage: q.upperBandCoverage, lowerBandCoverage: q.lowerBandCoverage)
+        return VerifiedHeroMatte(isAvailable: true, mode: check.resolvedMode, upperBandCoverage: q.upperBandCoverage, lowerBandCoverage: q.lowerBandCoverage, mask: mask)
     }
 
     // MARK: - Curated Document Hydration
@@ -2156,7 +2391,7 @@ public enum RealPhotoArtboardEngine {
         return out
     }
 
-    // MARK: - Clean Gallery Palette Derivation (Photo-Grounded, Pure Paper)
+    // MARK: - Clean Gallery & Editorial Color Field Palette Derivation
 
     private struct DerivedPaletteSpec {
         let name: String
@@ -2169,6 +2404,69 @@ public enum RealPhotoArtboardEngine {
         let mutedHex: String
         let ruleHex: String
         let accentHex: String
+        let colorFieldHex: String
+        let colorFieldInkHex: String
+        let colorFieldMutedHex: String
+    }
+
+    private struct EditorialColorFieldPigment {
+        let bgHex: String
+        let inkHex: String
+        let mutedHex: String
+        let name: String
+    }
+
+    /// Extracts hero's most distinctive chromatic hue and clamps it to a magazine-grade Color Field pigment
+    /// (Cobalt Blue, Caramel Amber, Forest Green, Terracotta Red, Charcoal Teal, Deep Plum) with guaranteed WCAG >= 5.5:1 text legibility.
+    private static func extractEditorialColorFieldPigment(
+        from heroFrame: SemanticFrame,
+        fallbackWarm: Bool
+    ) -> EditorialColorFieldPigment {
+        var bestHue: Double?
+        var bestChroma = 0.0
+        for hex in heroFrame.dominantPalette.prefix(4) {
+            guard let c = ArtboardColor.parse(hex) else { continue }
+            let maxC = max(c.r, c.g, c.b)
+            let minC = min(c.r, c.g, c.b)
+            let delta = maxC - minC
+            let lum = (maxC + minC) * 0.5
+            guard delta >= 0.12 && lum >= 0.08 && lum <= 0.88 else { continue }
+            if delta > bestChroma {
+                bestChroma = delta
+                var hue: Double = 0
+                if maxC == c.r {
+                    hue = 60.0 * (((c.g - c.b) / delta).truncatingRemainder(dividingBy: 6.0))
+                } else if maxC == c.g {
+                    hue = 60.0 * (((c.b - c.r) / delta) + 2.0)
+                } else {
+                    hue = 60.0 * (((c.r - c.g) / delta) + 4.0)
+                }
+                if hue < 0 { hue += 360.0 }
+                bestHue = hue
+            }
+        }
+
+        if let hue = bestHue {
+            switch hue {
+            case 192..<248:
+                return EditorialColorFieldPigment(bgHex: "#1B4978", inkHex: "#FAF8F4", mutedHex: "#C6D8EA", name: "钴蓝色场")
+            case 152..<192:
+                return EditorialColorFieldPigment(bgHex: "#174B50", inkHex: "#F7F6F0", mutedHex: "#BCD6D8", name: "炭青色场")
+            case 82..<152:
+                return EditorialColorFieldPigment(bgHex: "#1F4430", inkHex: "#F6F4EC", mutedHex: "#C0D5C6", name: "森绿色场")
+            case 38..<82:
+                return EditorialColorFieldPigment(bgHex: "#965018", inkHex: "#FFF8EE", mutedHex: "#F2DEC5", name: "琥珀色场")
+            case 14..<38:
+                return EditorialColorFieldPigment(bgHex: "#9A3B24", inkHex: "#FAF6EE", mutedHex: "#F0CFC5", name: "陶土色场")
+            case 248..<336:
+                return EditorialColorFieldPigment(bgHex: "#392652", inkHex: "#F8F5FA", mutedHex: "#CFC4DF", name: "暮紫色场")
+            default:
+                return EditorialColorFieldPigment(bgHex: "#86222B", inkHex: "#FAF6EE", mutedHex: "#EBC8CC", name: "绯红色场")
+            }
+        }
+        return fallbackWarm
+            ? EditorialColorFieldPigment(bgHex: "#924229", inkHex: "#FAF6EE", mutedHex: "#ECD0C6", name: "陶土色场")
+            : EditorialColorFieldPigment(bgHex: "#1E3540", inkHex: "#F5F7F8", mutedHex: "#BFCED5", name: "炭青色场")
     }
 
     private static func derivePalette(
@@ -2203,13 +2501,17 @@ public enum RealPhotoArtboardEngine {
         let lowKeyCount = frames.filter { $0.toneProfile?.keyMood == .lowKey || $0.sceneCategory == .nightScene }.count
         let isWarmMood = avgWarm >= 0.02
         let isDarkMood = (lowKeyCount * 2 >= max(1, frames.count) && avgLum < 0.26) || avgLum < 0.14
+        let pigment = extractEditorialColorFieldPigment(from: heroFrame, fallbackWarm: isWarmMood)
 
         let variant = ((toneVariantIndex % 3) + 3) % 3
         let useDark: Bool = {
             if variant == 2 { return true }
             if variant == 1 { return false }
-            if layoutKind == .contactSheet { return true }
-            if layoutKind == .diningReceipt || layoutKind == .petJournal || layoutKind == .polaroidNote || layoutKind == .editorialDiptych {
+            if layoutKind == .cinemaSequence || layoutKind == .contactSheet { return true }
+            // Paradigm B (Gallery Silence / magazinePage) & Paradigm D (Typology) & Color Field stay crisp light paper!
+            if layoutKind == .magazinePage || layoutKind == .typologyGrid || layoutKind == .colorField
+                || layoutKind == .diningReceipt || layoutKind == .petJournal || layoutKind == .polaroidNote || layoutKind == .editorialDiptych
+            {
                 return false
             }
             return isDarkMood
@@ -2225,14 +2527,41 @@ public enum RealPhotoArtboardEngine {
         let materialLabel: String
 
         if useDark {
-            paperHex = isWarmMood ? "#141311" : "#111316"
-            cardHex = isWarmMood ? "#1D1B18" : "#181B20"
+            paperHex = (layoutKind == .cinemaSequence) ? "#0B0B0D" : (isWarmMood ? "#141311" : "#111316")
+            cardHex = (layoutKind == .cinemaSequence) ? "#141418" : (isWarmMood ? "#1D1B18" : "#181B20")
             tapeHex = "#C69C6D"
             inkHex = "#F5F2EC"
             mutedHex = "#A7A299"
             ruleHex = "#34302C"
-            name = isWarmMood ? "暗房墨炭" : "静夜画廊"
-            materialLabel = "哑光暗纸"
+            name = (layoutKind == .cinemaSequence) ? "影院深炭" : (isWarmMood ? "暗房墨炭" : "静夜画廊")
+            materialLabel = (layoutKind == .cinemaSequence) ? "哑光影院黑底" : "哑光暗纸"
+        } else if layoutKind == .colorField {
+            paperHex = "#F7F5F0"
+            cardHex = "#FFFFFF"
+            tapeHex = "#D8B384"
+            inkHex = "#17171A"
+            mutedHex = "#62605C"
+            ruleHex = "#DFDBD3"
+            name = pigment.name
+            materialLabel = "撞色哑光铜版纸"
+        } else if layoutKind == .typologyGrid {
+            paperHex = "#FAF9F6"
+            cardHex = "#FFFFFF"
+            tapeHex = "#D8D4CC"
+            inkHex = "#18181A"
+            mutedHex = "#696660"
+            ruleHex = "#E5E2DC"
+            name = "画廊白纸"
+            materialLabel = "纯净画廊白纸"
+        } else if layoutKind == .magazinePage {
+            paperHex = isWarmMood ? "#F7F5F0" : "#F3F4F2"
+            cardHex = "#FFFFFF"
+            tapeHex = "#D6D1C8"
+            inkHex = "#1A1917"
+            mutedHex = "#68645E"
+            ruleHex = "#E2DFD8"
+            name = isWarmMood ? "美术馆暖白" : "美术馆极浅灰"
+            materialLabel = "纯净美术馆白墙"
         } else if layoutKind == .diningReceipt && variant == 0 {
             paperHex = "#F4F0E8"
             cardHex = "#FCFAF5"
@@ -2295,7 +2624,10 @@ public enum RealPhotoArtboardEngine {
             inkHex: inkHex,
             mutedHex: mutedHex,
             ruleHex: ruleHex,
-            accentHex: safeAccent.cssString
+            accentHex: safeAccent.cssString,
+            colorFieldHex: pigment.bgHex,
+            colorFieldInkHex: pigment.inkHex,
+            colorFieldMutedHex: pigment.mutedHex
         )
     }
 
@@ -2303,7 +2635,6 @@ public enum RealPhotoArtboardEngine {
         for spec: DerivedPaletteSpec,
         layoutKind: RealPhotoArtboardLayoutKind
     ) -> ArtboardDesignSystem {
-        // Minimal translucent tape strip WITHOUT cheap dashed line inside (only used sparingly in Polaroid)
         let symbols: [String: ArtboardNode] = [
             "tape": .rect(ArtboardRectNode(
                 opacity: 0.42,
@@ -2317,13 +2648,13 @@ public enum RealPhotoArtboardEngine {
             )),
         ]
 
-        // Subtle scrim gradients for guaranteed readable editorial mastheads over full-bleed photos
+        // Natural soft scrim gradients for foreground-safe mastheads over full-bleed photos (never ugly solid black blocks!)
         let gradients: [String: ArtboardGradient] = [
             "topScrim": ArtboardGradient(
                 x1: 0, y1: 0, x2: 0, y2: 1,
                 stops: [
-                    ArtboardGradientStop(offset: 0.0, color: "#0B0B0E", opacity: 0.48),
-                    ArtboardGradientStop(offset: 0.55, color: "#0B0B0E", opacity: 0.16),
+                    ArtboardGradientStop(offset: 0.0, color: "#0B0B0E", opacity: 0.44),
+                    ArtboardGradientStop(offset: 0.52, color: "#0B0B0E", opacity: 0.14),
                     ArtboardGradientStop(offset: 1.0, color: "#0B0B0E", opacity: 0.0),
                 ]
             ),
@@ -2331,17 +2662,11 @@ public enum RealPhotoArtboardEngine {
                 x1: 0, y1: 0, x2: 0, y2: 1,
                 stops: [
                     ArtboardGradientStop(offset: 0.0, color: "#0B0B0E", opacity: 0.0),
-                    ArtboardGradientStop(offset: 0.48, color: "#0B0B0E", opacity: 0.22),
-                    ArtboardGradientStop(offset: 1.0, color: "#0B0B0E", opacity: 0.62),
+                    ArtboardGradientStop(offset: 0.48, color: "#0B0B0E", opacity: 0.18),
+                    ArtboardGradientStop(offset: 1.0, color: "#0B0B0E", opacity: 0.56),
                 ]
             ),
         ]
-
-        // Dramatic typography scale contrast: bold SongtiSC serif mastheads (82–126pt) vs crisp 15–17pt micro-colophon.
-        // SmileySans is no longer used as default headline!
-        let titleFamily: ArtboardFontFamily = (layoutKind == .contactSheet || layoutKind == .outingTicket)
-            ? .SongtiSC
-            : .SongtiSC
 
         return ArtboardDesignSystem(
             palette: [
@@ -2352,28 +2677,34 @@ public enum RealPhotoArtboardEngine {
                 "muted": spec.mutedHex,
                 "rule": spec.ruleHex,
                 "accent": spec.accentHex,
+                "colorField": spec.colorFieldHex,
+                "colorFieldInk": spec.colorFieldInkHex,
+                "colorFieldMuted": spec.colorFieldMutedHex,
             ],
             gradients: gradients,
             fonts: [
-                "masthead": ArtboardFontStyle(family: .SongtiSC, weight: .black, size: 118, letterSpacing: 2.4, lineHeight: 1.06, fill: "ink"),
-                "title": ArtboardFontStyle(family: titleFamily, weight: .bold, size: 82, letterSpacing: 1.8, lineHeight: 1.12, fill: "ink"),
+                "giant": ArtboardFontStyle(family: .SongtiSC, weight: .black, size: 152, letterSpacing: 2.0, lineHeight: 1.02, fill: "ink"),
+                "masthead": ArtboardFontStyle(family: .SongtiSC, weight: .black, size: 124, letterSpacing: 2.2, lineHeight: 1.05, fill: "ink"),
+                "title": ArtboardFontStyle(family: .SongtiSC, weight: .bold, size: 80, letterSpacing: 1.8, lineHeight: 1.12, fill: "ink"),
+                "galleryTitle": ArtboardFontStyle(family: .SongtiSC, weight: .regular, size: 32, letterSpacing: 3.2, lineHeight: 1.24, fill: "ink"),
                 "serifTitle": ArtboardFontStyle(family: .SongtiSC, weight: .bold, size: 78, letterSpacing: 1.8, lineHeight: 1.14, fill: "ink"),
-                "latinDisplay": ArtboardFontStyle(family: .InstrumentSerif, weight: .regular, size: 112, letterSpacing: 0.8, lineHeight: 1.04, fill: "ink"),
-                "handTitle": ArtboardFontStyle(family: .SongtiSC, weight: .bold, size: 80, letterSpacing: 1.6, lineHeight: 1.14, fill: "ink"),
-                "subtitle": ArtboardFontStyle(family: .PingFangSC, weight: .medium, size: 23, letterSpacing: 0.5, lineHeight: 1.36, fill: "ink"),
+                "latinDisplay": ArtboardFontStyle(family: .InstrumentSerif, weight: .regular, size: 120, letterSpacing: 0.8, lineHeight: 1.04, fill: "ink"),
+                "handTitle": ArtboardFontStyle(family: .SongtiSC, weight: .bold, size: 76, letterSpacing: 1.6, lineHeight: 1.14, fill: "ink"),
+                "cinemaSub": ArtboardFontStyle(family: .SongtiSC, weight: .regular, size: 22, letterSpacing: 2.4, lineHeight: 1.28, fill: "#F2EFE9"),
+                "subtitle": ArtboardFontStyle(family: .PingFangSC, weight: .medium, size: 22, letterSpacing: 0.5, lineHeight: 1.36, fill: "ink"),
                 "note": ArtboardFontStyle(family: .PingFangSC, weight: .regular, size: 22, letterSpacing: 0.4, lineHeight: 1.38, fill: "ink"),
-                "handNote": ArtboardFontStyle(family: .KaitiSC, weight: .regular, size: 23, letterSpacing: 0.5, lineHeight: 1.36, fill: "ink"),
-                "caption": ArtboardFontStyle(family: .PingFangSC, weight: .regular, size: 20, letterSpacing: 0.4, lineHeight: 1.34, fill: "muted"),
-                "mono": ArtboardFontStyle(family: .JetBrainsMono, weight: .regular, size: 17, letterSpacing: 1.8, lineHeight: 1.22, fill: "muted"),
-                "micro": ArtboardFontStyle(family: .JetBrainsMono, weight: .regular, size: 15, letterSpacing: 2.2, lineHeight: 1.20, fill: "muted"),
-                "monoAccent": ArtboardFontStyle(family: .JetBrainsMono, weight: .bold, size: 17, letterSpacing: 1.8, lineHeight: 1.20, fill: "accent"),
+                "handNote": ArtboardFontStyle(family: .KaitiSC, weight: .regular, size: 22, letterSpacing: 0.5, lineHeight: 1.36, fill: "ink"),
+                "caption": ArtboardFontStyle(family: .PingFangSC, weight: .regular, size: 19, letterSpacing: 0.4, lineHeight: 1.34, fill: "muted"),
+                "mono": ArtboardFontStyle(family: .JetBrainsMono, weight: .regular, size: 16, letterSpacing: 1.8, lineHeight: 1.22, fill: "muted"),
+                "micro": ArtboardFontStyle(family: .JetBrainsMono, weight: .regular, size: 13, letterSpacing: 2.4, lineHeight: 1.20, fill: "muted"),
+                "micro11": ArtboardFontStyle(family: .JetBrainsMono, weight: .regular, size: 11, letterSpacing: 2.6, lineHeight: 1.20, fill: "muted"),
+                "monoAccent": ArtboardFontStyle(family: .JetBrainsMono, weight: .bold, size: 15, letterSpacing: 1.8, lineHeight: 1.20, fill: "accent"),
             ],
             symbols: symbols,
-            // Paper stays immaculate & gallery-clean; real luminance-weighted silver halide film grain lives on photo pixels!
             textures: [
                 ArtboardCanvasTexture(
                     kind: .filmGrain,
-                    intensity: spec.isDark ? 0.24 : 0.18,
+                    intensity: (layoutKind == .cinemaSequence) ? 0.26 : (spec.isDark ? 0.23 : 0.17),
                     seed: 29,
                     layer: .over
                 ),
@@ -2381,7 +2712,7 @@ public enum RealPhotoArtboardEngine {
         )
     }
 
-    // MARK: - Shared Layout Context & Aspect-Aware Geometry Helpers
+    // MARK: - Shared Layout Context, Strict 2.5D Matte Gate & Smart Tight-Crop
 
     private struct LayoutBuildContext {
         let frames: [SemanticFrame]
@@ -2390,6 +2721,7 @@ public enum RealPhotoArtboardEngine {
         let snapshot: FolioSnapshot
         let paletteSpec: DerivedPaletteSpec
         let gradesByToken: [String: ArtboardPhotoGrade]
+        let edgeClutterByToken: [String: Double]
         let activeTitle: String?
         let userFootNote: String?
         let authenticDate: Date?
@@ -2403,6 +2735,10 @@ public enum RealPhotoArtboardEngine {
         func hasFaces(_ token: String) -> Bool {
             !(assets[token]?.faces.isEmpty ?? true)
         }
+
+        func edgeClutter(for token: String) -> Double {
+            edgeClutterByToken[token] ?? 0.0
+        }
     }
 
     private struct BuiltLayout {
@@ -2411,8 +2747,299 @@ public enum RealPhotoArtboardEngine {
         let textMap: [String: ArtboardEditableTextTarget]
     }
 
+    /// Auditable result of the strict 2.5D behind-subject depth matte gate:
+    /// ONLY approves behind-foreground placement when title sits in upper headroom (`<= 0.42 * photoH`),
+    /// fontSize >= 100pt, clears protected face crown zones, AND measured foreground alpha occlusion over
+    /// the tight title bounding box is strictly within `4%–22%`.
+    public struct DepthMattePlacementDecision: Sendable, Equatable {
+        public let shouldPlaceBehindForeground: Bool
+        public let titleY: Double?
+        public let occlusionRatio: Double
+        public let rejectionReason: String?
+    }
+
+    public static func evaluateDepthMattePlacement(
+        heroRect: CGRect,
+        titleX: Double,
+        titleWidth: Double,
+        titleText: String,
+        fontSize: Double,
+        titleHeight: Double,
+        align: ArtboardTextAlign,
+        heroFrame: SemanticFrame,
+        asset: ArtboardAssetMeta?,
+        matteMask: CGImage?,
+        forcedCandidateY: Double? = nil
+    ) -> DepthMattePlacementDecision {
+        guard fontSize >= 100.0 else {
+            return DepthMattePlacementDecision(
+                shouldPlaceBehindForeground: false,
+                titleY: nil,
+                occlusionRatio: 0.0,
+                rejectionReason: "font_size_below_100pt"
+            )
+        }
+        guard let asset, let matteMask else {
+            return DepthMattePlacementDecision(
+                shouldPlaceBehindForeground: false,
+                titleY: nil,
+                occlusionRatio: 0.0,
+                rejectionReason: "missing_matte_or_asset"
+            )
+        }
+
+        // Strict upper-headroom ceiling: title center & top MUST sit in upper sky/headroom band (<= 0.42 * photoHeight).
+        // Lower-body / leg occlusion is strictly prohibited!
+        let upperLimitY = Double(heroRect.minY) + Double(heroRect.height) * 0.42
+        let minY = Double(heroRect.minY) + 18.0
+        var maxY = upperLimitY - titleHeight * 0.5
+
+        let tempPhoto = ArtboardPhotoNode(
+            x: heroRect.minX,
+            y: heroRect.minY,
+            w: heroRect.width,
+            h: heroRect.height,
+            asset: heroFrame.assetToken,
+            cropIntent: asset.faces.isEmpty ? .salientCenter : .keepAllFaces
+        )
+        let (crop, _) = ArtboardConstraintSolver.computeCropRect(photo: tempPhoto, asset: asset)
+        let ph = Double(asset.cgPixelSize.height)
+        let s = Double(heroRect.width) / max(1.0, Double(crop.width))
+
+        let nonMinorFaces = asset.faces.filter { !$0.isMinor }
+        if !nonMinorFaces.isEmpty {
+            var minCrownTop = Double.greatestFiniteMagnitude
+            for f in nonMinorFaces {
+                let r = f.normalizedRect
+                let crownLift = (f.kind == .human) ? 0.44 : 0.18
+                let fy = max(0.0, Double(r.minY) - Double(r.height) * crownLift) * ph
+                let canvasTop = Double(heroRect.minY) + (fy - Double(crop.minY)) * s
+                minCrownTop = min(minCrownTop, canvasTop)
+            }
+            maxY = min(maxY, minCrownTop - titleHeight - 6.0)
+        }
+
+        // Compute tight horizontal text box so empty margins don't artificially dilute occlusion percentage!
+        let style = ArtboardResolvedTextStyle(
+            family: .SongtiSC,
+            weight: .black,
+            italic: false,
+            size: fontSize,
+            letterSpacing: 2.0,
+            lineHeight: 1.05,
+            fill: "#FAF7F2"
+        )
+        var fb = false
+        let measured = ArtboardConstraintSolver.measureText(
+            text: titleText,
+            style: style,
+            boxSize: CGSize(width: titleWidth, height: titleHeight),
+            writingMode: .horizontalTB,
+            align: align,
+            fontFallbackOut: &fb
+        )
+        let tightW = max(fontSize * 1.4, min(titleWidth, Double(measured.neededSize.width) + 12.0))
+        let tightH = max(fontSize * 0.82, min(titleHeight, Double(measured.neededSize.height)))
+        let tightX: Double
+        switch align {
+        case .center:
+            tightX = titleX + (titleWidth - tightW) * 0.5
+        case .end:
+            tightX = titleX + titleWidth - tightW
+        default:
+            tightX = titleX
+        }
+
+        let candidates: [Double]
+        if let forced = forcedCandidateY {
+            // Explicit Y audit (used by unit tests & locked placement checks)
+            let forcedCenterY = forced + titleHeight * 0.5
+            if forcedCenterY > upperLimitY || forced > upperLimitY {
+                return DepthMattePlacementDecision(
+                    shouldPlaceBehindForeground: false,
+                    titleY: nil,
+                    occlusionRatio: 1.0,
+                    rejectionReason: "below_upper_0.42_headroom_band"
+                )
+            }
+            candidates = [forced]
+        } else {
+            guard maxY >= minY else {
+                return DepthMattePlacementDecision(
+                    shouldPlaceBehindForeground: false,
+                    titleY: nil,
+                    occlusionRatio: 0.0,
+                    rejectionReason: "no_upper_headroom_above_face"
+                )
+            }
+            let steps = 5
+            if abs(maxY - minY) < 4.0 {
+                candidates = [minY]
+            } else {
+                candidates = (0..<steps).map { i in
+                    minY + (maxY - minY) * (Double(i) / Double(steps - 1))
+                }
+            }
+        }
+
+        var bestValid: (y: Double, occ: Double, dist: Double)?
+        var lastMeasuredOcc = 0.0
+        var sawOver22 = false
+
+        for candY in candidates {
+            guard candY + titleHeight * 0.5 <= upperLimitY + 0.5 else { continue }
+            let tightBox = CGRect(
+                x: tightX,
+                y: candY + (titleHeight - tightH) * 0.5,
+                width: tightW,
+                height: tightH
+            )
+            let occ = ArtboardNativeRenderer.measureForegroundAlphaOcclusion(
+                mask: matteMask,
+                sourcePixelSize: asset.cgPixelSize,
+                cropRect: crop,
+                photoWindowRect: heroRect,
+                titleBoxInCanvas: tightBox
+            )
+            lastMeasuredOcc = occ
+            if occ > 0.22 {
+                sawOver22 = true
+                continue
+            }
+            if occ >= 0.04 && occ <= 0.22 {
+                let dist = abs(occ - 0.11)
+                if bestValid == nil || dist < bestValid!.dist {
+                    bestValid = (candY, occ, dist)
+                }
+            }
+        }
+
+        if let best = bestValid {
+            return DepthMattePlacementDecision(
+                shouldPlaceBehindForeground: true,
+                titleY: best.y.rounded(),
+                occlusionRatio: best.occ,
+                rejectionReason: nil
+            )
+        }
+        return DepthMattePlacementDecision(
+            shouldPlaceBehindForeground: false,
+            titleY: nil,
+            occlusionRatio: lastMeasuredOcc,
+            rejectionReason: sawOver22 ? "occlusion_over_22pct" : "occlusion_under_4pct"
+        )
+    }
+
+    /// Smart Tight-Crop for cluttered casual snapshots:
+    /// When subject coverage < 0.42 AND outer 12% perimeter shows messy clutter (`edgeClutterScore >= 0.055`),
+    /// applies a gentle 8%–16% area centripetal crop (`zoom` 1.045–1.088) toward `saliencyBox` / face union
+    /// while strictly guaranteeing zero human/pet face clipping, total crop loss <= 0.35, and no R1 upscale shrink!
+    public static func computeSmartTightCrop(
+        frame: SemanticFrame,
+        asset: ArtboardAssetMeta?,
+        slotRect: CGRect,
+        edgeClutterScore: Double
+    ) -> (zoom: Double?, focus: ArtboardFocusPoint?) {
+        guard let asset else { return (nil, nil) }
+        let coverage = frame.subjectCoverage ?? (frame.saliencyBox.width * frame.saliencyBox.height)
+        guard coverage < 0.42 && edgeClutterScore >= 0.055 else {
+            return (nil, nil)
+        }
+
+        let srcW = Double(asset.cgPixelSize.width)
+        let srcH = Double(asset.cgPixelSize.height)
+        let origW = Double(asset.cgOriginalPixelSize.width)
+        guard srcW > 0, srcH > 0, slotRect.width > 0, slotRect.height > 0 else { return (nil, nil) }
+
+        let srcAR = srcW / srcH
+        let slotAR = Double(slotRect.width) / Double(slotRect.height)
+        let baseKept = min(srcAR, slotAR) / max(0.0001, max(srcAR, slotAR))
+        // Target 8%–16% gentle area removal -> linear zoom 1.045...1.088
+        let clutterStrength = min(1.0, max(0.0, (edgeClutterScore - 0.055) / 0.12))
+        let covStrength = min(1.0, max(0.0, (0.42 - coverage) / 0.30))
+        let desiredZoom = 1.045 + 0.043 * (0.55 * clutterStrength + 0.45 * covStrength)
+
+        // Cap zoom so total crop loss stays <= 0.35 and R1 upscale ratio stays <= 1.32
+        let maxZoomForCropLoss = sqrt(max(1.0, baseKept / 0.65))
+        let baseCropW = (srcAR > slotAR) ? (srcH * slotAR) : srcW
+        let maxZoomForResolution = (1.32 * origW * baseCropW) / max(1.0, Double(slotRect.width) * srcW)
+        let safeZoom = min(desiredZoom, min(maxZoomForCropLoss, maxZoomForResolution))
+        guard safeZoom >= 1.042 else { return (nil, nil) }
+
+        // Blend saliency center & face union center toward optical core
+        let salCX = min(0.85, max(0.15, frame.saliencyBox.x + frame.saliencyBox.width * 0.5))
+        let salCY = min(0.85, max(0.15, frame.saliencyBox.y + frame.saliencyBox.height * 0.5))
+        let nonMinorFaces = asset.faces.filter { !$0.isMinor }
+        let focusX: Double
+        let focusY: Double
+        if !nonMinorFaces.isEmpty {
+            let fMinX = nonMinorFaces.map { Double($0.normalizedRect.minX) }.min() ?? 0.3
+            let fMaxX = nonMinorFaces.map { Double($0.normalizedRect.maxX) }.max() ?? 0.7
+            let fMinY = nonMinorFaces.map { Double($0.normalizedRect.minY) }.min() ?? 0.2
+            let fMaxY = nonMinorFaces.map { Double($0.normalizedRect.maxY) }.max() ?? 0.6
+            focusX = ((fMinX + fMaxX) * 0.5) * 0.72 + salCX * 0.28
+            focusY = ((fMinY + fMaxY) * 0.5) * 0.72 + salCY * 0.28
+        } else {
+            focusX = salCX * 0.65 + 0.5 * 0.35
+            focusY = salCY * 0.65 + 0.5 * 0.35
+        }
+        let candidateFocus = ArtboardFocusPoint(x: focusX, y: focusY)
+
+        // Strict face/pet safety check: verify zoom never clips or overflows ANY protected face!
+        let probe = ArtboardPhotoNode(
+            x: slotRect.minX,
+            y: slotRect.minY,
+            w: slotRect.width,
+            h: slotRect.height,
+            asset: frame.assetToken,
+            cropIntent: nonMinorFaces.isEmpty ? .salientCenter : .keepAllFaces,
+            focus: candidateFocus,
+            zoom: safeZoom
+        )
+        let (_, overflowed) = ArtboardConstraintSolver.computeCropRect(photo: probe, asset: asset)
+        if overflowed {
+            return (nil, nil)
+        }
+        return (safeZoom, candidateFocus)
+    }
+
+    /// Emits a clean rectangular photo print (zero rounded corners!) with automatic Smart Tight-Crop on cluttered borders.
+    private static func makePrintPhotoNode(
+        frame: SemanticFrame,
+        id: String,
+        rect: CGRect,
+        isHero: Bool,
+        ctx: LayoutBuildContext,
+        shadow: ArtboardShadow? = nil,
+        allowSmartTightCrop: Bool = true
+    ) -> ArtboardPhotoNode {
+        let tight: (zoom: Double?, focus: ArtboardFocusPoint?) = allowSmartTightCrop
+            ? computeSmartTightCrop(
+                frame: frame,
+                asset: ctx.assets[frame.assetToken],
+                slotRect: rect,
+                edgeClutterScore: ctx.edgeClutter(for: frame.assetToken)
+            )
+            : (nil, nil)
+        return ArtboardPhotoNode(
+            id: id,
+            role: isHero ? .hero : .support,
+            x: rect.minX,
+            y: rect.minY,
+            w: rect.width,
+            h: rect.height,
+            asset: frame.assetToken,
+            mask: ArtboardPhotoMask(shape: .rect),
+            cropIntent: ctx.hasFaces(frame.assetToken) ? .keepAllFaces : .salientCenter,
+            focus: tight.focus,
+            zoom: tight.zoom,
+            grade: ctx.grade(for: frame.assetToken),
+            shadow: shadow
+        )
+    }
+
     /// Computes proportional widths & ideal aspect-matched height for a horizontal companion row (1...3 frames),
-    /// eliminating vertical slicing of landscape photos and slashing crop loss below ~20%.
+    /// eliminating vertical slicing of landscape photos and keeping crop loss tight.
     private static func computeProportionalRow(
         frames: [SemanticFrame],
         x: Double,
@@ -2469,91 +3096,23 @@ public enum RealPhotoArtboardEngine {
         return rects
     }
 
-    /// Computes safe vertical Y position for an overlaid 2.5D depth-matte masthead inside `heroRect`
-    /// accounting for R2's exact crown-safe & chin-safe face box expansion so R2 has 0 violations.
-    private static func resolveDepthMatteTitleY(
-        heroRect: CGRect,
-        heroFrame: SemanticFrame,
-        asset: ArtboardAssetMeta?,
-        titleHeight: Double,
-        lowerBandCoverage: Double = 0.0
-    ) -> Double? {
-        let topPad = heroRect.minY + 26.0
-        guard let asset, !asset.faces.isEmpty else {
-            return topPad
+    /// Selects dramatic 120–168pt giant masthead size based on title length for true 14:1 scale contrast vs 11pt micro date.
+    private static func giantCoverFontSize(for title: String, availableWidth: Double) -> Double {
+        let len = max(1, title.count)
+        let base: Double
+        switch len {
+        case 1...3: base = 166
+        case 4...5: base = 144
+        case 6...7: base = 128
+        default: base = 116
         }
-        let nonMinorFaces = asset.faces.filter { !$0.isMinor }
-        guard !nonMinorFaces.isEmpty else { return topPad }
-
-        // Map protected face boxes into heroRect canvas coordinates using exact cover crop math + R2 crown/chin safety
-        let tempPhoto = ArtboardPhotoNode(
-            x: heroRect.minX,
-            y: heroRect.minY,
-            w: heroRect.width,
-            h: heroRect.height,
-            asset: heroFrame.assetToken,
-            cropIntent: .keepAllFaces
-        )
-        let (crop, _) = ArtboardConstraintSolver.computeCropRect(photo: tempPhoto, asset: asset)
-        let ph = Double(asset.cgPixelSize.height)
-        let s = Double(heroRect.width) / max(1.0, Double(crop.width))
-
-        var minCrownTop = Double.greatestFiniteMagnitude
-        var maxChinBottom = 0.0
-        for f in nonMinorFaces {
-            let r = f.normalizedRect
-            let crownLift = (f.kind == .human) ? 0.44 : 0.18
-            let chinPad = (f.kind == .human) ? 0.18 : 0.14
-            let fy = max(0.0, Double(r.minY) - Double(r.height) * crownLift) * ph
-            let fBottom = min(1.0, Double(r.maxY) + Double(r.height) * chinPad) * ph
-            let canvasTop = Double(heroRect.minY) + (fy - Double(crop.minY)) * s
-            let canvasBottom = Double(heroRect.minY) + (fBottom - Double(crop.minY)) * s
-            minCrownTop = min(minCrownTop, canvasTop)
-            maxChinBottom = max(maxChinBottom, canvasBottom)
-        }
-
-        // Preferred: upper headroom band cleanly above R2's crown-safe zone (hair tips / subject edge cross masthead with 0 R2 violations!)
-        if minCrownTop >= topPad + titleHeight + 8.0 {
-            let idealY = max(heroRect.minY + 18.0, min(topPad + 18.0, minCrownTop - titleHeight - 10.0))
-            if idealY + titleHeight <= minCrownTop - 6.0 {
-                return idealY
-            }
-        }
-        // Alternate: lower band cleanly below chin-safe zone ONLY on low-key/night stage frames where foreground silhouette stays readable
-        if (heroFrame.sceneCategory == .nightScene || heroFrame.toneProfile?.keyMood == .lowKey) && lowerBandCoverage <= 0.45 {
-            let lowerY = max(maxChinBottom + 24.0, Double(heroRect.maxY) - titleHeight - 54.0)
-            if lowerY >= maxChinBottom + 16.0 && lowerY + titleHeight <= Double(heroRect.maxY) - 20.0 {
-                return lowerY
-            }
-        }
-        return nil
+        // Keep comfortable horizontal fit while staying >= 108pt for dramatic cover punch
+        let widthCap = (availableWidth / max(2.2, Double(len) * 0.92))
+        return max(108.0, min(base, widthCap)).rounded()
     }
 
-    /// Emits a clean rectangular photo print (zero rounded corners!).
-    private static func makePrintPhotoNode(
-        frame: SemanticFrame,
-        id: String,
-        rect: CGRect,
-        isHero: Bool,
-        ctx: LayoutBuildContext,
-        shadow: ArtboardShadow? = nil
-    ) -> ArtboardPhotoNode {
-        ArtboardPhotoNode(
-            id: id,
-            role: isHero ? .hero : .support,
-            x: rect.minX,
-            y: rect.minY,
-            w: rect.width,
-            h: rect.height,
-            asset: frame.assetToken,
-            mask: ArtboardPhotoMask(shape: .rect),
-            cropIntent: ctx.hasFaces(frame.assetToken) ? .keepAllFaces : .salientCenter,
-            grade: ctx.grade(for: frame.assetToken),
-            shadow: shadow
-        )
-    }
-
-    /// Helper: appends a full-bleed Cover Kill (1 photo portrait/square) or Edge-to-Edge Gallery Wall (1 photo landscape).
+    /// Helper: Paradigm A 1-photo Cover Kill (100% full-bleed + 14:1 contrast + strict upper-headroom 2.5D matte)
+    /// OR Paradigm B 1-photo Gallery Silence (pure museum white wall, centered 38–52% + ultra-thin 12pt plate caption).
     private static func buildSinglePhotoHeroShowcase(
         ctx: LayoutBuildContext,
         preferGalleryWall: Bool
@@ -2565,55 +3124,58 @@ public enum RealPhotoArtboardEngine {
         let hero = ctx.heroFrame
         let heroId = "photo::\(hero.assetToken)"
         photoMap[heroId] = hero.assetToken
-        let isLandscape = hero.aspectRatio > 1.12
+        let isLandscape = hero.aspectRatio > 1.15
 
-        if !preferGalleryWall && !isLandscape {
-            // 100% Full-Bleed Cover Kill (1200x1600)
-            let heroRect = CGRect(x: 0, y: 0, width: canvasWidth, height: canvasHeight)
+        if !preferGalleryWall {
+            // Paradigm A · Cover Kill: 100% Full-Bleed (for portrait/square/mild landscape) or Full-Width Bleed for ultra-wide
+            let heroRect: CGRect = isLandscape
+                ? CGRect(x: 0, y: 0, width: canvasWidth, height: min(1240.0, max(960.0, (canvasWidth / max(1.15, hero.aspectRatio)) * 1.32)).rounded())
+                : CGRect(x: 0, y: 0, width: canvasWidth, height: canvasHeight)
+
             let basePhoto = makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx)
             nodes.append(.photo(basePhoto))
 
             if let title = ctx.activeTitle {
                 let titleId = "poster::title"
-                let titleH: Double = 136
-                let matteY = ctx.heroMatte.isAvailable
-                    ? resolveDepthMatteTitleY(
+                let titleX: Double = 56
+                let titleW: Double = canvasWidth - 112
+                let giantSize = giantCoverFontSize(for: title, availableWidth: titleW)
+                let titleH = (giantSize * 1.16).rounded()
+
+                // Strict Deliverable 1 Depth Matte Gate (upper <= 0.42*photoH, fontSize >= 100, alpha occlusion 4%-22%)
+                let matteDecision = ctx.heroMatte.isAvailable
+                    ? evaluateDepthMattePlacement(
                         heroRect: heroRect,
+                        titleX: titleX,
+                        titleWidth: titleW,
+                        titleText: title,
+                        fontSize: giantSize,
+                        titleHeight: titleH,
+                        align: .center,
                         heroFrame: hero,
                         asset: ctx.assets[hero.assetToken],
-                        titleHeight: titleH,
-                        lowerBandCoverage: ctx.heroMatte.lowerBandCoverage
+                        matteMask: ctx.heroMatte.mask
                     )
-                    : nil
+                    : DepthMattePlacementDecision(shouldPlaceBehindForeground: false, titleY: nil, occlusionRatio: 0, rejectionReason: "matte_unavailable")
 
-                if let ty = matteY {
-                    // Subtle top or bottom scrim behind giant masthead for luminous WCAG legibility
-                    if ty < 600 {
-                        nodes.append(.rect(ArtboardRectNode(
-                            id: "cover::top_scrim",
-                            role: .decor,
-                            x: 0, y: 0, w: canvasWidth, h: min(460, ty + titleH + 140),
-                            fill: "topScrim"
-                        )))
-                    } else {
-                        nodes.append(.rect(ArtboardRectNode(
-                            id: "cover::bottom_scrim",
-                            role: .decor,
-                            x: 0, y: max(900, ty - 140), w: canvasWidth, h: canvasHeight - max(900, ty - 140),
-                            fill: "bottomScrim"
-                        )))
-                    }
+                if matteDecision.shouldPlaceBehindForeground, let ty = matteDecision.titleY {
+                    nodes.append(.rect(ArtboardRectNode(
+                        id: "cover::top_scrim",
+                        role: .decor,
+                        x: 0, y: 0, w: canvasWidth, h: min(heroRect.height * 0.46, ty + titleH + 120),
+                        fill: "topScrim"
+                    )))
                     nodes.append(.text(ArtboardTextNode(
                         id: titleId,
                         role: .headline,
-                        x: 56,
+                        x: titleX,
                         y: ty,
-                        w: canvasWidth - 112,
+                        w: titleW,
                         h: titleH,
                         text: title,
-                        style: "masthead",
+                        style: "giant",
                         fill: "#FAF7F2",
-                        size: 122,
+                        size: giantSize,
                         align: .center,
                         vAlign: .middle,
                         maxLines: 1,
@@ -2621,57 +3183,78 @@ public enum RealPhotoArtboardEngine {
                     )))
                     textMap[titleId] = .posterTitle
 
-                    // 2.5D Vision Foreground Depth Matte on top of giant masthead!
+                    // 2.5D Vision Foreground Depth Matte over giant masthead (verified 4%–22% upper-headroom overlap!)
                     nodes.append(.photo(ArtboardPhotoNode(
                         id: "hero::matte_fg",
                         role: .detail,
-                        x: 0, y: 0, w: canvasWidth, h: canvasHeight,
+                        x: heroRect.minX, y: heroRect.minY, w: heroRect.width, h: heroRect.height,
                         asset: hero.assetToken,
                         mask: ArtboardPhotoMask(shape: .rect),
                         cropIntent: ctx.hasFaces(hero.assetToken) ? .keepAllFaces : .salientCenter,
+                        focus: basePhoto.focus,
+                        zoom: basePhoto.zoom,
                         grade: ctx.grade(for: hero.assetToken),
                         matte: ctx.heroMatte.mode
                     )))
-                } else {
-                    // Clean bottom editorial scrim + giant masthead
+                } else if heroRect.height >= 1520 {
+                    // Foreground-safe placement on 100% full-bleed cover with natural soft gradient scrim
                     nodes.append(.rect(ArtboardRectNode(
                         id: "cover::bottom_scrim",
                         role: .decor,
-                        x: 0, y: 1120, w: canvasWidth, h: 480,
+                        x: 0, y: 1080, w: canvasWidth, h: 520,
                         fill: "bottomScrim"
                     )))
                     nodes.append(.text(ArtboardTextNode(
                         id: titleId,
                         role: .headline,
-                        x: 64,
-                        y: 1324,
-                        w: canvasWidth - 128,
-                        h: 130,
+                        x: 60,
+                        y: 1276,
+                        w: canvasWidth - 120,
+                        h: titleH,
                         text: title,
-                        style: "masthead",
+                        style: "giant",
                         fill: "#FAF7F2",
-                        size: 108,
+                        size: giantSize,
                         align: .start,
                         vAlign: .bottom,
                         maxLines: 1,
-                        minScale: 0.58
+                        minScale: 0.56
+                    )))
+                    textMap[titleId] = .posterTitle
+                } else {
+                    // Landscape bleed above clean bottom masthead band
+                    nodes.append(.text(ArtboardTextNode(
+                        id: titleId,
+                        role: .headline,
+                        x: 64,
+                        y: heroRect.maxY + 44,
+                        w: canvasWidth - 128,
+                        h: titleH,
+                        text: title,
+                        style: "giant",
+                        size: min(136, giantSize),
+                        align: .start,
+                        vAlign: .middle,
+                        maxLines: 1,
+                        minScale: 0.56
                     )))
                     textMap[titleId] = .posterTitle
                 }
             }
 
+            let overPhoto = (heroRect.height >= 1520)
             if let note = ctx.notesByToken[hero.assetToken] {
                 let nid = "note::\(hero.assetToken)"
                 nodes.append(.text(ArtboardTextNode(
                     id: nid,
                     role: .caption,
-                    x: 64,
-                    y: 1466,
-                    w: 740,
-                    h: 48,
+                    x: 60,
+                    y: 1468,
+                    w: 760,
+                    h: 44,
                     text: note,
                     style: "note",
-                    fill: "#F4F1EA",
+                    fill: overPhoto ? "#F4F1EA" : "ink",
                     align: .start,
                     vAlign: .middle,
                     maxLines: 1,
@@ -2684,29 +3267,30 @@ public enum RealPhotoArtboardEngine {
                 nodes.append(.text(ArtboardTextNode(
                     id: fid,
                     role: .caption,
-                    x: 64,
-                    y: 1522,
+                    x: 60,
+                    y: 1526,
                     w: 620,
-                    h: 34,
+                    h: 30,
                     text: foot,
                     style: "caption",
-                    fill: "#EAE6DD",
+                    fill: overPhoto ? "#EAE6DD" : "muted",
                     align: .start,
                     maxLines: 1
                 )))
                 textMap[fid] = .footNote
             }
             if let date = ctx.authenticDate {
+                // 11pt micro date vs 150pt giant masthead -> true ~14:1 editorial scale contrast!
                 nodes.append(.text(ArtboardTextNode(
                     id: "cover::date_micro",
                     role: .label,
-                    x: 800,
-                    y: 1522,
-                    w: 336,
-                    h: 34,
+                    x: 820,
+                    y: 1528,
+                    w: 320,
+                    h: 28,
                     text: formatAuthenticDate(date),
-                    style: "micro",
-                    fill: "#EAE6DD",
+                    style: "micro11",
+                    fill: overPhoto ? "#EAE6DD" : "muted",
                     align: .end,
                     vAlign: .middle,
                     maxLines: 1
@@ -2715,51 +3299,83 @@ public enum RealPhotoArtboardEngine {
             return BuiltLayout(nodes: nodes, photoMap: photoMap, textMap: textMap)
         }
 
-        // Edge-to-Edge Full-Width Gallery Wall (ideal for landscape 1-photo OR quiet museum silence)
-        let photoW: Double = isLandscape ? canvasWidth : 1040
-        let idealH = photoW / max(0.68, min(1.85, hero.aspectRatio))
-        let photoH: Double = isLandscape
-            ? min(1040.0, max(760.0, idealH * 1.12)).rounded()
-            : min(1220.0, max(920.0, idealH)).rounded()
-        let photoX = (canvasWidth - photoW) * 0.5
-        let photoY: Double = isLandscape ? 240.0 : 120.0
+        // Paradigm B · Gallery Silence (美术馆白墙):
+        // Pure museum warm-white / cool-mist wall, single photo restrained & centered at 38%–52% canvas area
+        // with symmetrical breathing room and ultra-fine 12pt single-line museum plate note below!
+        let canvasArea = canvasWidth * canvasHeight
+        let targetPhotoArea = canvasArea * (isLandscape ? 0.44 : 0.46)
+        let clampedAR = max(0.62, min(1.85, hero.aspectRatio))
+        let idealW = sqrt(targetPhotoArea * clampedAR)
+        let photoW = max(660.0, min(1080.0, idealW)).rounded()
+        let naturalH = photoW / clampedAR
+        // Ensure even wide 16:9 landscapes hit the 38%–52% museum wall presence without exceeding 16% gentle crop
+        let minGalleryH = (canvasArea * 0.39) / photoW
+        let photoH = max(540.0, min(1060.0, max(naturalH, min(naturalH * 1.20, minGalleryH)))).rounded()
+        let photoX = ((canvasWidth - photoW) * 0.5).rounded()
+        let photoY = max(172.0, ((canvasHeight - photoH) * 0.41).rounded())
         let heroRect = CGRect(x: photoX, y: photoY, width: photoW, height: photoH)
 
-        nodes.append(.photo(makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx)))
+        // Subtle gallery print drop shadow on white wall
+        nodes.append(.photo(makePrintPhotoNode(
+            frame: hero,
+            id: heroId,
+            rect: heroRect,
+            isHero: true,
+            ctx: ctx,
+            shadow: ArtboardShadow(dx: 0, dy: 10, blur: 28, color: "#000000", opacity: ctx.paletteSpec.isDark ? 0.36 : 0.08)
+        )))
 
+        // Quiet single-line gallery exhibition plate caption aligned cleanly to the print's left & right edges
+        let plateY = heroRect.maxY + 46.0
         if let title = ctx.activeTitle {
             let tid = "poster::title"
-            let titleY = isLandscape ? (heroRect.maxY + 56.0) : (heroRect.maxY + 42.0)
             nodes.append(.text(ArtboardTextNode(
                 id: tid,
                 role: .headline,
-                x: 72,
-                y: min(1350.0, titleY),
-                w: canvasWidth - 144,
-                h: 112,
+                x: heroRect.minX,
+                y: plateY,
+                w: ctx.authenticDate != nil ? heroRect.width - 200 : heroRect.width,
+                h: 48,
                 text: title,
-                style: "masthead",
-                size: 94,
+                style: "galleryTitle",
+                size: 32,
                 align: .start,
                 vAlign: .middle,
                 maxLines: 1,
-                minScale: 0.58
+                minScale: 0.68
             )))
             textMap[tid] = .posterTitle
         }
 
+        if let date = ctx.authenticDate {
+            nodes.append(.text(ArtboardTextNode(
+                id: "gallery::date_micro",
+                role: .label,
+                x: heroRect.maxX - 200,
+                y: plateY + 11,
+                w: 200,
+                h: 26,
+                text: formatAuthenticDate(date),
+                style: "micro11",
+                size: 12,
+                align: .end,
+                vAlign: .middle,
+                maxLines: 1
+            )))
+        }
+
         if let note = ctx.notesByToken[hero.assetToken] {
             let nid = "note::\(hero.assetToken)"
-            let ny = isLandscape ? (heroRect.maxY + 180.0) : (heroRect.maxY + 158.0)
             nodes.append(.text(ArtboardTextNode(
                 id: nid,
                 role: .caption,
-                x: 72,
-                y: min(1476.0, ny),
-                w: 760,
-                h: 48,
+                x: heroRect.minX,
+                y: plateY + 56,
+                w: heroRect.width,
+                h: 36,
                 text: note,
-                style: "note",
+                style: "caption",
+                size: 18,
                 align: .start,
                 vAlign: .top,
                 maxLines: 1,
@@ -2773,32 +3389,17 @@ public enum RealPhotoArtboardEngine {
             nodes.append(.text(ArtboardTextNode(
                 id: fid,
                 role: .caption,
-                x: 72,
-                y: 1524,
-                w: 620,
-                h: 34,
+                x: heroRect.minX,
+                y: 1516,
+                w: heroRect.width,
+                h: 30,
                 text: foot,
-                style: "caption",
+                style: "micro",
+                size: 13,
                 align: .start,
                 maxLines: 1
             )))
             textMap[fid] = .footNote
-        }
-
-        if let date = ctx.authenticDate {
-            nodes.append(.text(ArtboardTextNode(
-                id: "gallery::date_micro",
-                role: .label,
-                x: 800,
-                y: isLandscape ? 72 : 1524,
-                w: 328,
-                h: 34,
-                text: formatAuthenticDate(date),
-                style: "micro",
-                align: .end,
-                vAlign: .middle,
-                maxLines: 1
-            )))
         }
 
         return BuiltLayout(nodes: nodes, photoMap: photoMap, textMap: textMap)
@@ -2859,43 +3460,40 @@ public enum RealPhotoArtboardEngine {
 
         var titlePlaced = false
 
-        /// Attempts to place 2.5D Vision depth-matte masthead inside `heroRect` (returns true only if crown/chin-safe!).
-        func tryPlaceDepthMatteTitle(on heroRect: CGRect, fontSize: Double, titleHeight: Double) -> Bool {
+        /// Attempts to place 2.5D Vision depth-matte masthead inside `heroRect` under strict Deliverable 1 gates:
+        /// upper headroom <= 0.42 * photoH, fontSize >= 100pt, measured foreground alpha occlusion in 4%–22%.
+        func tryPlaceDepthMatteTitle(on heroRect: CGRect, heroPhoto: ArtboardPhotoNode, fontSize: Double, titleHeight: Double) -> Bool {
             guard allowDepthMatte, ctx.heroMatte.isAvailable, let title = ctx.activeTitle,
-                  heroRect.width >= 540, heroRect.height >= 620,
-                  let matteY = resolveDepthMatteTitleY(
-                      heroRect: heroRect,
-                      heroFrame: hero,
-                      asset: ctx.assets[hero.assetToken],
-                      titleHeight: titleHeight,
-                      lowerBandCoverage: ctx.heroMatte.lowerBandCoverage
-                  )
+                  heroRect.width >= 560, heroRect.height >= 640
             else {
                 return false
             }
-            let tid = "poster::title"
-            if matteY < heroRect.midY {
-                nodes.append(.rect(ArtboardRectNode(
-                    id: "ed::matte_scrim",
-                    role: .decor,
-                    x: heroRect.minX,
-                    y: heroRect.minY,
-                    w: heroRect.width,
-                    h: min(heroRect.height * 0.42, (matteY - heroRect.minY) + titleHeight + 110),
-                    fill: "topScrim"
-                )))
-            } else {
-                let scrimTop = max(heroRect.minY, matteY - 110)
-                nodes.append(.rect(ArtboardRectNode(
-                    id: "ed::matte_scrim",
-                    role: .decor,
-                    x: heroRect.minX,
-                    y: scrimTop,
-                    w: heroRect.width,
-                    h: heroRect.maxY - scrimTop,
-                    fill: "bottomScrim"
-                )))
+            let effectiveSize = max(100.0, fontSize)
+            let decision = evaluateDepthMattePlacement(
+                heroRect: heroRect,
+                titleX: heroRect.minX + 36,
+                titleWidth: heroRect.width - 72,
+                titleText: title,
+                fontSize: effectiveSize,
+                titleHeight: titleHeight,
+                align: .center,
+                heroFrame: hero,
+                asset: ctx.assets[hero.assetToken],
+                matteMask: ctx.heroMatte.mask
+            )
+            guard decision.shouldPlaceBehindForeground, let matteY = decision.titleY else {
+                return false
             }
+            let tid = "poster::title"
+            nodes.append(.rect(ArtboardRectNode(
+                id: "ed::matte_scrim",
+                role: .decor,
+                x: heroRect.minX,
+                y: heroRect.minY,
+                w: heroRect.width,
+                h: min(heroRect.height * 0.44, (matteY - heroRect.minY) + titleHeight + 110),
+                fill: "topScrim"
+            )))
             nodes.append(.text(ArtboardTextNode(
                 id: tid,
                 role: .headline,
@@ -2906,7 +3504,7 @@ public enum RealPhotoArtboardEngine {
                 text: title,
                 style: "masthead",
                 fill: "#FAF7F2",
-                size: fontSize,
+                size: effectiveSize,
                 align: .center,
                 vAlign: .middle,
                 maxLines: 1,
@@ -2923,6 +3521,8 @@ public enum RealPhotoArtboardEngine {
                 asset: hero.assetToken,
                 mask: ArtboardPhotoMask(shape: .rect),
                 cropIntent: ctx.hasFaces(hero.assetToken) ? .keepAllFaces : .salientCenter,
+                focus: heroPhoto.focus,
+                zoom: heroPhoto.zoom,
                 grade: ctx.grade(for: hero.assetToken),
                 matte: ctx.heroMatte.mode
             )))
@@ -2936,20 +3536,28 @@ public enum RealPhotoArtboardEngine {
             let rawHeroW = ((spanW - gap) * heroFrac).rounded()
             let heroW = isLowResHero ? min(rawHeroW, max(540.0, (heroOrigW * 1.33).rounded())) : rawHeroW
 
-            // Pre-check whether we can place a clean 2.5D depth matte directly on Hero
+            // Pre-check whether strict upper-headroom 2.5D depth matte passes on Hero
             let previewTopY: Double = effectiveBleed ? 0.0 : 52.0
             let previewMaxH = bottomMarginY - previewTopY - heroNoteReserve
             let maxAspectHeroH = (heroW / max(0.52, hero.aspectRatio)) * 1.28
             let minAspectHeroH = (heroW / max(0.52, hero.aspectRatio)) * 0.78
             let preHeroH = max(560.0, min(previewMaxH, max(minAspectHeroH, min(previewMaxH, maxAspectHeroH)))).rounded()
-            let canMatteHere = allowDepthMatte && ctx.heroMatte.isAvailable && ctx.activeTitle != nil &&
-                resolveDepthMatteTitleY(
+            let canMatteHere: Bool = {
+                guard allowDepthMatte, ctx.heroMatte.isAvailable, let title = ctx.activeTitle else { return false }
+                let d = evaluateDepthMattePlacement(
                     heroRect: CGRect(x: leftX, y: previewTopY, width: heroW, height: preHeroH),
+                    titleX: leftX + 36,
+                    titleWidth: heroW - 72,
+                    titleText: title,
+                    fontSize: 108,
+                    titleHeight: 122,
+                    align: .center,
                     heroFrame: hero,
                     asset: ctx.assets[hero.assetToken],
-                    titleHeight: 112,
-                    lowerBandCoverage: ctx.heroMatte.lowerBandCoverage
-                ) != nil
+                    matteMask: ctx.heroMatte.mask
+                )
+                return d.shouldPlaceBehindForeground
+            }()
 
             let useTopHeader = headerAtTop && !effectiveBleed && !canMatteHere && ctx.activeTitle != nil
             var topY: Double = effectiveBleed ? 0.0 : 52.0
@@ -3012,10 +3620,11 @@ public enum RealPhotoArtboardEngine {
             let heroH = max(560.0, min(usableH - heroNoteReserve, (heroW / max(0.52, hero.aspectRatio)) * 1.28)).rounded()
             let heroY = topY + max(0.0, ((usableH - heroNoteReserve - heroH) * 0.25).rounded())
             let heroRect = CGRect(x: leftX, y: heroY, width: heroW, height: heroH)
-            nodes.append(.photo(makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx)))
+            let heroPhotoNode = makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx)
+            nodes.append(.photo(heroPhotoNode))
 
             if !titlePlaced {
-                titlePlaced = tryPlaceDepthMatteTitle(on: heroRect, fontSize: effectiveBleed ? 98 : 90, titleHeight: 112)
+                titlePlaced = tryPlaceDepthMatteTitle(on: heroRect, heroPhoto: heroPhotoNode, fontSize: 108, titleHeight: 122)
             }
 
             if let note = heroNote {
@@ -3240,11 +3849,12 @@ public enum RealPhotoArtboardEngine {
                 titlePlaced = true
             }
 
-            nodes.append(.photo(makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx)))
+            let heroPhotoNode = makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx)
+            nodes.append(.photo(heroPhotoNode))
 
-            // Try 2.5D Vision depth matte on Hero if title not placed yet and not split-beside-hero
+            // Try strict upper-headroom 2.5D Vision depth matte on Hero if title not placed yet
             if !titlePlaced && !canPlaceTitleBesideHero && !useSplitSingleCompanionRow {
-                titlePlaced = tryPlaceDepthMatteTitle(on: heroRect, fontSize: effectiveBleed ? 112 : 96, titleHeight: 124)
+                titlePlaced = tryPlaceDepthMatteTitle(on: heroRect, heroPhoto: heroPhotoNode, fontSize: effectiveBleed ? 116 : 104, titleHeight: 126)
             }
 
             if canPlaceTitleBesideHero && !titlePlaced, let title = ctx.activeTitle {
@@ -3719,33 +4329,1132 @@ public enum RealPhotoArtboardEngine {
         return BuiltLayout(nodes: nodes, photoMap: photoMap, textMap: textMap)
     }
 
-    // ⑥ 「画刊页」 (Museum Gallery Wall for 1 photo; Asymmetric Editorial Magazine Spread for 2–4 photos)
+    // ⑥ 范式 B · 美术馆白墙（Gallery Silence）：纯白/极浅灰墙面、对称或非对称大呼吸留白、克制 12pt 单行展签
     private static func buildMagazinePageNodes(_ ctx: LayoutBuildContext) -> BuiltLayout {
         if ctx.frames.count == 1 {
             return buildSinglePhotoHeroShowcase(ctx: ctx, preferGalleryWall: true)
         }
-        return buildAspectMatchedEditorialLayout(
-            ctx: ctx,
-            outerMargin: 48,
-            bleedHero: false,
-            headerAtTop: false,
-            gap: 22,
-            footerText: nil,
-            allowDepthMatte: true
-        )
+        var nodes: [ArtboardNode] = []
+        var photoMap: [String: String] = [:]
+        var textMap: [String: ArtboardEditableTextTarget] = [:]
+
+        let hero = ctx.heroFrame
+        let others = Array(ctx.frames.filter { $0.assetToken != hero.assetToken }.prefix(3))
+        let wallMargin: Double = 88
+        let innerW = canvasWidth - wallMargin * 2
+        let galleryShadow = ArtboardShadow(dx: 0, dy: 8, blur: 24, color: "#000000", opacity: ctx.paletteSpec.isDark ? 0.34 : 0.07)
+
+        if others.count == 1 {
+            // Two-photo quiet museum wall: staggered asymmetric exhibit with deliberate architectural white space
+            let sub = others[0]
+            let heroW: Double = hero.aspectRatio >= 1.10 ? 740 : 560
+            let heroH = max(440.0, min(720.0, (heroW / max(0.62, min(1.75, hero.aspectRatio))).rounded()))
+            let heroRect = CGRect(x: wallMargin, y: 156, width: heroW, height: heroH)
+            let heroId = "photo::\(hero.assetToken)"
+            photoMap[heroId] = hero.assetToken
+            nodes.append(.photo(makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx, shadow: galleryShadow)))
+
+            let subMaxW = innerW - 140
+            let subW: Double = min(subMaxW, sub.aspectRatio >= 1.10 ? 640 : 480)
+            let subH = max(360.0, min(1410.0 - heroRect.maxY - 64.0, (subW / max(0.62, min(1.75, sub.aspectRatio))).rounded()))
+            let subRect = CGRect(x: canvasWidth - wallMargin - subW, y: max(heroRect.maxY + 56, 1410.0 - subH), width: subW, height: subH)
+            let sid = "photo::\(sub.assetToken)"
+            photoMap[sid] = sub.assetToken
+            nodes.append(.photo(makePrintPhotoNode(frame: sub, id: sid, rect: subRect, isHero: false, ctx: ctx, shadow: galleryShadow)))
+
+            // Quiet museum plate title in the clean open gallery pocket (bottom-left beside lower photo or upper-right)
+            if let title = ctx.activeTitle {
+                let tid = "poster::title"
+                let leftPocketW = subRect.minX - wallMargin - 36
+                if leftPocketW >= 240 {
+                    nodes.append(.text(ArtboardTextNode(
+                        id: tid, role: .headline, x: wallMargin, y: subRect.maxY - 96,
+                        w: leftPocketW, h: 52, text: title, style: "galleryTitle", size: 36,
+                        align: .start, vAlign: .bottom, maxLines: 1, minScale: 0.65
+                    )))
+                } else {
+                    nodes.append(.text(ArtboardTextNode(
+                        id: tid, role: .headline, x: wallMargin, y: 66,
+                        w: innerW - 200, h: 52, text: title, style: "galleryTitle", size: 36,
+                        align: .start, vAlign: .middle, maxLines: 1, minScale: 0.65
+                    )))
+                }
+                textMap[tid] = .posterTitle
+            }
+            if let date = ctx.authenticDate {
+                nodes.append(.text(ArtboardTextNode(
+                    id: "gallery::date_micro", role: .label, x: canvasWidth - wallMargin - 200, y: 1510,
+                    w: 200, h: 26, text: formatAuthenticDate(date), style: "micro11", size: 12, align: .end, maxLines: 1
+                )))
+            }
+            if let hNote = ctx.notesByToken[hero.assetToken] {
+                let nid = "note::\(hero.assetToken)"
+                nodes.append(.text(ArtboardTextNode(
+                    id: nid, role: .caption, x: heroRect.minX, y: heroRect.maxY + 12,
+                    w: heroRect.width, h: 34, text: hNote, style: "caption", size: 18, maxLines: 1, minScale: 0.72
+                )))
+                textMap[nid] = .photoNote(assetToken: hero.assetToken)
+            }
+            if let sNote = ctx.notesByToken[sub.assetToken] {
+                let nid = "note::\(sub.assetToken)"
+                nodes.append(.text(ArtboardTextNode(
+                    id: nid, role: .caption, x: subRect.minX, y: subRect.maxY + 12,
+                    w: subRect.width, h: 34, text: sNote, style: "caption", size: 18, align: .end, maxLines: 1, minScale: 0.72
+                )))
+                textMap[nid] = .photoNote(assetToken: sub.assetToken)
+            }
+        } else {
+            // 3–4 photos: quiet architectural museum spread with generous 88px white wall surround & restrained 12pt plate line
+            let heroW = (hero.aspectRatio >= 1.10) ? innerW : min(innerW * 0.72, 740.0).rounded()
+            let heroH = max(500.0, min(720.0, (heroW / max(0.65, min(1.80, hero.aspectRatio))).rounded()))
+            let heroX = ((canvasWidth - heroW) * 0.5).rounded()
+            let heroRect = CGRect(x: heroX, y: 146, width: heroW, height: heroH)
+            let heroId = "photo::\(hero.assetToken)"
+            photoMap[heroId] = hero.assetToken
+            nodes.append(.photo(makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx, shadow: galleryShadow)))
+
+            let gap: Double = 28
+            let (rowRects, rawH) = computeProportionalRow(
+                frames: others, x: wallMargin, totalWidth: innerW, gap: gap, minHeight: 200, maxHeight: 330
+            )
+            let rowY = heroRect.maxY + 56
+            let finalH = min(rawH, max(190.0, 1360.0 - rowY)).rounded()
+            for (idx, sub) in others.enumerated() where idx < rowRects.count {
+                let r0 = rowRects[idx]
+                let sRect = CGRect(x: r0.minX, y: rowY, width: r0.width, height: finalH)
+                let sid = "photo::\(sub.assetToken)"
+                photoMap[sid] = sub.assetToken
+                nodes.append(.photo(makePrintPhotoNode(frame: sub, id: sid, rect: sRect, isHero: false, ctx: ctx, shadow: galleryShadow)))
+                if let sNote = ctx.notesByToken[sub.assetToken] {
+                    let nid = "note::\(sub.assetToken)"
+                    nodes.append(.text(ArtboardTextNode(
+                        id: nid, role: .caption, x: sRect.minX, y: sRect.maxY + 10,
+                        w: sRect.width, h: 34, text: sNote, style: "caption", size: 17, maxLines: 1, minScale: 0.70
+                    )))
+                    textMap[nid] = .photoNote(assetToken: sub.assetToken)
+                }
+            }
+            if let hNote = ctx.notesByToken[hero.assetToken] {
+                let nid = "note::\(hero.assetToken)"
+                nodes.append(.text(ArtboardTextNode(
+                    id: nid, role: .caption, x: heroRect.minX, y: heroRect.maxY + 12,
+                    w: heroRect.width, h: 34, text: hNote, style: "caption", size: 18, maxLines: 1, minScale: 0.72
+                )))
+                textMap[nid] = .photoNote(assetToken: hero.assetToken)
+            }
+            if let title = ctx.activeTitle {
+                let tid = "poster::title"
+                nodes.append(.text(ArtboardTextNode(
+                    id: tid, role: .headline, x: wallMargin, y: 1446,
+                    w: innerW - 220, h: 48, text: title, style: "galleryTitle", size: 34,
+                    align: .start, vAlign: .middle, maxLines: 1, minScale: 0.65
+                )))
+                textMap[tid] = .posterTitle
+            }
+            if let date = ctx.authenticDate {
+                nodes.append(.text(ArtboardTextNode(
+                    id: "gallery::date_micro", role: .label, x: canvasWidth - wallMargin - 210, y: 1458,
+                    w: 210, h: 26, text: formatAuthenticDate(date), style: "micro11", size: 12,
+                    align: .end, vAlign: .middle, maxLines: 1
+                )))
+            }
+        }
+
+        if let foot = ctx.userFootNote {
+            let fid = "poster::footnote"
+            nodes.append(.text(ArtboardTextNode(
+                id: fid, role: .caption, x: wallMargin, y: 1516, w: 620, h: 30,
+                text: foot, style: "micro", size: 13, align: .start, maxLines: 1
+            )))
+            textMap[fid] = .footNote
+        }
+        return BuiltLayout(nodes: nodes, photoMap: photoMap, textMap: textMap)
     }
 
-    // ⑦ 「满版封面」 (Full-Bleed Cover Kill + Unlocked Vision 2.5D Depth Matte for 1–4 photos!)
+    // ⑦ 范式 A · 封面一击（Cover Kill）：满幅出血主视觉 + 120–168pt 极端字阶巨字 vs 11pt 微注 + 严格头顶 4–22% 景深穿字
     private static func buildCoverBleedNodes(_ ctx: LayoutBuildContext) -> BuiltLayout {
-        buildAspectMatchedEditorialLayout(
-            ctx: ctx,
-            outerMargin: 48,
-            bleedHero: true,
-            headerAtTop: false,
-            gap: 20,
-            footerText: nil,
-            allowDepthMatte: true
+        if ctx.frames.count == 1 {
+            return buildSinglePhotoHeroShowcase(ctx: ctx, preferGalleryWall: false)
+        }
+        var nodes: [ArtboardNode] = []
+        var photoMap: [String: String] = [:]
+        var textMap: [String: ArtboardEditableTextTarget] = [:]
+
+        let hero = ctx.heroFrame
+        let others = Array(ctx.frames.filter { $0.assetToken != hero.assetToken }.prefix(3))
+        let heroId = "photo::\(hero.assetToken)"
+        photoMap[heroId] = hero.assetToken
+
+        // Full-bleed edge-to-edge Hero dominating top 68%–76% of the magazine cover (x=0, y=0, w=1200)
+        // For narrow portrait hero + 1 portrait companion, bleed Hero flush left+top+bottom at 64% width!
+        let heroOrigW = Double(ctx.assets[hero.assetToken]?.cgOriginalPixelSize.width ?? 1600)
+        let isPortraitCover = hero.aspectRatio <= 0.88 && others.count == 1 && others[0].aspectRatio <= 1.15 && heroOrigW >= 800
+
+        if isPortraitCover, let sub = others.first {
+            // Vertical Cover Bleed: Hero bleeds full left & top (0, 0, 748, 1260), companion tucked cleanly on right,
+            // giant 120–148pt masthead either in verified upper headroom behind head OR foreground-safe with soft scrim!
+            let heroW: Double = min(756.0, max(620.0, (heroOrigW * 1.30).rounded()))
+            let heroH = min(1320.0, max(980.0, (heroW / max(0.54, hero.aspectRatio) * 1.24).rounded()))
+            let heroRect = CGRect(x: 0, y: 0, width: heroW, height: heroH)
+            let heroPhoto = makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx)
+            nodes.append(.photo(heroPhoto))
+
+            // Companion on right column aligned flush right with crisp editorial air above it
+            let subX = heroRect.maxX + 24
+            let subW = canvasWidth - subX - 36
+            let subH = min(720.0, max(320.0, (subW / max(0.55, sub.aspectRatio) * 1.16).rounded()))
+            let subRect = CGRect(x: subX, y: max(280.0, heroRect.maxY - subH), width: subW, height: subH)
+            let sid = "photo::\(sub.assetToken)"
+            photoMap[sid] = sub.assetToken
+            nodes.append(.photo(makePrintPhotoNode(frame: sub, id: sid, rect: subRect, isHero: false, ctx: ctx)))
+
+            if let title = ctx.activeTitle {
+                let tid = "poster::title"
+                let giantSize = min(132.0, giantCoverFontSize(for: title, availableWidth: heroRect.width - 72))
+                let titleH = (giantSize * 1.16).rounded()
+                let matteDec = ctx.heroMatte.isAvailable
+                    ? evaluateDepthMattePlacement(
+                        heroRect: heroRect,
+                        titleX: 36,
+                        titleWidth: heroRect.width - 72,
+                        titleText: title,
+                        fontSize: giantSize,
+                        titleHeight: titleH,
+                        align: .center,
+                        heroFrame: hero,
+                        asset: ctx.assets[hero.assetToken],
+                        matteMask: ctx.heroMatte.mask
+                    )
+                    : DepthMattePlacementDecision(shouldPlaceBehindForeground: false, titleY: nil, occlusionRatio: 0, rejectionReason: "unavailable")
+
+                if matteDec.shouldPlaceBehindForeground, let ty = matteDec.titleY {
+                    nodes.append(.rect(ArtboardRectNode(
+                        id: "cover::top_scrim", role: .decor, x: 0, y: 0, w: heroRect.width,
+                        h: min(heroRect.height * 0.44, ty + titleH + 100), fill: "topScrim"
+                    )))
+                    nodes.append(.text(ArtboardTextNode(
+                        id: tid, role: .headline, x: 36, y: ty, w: heroRect.width - 72, h: titleH,
+                        text: title, style: "giant", fill: "#FAF7F2", size: giantSize,
+                        align: .center, vAlign: .middle, maxLines: 1, minScale: 0.56
+                    )))
+                    nodes.append(.photo(ArtboardPhotoNode(
+                        id: "hero::matte_fg", role: .detail,
+                        x: heroRect.minX, y: heroRect.minY, w: heroRect.width, h: heroRect.height,
+                        asset: hero.assetToken, mask: ArtboardPhotoMask(shape: .rect),
+                        cropIntent: ctx.hasFaces(hero.assetToken) ? .keepAllFaces : .salientCenter,
+                        focus: heroPhoto.focus, zoom: heroPhoto.zoom,
+                        grade: ctx.grade(for: hero.assetToken), matte: ctx.heroMatte.mode
+                    )))
+                } else {
+                    // Clean foreground-safe giant masthead in open lower editorial band (NEVER behind pants/legs!)
+                    let bandY = min(1390.0, heroRect.maxY + 34.0)
+                    let fullSize = min(132.0, giantCoverFontSize(for: title, availableWidth: canvasWidth - 112))
+                    nodes.append(.text(ArtboardTextNode(
+                        id: tid, role: .headline, x: 52, y: bandY, w: canvasWidth - 104, h: 136,
+                        text: title, style: "giant", size: fullSize,
+                        align: .start, vAlign: .middle, maxLines: 1, minScale: 0.56
+                    )))
+                }
+                textMap[tid] = .posterTitle
+            }
+
+            if let hNote = ctx.notesByToken[hero.assetToken] {
+                let nid = "note::\(hero.assetToken)"
+                nodes.append(.text(ArtboardTextNode(
+                    id: nid, role: .caption, x: subX, y: 120, w: subW, h: 72,
+                    text: hNote, style: "note", align: .start, vAlign: .top, maxLines: 2, minScale: 0.72
+                )))
+                textMap[nid] = .photoNote(assetToken: hero.assetToken)
+            }
+            if let sNote = ctx.notesByToken[sub.assetToken] {
+                let nid = "note::\(sub.assetToken)"
+                nodes.append(.text(ArtboardTextNode(
+                    id: nid, role: .caption, x: subRect.minX, y: subRect.maxY + 10,
+                    w: subRect.width, h: 36, text: sNote, style: "caption", maxLines: 1, minScale: 0.70
+                )))
+                textMap[nid] = .photoNote(assetToken: sub.assetToken)
+            }
+            if let date = ctx.authenticDate {
+                nodes.append(.text(ArtboardTextNode(
+                    id: "cover::date_micro", role: .label, x: canvasWidth - 340, y: 52,
+                    w: 304, h: 26, text: formatAuthenticDate(date), style: "micro11", align: .end, maxLines: 1
+                )))
+            }
+            if let foot = ctx.userFootNote {
+                let fid = "poster::footnote"
+                nodes.append(.text(ArtboardTextNode(
+                    id: fid, role: .caption, x: 52, y: 1536, w: 720, h: 30,
+                    text: foot, style: "caption", align: .start, maxLines: 1
+                )))
+                textMap[fid] = .footNote
+            }
+            return BuiltLayout(nodes: nodes, photoMap: photoMap, textMap: textMap)
+        }
+
+        // Standard Multi-Photo Cover Kill: Full-Bleed Top Hero (x=0, y=0, w=1200) + Giant 120–152pt Masthead ON Hero + Sleek Bottom Dock
+        let dockGap: Double = 14
+        let dockMargin: Double = 36
+        let dockW = canvasWidth - dockMargin * 2
+        let (dockRects, rawDockH) = computeProportionalRow(
+            frames: others, x: dockMargin, totalWidth: dockW, gap: dockGap, minHeight: 220, maxHeight: 340
         )
+        let hasSubNote = others.contains { ctx.notesByToken[$0.assetToken] != nil }
+        let dockH = rawDockH
+        let bottomReserve: Double = (hasSubNote ? 42.0 : 0.0) + 56.0
+        let maxHeroH = 1600.0 - dockH - bottomReserve - 24.0
+        let idealHeroH = canvasWidth / max(0.68, min(1.70, hero.aspectRatio))
+        let heroH = max(780.0, min(maxHeroH, max(idealHeroH * 0.76, min(maxHeroH, idealHeroH * 1.28)))).rounded()
+        let heroRect = CGRect(x: 0, y: 0, width: canvasWidth, height: heroH)
+        let heroPhoto = makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx)
+        nodes.append(.photo(heroPhoto))
+
+        if let title = ctx.activeTitle {
+            let tid = "poster::title"
+            let titleW = canvasWidth - 112
+            let giantSize = min(148.0, giantCoverFontSize(for: title, availableWidth: titleW))
+            let titleH = (giantSize * 1.15).rounded()
+            let matteDec = ctx.heroMatte.isAvailable
+                ? evaluateDepthMattePlacement(
+                    heroRect: heroRect,
+                    titleX: 56,
+                    titleWidth: titleW,
+                    titleText: title,
+                    fontSize: giantSize,
+                    titleHeight: titleH,
+                    align: .center,
+                    heroFrame: hero,
+                    asset: ctx.assets[hero.assetToken],
+                    matteMask: ctx.heroMatte.mask
+                )
+                : DepthMattePlacementDecision(shouldPlaceBehindForeground: false, titleY: nil, occlusionRatio: 0, rejectionReason: "unavailable")
+
+            if matteDec.shouldPlaceBehindForeground, let ty = matteDec.titleY {
+                nodes.append(.rect(ArtboardRectNode(
+                    id: "cover::top_scrim", role: .decor, x: 0, y: 0, w: canvasWidth,
+                    h: min(heroRect.height * 0.46, ty + titleH + 110), fill: "topScrim"
+                )))
+                nodes.append(.text(ArtboardTextNode(
+                    id: tid, role: .headline, x: 56, y: ty, w: titleW, h: titleH,
+                    text: title, style: "giant", fill: "#FAF7F2", size: giantSize,
+                    align: .center, vAlign: .middle, maxLines: 1, minScale: 0.56
+                )))
+                nodes.append(.photo(ArtboardPhotoNode(
+                    id: "hero::matte_fg", role: .detail,
+                    x: heroRect.minX, y: heroRect.minY, w: heroRect.width, h: heroRect.height,
+                    asset: hero.assetToken, mask: ArtboardPhotoMask(shape: .rect),
+                    cropIntent: ctx.hasFaces(hero.assetToken) ? .keepAllFaces : .salientCenter,
+                    focus: heroPhoto.focus, zoom: heroPhoto.zoom,
+                    grade: ctx.grade(for: hero.assetToken), matte: ctx.heroMatte.mode
+                )))
+            } else {
+                // Foreground-safe giant title on bottom edge of full-bleed Hero with soft gradient scrim
+                let scrimH = min(380.0, heroRect.height * 0.42)
+                nodes.append(.rect(ArtboardRectNode(
+                    id: "cover::hero_scrim", role: .decor, x: 0, y: heroRect.maxY - scrimH,
+                    w: canvasWidth, h: scrimH, fill: "bottomScrim"
+                )))
+                nodes.append(.text(ArtboardTextNode(
+                    id: tid, role: .headline, x: 52, y: heroRect.maxY - titleH - 22,
+                    w: titleW, h: titleH, text: title, style: "giant", fill: "#FAF7F2",
+                    size: giantSize, align: .start, vAlign: .bottom, maxLines: 1, minScale: 0.56
+                )))
+            }
+            textMap[tid] = .posterTitle
+        }
+
+        let dockY = heroRect.maxY + 20
+        for (idx, sub) in others.enumerated() where idx < dockRects.count {
+            let r0 = dockRects[idx]
+            let sRect = CGRect(x: r0.minX, y: dockY, width: r0.width, height: dockH)
+            let sid = "photo::\(sub.assetToken)"
+            photoMap[sid] = sub.assetToken
+            nodes.append(.photo(makePrintPhotoNode(frame: sub, id: sid, rect: sRect, isHero: false, ctx: ctx)))
+            if let sNote = ctx.notesByToken[sub.assetToken] {
+                let nid = "note::\(sub.assetToken)"
+                nodes.append(.text(ArtboardTextNode(
+                    id: nid, role: .caption, x: sRect.minX, y: sRect.maxY + 6,
+                    w: sRect.width, h: 34, text: sNote, style: "caption", size: 17, maxLines: 1, minScale: 0.70
+                )))
+                textMap[nid] = .photoNote(assetToken: sub.assetToken)
+            }
+        }
+        if let hNote = ctx.notesByToken[hero.assetToken] {
+            let nid = "note::\(hero.assetToken)"
+            nodes.append(.text(ArtboardTextNode(
+                id: nid, role: .caption, x: dockMargin, y: 1516, w: 720, h: 36,
+                text: hNote, style: "note", maxLines: 1, minScale: 0.72
+            )))
+            textMap[nid] = .photoNote(assetToken: hero.assetToken)
+        }
+        if let foot = ctx.userFootNote {
+            let fid = "poster::footnote"
+            nodes.append(.text(ArtboardTextNode(
+                id: fid, role: .caption, x: dockMargin, y: 1548, w: 680, h: 30,
+                text: foot, style: "caption", align: .start, maxLines: 1
+            )))
+            textMap[fid] = .footNote
+        }
+        if let date = ctx.authenticDate {
+            nodes.append(.text(ArtboardTextNode(
+                id: "cover::date_micro", role: .label, x: canvasWidth - dockMargin - 280, y: 1548,
+                w: 280, h: 28, text: formatAuthenticDate(date), style: "micro11", align: .end, maxLines: 1
+            )))
+        }
+
+        return BuiltLayout(nodes: nodes, photoMap: photoMap, textMap: textMap)
+    }
+
+    // ⑧ 范式 C · 色场对撞（Color Field）：42%–52% 主图提炼纯色块 + 直角出血照片占另一半 + 高对比巨幅横/竖排大字
+    private static func buildColorFieldNodes(_ ctx: LayoutBuildContext) -> BuiltLayout {
+        var nodes: [ArtboardNode] = []
+        var photoMap: [String: String] = [:]
+        var textMap: [String: ArtboardEditableTextTarget] = [:]
+
+        let hero = ctx.heroFrame
+        let others = Array(ctx.frames.filter { $0.assetToken != hero.assetToken }.prefix(3))
+        let heroId = "photo::\(hero.assetToken)"
+        photoMap[heroId] = hero.assetToken
+
+        let heroOrigW = Double(ctx.assets[hero.assetToken]?.cgOriginalPixelSize.width ?? 1600)
+        let othersAvgAR = others.isEmpty ? 1.0 : (others.map(\.aspectRatio).reduce(0, +) / Double(others.count))
+        let hasLowResHero = heroOrigW < 760.0
+        // Use Left Vertical Color Field when Hero is portrait AND resolution/companions fit cleanly without squeezing wide multi-face companions
+        let useVerticalSplit = (hero.aspectRatio < 0.96 && !hasLowResHero && (others.count <= 1 || (others.count == 2 && othersAvgAR <= 1.15)))
+
+        if useVerticalSplit {
+            // Left Vertical Color Field (~44–46% of canvas!) + Sharp Edge-Bleed Photo(s) flush to Right Edge!
+            let fieldW: Double = (others.isEmpty) ? 516.0 : 504.0
+            nodes.append(.rect(ArtboardRectNode(
+                id: "colorfield::block",
+                role: .decor,
+                x: 0,
+                y: 0,
+                w: fieldW,
+                h: canvasHeight,
+                r: 0,
+                fill: "colorField"
+            )))
+
+            // Giant high-contrast title on the Color Field (Vertical-RL for clean CJK <= 6 chars, crisp horizontal otherwise!)
+            if let title = ctx.activeTitle {
+                let tid = "poster::title"
+                let compactCJK = title.replacingOccurrences(of: " ", with: "")
+                let isPureShortCJK = compactCJK.range(of: #"^[\u4e00-\u9fff。·\d日]{2,6}$"#, options: .regularExpression) != nil
+                    && compactCJK.range(of: #"[\u4e00-\u9fff]"#, options: .regularExpression) != nil
+                if isPureShortCJK {
+                    let vLen = compactCJK.count
+                    let vSize: Double = vLen <= 2 ? 168 : (vLen <= 3 ? 148 : (vLen <= 4 ? 128 : 114))
+                    nodes.append(.text(ArtboardTextNode(
+                        id: tid,
+                        role: .headline,
+                        x: 68,
+                        y: 120,
+                        w: fieldW - 136,
+                        h: 1180,
+                        text: compactCJK,
+                        style: "giant",
+                        fill: "colorFieldInk",
+                        size: vSize,
+                        letterSpacing: 10.0,
+                        lineHeight: 1.15,
+                        align: .center,
+                        vAlign: .top,
+                        writingMode: .verticalRL,
+                        minScale: 0.62
+                    )))
+                } else {
+                    let hSize = min(108.0, max(54.0, (fieldW - 96.0) / max(2.2, Double(title.count) * 0.88))).rounded()
+                    nodes.append(.text(ArtboardTextNode(
+                        id: tid,
+                        role: .headline,
+                        x: 48,
+                        y: 520,
+                        w: fieldW - 96,
+                        h: 220,
+                        text: title,
+                        style: "giant",
+                        fill: "colorFieldInk",
+                        size: hSize,
+                        align: .start,
+                        vAlign: .middle,
+                        maxLines: 1,
+                        minScale: 0.50
+                    )))
+                }
+                textMap[tid] = .posterTitle
+            }
+
+            if let date = ctx.authenticDate {
+                nodes.append(.text(ArtboardTextNode(
+                    id: "colorfield::date_micro",
+                    role: .label,
+                    x: 52,
+                    y: 1510,
+                    w: fieldW - 104,
+                    h: 28,
+                    text: formatAuthenticDate(date),
+                    style: "micro11",
+                    fill: "colorFieldMuted",
+                    align: .start,
+                    maxLines: 1
+                )))
+            }
+            if let foot = ctx.userFootNote {
+                let fid = "poster::footnote"
+                nodes.append(.text(ArtboardTextNode(
+                    id: fid, role: .caption, x: 52, y: 1464, w: fieldW - 104, h: 36,
+                    text: foot, style: "caption", fill: "colorFieldMuted", align: .start, maxLines: 1
+                )))
+                textMap[fid] = .footNote
+            }
+
+            // Right half: sharp-cornered bleed flush to right edge (x = fieldW ... 1200)
+            let rightX = fieldW
+            let rightW = canvasWidth - rightX
+            if others.isEmpty {
+                // Single portrait hero bleeding flush right, top/bottom subtle color extension keeps aspect crop < 20%
+                let photoH = min(canvasHeight, max(920.0, (rightW / max(0.54, hero.aspectRatio) * 1.18).rounded()))
+                let photoY = ((canvasHeight - photoH) * 0.5).rounded()
+                let heroRect = CGRect(x: rightX, y: photoY, width: rightW, height: photoH)
+                nodes.append(.photo(makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx)))
+                if let hNote = ctx.notesByToken[hero.assetToken] {
+                    let nid = "note::\(hero.assetToken)"
+                    nodes.append(.text(ArtboardTextNode(
+                        id: nid, role: .caption, x: 52, y: 1380, w: fieldW - 104, h: 64,
+                        text: hNote, style: "note", fill: "colorFieldInk", maxLines: 2, minScale: 0.72
+                    )))
+                    textMap[nid] = .photoNote(assetToken: hero.assetToken)
+                }
+            } else if others.count == 1, let sub = others.first {
+                // Two stacked right-edge bleed plates filling full height cleanly (zero bottom-right white notch!)
+                let gap: Double = 12
+                let idealHeroH = min(980.0, max(760.0, (rightW / max(0.56, hero.aspectRatio)).rounded()))
+                let heroRect = CGRect(x: rightX, y: 0, width: rightW, height: idealHeroH)
+                let subH = max(440.0, canvasHeight - heroRect.maxY - gap)
+                let subRect = CGRect(x: rightX, y: heroRect.maxY + gap, width: rightW, height: subH)
+                nodes.append(.photo(makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx)))
+                let sid = "photo::\(sub.assetToken)"
+                photoMap[sid] = sub.assetToken
+                nodes.append(.photo(makePrintPhotoNode(frame: sub, id: sid, rect: subRect, isHero: false, ctx: ctx)))
+                if let hNote = ctx.notesByToken[hero.assetToken] {
+                    let nid = "note::\(hero.assetToken)"
+                    nodes.append(.text(ArtboardTextNode(
+                        id: nid, role: .caption, x: 52, y: 1340, w: fieldW - 104, h: 48,
+                        text: hNote, style: "note", fill: "colorFieldInk", maxLines: 2, minScale: 0.72
+                    )))
+                    textMap[nid] = .photoNote(assetToken: hero.assetToken)
+                }
+                if let sNote = ctx.notesByToken[sub.assetToken] {
+                    let nid = "note::\(sub.assetToken)"
+                    nodes.append(.text(ArtboardTextNode(
+                        id: nid, role: .caption, x: 52, y: 1404, w: fieldW - 104, h: 44,
+                        text: sNote, style: "caption", fill: "colorFieldMuted", maxLines: 1, minScale: 0.72
+                    )))
+                    textMap[nid] = .photoNote(assetToken: sub.assetToken)
+                }
+            } else {
+                // Hero top-right + 2 companions side-by-side below flush right-and-bottom (zero white gap!)
+                let gap: Double = 12
+                let (rowRects, rawH) = computeProportionalRow(
+                    frames: others, x: rightX, totalWidth: rightW, gap: gap, minHeight: 320, maxHeight: 490
+                )
+                let finalH = min(490.0, max(340.0, rawH)).rounded()
+                let heroH = canvasHeight - finalH - gap
+                let heroRect = CGRect(x: rightX, y: 0, width: rightW, height: heroH)
+                nodes.append(.photo(makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx)))
+                let rowY = heroRect.maxY + gap
+                for (idx, sub) in others.enumerated() where idx < rowRects.count {
+                    let r0 = rowRects[idx]
+                    let sRect = CGRect(x: r0.minX, y: rowY, width: r0.width, height: finalH)
+                    let sid = "photo::\(sub.assetToken)"
+                    photoMap[sid] = sub.assetToken
+                    nodes.append(.photo(makePrintPhotoNode(frame: sub, id: sid, rect: sRect, isHero: false, ctx: ctx)))
+                    if let sNote = ctx.notesByToken[sub.assetToken] {
+                        let nid = "note::\(sub.assetToken)"
+                        nodes.append(.text(ArtboardTextNode(
+                            id: nid, role: .caption, x: 52, y: 1360 + Double(idx) * 44,
+                            w: fieldW - 104, h: 36, text: sNote, style: "caption", fill: "colorFieldMuted", maxLines: 1, minScale: 0.70
+                        )))
+                        textMap[nid] = .photoNote(assetToken: sub.assetToken)
+                    }
+                }
+                if let hNote = ctx.notesByToken[hero.assetToken] {
+                    let nid = "note::\(hero.assetToken)"
+                    nodes.append(.text(ArtboardTextNode(
+                        id: nid, role: .caption, x: 52, y: 1300, w: fieldW - 104, h: 44,
+                        text: hNote, style: "note", fill: "colorFieldInk", maxLines: 1, minScale: 0.72
+                    )))
+                    textMap[nid] = .photoNote(assetToken: hero.assetToken)
+                }
+            }
+            return BuiltLayout(nodes: nodes, photoMap: photoMap, textMap: textMap)
+        }
+
+        // Horizontal Color Field Split: Top 43%–47% bold pure Color Field + Bottom 53%–57% full-bleed sharp photos!
+        let fieldH: Double = others.isEmpty ? 736.0 : (others.count == 1 ? 688.0 : 672.0)
+        nodes.append(.rect(ArtboardRectNode(
+            id: "colorfield::block",
+            role: .decor,
+            x: 0,
+            y: 0,
+            w: canvasWidth,
+            h: fieldH,
+            r: 0,
+            fill: "colorField"
+        )))
+
+        if let date = ctx.authenticDate {
+            nodes.append(.text(ArtboardTextNode(
+                id: "colorfield::date_micro",
+                role: .label,
+                x: 64,
+                y: 64,
+                w: 320,
+                h: 28,
+                text: formatAuthenticDate(date),
+                style: "micro11",
+                fill: "colorFieldMuted",
+                align: .start,
+                maxLines: 1
+            )))
+        }
+
+        if let title = ctx.activeTitle {
+            let tid = "poster::title"
+            let titleW = canvasWidth - 128
+            let giantSize = min(156.0, giantCoverFontSize(for: title, availableWidth: titleW))
+            let titleH = (giantSize * 1.18).rounded()
+            nodes.append(.text(ArtboardTextNode(
+                id: tid,
+                role: .headline,
+                x: 64,
+                y: fieldH - titleH - 56,
+                w: titleW,
+                h: titleH,
+                text: title,
+                style: "giant",
+                fill: "colorFieldInk",
+                size: giantSize,
+                align: .start,
+                vAlign: .bottom,
+                maxLines: 1,
+                minScale: 0.54
+            )))
+            textMap[tid] = .posterTitle
+        }
+
+        if let foot = ctx.userFootNote {
+            let fid = "poster::footnote"
+            nodes.append(.text(ArtboardTextNode(
+                id: fid, role: .caption, x: canvasWidth - 520, y: 62, w: 456, h: 32,
+                text: foot, style: "caption", fill: "colorFieldMuted", align: .end, maxLines: 1
+            )))
+            textMap[fid] = .footNote
+        }
+
+        // Bottom half: sharp edge-to-edge full-bleed photo composition (`y: fieldH ... 1600`)
+        let bottomH = canvasHeight - fieldH
+        if others.isEmpty {
+            let heroRect = CGRect(x: 0, y: fieldH, width: canvasWidth, height: bottomH)
+            nodes.append(.photo(makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx)))
+        } else if others.count == 1, let sub = others.first {
+            // Side-by-side edge-to-edge proportional bleed on bottom half!
+            let gap: Double = 10
+            let pair = [hero, sub]
+            let (pairRects, _) = computeProportionalRow(
+                frames: pair, x: 0, totalWidth: canvasWidth, gap: gap, minHeight: bottomH, maxHeight: bottomH
+            )
+            let hRect = CGRect(x: pairRects[0].minX, y: fieldH, width: pairRects[0].width, height: bottomH)
+            let sRect = CGRect(x: pairRects[1].minX, y: fieldH, width: pairRects[1].width, height: bottomH)
+            nodes.append(.photo(makePrintPhotoNode(frame: hero, id: heroId, rect: hRect, isHero: true, ctx: ctx)))
+            let sid = "photo::\(sub.assetToken)"
+            photoMap[sid] = sub.assetToken
+            nodes.append(.photo(makePrintPhotoNode(frame: sub, id: sid, rect: sRect, isHero: false, ctx: ctx)))
+        } else if hero.aspectRatio < 0.95 && others.count == 2 {
+            // Portrait Hero (including low-res WeChat portraits!) + 2 Landscape Companions:
+            // Place Portrait Hero at true natural aspect on bottom-left + 2 stacked landscape plates on bottom-right!
+            let gap: Double = 10
+            let maxSafeHeroW = min(620.0, max(440.0, (heroOrigW * 1.32).rounded()))
+            let idealHeroW = (bottomH * max(0.58, hero.aspectRatio) * 1.14).rounded()
+            let heroW = min(maxSafeHeroW, max(420.0, idealHeroW)).rounded()
+            let heroRect = CGRect(x: 0, y: fieldH, width: heroW, height: bottomH)
+            nodes.append(.photo(makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx)))
+
+            let rightX = heroRect.maxX + gap
+            let rightW = canvasWidth - rightX
+            let eachH = ((bottomH - gap) * 0.5).rounded()
+            for (idx, sub) in others.enumerated() {
+                let sy = fieldH + Double(idx) * (eachH + gap)
+                let sh = (idx == others.count - 1) ? (canvasHeight - sy) : eachH
+                let sRect = CGRect(x: rightX, y: sy, width: rightW, height: sh)
+                let sid = "photo::\(sub.assetToken)"
+                photoMap[sid] = sub.assetToken
+                nodes.append(.photo(makePrintPhotoNode(frame: sub, id: sid, rect: sRect, isHero: false, ctx: ctx)))
+            }
+        } else {
+            // Hero bleeds full-width directly beneath Color Field + sleek edge-to-edge companion strip flush to bottom!
+            let gap: Double = 10
+            let (rowRects, rawSubH) = computeProportionalRow(
+                frames: others, x: 0, totalWidth: canvasWidth, gap: gap, minHeight: 240, maxHeight: 330
+            )
+            let subH = min(330.0, max(240.0, rawSubH)).rounded()
+            let heroH = bottomH - subH - gap
+            let heroRect = CGRect(x: 0, y: fieldH, width: canvasWidth, height: heroH)
+            nodes.append(.photo(makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx)))
+            let rowY = heroRect.maxY + gap
+            for (idx, sub) in others.enumerated() where idx < rowRects.count {
+                let r0 = rowRects[idx]
+                let sRect = CGRect(x: r0.minX, y: rowY, width: r0.width, height: subH)
+                let sid = "photo::\(sub.assetToken)"
+                photoMap[sid] = sub.assetToken
+                nodes.append(.photo(makePrintPhotoNode(frame: sub, id: sid, rect: sRect, isHero: false, ctx: ctx)))
+            }
+        }
+
+        // Photo-bound notes cleanly tucked in the Color Field top-right band so they never clutter full-bleed photos!
+        var noteSlotIdx = 0
+        for f in ctx.frames {
+            if let note = ctx.notesByToken[f.assetToken] {
+                let nid = "note::\(f.assetToken)"
+                nodes.append(.text(ArtboardTextNode(
+                    id: nid,
+                    role: .caption,
+                    x: 64,
+                    y: 124 + Double(noteSlotIdx) * 44,
+                    w: canvasWidth - 128,
+                    h: 38,
+                    text: note,
+                    style: "note",
+                    fill: "colorFieldInk",
+                    align: .start,
+                    maxLines: 1,
+                    minScale: 0.72
+                )))
+                textMap[nid] = .photoNote(assetToken: f.assetToken)
+                noteSlotIdx += 1
+            }
+        }
+
+        return BuiltLayout(nodes: nodes, photoMap: photoMap, textMap: textMap)
+    }
+
+    // ⑨ 范式 D · 标本陈列（Typology）：2 联等大 / 品字等大三联 / 2×2 等距方阵，纯净白纸 + 居中紧裁
+    private static func buildTypologyGridNodes(_ ctx: LayoutBuildContext) -> BuiltLayout {
+        var nodes: [ArtboardNode] = []
+        var photoMap: [String: String] = [:]
+        var textMap: [String: ArtboardEditableTextTarget] = [:]
+
+        let ordered = [ctx.heroFrame] + ctx.frames.filter { $0.assetToken != ctx.heroFrame.assetToken }
+        let count = ordered.count
+        let outerX: Double = 80
+        let innerW = canvasWidth - outerX * 2
+        let specimenShadow = ArtboardShadow(dx: 0, dy: 6, blur: 18, color: "#000000", opacity: ctx.paletteSpec.isDark ? 0.30 : 0.06)
+
+        // Choose ONE uniform specimen aspect ratio (4:5 = 0.80, 1:1 = 1.00, or 5:4 = 1.25) matching group median
+        // so EVERY single specimen cell has 100% IDENTICAL width & height while keeping crop loss safely < 36%!
+        let sortedARs = ordered.map(\.aspectRatio).sorted()
+        let medianAR = sortedARs[sortedARs.count / 2]
+        let cellAR: Double = {
+            if medianAR <= 0.88 { return 0.82 }      // Crisp 4:5 portrait specimen
+            if medianAR >= 1.28 { return 1.20 }      // Crisp 6:5 horizontal specimen
+            return 1.0                                // Classic 1:1 square Becher typology specimen
+        }()
+
+        // Clean top typographic gallery header
+        if let title = ctx.activeTitle {
+            let tid = "poster::title"
+            nodes.append(.text(ArtboardTextNode(
+                id: tid,
+                role: .headline,
+                x: outerX,
+                y: 84,
+                w: ctx.authenticDate != nil ? innerW - 220 : innerW,
+                h: 88,
+                text: title,
+                style: "title",
+                size: 72,
+                align: .start,
+                vAlign: .middle,
+                maxLines: 1,
+                minScale: 0.58
+            )))
+            textMap[tid] = .posterTitle
+        }
+        if let date = ctx.authenticDate {
+            nodes.append(.text(ArtboardTextNode(
+                id: "typology::date_micro",
+                role: .label,
+                x: canvasWidth - outerX - 210,
+                y: 114,
+                w: 210,
+                h: 28,
+                text: formatAuthenticDate(date),
+                style: "micro11",
+                size: 12,
+                align: .end,
+                vAlign: .middle,
+                maxLines: 1
+            )))
+        }
+
+        // Compute identical-size cell rects for 1 / 2 / 3 (品-shape) / 4 (2×2 matrix)
+        var cellRects: [CGRect] = []
+        let gap: Double = 36
+        let noteReserve: Double = ordered.contains(where: { ctx.notesByToken[$0.assetToken] != nil }) ? 44.0 : 0.0
+
+        switch count {
+        case 1:
+            let cw: Double = 820
+            let ch = min(980.0, max(620.0, (cw / cellAR).rounded()))
+            let cx = ((canvasWidth - cw) * 0.5).rounded()
+            let cy = max(250.0, ((canvasHeight - ch) * 0.48).rounded())
+            cellRects = [CGRect(x: cx, y: cy, width: cw, height: ch)]
+
+        case 2:
+            // Two 100% identically sized specimen plates side-by-side with generous gallery breathing room top & bottom!
+            let cw = ((innerW - gap) * 0.5).rounded()
+            let ch = min(680.0, max(420.0, (cw / cellAR).rounded()))
+            let cy = max(320.0, ((canvasHeight - ch) * 0.50).rounded())
+            cellRects = [
+                CGRect(x: outerX, y: cy, width: cw, height: ch),
+                CGRect(x: outerX + cw + gap, y: cy, width: cw, height: ch),
+            ]
+
+        case 3:
+            // 品-shape (1 centered top + 2 equal bottom) where ALL THREE plates are 100% IDENTICAL (cw x ch)!
+            let maxCellH = ((1450.0 - 240.0 - gap - noteReserve * 2) * 0.5).rounded()
+            let maxCellW = ((innerW - gap) * 0.5).rounded()
+            let cw = min(maxCellW, (maxCellH * cellAR).rounded())
+            let ch = min(maxCellH, (cw / cellAR).rounded())
+            let rowGap = gap + noteReserve
+            let totalGridH = ch * 2 + rowGap
+            let topY = max(236.0, (220.0 + (1260.0 - totalGridH) * 0.45).rounded())
+            let topCenterX = ((canvasWidth - cw) * 0.5).rounded()
+            let botPairW = cw * 2 + gap
+            let botStartX = ((canvasWidth - botPairW) * 0.5).rounded()
+            cellRects = [
+                CGRect(x: topCenterX, y: topY, width: cw, height: ch),
+                CGRect(x: botStartX, y: topY + ch + rowGap, width: cw, height: ch),
+                CGRect(x: botStartX + cw + gap, y: topY + ch + rowGap, width: cw, height: ch),
+            ]
+
+        default:
+            // Immaculate 2x2 Identical-Size Square / 4:5 Specimen Matrix!
+            let maxCellH = ((1460.0 - 240.0 - gap - noteReserve * 2) * 0.5).rounded()
+            let maxCellW = ((innerW - gap) * 0.5).rounded()
+            let cw = min(maxCellW, (maxCellH * cellAR).rounded())
+            let ch = min(maxCellH, (cw / cellAR).rounded())
+            let rowGap = gap + noteReserve
+            let gridW = cw * 2 + gap
+            let gridH = ch * 2 + rowGap
+            let startX = ((canvasWidth - gridW) * 0.5).rounded()
+            let startY = max(236.0, (220.0 + (1260.0 - gridH) * 0.45).rounded())
+            cellRects = [
+                CGRect(x: startX, y: startY, width: cw, height: ch),
+                CGRect(x: startX + cw + gap, y: startY, width: cw, height: ch),
+                CGRect(x: startX, y: startY + ch + rowGap, width: cw, height: ch),
+                CGRect(x: startX + cw + gap, y: startY + ch + rowGap, width: cw, height: ch),
+            ]
+        }
+
+        for (idx, frame) in ordered.enumerated() where idx < cellRects.count {
+            let rect = cellRects[idx]
+            let pid = "photo::\(frame.assetToken)"
+            photoMap[pid] = frame.assetToken
+            nodes.append(.photo(makePrintPhotoNode(
+                frame: frame,
+                id: pid,
+                rect: rect,
+                isHero: idx == 0,
+                ctx: ctx,
+                shadow: specimenShadow
+            )))
+            if let note = ctx.notesByToken[frame.assetToken] {
+                let nid = "note::\(frame.assetToken)"
+                nodes.append(.text(ArtboardTextNode(
+                    id: nid,
+                    role: .caption,
+                    x: rect.minX,
+                    y: rect.maxY + 10,
+                    w: rect.width,
+                    h: 34,
+                    text: note,
+                    style: "caption",
+                    size: 18,
+                    align: .center,
+                    vAlign: .top,
+                    maxLines: 1,
+                    minScale: 0.70
+                )))
+                textMap[nid] = .photoNote(assetToken: frame.assetToken)
+            }
+        }
+
+        if let foot = ctx.userFootNote {
+            let fid = "poster::footnote"
+            nodes.append(.text(ArtboardTextNode(
+                id: fid, role: .caption, x: outerX, y: 1518, w: innerW, h: 30,
+                text: foot, style: "micro", size: 13, align: .start, maxLines: 1
+            )))
+            textMap[fid] = .footNote
+        }
+
+        return BuiltLayout(nodes: nodes, photoMap: photoMap, textMap: textMap)
+    }
+
+    // ⑩ 范式 E · 电影分镜（Cinema Sequence）：纯黑/深炭影院底 + 2.39:1 宽银幕竖向叠放 + 电影光晕颗粒 + 克制白字幕
+    private static func buildCinemaSequenceNodes(_ ctx: LayoutBuildContext) -> BuiltLayout {
+        var nodes: [ArtboardNode] = []
+        var photoMap: [String: String] = [:]
+        var textMap: [String: ArtboardEditableTextTarget] = [:]
+
+        let ordered = [ctx.heroFrame] + ctx.frames.filter { $0.assetToken != ctx.heroFrame.assetToken }
+        let count = ordered.count
+        let cinemaX: Double = 56
+        let maxStripW: Double = canvasWidth - cinemaX * 2 // 1088px
+
+        /// Computes cinema widescreen rect centered horizontally: true 2.39:1 for wide frames,
+        /// and clean aspect-safe cinema pillarbox if a 4:3/portrait frame enters so cropLoss stays <= 34%!
+        func cinemaFrameRect(for frame: SemanticFrame, y: Double, stripHeight: Double, maxWidth: Double) -> CGRect {
+            let targetW = min(maxWidth, (stripHeight * 2.39).rounded())
+            let maxSafeW = (stripHeight * max(0.62, frame.aspectRatio) * 1.48).rounded()
+            let w = max(320.0, min(targetW, maxSafeW)).rounded()
+            let x = ((canvasWidth - w) * 0.5).rounded()
+            return CGRect(x: x, y: y, width: w, height: stripHeight)
+        }
+
+        // Restrained cinema opening header
+        if let title = ctx.activeTitle {
+            let tid = "poster::title"
+            nodes.append(.text(ArtboardTextNode(
+                id: tid,
+                role: .headline,
+                x: cinemaX,
+                y: count == 1 ? 300 : 42,
+                w: (count == 1 || ctx.authenticDate == nil) ? maxStripW : maxStripW - 210,
+                h: 72,
+                text: title,
+                style: "serifTitle",
+                size: count == 1 ? 68 : 54,
+                letterSpacing: 4.0,
+                align: count == 1 ? .center : .start,
+                vAlign: .middle,
+                maxLines: 1,
+                minScale: 0.58
+            )))
+            textMap[tid] = .posterTitle
+        }
+        if let date = ctx.authenticDate {
+            nodes.append(.text(ArtboardTextNode(
+                id: "cinema::date_micro",
+                role: .label,
+                x: canvasWidth - cinemaX - 210,
+                y: count == 1 ? 1518 : 66,
+                w: 210,
+                h: 26,
+                text: formatAuthenticDate(date),
+                style: "micro11",
+                size: 12,
+                align: .end,
+                vAlign: .middle,
+                maxLines: 1
+            )))
+        }
+
+        let subtitleColor = ctx.paletteSpec.isDark ? "#F2EFE9" : "ink"
+
+        switch count {
+        case 1:
+            let f = ordered[0]
+            let stripH: Double = 456 // 1088 / 456 = 2.386:1!
+            let rect = cinemaFrameRect(for: f, y: 530, stripHeight: stripH, maxWidth: maxStripW)
+            let pid = "photo::\(f.assetToken)"
+            photoMap[pid] = f.assetToken
+            nodes.append(.photo(makePrintPhotoNode(frame: f, id: pid, rect: rect, isHero: true, ctx: ctx, allowSmartTightCrop: false)))
+            if let note = ctx.notesByToken[f.assetToken] {
+                let nid = "note::\(f.assetToken)"
+                nodes.append(.text(ArtboardTextNode(
+                    id: nid, role: .caption, x: cinemaX, y: rect.maxY + 26, w: maxStripW, h: 42,
+                    text: note, style: "cinemaSub", fill: subtitleColor, align: .center, vAlign: .middle, maxLines: 1, minScale: 0.72
+                )))
+                textMap[nid] = .photoNote(assetToken: f.assetToken)
+            }
+
+        case 2:
+            // Two dramatic 2.39:1 widescreen strips stacked vertically with generous cinema black letterbox!
+            let stripH: Double = 456
+            let ys: [Double] = [258, 846]
+            for (idx, f) in ordered.enumerated() {
+                let rect = cinemaFrameRect(for: f, y: ys[idx], stripHeight: stripH, maxWidth: maxStripW)
+                let pid = "photo::\(f.assetToken)"
+                photoMap[pid] = f.assetToken
+                nodes.append(.photo(makePrintPhotoNode(frame: f, id: pid, rect: rect, isHero: idx == 0, ctx: ctx, allowSmartTightCrop: false)))
+                if let note = ctx.notesByToken[f.assetToken] {
+                    let nid = "note::\(f.assetToken)"
+                    nodes.append(.text(ArtboardTextNode(
+                        id: nid, role: .caption, x: cinemaX, y: rect.maxY + 18, w: maxStripW, h: 40,
+                        text: note, style: "cinemaSub", fill: subtitleColor, align: .center, vAlign: .middle, maxLines: 1, minScale: 0.72
+                    )))
+                    textMap[nid] = .photoNote(assetToken: f.assetToken)
+                }
+            }
+
+        case 3:
+            // Three precision-stacked 2.39:1 widescreen strips with clean cinema subtitle tracks between frames!
+            let stripH: Double = 414 // 990 / 414 = 2.391:1!
+            let gap: Double = 54
+            let startY: Double = 148
+            for (idx, f) in ordered.enumerated() {
+                let y = startY + Double(idx) * (stripH + gap)
+                let rect = cinemaFrameRect(for: f, y: y, stripHeight: stripH, maxWidth: 992)
+                let pid = "photo::\(f.assetToken)"
+                photoMap[pid] = f.assetToken
+                nodes.append(.photo(makePrintPhotoNode(frame: f, id: pid, rect: rect, isHero: idx == 0, ctx: ctx, allowSmartTightCrop: false)))
+                if let note = ctx.notesByToken[f.assetToken] {
+                    let nid = "note::\(f.assetToken)"
+                    nodes.append(.text(ArtboardTextNode(
+                        id: nid, role: .caption, x: cinemaX, y: rect.maxY + 10, w: maxStripW, h: 36,
+                        text: note, style: "cinemaSub", fill: subtitleColor, size: 20, align: .center, vAlign: .middle, maxLines: 1, minScale: 0.70
+                    )))
+                    textMap[nid] = .photoNote(assetToken: f.assetToken)
+                }
+            }
+
+        default:
+            // 4-frame Cinema Sequence:
+            // If Hero is vertical portrait (e.g. concert stage portrait), place Hero tall on left + 2 widescreen stills on right + 2.39:1 bottom finale;
+            // Otherwise classic Top 2.39:1 Hero + Middle Proportional Split-Screen + Bottom 2.39:1 Finale!
+            let stripW: Double = 1040
+            let startX = ((canvasWidth - stripW) * 0.5).rounded()
+            if ordered[0].aspectRatio < 0.92 {
+                let topY: Double = 142
+                let upperH: Double = 832
+                let heroW = min(560.0, max(440.0, (upperH * max(0.56, ordered[0].aspectRatio) * 1.12).rounded()))
+                let heroRect = CGRect(x: startX, y: topY, width: heroW, height: upperH)
+                let hId = "photo::\(ordered[0].assetToken)"
+                photoMap[hId] = ordered[0].assetToken
+                nodes.append(.photo(makePrintPhotoNode(frame: ordered[0], id: hId, rect: heroRect, isHero: true, ctx: ctx, allowSmartTightCrop: false)))
+
+                let rightX = heroRect.maxX + 20
+                let rightW = (startX + stripW) - rightX
+                let rightGap: Double = 24
+                let eachH = ((upperH - rightGap) * 0.5).rounded()
+                for (rIdx, rf) in [ordered[1], ordered[2]].enumerated() {
+                    let ry = topY + Double(rIdx) * (eachH + rightGap)
+                    let clampedH = min(eachH, max(240.0, (rightW / max(0.60, rf.aspectRatio) * 1.38).rounded()))
+                    let rRect = CGRect(x: rightX, y: ry + (eachH - clampedH) * 0.5, width: rightW, height: clampedH)
+                    let rid = "photo::\(rf.assetToken)"
+                    photoMap[rid] = rf.assetToken
+                    nodes.append(.photo(makePrintPhotoNode(frame: rf, id: rid, rect: rRect, isHero: false, ctx: ctx, allowSmartTightCrop: false)))
+                    if let note = ctx.notesByToken[rf.assetToken] {
+                        let nid = "note::\(rf.assetToken)"
+                        nodes.append(.text(ArtboardTextNode(
+                            id: nid, role: .caption, x: rRect.minX, y: rRect.maxY + 4, w: rRect.width, h: 28,
+                            text: note, style: "cinemaSub", fill: subtitleColor, size: 17, align: .center, maxLines: 1, minScale: 0.70
+                        )))
+                        textMap[nid] = .photoNote(assetToken: rf.assetToken)
+                    }
+                }
+                if let note = ctx.notesByToken[ordered[0].assetToken] {
+                    let nid = "note::\(ordered[0].assetToken)"
+                    nodes.append(.text(ArtboardTextNode(
+                        id: nid, role: .caption, x: heroRect.minX, y: heroRect.maxY + 8, w: heroRect.width, h: 32,
+                        text: note, style: "cinemaSub", fill: subtitleColor, size: 18, align: .start, maxLines: 1, minScale: 0.70
+                    )))
+                    textMap[nid] = .photoNote(assetToken: ordered[0].assetToken)
+                }
+
+                let botY = topY + upperH + 48
+                let botStripH: Double = 428
+                let botRect = cinemaFrameRect(for: ordered[3], y: botY, stripHeight: botStripH, maxWidth: stripW)
+                let bId = "photo::\(ordered[3].assetToken)"
+                photoMap[bId] = ordered[3].assetToken
+                nodes.append(.photo(makePrintPhotoNode(frame: ordered[3], id: bId, rect: botRect, isHero: false, ctx: ctx, allowSmartTightCrop: false)))
+                if let note = ctx.notesByToken[ordered[3].assetToken] {
+                    let nid = "note::\(ordered[3].assetToken)"
+                    nodes.append(.text(ArtboardTextNode(
+                        id: nid, role: .caption, x: cinemaX, y: botRect.maxY + 8, w: maxStripW, h: 32,
+                        text: note, style: "cinemaSub", fill: subtitleColor, size: 18, align: .center, maxLines: 1, minScale: 0.70
+                    )))
+                    textMap[nid] = .photoNote(assetToken: ordered[3].assetToken)
+                }
+            } else {
+                let topStripH: Double = 432 // 1040 / 432 = 2.40:1
+                let botStripH: Double = 418
+                let gap: Double = 46
+
+                let heroRect = cinemaFrameRect(for: ordered[0], y: 144, stripHeight: topStripH, maxWidth: stripW)
+                let hId = "photo::\(ordered[0].assetToken)"
+                photoMap[hId] = ordered[0].assetToken
+                nodes.append(.photo(makePrintPhotoNode(frame: ordered[0], id: hId, rect: heroRect, isHero: true, ctx: ctx, allowSmartTightCrop: false)))
+                if let note = ctx.notesByToken[ordered[0].assetToken] {
+                    let nid = "note::\(ordered[0].assetToken)"
+                    nodes.append(.text(ArtboardTextNode(
+                        id: nid, role: .caption, x: cinemaX, y: heroRect.maxY + 8, w: maxStripW, h: 34,
+                        text: note, style: "cinemaSub", fill: subtitleColor, size: 19, align: .center, maxLines: 1, minScale: 0.70
+                    )))
+                    textMap[nid] = .photoNote(assetToken: ordered[0].assetToken)
+                }
+
+                let midY = heroRect.maxY + gap
+                let midFrames = [ordered[1], ordered[2]]
+                let (midRects, solvedMidH) = computeProportionalRow(
+                    frames: midFrames, x: startX, totalWidth: stripW, gap: 18, minHeight: 270, maxHeight: 420
+                )
+                // Re-center the pair if any frame needed an aspect-safe width clamp (eliminates >40% crop on portrait/panoramic companions!)
+                var adjustedMidWidths: [Double] = []
+                for (mIdx, mf) in midFrames.enumerated() where mIdx < midRects.count {
+                    let rawW = Double(midRects[mIdx].width)
+                    let maxWForAspect = (solvedMidH * max(0.55, mf.aspectRatio) * 1.48).rounded()
+                    let minWForAspect = (solvedMidH * min(2.40, mf.aspectRatio) / 1.48).rounded()
+                    adjustedMidWidths.append(max(220.0, min(rawW, max(minWForAspect, maxWForAspect))))
+                }
+                let totalMidW = adjustedMidWidths.reduce(0, +) + 18.0 * Double(max(0, adjustedMidWidths.count - 1))
+                var curMidX = ((canvasWidth - totalMidW) * 0.5).rounded()
+                for (mIdx, mf) in midFrames.enumerated() where mIdx < adjustedMidWidths.count {
+                    let mw = adjustedMidWidths[mIdx]
+                    let mRect = CGRect(x: curMidX, y: midY, width: mw, height: solvedMidH)
+                    curMidX += mw + 18.0
+                    let midId = "photo::\(mf.assetToken)"
+                    photoMap[midId] = mf.assetToken
+                    nodes.append(.photo(makePrintPhotoNode(frame: mf, id: midId, rect: mRect, isHero: false, ctx: ctx, allowSmartTightCrop: false)))
+                    if let note = ctx.notesByToken[mf.assetToken] {
+                        let nid = "note::\(mf.assetToken)"
+                        nodes.append(.text(ArtboardTextNode(
+                            id: nid, role: .caption, x: mRect.minX, y: mRect.maxY + 8, w: mRect.width, h: 34,
+                            text: note, style: "cinemaSub", fill: subtitleColor, size: 18, align: .center, maxLines: 1, minScale: 0.70
+                        )))
+                        textMap[nid] = .photoNote(assetToken: mf.assetToken)
+                    }
+                }
+
+                let botY = midY + solvedMidH + gap
+                let availBotH = max(310.0, min(botStripH, 1504.0 - botY))
+                let botRect = cinemaFrameRect(for: ordered[3], y: botY, stripHeight: availBotH, maxWidth: stripW)
+                let bId = "photo::\(ordered[3].assetToken)"
+                photoMap[bId] = ordered[3].assetToken
+                nodes.append(.photo(makePrintPhotoNode(frame: ordered[3], id: bId, rect: botRect, isHero: false, ctx: ctx, allowSmartTightCrop: false)))
+                if let note = ctx.notesByToken[ordered[3].assetToken] {
+                    let nid = "note::\(ordered[3].assetToken)"
+                    nodes.append(.text(ArtboardTextNode(
+                        id: nid, role: .caption, x: cinemaX, y: botRect.maxY + 8, w: maxStripW, h: 34,
+                        text: note, style: "cinemaSub", fill: subtitleColor, size: 19, align: .center, maxLines: 1, minScale: 0.70
+                    )))
+                    textMap[nid] = .photoNote(assetToken: ordered[3].assetToken)
+                }
+            }
+        }
+
+        if let foot = ctx.userFootNote {
+            let fid = "poster::footnote"
+            nodes.append(.text(ArtboardTextNode(
+                id: fid, role: .caption, x: cinemaX, y: 1528, w: 720, h: 32,
+                text: foot, style: "cinemaSub", fill: subtitleColor, size: 18, align: .start, maxLines: 1
+            )))
+            textMap[fid] = .footNote
+        }
+
+        return BuiltLayout(nodes: nodes, photoMap: photoMap, textMap: textMap)
     }
 
     // ⑧ 「白边拍立得」 (Clean aspect-matched Polaroid prints — ZERO dashed tape lines, ZERO Fig.01, ZERO PRINT · 03!)

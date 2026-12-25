@@ -106,10 +106,13 @@ public enum PublishMode: String, Codable, Sendable, CaseIterable, Identifiable {
     }
 }
 
-/// Ten structurally distinct offline editorial & scene-grounded topological skeletons for the real-photo artboard.
+/// Thirteen structurally distinct offline editorial & flagship美学 skeletons for the real-photo artboard.
 public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable, Identifiable {
     case thisMoment = "this_moment"
     case coverBleed = "cover_bleed"
+    case colorField = "color_field"
+    case typologyGrid = "typology_grid"
+    case cinemaSequence = "cinema_sequence"
     case polaroidNote = "polaroid_note"
     case editorialDiptych = "editorial_diptych"
     case contactSheet = "contact_sheet"
@@ -125,6 +128,9 @@ public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable
         switch self {
         case .thisMoment: return "这一刻"
         case .coverBleed: return "满版封面"
+        case .colorField: return "色场对撞"
+        case .typologyGrid: return "标本陈列"
+        case .cinemaSequence: return "电影分镜"
         case .polaroidNote: return "白边拍立得"
         case .editorialDiptych: return "双联画册"
         case .contactSheet: return "胶片印样"
@@ -132,22 +138,25 @@ public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable
         case .petJournal: return "萌宠记"
         case .outingTicket: return "打卡券"
         case .fromStart: return "从头看"
-        case .magazinePage: return "画刊页"
+        case .magazinePage: return "美术馆白墙"
         }
     }
 
     public var subtitle: String {
         switch self {
-        case .thisMoment: return "主角大画面 · 前后片段 · 票根收尾"
-        case .coverBleed: return "满幅出血主视觉 · 得意黑刊头 · 呼吸留白"
-        case .polaroidNote: return "宽底白边相纸 · 非对称叠放 · 胶带边注"
-        case .editorialDiptych: return "黄金分割对页 · 大小尺度反差 · 极简细线"
-        case .contactSheet: return "暗房接触印样 · 胶片边号 · 红圈勾片"
-        case .diningReceipt: return "热敏锯齿纸带 · 实拍清单 · 印章条码"
-        case .petJournal: return "活页点阵手账 · 和纸胶带 · 护脸防裁"
-        case .outingTicket: return "齿孔入场票根 · 机位序号 · 打卡圆章"
+        case .thisMoment: return "主角大画面 · 比例适配随拍 · 克制留白"
+        case .coverBleed: return "满幅出血主视觉 · 极端字阶巨字 · 头顶景深穿字"
+        case .colorField: return "主图取色半幅色场 · 直角出血对撞 · 巨幅高反差排印"
+        case .typologyGrid: return "等大画廊标本方阵 · 居中紧裁 · 纯净白纸留白"
+        case .cinemaSequence: return "2.39:1 宽银幕叠帧 · 胶片光晕颗粒 · 电影微字幕"
+        case .polaroidNote: return "洁净白边冲印相纸 · 微倾错落 · 楷体边注"
+        case .editorialDiptych: return "非对称画册对页 · 大小尺度反差 · 呼吸负空间"
+        case .contactSheet: return "暗房深炭印样 · 比例底片条带 · 真实银盐颗粒"
+        case .diningReceipt: return "温润暖纸餐桌实录 · 比例适配副图 · 时刻微注"
+        case .petJournal: return "高占比毛孩子主角 · 洁净暖白纸 · 护脸防裁"
+        case .outingTicket: return "纪行单页排布 · 真实时间脉络 · 零废话注脚"
         case .fromStart: return "按先后顺序展开 · 主角格放大停顿"
-        case .magazinePage: return "按画面气质自动配画刊与留白"
+        case .magazinePage: return "纯净美术馆白墙 · 对称大呼吸留白 · 极细说明"
         }
     }
 
@@ -155,7 +164,7 @@ public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable
         switch self {
         case .diningReceipt, .petJournal, .outingTicket:
             return true
-        case .thisMoment, .coverBleed, .polaroidNote, .editorialDiptych, .contactSheet, .fromStart, .magazinePage:
+        case .thisMoment, .coverBleed, .colorField, .typologyGrid, .cinemaSequence, .polaroidNote, .editorialDiptych, .contactSheet, .fromStart, .magazinePage:
             return false
         }
     }

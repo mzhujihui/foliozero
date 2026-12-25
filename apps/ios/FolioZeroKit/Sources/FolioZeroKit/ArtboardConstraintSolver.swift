@@ -617,13 +617,44 @@ public enum ArtboardConstraintSolver {
                     let uh = max(1, min(H, ys1) - max(0, ys0))
                     let (curWin, curMask) = ArtboardMaskGeometry.photoWindow(for: photo)
                     let verticalChrome = max(0, photo.h - Double(curWin.height))
+                    let horizontalChrome = max(0, photo.w - Double(curWin.width))
                     let targetWinW = max(1, Double(curWin.width))
                     let targetWinH = targetWinW * (uh / uw)
                     let minOuterH = max(60, verticalChrome + 40)
-                    let newH = max(minOuterH, min(doc.canvas.height - photo.y, targetWinH + verticalChrome))
                     let oldH = photo.h
+                    let oldW = photo.w
                     let oldMaxY = photo.y + oldH
-                    photo.h = newH
+
+                    // Guard against expanding downward into a sibling photo stacked directly below
+                    // (which would otherwise cause an unsolvable R2 face-overlap violation between stacked photos!).
+                    var maxNonOverlappingBottom = doc.canvas.height
+                    for sibling in flat where sibling.path != item.path {
+                        if case .photo(let other) = sibling.node,
+                           other.matte == nil || other.matte == ArtboardMatteMode.none
+                        {
+                            let hOverlap = min(photo.x + photo.w, other.x + other.w) - max(photo.x, other.x)
+                            if hOverlap > 8.0 && other.y >= oldMaxY - 6.0 {
+                                maxNonOverlappingBottom = min(maxNonOverlappingBottom, other.y - 10.0)
+                            }
+                        }
+                    }
+
+                    let desiredOuterH = max(minOuterH, min(doc.canvas.height - photo.y, targetWinH + verticalChrome))
+                    let maxSafeOuterH = max(minOuterH, maxNonOverlappingBottom - photo.y)
+                    if desiredOuterH > maxSafeOuterH + 0.5 && maxSafeOuterH < doc.canvas.height - photo.y {
+                        // Clamp height cleanly above the sibling photo below and narrow width proportionally
+                        // so the slot still contains all faces at their exact union aspect without colliding!
+                        let safeWinH = max(40.0, maxSafeOuterH - verticalChrome)
+                        let neededWinW = max(60.0, min(targetWinW, safeWinH * (uw / max(1.0, uh))))
+                        let newOuterW = max(80.0, min(oldW, neededWinW + horizontalChrome))
+                        let oldCenterX = photo.x + oldW * 0.5
+                        photo.h = maxSafeOuterH
+                        photo.w = newOuterW
+                        photo.x = oldCenterX - newOuterW * 0.5
+                    } else {
+                        photo.h = desiredOuterH
+                    }
+                    let newH = photo.h
                     mutateNode(in: &doc.nodes, at: item.path) { $0 = .photo(photo) }
                     if curMask.shape == .polaroid || curMask.shape == .stampNotch {
                         let dyBottom = (photo.y + photo.h) - oldMaxY
@@ -643,9 +674,9 @@ public enum ArtboardConstraintSolver {
                         rule: .R1,
                         nodeId: label,
                         action: "slotReshaped",
-                        detail: "Reshaped slot height from \(Int(oldH)) to \(Int(newH)) to contain all faces",
-                        fromValue: "\(Int(oldH))",
-                        toValue: "\(Int(newH))"
+                        detail: "Reshaped slot from \(Int(oldW))x\(Int(oldH)) to \(Int(photo.w))x\(Int(newH)) to contain all faces without overlapping siblings",
+                        fromValue: "\(Int(oldW))x\(Int(oldH))",
+                        toValue: "\(Int(photo.w))x\(Int(newH))"
                     ))
                     (crop, _) = computeCropRect(photo: photo, asset: asset)
                 }

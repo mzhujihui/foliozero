@@ -241,6 +241,15 @@ enum ArtboardAgUiEnvelopeBuilder {
             return nil
         }()
         let layout: RealPhotoArtboardLayoutKind? = {
+            if lower.contains("色场") || lower.contains("色块") || lower.contains("撞色") || lower.contains("color") {
+                return .colorField
+            }
+            if lower.contains("标本") || lower.contains("方阵") || lower.contains("网格") || lower.contains("typology") {
+                return .typologyGrid
+            }
+            if lower.contains("电影") || lower.contains("宽银幕") || lower.contains("cinema") || lower.contains("剧照") {
+                return .cinemaSequence
+            }
             if lower.contains("满版") || lower.contains("封面") || lower.contains("bleed") || lower.contains("cover") {
                 return .coverBleed
             }
@@ -265,7 +274,7 @@ enum ArtboardAgUiEnvelopeBuilder {
             if lower.contains("从头") || lower.contains("时间线") || lower.contains("分镜") {
                 return .fromStart
             }
-            if lower.contains("画刊") || lower.contains("杂志") || lower.contains("magazine") {
+            if lower.contains("白墙") || lower.contains("美术馆") || lower.contains("画刊") || lower.contains("杂志") || lower.contains("magazine") || lower.contains("gallery") {
                 return .magazinePage
             }
             if lower.contains("这一刻") || lower.contains("留白") || lower.contains("minimal") {
@@ -1167,6 +1176,9 @@ public extension RealPhotoArtboardLayoutKind {
         switch raw {
         case "thisMoment": return .thisMoment
         case "coverBleed": return .coverBleed
+        case "colorField": return .colorField
+        case "typologyGrid": return .typologyGrid
+        case "cinemaSequence": return .cinemaSequence
         case "polaroidNote": return .polaroidNote
         case "editorialDiptych": return .editorialDiptych
         case "contactSheet": return .contactSheet
@@ -1274,11 +1286,11 @@ public struct OfflineSceneBriefArtboardDeckDirector: ArtboardDeckDirectorProvide
 
         let rhythm: [RealPhotoArtboardLayoutKind] = [
             parsed.layout ?? .coverBleed,
-            .editorialDiptych,
-            .polaroidNote,
+            .magazinePage,
+            .colorField,
+            .typologyGrid,
+            .cinemaSequence,
             detected.recommendedLayout,
-            .contactSheet,
-            .outingTicket,
         ]
 
         var pages: [ArtboardDocument] = []

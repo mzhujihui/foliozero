@@ -1270,4 +1270,288 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
             XCTAssertEqual(solvedWechat.w, 1040, accuracy: 1.0, "800px WeChat photo in 1040px slot (1.30x <= 1.35x) must NOT shrink into a postage stamp")
         }
     }
+
+    // MARK: - 13. Wave 2A Regressions: Strict Depth-Matte Gate (>22% / Lower-Body Fallback), Zero-Hallucination Title Engine, 5 Flagship Paradigms & Smart Tight-Crop
+
+    private func makeSyntheticAlphaMask(width: Int, height: Int, foregroundRects: [CGRect]) throws -> CGImage {
+        let grayCS = CGColorSpaceCreateDeviceGray()
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width,
+            space: grayCS,
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else {
+            throw NSError(domain: "Wave2ATest", code: 1)
+        }
+        ctx.setFillColor(gray: 0.0, alpha: 1.0)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.setFillColor(gray: 1.0, alpha: 1.0)
+        for r in foregroundRects {
+            // Convert top-left normalized rect to CoreGraphics bottom-left origin so top-down pixel memory matches!
+            let cgY = CGFloat(height) * (1.0 - r.maxY)
+            ctx.fill(CGRect(
+                x: CGFloat(width) * r.minX,
+                y: cgY,
+                width: CGFloat(width) * r.width,
+                height: CGFloat(height) * r.height
+            ))
+        }
+        return try XCTUnwrap(ctx.makeImage())
+    }
+
+    func testWave2ADepthMatteStrictUpperHeadroomAndOcclusionFallback() throws {
+        let heroFrame = makeRealFrame(token: "asset://w2a/portrait", aspectRatio: 0.75, palette: ["#3A5E8C", "#EAE4DA"])
+        let asset = ArtboardAssetMeta(
+            file: heroFrame.assetToken,
+            pixelSize: [1200, 1600],
+            originalPixelSize: [1200, 1600],
+            faces: [],
+            salient: [ArtboardSalientBox(label: "person", box: [0.25, 0.25, 0.50, 0.70])]
+        )
+        let heroRect = CGRect(x: 0, y: 0, width: 1200, height: 1600)
+
+        // 1. Heavy occlusion (>22%, e.g. legs/torso covering half the title) MUST reject and trigger foreground fallback!
+        let heavyMask = try makeSyntheticAlphaMask(
+            width: 240,
+            height: 320,
+            foregroundRects: [CGRect(x: 0.20, y: 0.05, width: 0.60, height: 0.90)]
+        )
+        let heavyDecision = RealPhotoArtboardEngine.evaluateDepthMattePlacement(
+            heroRect: heroRect,
+            titleX: 60,
+            titleWidth: 1080,
+            titleText: "四月 · 午后",
+            fontSize: 132,
+            titleHeight: 152,
+            align: .center,
+            heroFrame: heroFrame,
+            asset: asset,
+            matteMask: heavyMask
+        )
+        XCTAssertFalse(heavyDecision.shouldPlaceBehindForeground, "Foreground occlusion >22% must fall back to foreground safe placement")
+        XCTAssertEqual(heavyDecision.rejectionReason, "occlusion_over_22pct")
+
+        // 2. Lower-body region (y > 0.42 * photoHeight, e.g. D03 pants zone!) MUST strictly reject!
+        let lowerBodyMask = try makeSyntheticAlphaMask(
+            width: 240,
+            height: 320,
+            foregroundRects: [CGRect(x: 0.42, y: 0.70, width: 0.14, height: 0.28)]
+        )
+        let lowerDecision = RealPhotoArtboardEngine.evaluateDepthMattePlacement(
+            heroRect: heroRect,
+            titleX: 60,
+            titleWidth: 1080,
+            titleText: "四月 · 午后",
+            fontSize: 132,
+            titleHeight: 152,
+            align: .center,
+            heroFrame: heroFrame,
+            asset: asset,
+            matteMask: lowerBodyMask,
+            forcedCandidateY: 1220
+        )
+        XCTAssertFalse(lowerDecision.shouldPlaceBehindForeground, "Title in lower body (y > 0.42*H) must never be placed behind foreground matte")
+        XCTAssertEqual(lowerDecision.rejectionReason, "below_upper_0.42_headroom_band")
+
+        // 3. Font size < 100pt MUST reject!
+        let crownMask = try makeSyntheticAlphaMask(
+            width: 240,
+            height: 320,
+            foregroundRects: [CGRect(x: 0.44, y: 0.14, width: 0.12, height: 0.70)]
+        )
+        let smallFontDecision = RealPhotoArtboardEngine.evaluateDepthMattePlacement(
+            heroRect: heroRect,
+            titleX: 60,
+            titleWidth: 1080,
+            titleText: "四月 · 午后",
+            fontSize: 82,
+            titleHeight: 96,
+            align: .center,
+            heroFrame: heroFrame,
+            asset: asset,
+            matteMask: crownMask
+        )
+        XCTAssertFalse(smallFontDecision.shouldPlaceBehindForeground, "Titles smaller than 100pt must not trigger behind-matte occlusion")
+        XCTAssertEqual(smallFontDecision.rejectionReason, "font_size_below_100pt")
+
+        // 4. Clean upper-headroom 2.5D overlap (y <= 0.42*H, fontSize >= 100pt, occlusion 4%–22%) MUST approve!
+        let cleanDecision = RealPhotoArtboardEngine.evaluateDepthMattePlacement(
+            heroRect: heroRect,
+            titleX: 60,
+            titleWidth: 1080,
+            titleText: "四月 · 午后",
+            fontSize: 132,
+            titleHeight: 152,
+            align: .center,
+            heroFrame: heroFrame,
+            asset: asset,
+            matteMask: crownMask
+        )
+        XCTAssertTrue(cleanDecision.shouldPlaceBehindForeground, "Upper-headroom 4%–22% occlusion with >=100pt title must approve 2.5D depth matte")
+        XCTAssertGreaterThanOrEqual(cleanDecision.occlusionRatio, 0.04)
+        XCTAssertLessThanOrEqual(cleanDecision.occlusionRatio, 0.22)
+        if let ty = cleanDecision.titleY {
+            XCTAssertLessThanOrEqual(ty + 152 * 0.5, heroRect.height * 0.42 + 0.5)
+        }
+    }
+
+    func testWave2AFactualTitleEnginePriorityAndBannedPoeticWords() throws {
+        let bannedPoeticGuesses = [
+            "风过林间", "海面落日", "余晖正好", "一桌热气", "街角一帧",
+            "落日沉下去前", "灯亮起来的时候", "展厅光影", "桌边午后", "光里的人",
+        ]
+
+        // 1. Clean OCR landmark/signage beats generic scene tags & filters out mixed-case OCR noise ("Iilxl", "rJmnoii")
+        var bookstore = makeRealFrame(token: "asset://w2a/eslite", aspectRatio: 1.33, palette: ["#3A4A36", "#1C241A"])
+        bookstore.semanticTags = ["tree", "forest", "building", "book"]
+        bookstore.ambientKeywords = ["Iilxl", "rJmnoii", "12345", "菜单", "誠品書店"]
+        let esliteTitles = RealPhotoArtboardEngine.generateFactualTitleCandidates(
+            frames: [bookstore],
+            heroFrame: bookstore,
+            localMetadata: [:],
+            authenticDate: Date(timeIntervalSince1970: 1_714_035_600),
+            detectedScene: .generalFallback
+        )
+        XCTAssertEqual(esliteTitles.first, "誠品書店", "Clean signage OCR must win Priority 1 over generic scene tags")
+        for t in esliteTitles {
+            for bad in bannedPoeticGuesses {
+                XCTAssertFalse(t.contains(bad), "Banned poetic guess '\(bad)' leaked into titles: \(esliteTitles)")
+            }
+        }
+
+        // 2. Hangar airplane at golden hour MUST NEVER hallucinate "海面落日" or "余晖正好"!
+        var aircraft = makeRealFrame(token: "asset://w2a/plane", aspectRatio: 1.50, palette: ["#D07834", "#1C2430"])
+        aircraft.sceneCategory = .goldenHour
+        aircraft.semanticTags = ["aircraft", "airplane", "sunset", "sky"]
+        let planeTitles = RealPhotoArtboardEngine.generateFactualTitleCandidates(
+            frames: [aircraft],
+            heroFrame: aircraft,
+            localMetadata: [
+                aircraft.assetToken: FrameLocalMetadata(classifiedTags: [
+                    ClassifiedSceneTag(identifier: "aircraft", confidence: 0.94),
+                    ClassifiedSceneTag(identifier: "sunset", confidence: 0.85),
+                ]),
+            ],
+            authenticDate: Date(timeIntervalSince1970: 1_715_594_400),
+            detectedScene: .generalFallback
+        )
+        for t in planeTitles {
+            for bad in bannedPoeticGuesses {
+                XCTAssertFalse(t.contains(bad), "Aircraft frame must never emit banned guess '\(bad)' (got \(planeTitles))")
+            }
+            XCTAssertFalse(t.contains("海"), "Aircraft frame must never hallucinate ocean/sea (got \(planeTitles))")
+        }
+
+        // 3. Vivid cobalt blue hero on Color Field promotes crisp single-word pigment fact 「蓝。」
+        let blueHero = makeRealFrame(token: "asset://w2a/blue", aspectRatio: 0.75, palette: ["#1D5CA8", "#E6EDF5"])
+        let colorTitles = RealPhotoArtboardEngine.generateFactualTitleCandidates(
+            frames: [blueHero],
+            heroFrame: blueHero,
+            localMetadata: [:],
+            authenticDate: Date(timeIntervalSince1970: 1_715_594_400),
+            detectedScene: RealPhotoSceneDetection(kind: .general, recommendedLayout: .colorField, badgeText: nil)
+        )
+        XCTAssertEqual(colorTitles.first, "蓝。", "Color Field with vivid cobalt hero should lead with crisp factual pigment mark 「蓝。」")
+    }
+
+    func testWave2AFiveFlagshipParadigmsRenderCleanlyAndSmartTightCropProtectsFaces() throws {
+        let landCG = try makeSyntheticCGImage(width: 1600, height: 1000, r: 0.18, g: 0.42, b: 0.72)
+        let portCG = try makeSyntheticCGImage(width: 1080, height: 1440, r: 0.78, g: 0.36, b: 0.24)
+        let imgMap: [String: CGImage] = [
+            "asset://w2a/p1": landCG,
+            "asset://w2a/p2": portCG,
+            "asset://w2a/p3": landCG,
+            "asset://w2a/p4": portCG,
+        ]
+        var f1 = makeRealFrame(token: "asset://w2a/p1", aspectRatio: 1.60, palette: ["#1B4E8A", "#101622"])
+        f1.sceneCategory = .goldenHour
+        f1.toneProfile = ToneProfile(highlightRatio: 0.12, midtoneRatio: 0.30, shadowRatio: 0.58, keyMood: .lowKey)
+        let f2 = makeRealFrame(token: "asset://w2a/p2", aspectRatio: 0.75, palette: ["#B84A2C", "#2A1812"])
+        let f3 = makeRealFrame(token: "asset://w2a/p3", aspectRatio: 1.60, palette: ["#2A5C48", "#18241C"])
+        let f4 = makeRealFrame(token: "asset://w2a/p4", aspectRatio: 0.75, palette: ["#406080", "#1E2A38"])
+
+        // Verify Gallery Silence (Paradigm B) on single dark/sunset landscape NEVER falls back to dark black void!
+        let singleDarkSnap = FolioSnapshot(
+            tripId: "w2a_gallery_d02",
+            publishMode: .artboardPoster,
+            frames: [f1],
+            frameLocalMetadata: [:]
+        )
+        let galleryOut = try XCTUnwrap(
+            RealPhotoArtboardEngine.buildArtboard(from: singleDarkSnap, layoutOverride: .magazinePage, imageProvider: { imgMap[$0] })
+        )
+        let galleryBg = ArtboardColor.parse(galleryOut.document.designSystem.palette["paper"] ?? "#000000")!
+        XCTAssertGreaterThan(galleryBg.relativeLuminance, 0.80, "Gallery Silence must stay pure museum white/mist paper even for dark/sunset landscape photos")
+
+        // Verify all 5 flagship paradigms build & render strictly with 0 R1–R4 violations on 4-photo set
+        let multiSnap = FolioSnapshot(
+            tripId: "w2a_five_flagships",
+            publishMode: .artboardPoster,
+            frames: [f1, f2, f3, f4],
+            userLockedCoverToken: f1.assetToken,
+            frameLocalMetadata: [:]
+        )
+        let flagships: [RealPhotoArtboardLayoutKind] = [.coverBleed, .magazinePage, .colorField, .typologyGrid, .cinemaSequence]
+        for kind in flagships {
+            let out = try XCTUnwrap(
+                RealPhotoArtboardEngine.buildArtboard(from: multiSnap, layoutOverride: kind, imageProvider: { imgMap[$0] })
+            )
+            let (cgOpt, report) = RealPhotoArtboardEngine.render(output: out, scale: 1.0, strict: true, imageProvider: { imgMap[$0] })
+            XCTAssertNotNil(cgOpt, "Flagship paradigm \(kind) must render cleanly")
+            XCTAssertTrue(report.unresolvedViolations.isEmpty, "Flagship paradigm \(kind) must have 0 R1–R4 violations: \(report.unresolvedViolations)")
+
+            if kind == .colorField {
+                let cfRect = out.document.nodes.compactMap { node -> ArtboardRectNode? in
+                    if case .rect(let r) = node, r.id == "colorfield::block" { return r }
+                    return nil
+                }.first
+                let block = try XCTUnwrap(cfRect, "Color Field must emit solid colorfield::block")
+                let share = (block.w * block.h) / (1200.0 * 1600.0)
+                XCTAssertGreaterThanOrEqual(share, 0.40, "Color Field block must cover >=40% of canvas")
+                XCTAssertLessThanOrEqual(share, 0.54, "Color Field block must cover <=54% of canvas")
+            }
+
+            if kind == .typologyGrid {
+                let photos = out.document.nodes.compactMap { node -> ArtboardPhotoNode? in
+                    if case .photo(let p) = node, p.matte == nil || p.matte == ArtboardMatteMode.none { return p }
+                    return nil
+                }
+                XCTAssertEqual(photos.count, 4)
+                for p in photos {
+                    XCTAssertEqual(p.w, photos[0].w, accuracy: 0.5, "Typology Grid cells must have identical width")
+                    XCTAssertEqual(p.h, photos[0].h, accuracy: 0.5, "Typology Grid cells must have identical height")
+                }
+            }
+        }
+
+        // Verify Smart Tight-Crop trims cluttered edges (zoom > 1.04) while NEVER clipping edge faces!
+        var cluttered = makeRealFrame(token: "asset://w2a/clutter", aspectRatio: 1.33, palette: ["#888078", "#2E2A26"])
+        cluttered.subjectCoverage = 0.26
+        cluttered.saliencyBox = SaliencyBox(x: 0.30, y: 0.30, width: 0.40, height: 0.40)
+        let clutterAsset = ArtboardAssetMeta(file: cluttered.assetToken, pixelSize: [1600, 1200], originalPixelSize: [1600, 1200])
+        let slot = CGRect(x: 80, y: 200, width: 1040, height: 780)
+
+        let tight = RealPhotoArtboardEngine.computeSmartTightCrop(frame: cluttered, asset: clutterAsset, slotRect: slot, edgeClutterScore: 0.14)
+        XCTAssertNotNil(tight.zoom, "Cluttered frame with subjectCoverage < 0.42 should trigger gentle Smart Tight-Crop")
+        XCTAssertGreaterThanOrEqual(tight.zoom ?? 1.0, 1.042)
+        XCTAssertLessThanOrEqual(tight.zoom ?? 2.0, 1.10)
+
+        let clean = RealPhotoArtboardEngine.computeSmartTightCrop(frame: cluttered, asset: clutterAsset, slotRect: slot, edgeClutterScore: 0.01)
+        XCTAssertNil(clean.zoom, "Clean border should not trigger Smart Tight-Crop")
+
+        let edgeFaceAsset = ArtboardAssetMeta(
+            file: cluttered.assetToken,
+            pixelSize: [1600, 1200],
+            originalPixelSize: [1600, 1200],
+            faces: [
+                ArtboardFaceBox(box: [0.02, 0.04, 0.22, 0.28], kind: .human),
+                ArtboardFaceBox(box: [0.76, 0.68, 0.22, 0.28], kind: .human),
+            ]
+        )
+        let guarded = RealPhotoArtboardEngine.computeSmartTightCrop(frame: cluttered, asset: edgeFaceAsset, slotRect: slot, edgeClutterScore: 0.16)
+        XCTAssertNil(guarded.zoom, "Smart Tight-Crop must refuse to zoom if doing so would clip faces near edges")
+    }
 }
