@@ -93,7 +93,7 @@ public struct FolioGalleryWallView: View {
     }
 
     private var wallColumnSpacing: CGFloat { 14 }
-    private var wallHorizontalPadding: CGFloat { 18 }
+    private var wallHorizontalPadding: CGFloat { FolioChromeLayout.horizontalPadding }
 
     private var wallColumnWidth: CGFloat {
         max(132, ((metrics.containerWidth - wallHorizontalPadding * 2 - wallColumnSpacing) * 0.5).rounded(.down))
@@ -133,10 +133,16 @@ public struct FolioGalleryWallView: View {
         return f
     }()
 
+    /// Compact, non-redundant metadata line for 35mm film canister cards (e.g. `06 EXP · 17:20`).
+    /// Eliminates duplicate photo-count wording and prevents trailing ellipsis clipping on any screen width.
+    public static func filmCanisterMetaLine(for card: RecommendedAlbumCard) -> String {
+        card.compactFilmCanisterMeta()
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             galleryTopBar
-                .frame(height: 44)
+                .frame(height: FolioChromeLayout.topBarHeight)
                 .padding(.horizontal, wallHorizontalPadding)
 
             ScrollView(showsIndicators: false) {
@@ -186,15 +192,15 @@ public struct FolioGalleryWallView: View {
         }
     }
 
-    // MARK: - Minimal Top Bar (`零印` + Right `⋯`)
+    // MARK: - Minimal Top Bar (`零印` + Right 36pt Circular `⋯`)
 
     private var galleryTopBar: some View {
         HStack(spacing: 8) {
-            HStack(spacing: 8) {
-                FolioBrandMark(size: 20, color: palette.brandWord)
+            HStack(spacing: 9) {
+                FolioBrandMark(size: 24, color: palette.brandWord)
                 Text("零印")
                     .font(FolioType.title)
-                    .tracking(1.6)
+                    .tracking(2.0)
                     .foregroundStyle(palette.brandWord)
             }
             .accessibilityIdentifier("gallery_wall_brand_title")
@@ -246,11 +252,13 @@ public struct FolioGalleryWallView: View {
                     }
                 }
             } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(palette.primaryText)
-                    .frame(width: 44, height: 44, alignment: .trailing)
-                    .contentShape(Rectangle())
+                FolioTopBarCircleGlyph(
+                    systemName: "ellipsis",
+                    palette: palette,
+                    iconSize: 15,
+                    iconWeight: .semibold,
+                    hitAlignment: .trailing
+                )
             }
             .accessibilityLabel("更多设置")
             .accessibilityIdentifier("gallery_wall_more_menu")
@@ -543,19 +551,21 @@ public struct FolioGalleryWallView: View {
                     .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
 
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 5) {
                         Text(card.title)
                             .font(FolioType.labelSemibold)
                             .foregroundStyle(palette.primaryText)
                             .lineLimit(1)
 
-                        Text(String(format: "%02d EXP · %@", card.totalClusterPhotoCount, card.subtitle))
+                        Text(Self.filmCanisterMetaLine(for: card))
                             .font(FolioType.mono)
                             .monospacedDigit()
                             .foregroundStyle(palette.secondaryText)
                             .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    .frame(maxWidth: 142, alignment: .leading)
+                    .frame(minWidth: 108, alignment: .leading)
+                    .padding(.trailing, 4)
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 76)

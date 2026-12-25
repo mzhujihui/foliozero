@@ -235,6 +235,14 @@ public struct RecommendedAlbumCard: Identifiable, Sendable, Equatable {
         self.localAvailableSampleCount = localAvailableSampleCount
         self.sampleCount = sampleCount
     }
+
+    /// Compact single-line 35mm film canister readout (e.g. `06 EXP · 17:20`) free of duplicate photo-count wording.
+    public func compactFilmCanisterMeta(calendar: Calendar = .current) -> String {
+        let comps = calendar.dateComponents([.hour, .minute], from: earliestCreationDate)
+        let hh = comps.hour ?? 0
+        let mm = comps.minute ?? 0
+        return String(format: "%02d EXP · %02d:%02d", totalClusterPhotoCount, hh, mm)
+    }
 }
 
 // MARK: - Stage 3 Import Progress & Cloud Choice State

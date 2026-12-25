@@ -51,73 +51,84 @@ public struct UnselectedPoolSheetView: View {
     }
 
     public var body: some View {
-        NavigationStack {
-            ZStack {
-                palette.canvas.ignoresSafeArea()
+        VStack(spacing: 0) {
+            FolioSheetHeader(
+                title: "备选照片",
+                subtitle: "随时换进画布，原图永不改动",
+                palette: palette,
+                onDismiss: { dismiss() }
+            )
 
-                ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 18) {
-                        if overflowEligible.isEmpty && culledFrames.isEmpty {
-                            VStack(spacing: 10) {
-                                Image(systemName: "checkmark.circle")
-                                    .font(.system(size: 28, weight: .light))
-                                    .foregroundStyle(palette.secondaryText)
-                                Text("当前所有照片都已放进画布里")
-                                    .font(FolioFonts.action())
-                                    .foregroundStyle(palette.primaryText)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 56)
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 20) {
+                    if overflowEligible.isEmpty && culledFrames.isEmpty {
+                        VStack(spacing: 10) {
+                            Image(systemName: "checkmark.circle")
+                                .font(.system(size: 28, weight: .light))
+                                .foregroundStyle(palette.secondaryText)
+                            Text("当前所有照片都已放进画布里")
+                                .font(FolioType.bodySemibold)
+                                .foregroundStyle(palette.primaryText)
                         }
-
-                        if !overflowEligible.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text("其余可用照片（\(overflowEligible.count) 张）")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(palette.secondaryText)
-                                Text("当前预览展示前 \(activeGridTokens.count) 张；点击任意一张可换进主图位置，或在主画布轻点某格原地替换。")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(palette.secondaryText)
-
-                                photoGrid(frames: overflowEligible, isCulledSection: false)
-                            }
-                        }
-
-                        if !culledFrames.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text("已收起的备选（\(culledFrames.count) 张）")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(palette.secondaryText)
-
-                                photoGrid(frames: culledFrames, isCulledSection: true)
-                            }
-                        }
-
-                        Text("所有原图都安安静静留在你的相册里，不会修改或删除任何一张。")
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.secondaryText)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.top, 8)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 56)
                     }
-                    .padding(18)
-                }
-            }
-            .navigationTitle("备选照片")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") {
-                        dismiss()
+
+                    if !overflowEligible.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("其余可用照片")
+                                    .font(FolioType.micro)
+                                    .tracking(FolioType.microTracking)
+                                    .foregroundStyle(palette.secondaryText)
+                                Spacer()
+                                Text(String(format: "%02d 张", overflowEligible.count))
+                                    .font(FolioType.mono)
+                                    .monospacedDigit()
+                                    .foregroundStyle(palette.secondaryText)
+                            }
+                            Text("当前预览展示前 \(activeGridTokens.count) 张；轻点下方可换入主图，或在画布点选某格原地替换。")
+                                .font(FolioType.label)
+                                .foregroundStyle(palette.secondaryText)
+
+                            photoGrid(frames: overflowEligible, isCulledSection: false)
+                        }
                     }
-                    .font(FolioFonts.action())
-                    .foregroundStyle(palette.primaryText)
+
+                    if !culledFrames.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("已收起的备选")
+                                    .font(FolioType.micro)
+                                    .tracking(FolioType.microTracking)
+                                    .foregroundStyle(palette.secondaryText)
+                                Spacer()
+                                Text(String(format: "%02d 张", culledFrames.count))
+                                    .font(FolioType.mono)
+                                    .monospacedDigit()
+                                    .foregroundStyle(palette.secondaryText)
+                            }
+
+                            photoGrid(frames: culledFrames, isCulledSection: true)
+                        }
+                    }
+
+                    Text("所有原图都安安静静留在你的相册里，不会修改或删除任何一张。")
+                        .font(FolioType.label)
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.top, 8)
                 }
+                .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+                .padding(.top, 18)
+                .padding(.bottom, 28)
             }
         }
+        .background(palette.canvas.ignoresSafeArea())
     }
 
     private func photoGrid(frames: [SemanticFrame], isCulledSection: Bool) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 10)], spacing: 14) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 12)], spacing: 14) {
             ForEach(frames) { frame in
                 let hasLocalFile = LocalAssetStore.shared.hasAsset(for: frame.assetToken)
                 let meta = store.snapshot.frameLocalMetadata[frame.assetToken]
@@ -125,7 +136,7 @@ public struct UnselectedPoolSheetView: View {
                     ? FrameLocalMetadata.plainCullReason(for: frame, metadata: meta)
                     : (meta?.selectionReason ?? frame.sceneCategory.displayName)
 
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 7) {
                     if hasLocalFile {
                         GradedPhotoView(
                             assetToken: frame.assetToken,
@@ -134,28 +145,32 @@ public struct UnselectedPoolSheetView: View {
                             tier: .analysis,
                             saliencyBox: frame.saliencyBox
                         )
-                        .frame(height: 112)
+                        .frame(height: 116)
                         .frame(maxWidth: .infinity)
                         .clipped()
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(palette.border.opacity(0.8), lineWidth: hairline)
+                        )
                     } else {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(palette.ghostButtonBg)
-                            .frame(height: 112)
+                            .frame(height: 116)
                             .overlay {
                                 VStack(spacing: 4) {
                                     Image(systemName: "photo.badge.exclamationmark")
                                         .font(.system(size: 18))
                                         .foregroundStyle(palette.secondaryText)
                                     Text("缺少原件")
-                                        .font(.system(size: 11))
+                                        .font(FolioType.micro)
                                         .foregroundStyle(palette.secondaryText)
                                 }
                             }
                     }
 
                     Text(reason)
-                        .font(.system(size: 11, weight: .medium))
+                        .font(FolioType.micro)
                         .foregroundStyle(palette.bodyText)
                         .lineLimit(1)
 
@@ -164,37 +179,41 @@ public struct UnselectedPoolSheetView: View {
                             dismiss()
                             onRequestRepickPhotos()
                         }
-                        .font(.system(size: 12, weight: .semibold))
-                        .frame(maxWidth: .infinity, minHeight: 32)
+                        .font(FolioType.labelSemibold)
+                        .frame(maxWidth: .infinity, minHeight: 34)
                         .background(palette.ghostButtonBg)
                         .foregroundStyle(palette.primaryText)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                     } else if isCulledSection {
                         Button("放回这组") {
-                            FolioHaptics.lightImpact()
+                            FolioHaptics.trigger(.detent)
                             _ = store.restoreCulledFrame(assetToken: frame.assetToken)
                         }
-                        .font(.system(size: 12, weight: .semibold))
-                        .frame(maxWidth: .infinity, minHeight: 32)
+                        .font(FolioType.labelSemibold)
+                        .frame(maxWidth: .infinity, minHeight: 34)
                         .background(palette.copperFill)
                         .foregroundStyle(palette.copperAccent)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .stroke(palette.copperStroke, lineWidth: hairline)
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .stroke(palette.copperStroke, lineWidth: 1.0)
                         )
                     } else {
                         Button("换入主图") {
-                            FolioHaptics.lightImpact()
+                            FolioHaptics.trigger(.detent)
                             if let target = store.snapshot.coverAssetToken ?? store.snapshot.plannedMomentsCells().first?.frame.assetToken {
                                 _ = store.swapFrameInGrid(replacing: target, with: frame.assetToken)
                             }
                         }
-                        .font(.system(size: 12, weight: .semibold))
-                        .frame(maxWidth: .infinity, minHeight: 32)
-                        .background(palette.ghostButtonBg)
+                        .font(FolioType.labelSemibold)
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                        .background(palette.surface)
                         .foregroundStyle(palette.primaryText)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .stroke(palette.border, lineWidth: hairline)
+                        )
                     }
                 }
             }
@@ -213,6 +232,7 @@ public struct ProjectsLibrarySheetView: View {
     public let onRequestEnableRecommendation: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
+    @State private var pendingDeleteProject: FolioProjectSummary?
 
     public init(
         store: SurfaceStore,
@@ -243,166 +263,195 @@ public struct ProjectsLibrarySheetView: View {
     }()
 
     public var body: some View {
-        NavigationStack {
-            ZStack {
-                palette.canvas.ignoresSafeArea()
+        VStack(spacing: 0) {
+            FolioSheetHeader(
+                title: "我的作品",
+                subtitle: "轻点切换草稿，原图始终留在系统相册",
+                palette: palette,
+                onDismiss: { dismiss() }
+            )
 
-                ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 18) {
-                        // Primary actions: Create New Roll / Append to Current
-                        HStack(spacing: 10) {
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 20) {
+                    // Primary actions: Create New Roll / Append to Current
+                    HStack(spacing: 10) {
+                        Button {
+                            FolioHaptics.trigger(.detent)
+                            dismiss()
+                            onCreateNewProject()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "plus.rectangle.on.folder")
+                                    .font(.system(size: 14, weight: .semibold))
+                                Text("新建一组")
+                                    .font(FolioType.bodySemibold)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 46)
+                            .background(palette.primaryButtonBg)
+                            .foregroundStyle(palette.primaryButtonFg)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+
+                        if !store.isViewingEmptyLanding && !store.isReadOnlyDemoSession && !store.snapshot.frames.isEmpty {
                             Button {
-                                FolioHaptics.selection()
+                                FolioHaptics.trigger(.detent)
                                 dismiss()
-                                onCreateNewProject()
+                                onAppendToCurrentProject()
                             } label: {
                                 HStack(spacing: 6) {
-                                    Image(systemName: "plus.rectangle.on.folder")
-                                        .font(.system(size: 14, weight: .semibold))
-                                    Text("新建一组")
-                                        .font(FolioFonts.action())
+                                    Image(systemName: "photo.badge.plus")
+                                        .font(.system(size: 14, weight: .medium))
+                                    Text("给当前加照片")
+                                        .font(FolioType.bodySemibold)
                                 }
                                 .frame(maxWidth: .infinity, minHeight: 46)
-                                .background(palette.primaryButtonBg)
-                                .foregroundStyle(palette.primaryButtonFg)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-
-                            if !store.isViewingEmptyLanding && !store.isReadOnlyDemoSession && !store.snapshot.frames.isEmpty {
-                                Button {
-                                    FolioHaptics.selection()
-                                    dismiss()
-                                    onAppendToCurrentProject()
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: "photo.badge.plus")
-                                            .font(.system(size: 14, weight: .medium))
-                                        Text("给当前加照片")
-                                            .font(FolioFonts.action())
-                                    }
-                                    .frame(maxWidth: .infinity, minHeight: 46)
-                                    .background(palette.ghostButtonBg)
-                                    .foregroundStyle(palette.primaryText)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-
-                        // Top row recommendation strip for returning users inside "我的作品"
-                        if let recController = recommendationController {
-                            projectsRecommendationTopRow(controller: recController)
-                        }
-
-                        // User projects list
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("我的作品（\(store.projectSummaries.count)）")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(palette.secondaryText)
-
-                            if store.projectSummaries.isEmpty {
-                                VStack(spacing: 8) {
-                                    Text("还没有保存的作品")
-                                        .font(.system(size: 14, weight: .medium))
-                                        .foregroundStyle(palette.primaryText)
-                                    Text("点上面的「新建一组」，挑几张最近喜欢的照片就行。")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(palette.secondaryText)
-                                        .multilineTextAlignment(.center)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 28)
-                                .padding(.horizontal, 16)
                                 .background(palette.surface)
+                                .foregroundStyle(palette.primaryText)
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                                         .stroke(palette.border, lineWidth: hairline)
                                 )
-                            } else {
-                                ForEach(store.projectSummaries) { project in
-                                    projectRow(project)
-                                }
-                            }
-                        }
-
-                        Rectangle().fill(palette.border).frame(height: hairline)
-
-                        // Independent read-only sample always separated at bottom
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("翻翻小样")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(palette.secondaryText)
-
-                            Button {
-                                FolioHaptics.selection()
-                                store.openReadOnlyDemoShowcase()
-                                dismiss()
-                            } label: {
-                                HStack(spacing: 12) {
-                                    GradedPhotoView(
-                                        assetToken: BuiltInFixtures.heroToken,
-                                        grade: nil,
-                                        tier: .analysis
-                                    )
-                                    .frame(width: 56, height: 56)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        HStack(spacing: 6) {
-                                            Text("京都散步小样")
-                                                .font(.system(size: 15, weight: .semibold))
-                                                .foregroundStyle(palette.primaryText)
-                                            Text("样刊")
-                                                .font(.system(size: 10, weight: .semibold))
-                                                .padding(.horizontal, 7)
-                                                .padding(.vertical, 2)
-                                                .background(palette.copperFill)
-                                                .foregroundStyle(palette.copperAccent)
-                                                .clipShape(Capsule())
-                                        }
-                                        Text("12 张样片 · 随便试试效果，不会动你的照片")
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(palette.secondaryText)
-                                    }
-
-                                    Spacer()
-
-                                    if store.isReadOnlyDemoSession {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(palette.copperAccent)
-                                    }
-                                }
-                                .padding(12)
-                                .background(palette.surface)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .stroke(
-                                            store.isReadOnlyDemoSession ? palette.copperAccent : palette.border,
-                                            lineWidth: store.isReadOnlyDemoSession ? 1.2 : hairline
-                                        )
-                                )
                             }
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(18)
-                }
-            }
-            .navigationTitle("我的作品")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") {
-                        dismiss()
+
+                    // Top row recommendation strip for returning users inside "我的作品"
+                    if let recController = recommendationController {
+                        projectsRecommendationTopRow(controller: recController)
                     }
-                    .font(FolioFonts.action())
-                    .foregroundStyle(palette.primaryText)
+
+                    // User projects list
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("展墙草稿")
+                                .font(FolioType.micro)
+                                .tracking(FolioType.microTracking)
+                                .foregroundStyle(palette.secondaryText)
+                            Spacer()
+                            Text(String(format: "%02d ROLLS", store.projectSummaries.count))
+                                .font(FolioType.mono)
+                                .monospacedDigit()
+                                .foregroundStyle(palette.secondaryText)
+                        }
+
+                        if store.projectSummaries.isEmpty {
+                            VStack(spacing: 8) {
+                                Text("还没有保存的作品")
+                                    .font(FolioType.bodySemibold)
+                                    .foregroundStyle(palette.primaryText)
+                                Text("点上面的「新建一组」，挑几张最近喜欢的照片就行。")
+                                    .font(FolioType.label)
+                                    .foregroundStyle(palette.secondaryText)
+                                    .multilineTextAlignment(.center)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 28)
+                            .padding(.horizontal, 16)
+                            .background(palette.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(palette.border, lineWidth: hairline)
+                            )
+                        } else {
+                            ForEach(store.projectSummaries) { project in
+                                projectRow(project)
+                            }
+                        }
+                    }
+
+                    Rectangle().fill(palette.border).frame(height: hairline)
+
+                    // Independent read-only sample always separated at bottom
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("翻翻小样")
+                            .font(FolioType.micro)
+                            .tracking(FolioType.microTracking)
+                            .foregroundStyle(palette.secondaryText)
+
+                        Button {
+                            FolioHaptics.trigger(.detent)
+                            store.openReadOnlyDemoShowcase()
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 12) {
+                                GradedPhotoView(
+                                    assetToken: BuiltInFixtures.heroToken,
+                                    grade: nil,
+                                    tier: .analysis
+                                )
+                                .frame(width: 56, height: 56)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text("京都散步小样")
+                                            .font(FolioType.bodySemibold)
+                                            .foregroundStyle(palette.primaryText)
+                                        Text("样刊")
+                                            .font(FolioType.micro)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(palette.copperFill)
+                                            .foregroundStyle(palette.copperAccent)
+                                            .clipShape(Capsule())
+                                    }
+                                    Text("12 张样片 · 随便试试效果，不会动你的照片")
+                                        .font(FolioType.label)
+                                        .foregroundStyle(palette.secondaryText)
+                                }
+
+                                Spacer()
+
+                                if store.isReadOnlyDemoSession {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(palette.copperAccent)
+                                }
+                            }
+                            .padding(12)
+                            .background(palette.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(
+                                        store.isReadOnlyDemoSession ? palette.copperAccent : palette.border,
+                                        lineWidth: store.isReadOnlyDemoSession ? 1.2 : hairline
+                                    )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+                .padding(.top, 18)
+                .padding(.bottom, 28)
+            }
+        }
+        .background(palette.canvas.ignoresSafeArea())
+        .confirmationDialog(
+            "删除这组作品？",
+            isPresented: Binding(
+                get: { pendingDeleteProject != nil },
+                set: { if !$0 { pendingDeleteProject = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let target = pendingDeleteProject {
+                Button("删除「\(target.title)」", role: .destructive) {
+                    FolioHaptics.trigger(.detent)
+                    _ = store.deleteProject(projectId: target.projectId)
+                    pendingDeleteProject = nil
+                }
+                Button("取消", role: .cancel) {
+                    pendingDeleteProject = nil
                 }
             }
+        } message: {
+            Text("只会移除零印里的排版草稿，手机系统相册里的原图完全不受影响。")
         }
     }
 
@@ -411,7 +460,7 @@ public struct ProjectsLibrarySheetView: View {
 
         return HStack(spacing: 12) {
             Button {
-                FolioHaptics.selection()
+                FolioHaptics.trigger(.detent)
                 _ = store.switchToProject(projectId: project.projectId)
                 dismiss()
             } label: {
@@ -432,11 +481,11 @@ public struct ProjectsLibrarySheetView: View {
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text(project.title)
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(FolioType.bodySemibold)
                             .foregroundStyle(palette.primaryText)
                             .lineLimit(1)
                         Text("共 \(project.totalPhotoCount) 张 · 选中 \(project.selectedPhotoCount) 张 · \(Self.dateFormatter.string(from: project.updatedAt))")
-                            .font(.system(size: 12))
+                            .font(FolioType.label)
                             .foregroundStyle(palette.secondaryText)
                             .lineLimit(1)
                     }
@@ -455,8 +504,7 @@ public struct ProjectsLibrarySheetView: View {
 
             Menu {
                 Button(role: .destructive) {
-                    FolioHaptics.lightImpact()
-                    _ = store.deleteProject(projectId: project.projectId)
+                    pendingDeleteProject = project
                 } label: {
                     Label("删除这组记录", systemImage: "trash")
                 }
@@ -464,7 +512,7 @@ public struct ProjectsLibrarySheetView: View {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(palette.secondaryText)
-                    .frame(width: 34, height: 44)
+                    .frame(width: 36, height: 44)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("更多操作")
@@ -473,9 +521,9 @@ public struct ProjectsLibrarySheetView: View {
         .padding(.trailing, 6)
         .padding(.vertical, 10)
         .background(palette.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(isCurrent ? palette.copperAccent : palette.border, lineWidth: isCurrent ? 1.2 : hairline)
         )
     }

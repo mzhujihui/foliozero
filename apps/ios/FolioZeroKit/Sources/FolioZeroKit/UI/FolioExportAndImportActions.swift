@@ -862,6 +862,9 @@ extension FolioZeroRootView {
 
         let wantsContactSheet = args.contains("--folio-contact-sheet=1")
         let wantsQuartzDate = args.contains("--folio-quartz-date=1")
+        let wantsPrivacySheet = args.contains("--folio-sheet=privacy")
+        let wantsMoreLayoutsSheet = args.contains("--folio-sheet=more-layouts")
+        let wantsDarkroomAfterImport = args.contains("--folio-open-darkroom=1")
 
         for arg in args {
             if arg == "--folio-landing=1" {
@@ -957,6 +960,15 @@ extension FolioZeroRootView {
                             if let dial = explicitDialArg {
                                 activeDialTab = dial
                             }
+                            if wantsPrivacySheet {
+                                showPrivacySheet = true
+                            } else if wantsMoreLayoutsSheet {
+                                showMoreLayoutsSheet = true
+                            } else if wantsDarkroomAfterImport,
+                                      let token = store.snapshot.coverAssetToken ?? store.snapshot.eligibleFrames.first?.assetToken
+                            {
+                                fineTuneTarget = FineTuneTargetItem(id: token, applyToGroupByDefault: true)
+                            }
                         }
                     }
                 }
@@ -1003,7 +1015,14 @@ extension FolioZeroRootView {
                 if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
                 showUnselectedPoolSheet = true
             } else if arg == "--folio-sheet=privacy" {
-                showPrivacySheet = true
+                if !args.contains("--folio-real-artboard=1") {
+                    showPrivacySheet = true
+                }
+            } else if arg == "--folio-sheet=more-layouts" {
+                if !args.contains("--folio-real-artboard=1") {
+                    if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
+                    showMoreLayoutsSheet = true
+                }
             } else if arg.hasPrefix("--folio-artboard=") {
                 let targetId = String(arg.dropFirst("--folio-artboard=".count))
                 let packs = ArtboardShowcaseStore.shared.packs
@@ -1011,9 +1030,11 @@ extension FolioZeroRootView {
                     activeArtboardPack = matched
                 }
             } else if arg == "--folio-open-darkroom=1" {
-                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
-                if let token = store.snapshot.coverAssetToken ?? store.snapshot.eligibleFrames.first?.assetToken {
-                    fineTuneTarget = FineTuneTargetItem(id: token, applyToGroupByDefault: true)
+                if !args.contains("--folio-real-artboard=1") {
+                    if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
+                    if let token = store.snapshot.coverAssetToken ?? store.snapshot.eligibleFrames.first?.assetToken {
+                        fineTuneTarget = FineTuneTargetItem(id: token, applyToGroupByDefault: true)
+                    }
                 }
             }
         }

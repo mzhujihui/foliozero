@@ -943,12 +943,12 @@ public struct FolioDialRail: View {
                                 .font(FolioType.bodySemibold)
                                 .lineLimit(1)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .frame(maxWidth: .infinity, minHeight: 46)
                         .background(palette.emeraldFill)
                         .foregroundStyle(palette.emeraldText)
-                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .stroke(palette.emeraldStroke, lineWidth: 1.0)
                         )
                     }
@@ -957,14 +957,14 @@ public struct FolioDialRail: View {
                     Button("再存一份") {
                         onTriggerRepeatSave()
                     }
-                    .font(FolioType.label)
+                    .font(FolioType.labelSemibold)
                     .foregroundStyle(palette.secondaryText)
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 44)
-                    .background(palette.surface.opacity(0.65))
-                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 46)
+                    .background(palette.surface.opacity(0.75))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .stroke(palette.border, lineWidth: hairline)
                     )
                 }
@@ -980,18 +980,18 @@ public struct FolioDialRail: View {
                                     .tint(palette.copperAccent)
                             } else {
                                 Image(systemName: "arrow.down.to.line.compact")
-                                    .font(.system(size: 13, weight: .semibold))
+                                    .font(.system(size: 14, weight: .semibold))
                             }
                             Text(isSavingExport ? exportProgressMessage : exportActionTitle)
                                 .font(FolioType.bodySemibold)
                                 .lineLimit(1)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .frame(maxWidth: .infinity, minHeight: 46)
                         .background(palette.copperFill)
                         .foregroundStyle(palette.copperAccent)
-                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .stroke(palette.copperAccent, lineWidth: 1.1)
                         )
                     }
@@ -1002,19 +1002,19 @@ public struct FolioDialRail: View {
                     Button {
                         onCopyCaption()
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             Image(systemName: copiedCaptionRecently ? "checkmark" : "doc.on.doc")
                                 .font(.system(size: 12, weight: .semibold))
                             Text(copiedCaptionRecently ? "已复制" : "配文")
                                 .font(FolioType.labelSemibold)
                         }
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 44)
-                        .background(copiedCaptionRecently ? palette.emeraldFill : palette.surface.opacity(0.70))
+                        .padding(.horizontal, 13)
+                        .frame(minHeight: 46)
+                        .background(copiedCaptionRecently ? palette.emeraldFill : palette.surface.opacity(0.78))
                         .foregroundStyle(copiedCaptionRecently ? palette.emeraldText : palette.primaryText)
-                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .stroke(copiedCaptionRecently ? palette.emeraldStroke : palette.border, lineWidth: hairline)
                         )
                     }
@@ -1198,10 +1198,10 @@ public struct FolioDialRail: View {
     // MARK: - Contextual State B: Keyboard-Docked Inline Text Editor (Replaces 230pt Sheet)
 
     private func inlineKeyboardTextBar(slot: FolioInlineTextSlot) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             if slot == .posterTitle && !suggestedTitles.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 8) {
                         ForEach(suggestedTitles.prefix(3), id: \.self) { cand in
                             Button {
                                 FolioHaptics.trigger(.detent)
@@ -1212,9 +1212,9 @@ public struct FolioDialRail: View {
                                 Text(cand)
                                     .font(FolioType.label)
                                     .foregroundStyle(palette.primaryText)
-                                    .padding(.horizontal, 10)
-                                    .frame(minHeight: 30)
-                                    .background(palette.surface.opacity(0.8))
+                                    .padding(.horizontal, 12)
+                                    .frame(minHeight: 32)
+                                    .background(palette.surface.opacity(0.88))
                                     .clipShape(Capsule())
                                     .overlay(Capsule().stroke(palette.border, lineWidth: hairline))
                             }
@@ -1234,17 +1234,21 @@ public struct FolioDialRail: View {
                         onCommitInlineText(slot, inlineTextDraft)
                         inlineTextSlot = nil
                     }
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 40)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 44)
                     .background(palette.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(palette.copperAccent, lineWidth: 1.0)
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(
+                                isInlineFieldFocused ? palette.copperAccent : palette.copperStroke,
+                                lineWidth: isInlineFieldFocused ? 1.2 : 1.0
+                            )
                     )
 
                 if !inlineTextDraft.isEmpty {
                     Button {
+                        FolioHaptics.trigger(.detent)
                         inlineTextDraft = ""
                         onCommitInlineText(slot, "")
                         inlineTextSlot = nil
@@ -1252,28 +1256,37 @@ public struct FolioDialRail: View {
                         Image(systemName: "trash")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(palette.secondaryText)
-                            .frame(width: 36, height: 40)
-                            .background(palette.surface.opacity(0.65))
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .frame(width: 42, height: 44)
+                            .background(palette.surface.opacity(0.75))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(palette.border, lineWidth: hairline)
+                            )
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("清空并收起")
                 }
 
                 Button("完成") {
+                    FolioHaptics.trigger(.detent)
                     onCommitInlineText(slot, inlineTextDraft)
                     inlineTextSlot = nil
                 }
-                .font(FolioType.labelSemibold)
+                .font(FolioType.bodySemibold)
                 .foregroundStyle(palette.copperAccent)
-                .padding(.horizontal, 12)
-                .frame(minHeight: 40)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 44)
                 .background(palette.copperFill)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(palette.copperStroke, lineWidth: 1.0)
+                )
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
     }
 
     // MARK: - Live Film-Stock Preview Thumbnails (True 33^3 LUT Render on Hero Frame)
@@ -1325,8 +1338,8 @@ public struct FolioDialRail: View {
     }
 }
 
-/// Clean secondary sheet for long-tail editorial layouts (小票单 / 拍立得 / 胶片印样 / 萌宠记 / 标本陈列 / 双联画册...)
-/// and 3 explicit paper tone swatches (keeps the primary screen completely free of 13-capsule clutter).
+/// Clean gallery-grade secondary sheet for specialized layouts (小票单 / 拍立得 / 胶片印样 / 萌宠记 / 标本陈列 / 双联画册...)
+/// and 3 tactile rounded paper tone swatch cards.
 public struct FolioMoreLayoutsSheet: View {
     @ObservedObject public var store: SurfaceStore
     public let palette: DarkroomPalette
@@ -1352,20 +1365,45 @@ public struct FolioMoreLayoutsSheet: View {
         return RealPhotoArtboardLayoutKind.allCases.filter { !flagshipSet.contains($0) }
     }
 
+    private func layoutIconName(for kind: RealPhotoArtboardLayoutKind) -> String {
+        switch kind {
+        case .diningReceipt: return "doc.text"
+        case .polaroidNote: return "photo.on.rectangle.angled"
+        case .contactSheet: return "film"
+        case .petJournal: return "pawprint"
+        case .typologyGrid: return "square.grid.2x2"
+        case .editorialDiptych: return "rectangle.split.2x1"
+        case .outingTicket: return "ticket"
+        case .fromStart: return "clock.arrow.circlepath"
+        case .magazinePage: return "book.pages"
+        case .thisMoment: return "sparkles.rectangle.stack"
+        case .coverBleed, .atmosphericPlate, .colorField, .cinemaSequence:
+            return "rectangle.portrait"
+        }
+    }
+
     public var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            FolioSheetHeader(
+                title: "更多版式与相纸",
+                subtitle: "挑选相纸底色或特色构图",
+                palette: palette,
+                onDismiss: { dismiss() }
+            )
+
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 18) {
-                    // Section 1: Explicit 3 Paper Moods
+                VStack(alignment: .leading, spacing: 22) {
+                    // Section 1: 3 Tactile Rounded Paper Swatch Cards
                     VStack(alignment: .leading, spacing: 10) {
                         Text("相纸底色")
-                            .font(FolioType.labelSemibold)
+                            .font(FolioType.micro)
+                            .tracking(FolioType.microTracking)
                             .foregroundStyle(palette.secondaryText)
 
-                        let moods: [(idx: Int, name: String, desc: String, color: Color)] = [
-                            (0, "温润棉纸", "自然暖白质感", palette.paperSwatchWarm),
-                            (1, "画廊素白", "清透呼吸留白", palette.paperSwatchAiry),
-                            (2, "深邃暗房", "低明度高对比", palette.paperSwatchDarkroom),
+                        let moods: [(idx: Int, name: String, desc: String, color: Color, isDarkSwatch: Bool)] = [
+                            (0, "温润棉纸", "自然暖白", palette.paperSwatchWarm, false),
+                            (1, "画廊素白", "清透留白", palette.paperSwatchAiry, false),
+                            (2, "深邃暗房", "低明高对比", palette.paperSwatchDarkroom, true),
                         ]
                         HStack(spacing: 10) {
                             ForEach(moods, id: \.idx) { mood in
@@ -1374,41 +1412,68 @@ public struct FolioMoreLayoutsSheet: View {
                                     FolioHaptics.trigger(.detent)
                                     store.setArtboardToneVariant(mood.idx)
                                 } label: {
-                                    HStack(spacing: 8) {
-                                        Circle()
-                                            .fill(mood.color)
-                                            .frame(width: 20, height: 20)
-                                            .overlay(Circle().stroke(palette.strongBorder, lineWidth: hairline))
-                                        VStack(alignment: .leading, spacing: 1) {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        ZStack(alignment: .topTrailing) {
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .fill(mood.color)
+                                                .frame(height: 44)
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                        .stroke(
+                                                            mood.isDarkSwatch ? Color.white.opacity(0.16) : Color.black.opacity(0.10),
+                                                            lineWidth: hairline
+                                                        )
+                                                )
+
+                                            if selected {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .font(.system(size: 14, weight: .semibold))
+                                                    .foregroundStyle(palette.copperAccent)
+                                                    .padding(6)
+                                            }
+                                        }
+
+                                        VStack(alignment: .leading, spacing: 2) {
                                             Text(mood.name)
                                                 .font(FolioType.labelSemibold)
                                                 .foregroundStyle(selected ? palette.copperAccent : palette.primaryText)
+                                                .lineLimit(1)
                                             Text(mood.desc)
                                                 .font(FolioType.micro)
                                                 .foregroundStyle(palette.secondaryText)
+                                                .lineLimit(1)
                                         }
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(10)
                                     .background(selected ? palette.copperFill : palette.surface)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                                     .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
                                             .stroke(selected ? palette.copperAccent : palette.border, lineWidth: selected ? 1.2 : hairline)
                                     )
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityIdentifier("more_layouts_paper_\(mood.idx)")
                             }
                         }
                     }
 
-                    // Section 2: Long-Tail Specialized Layouts
+                    // Section 2: Clean 2-Column Gallery Layout Grid
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("更多特色版式")
-                            .font(FolioType.labelSemibold)
-                            .foregroundStyle(palette.secondaryText)
+                        HStack {
+                            Text("更多特色版式")
+                                .font(FolioType.micro)
+                                .tracking(FolioType.microTracking)
+                                .foregroundStyle(palette.secondaryText)
+                            Spacer()
+                            Text(String(format: "%02d LAYOUTS", longTailLayouts.count))
+                                .font(FolioType.mono)
+                                .monospacedDigit()
+                                .foregroundStyle(palette.secondaryText)
+                        }
 
-                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                             ForEach(longTailLayouts) { kind in
                                 let selected = (draft.stylePack == nil && draft.layoutKind == kind)
                                 Button {
@@ -1416,21 +1481,36 @@ public struct FolioMoreLayoutsSheet: View {
                                     store.setArtboardLayoutKind(kind)
                                     dismiss()
                                 } label: {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(kind.displayTitle)
-                                            .font(FolioType.bodySemibold)
-                                            .foregroundStyle(selected ? palette.copperAccent : palette.primaryText)
-                                        Text(kind.subtitle)
-                                            .font(FolioType.micro)
-                                            .foregroundStyle(palette.secondaryText)
-                                            .lineLimit(2)
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        HStack {
+                                            Image(systemName: layoutIconName(for: kind))
+                                                .font(.system(size: 14, weight: .medium))
+                                                .foregroundStyle(selected ? palette.copperAccent : palette.secondaryText)
+                                            Spacer()
+                                            if selected {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .font(.system(size: 14, weight: .semibold))
+                                                    .foregroundStyle(palette.copperAccent)
+                                            }
+                                        }
+
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(kind.displayTitle)
+                                                .font(FolioType.bodySemibold)
+                                                .foregroundStyle(selected ? palette.copperAccent : palette.primaryText)
+                                                .lineLimit(1)
+                                            Text(kind.subtitle)
+                                                .font(FolioType.micro)
+                                                .foregroundStyle(palette.secondaryText)
+                                                .lineLimit(2)
+                                        }
                                     }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(12)
+                                    .frame(maxWidth: .infinity, minHeight: 84, alignment: .topLeading)
+                                    .padding(13)
                                     .background(selected ? palette.copperFill : palette.surface)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                                     .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
                                             .stroke(selected ? palette.copperAccent : palette.border, lineWidth: selected ? 1.2 : hairline)
                                     )
                                 }
@@ -1441,46 +1521,51 @@ public struct FolioMoreLayoutsSheet: View {
 
                     if let onRequestCustomCompose {
                         Button {
+                            FolioHaptics.trigger(.detent)
                             dismiss()
                             onRequestCustomCompose()
                         } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "wand.and.stars")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(palette.copperAccent)
-                                Text("自由构图重排")
-                                    .font(FolioType.labelSemibold)
-                                    .foregroundStyle(palette.primaryText)
+                            HStack(spacing: 10) {
+                                ZStack {
+                                    Circle()
+                                        .fill(palette.copperFill)
+                                        .frame(width: 34, height: 34)
+                                    Image(systemName: "wand.and.stars")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(palette.copperAccent)
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("自由构图重排")
+                                        .font(FolioType.bodySemibold)
+                                        .foregroundStyle(palette.primaryText)
+                                    Text("写一句想要的画面感觉，保留已钉主角")
+                                        .font(FolioType.micro)
+                                        .foregroundStyle(palette.secondaryText)
+                                }
                                 Spacer()
                                 Image(systemName: "chevron.right")
-                                    .font(.system(size: 11, weight: .semibold))
+                                    .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(palette.secondaryText)
                             }
                             .padding(.horizontal, 14)
-                            .frame(minHeight: 44)
+                            .padding(.vertical, 12)
                             .background(palette.surface)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
                                     .stroke(palette.border, lineWidth: hairline)
                             )
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(16)
-            }
-            .background(palette.canvas.ignoresSafeArea())
-            .navigationTitle("更多版式与相纸")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
-                        .font(FolioType.labelSemibold)
-                        .foregroundStyle(palette.copperAccent)
-                }
+                .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+                .padding(.top, 18)
+                .padding(.bottom, 28)
             }
         }
+        .background(palette.canvas.ignoresSafeArea())
+        .accessibilityIdentifier("more_layouts_sheet")
     }
 }
 #endif

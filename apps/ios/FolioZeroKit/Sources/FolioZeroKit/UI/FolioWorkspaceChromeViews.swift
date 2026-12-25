@@ -65,13 +65,13 @@ extension FolioZeroRootView {
 
         return VStack(spacing: 0) {
             minimalTopBar(metrics: metrics, chromePalette: chromePalette)
-                .frame(height: 44)
-                .padding(.horizontal, 16)
+                .frame(height: FolioChromeLayout.topBarHeight)
+                .padding(.horizontal, FolioChromeLayout.horizontalPadding)
 
             if store.isReadOnlyDemoSession {
                 demoShowcaseQuickSwitchRow(chromePalette: chromePalette)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 4)
+                    .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+                    .padding(.bottom, 6)
             }
 
             // Full-bleed Gallery Stage (Poster & Multi-Page Zine occupy exact remaining stage height with zero scroll clipping)
@@ -216,29 +216,36 @@ extension FolioZeroRootView {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             // Bottom Floating Feedback (toast / undo banner) + Sole Brushed-Aluminum 4-Tab Dial Rail
-            VStack(spacing: 6) {
+            VStack(spacing: 8) {
                 if let toastMessage {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 7) {
                         Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(chromePalette.emeraldText)
                         Text(toastMessage)
-                            .font(FolioType.label)
+                            .font(FolioType.labelSemibold)
                             .foregroundStyle(chromePalette.primaryText)
                             .lineLimit(1)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
                     .background(chromePalette.dockSurface)
                     .clipShape(Capsule())
                     .overlay(Capsule().stroke(chromePalette.border, lineWidth: hairline))
+                    .shadow(
+                        color: Color.black.opacity(chromePalette.isDark ? 0.38 : 0.10),
+                        radius: 10,
+                        x: 0,
+                        y: 4
+                    )
+                    .padding(.horizontal, 8)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 } else if let banner = store.statusBanner,
                           store.canUndo,
                           let undoLabel = store.lastUndoActionLabel,
                           inlineTextSlot == nil
                 {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 10) {
                         Text(banner)
                             .font(FolioType.label)
                             .foregroundStyle(chromePalette.primaryText)
@@ -249,6 +256,10 @@ extension FolioZeroRootView {
                         }
                         .font(FolioType.labelSemibold)
                         .foregroundStyle(chromePalette.copperAccent)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 30)
+                        .background(chromePalette.copperFill)
+                        .clipShape(Capsule())
                         Button {
                             store.setStatusBanner(nil)
                         } label: {
@@ -257,12 +268,21 @@ extension FolioZeroRootView {
                                 .foregroundStyle(chromePalette.secondaryText)
                                 .frame(width: 28, height: 28)
                         }
+                        .buttonStyle(.plain)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
+                    .padding(.leading, 14)
+                    .padding(.trailing, 8)
+                    .padding(.vertical, 6)
                     .background(chromePalette.dockSurface)
                     .clipShape(Capsule())
                     .overlay(Capsule().stroke(chromePalette.border, lineWidth: hairline))
+                    .shadow(
+                        color: Color.black.opacity(chromePalette.isDark ? 0.34 : 0.08),
+                        radius: 8,
+                        x: 0,
+                        y: 3
+                    )
+                    .padding(.horizontal, 8)
                     .transition(.opacity)
                 }
 
@@ -482,7 +502,7 @@ extension FolioZeroRootView {
         triggerDirectSaveForCurrentMode(forceRepeatWrite: forceRepeatWrite)
     }
 
-    // MARK: - Minimal 44pt Transparent Top Bar (`‹ 画廊 | 01 / 05 | ⋯`, Zero Format Tabs!)
+    // MARK: - Minimal 52pt Symmetrical Top Bar (`‹ 画廊 | 01 / 05 | ⋯`, Zero Format Tabs!)
 
     private var isMultiPageContactSheetCapable: Bool {
         store.snapshot.publishMode == .xiaohongshuCarousel
@@ -514,32 +534,8 @@ extension FolioZeroRootView {
         let mode = store.snapshot.publishMode
         let canToggleContactSheet = isMultiPageContactSheetCapable
 
-        return HStack(spacing: 8) {
-            // Left: `‹ 画廊` returns directly to Gallery Wall Home
-            Button {
-                FolioHaptics.trigger(.detent)
-                selectedAssetToken = nil
-                isShowingContactSheet = false
-                activeDialTab = nil
-                store.openGalleryWall()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text("画廊")
-                        .font(FolioType.labelSemibold)
-                }
-                .foregroundStyle(chromePalette.primaryText)
-                .frame(minWidth: 56, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("返回作品画廊墙")
-            .accessibilityIdentifier("stage_topbar_gallery_back")
-
-            Spacer(minLength: 4)
-
-            // Center: Monospaced readout (`01 / 05` style index, or `01 / 06` tappable Contact Sheet toggle in multi-page zine)
+        return ZStack {
+            // Center: Strictly optically centered monospaced readout (interactive pill vs quiet readout)
             Button {
                 FolioHaptics.trigger(.detent)
                 if canToggleContactSheet {
@@ -558,120 +554,149 @@ extension FolioZeroRootView {
             } label: {
                 HStack(spacing: 6) {
                     Text(topBarCenterReadoutText)
-                        .font(FolioType.monoSemibold)
+                        .font(FolioType.labelMono)
+                        .tracking(1.0)
                         .monospacedDigit()
                         .foregroundStyle(isShowingContactSheet ? chromePalette.copperAccent : chromePalette.primaryText)
 
                     if canToggleContactSheet {
                         Image(systemName: isShowingContactSheet ? "rectangle.portrait" : "square.grid.2x2")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(isShowingContactSheet ? chromePalette.copperAccent : chromePalette.secondaryText)
                     }
                 }
-                .padding(.horizontal, 12)
-                .frame(minHeight: 34)
+                .padding(.horizontal, canToggleContactSheet ? 14 : 10)
+                .frame(height: 34)
                 .background(
-                    isShowingContactSheet
-                        ? chromePalette.copperFill
+                    canToggleContactSheet
+                        ? (isShowingContactSheet ? chromePalette.copperFill : chromePalette.surface.opacity(chromePalette.isDark ? 0.90 : 0.86))
                         : Color.clear
                 )
                 .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(
+                            canToggleContactSheet
+                                ? (isShowingContactSheet ? chromePalette.copperStroke : chromePalette.border.opacity(0.85))
+                                : Color.clear,
+                            lineWidth: isShowingContactSheet ? 1.0 : hairline
+                        )
+                )
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(canToggleContactSheet ? "页码 \(topBarCenterReadoutText)，轻点切换整本印样总览" : "当前流派序位 \(topBarCenterReadoutText)")
             .accessibilityIdentifier("stage_topbar_page_counter")
 
-            Spacer(minLength: 4)
-
-            // Right: Sole `⋯` menu (appearance, privacy, add photos, unselected pool, demo)
-            Menu {
+            HStack(spacing: 8) {
+                // Left: Sculpted `‹ 画廊` capsule returns directly to Gallery Wall Home
                 Button {
-                    openPhotoPicker(createNewProject: false)
+                    FolioHaptics.trigger(.detent)
+                    selectedAssetToken = nil
+                    isShowingContactSheet = false
+                    activeDialTab = nil
+                    store.openGalleryWall()
                 } label: {
-                    Label("加照片到这组", systemImage: "photo.badge.plus")
+                    FolioTopBarBackCapsule(title: "画廊", palette: chromePalette)
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("返回作品画廊墙")
+                .accessibilityIdentifier("stage_topbar_gallery_back")
 
-                Button {
-                    openPhotoPicker(createNewProject: true)
-                } label: {
-                    Label("新建一组照片", systemImage: "plus.rectangle.on.folder")
-                }
+                Spacer(minLength: 8)
 
-                Divider()
-
-                Button {
-                    showUnselectedPoolSheet = true
-                } label: {
-                    Label(
-                        unselectedCount > 0 ? "备选照片（\(unselectedCount)）" : "备选照片",
-                        systemImage: "photo.stack"
-                    )
-                }
-
-                if mode == .longFormZine {
+                // Right: Tactile 36pt circular `⋯` menu balanced against left back capsule
+                Menu {
                     Button {
-                        draftStyle = store.snapshot.narrativeStyle
-                        draftAnchor = store.snapshot.narrativeAnchor ?? ""
-                        draftError = nil
-                        showLayoutStyleSheet = true
+                        openPhotoPicker(createNewProject: false)
                     } label: {
-                        Label("换长图版式", systemImage: "rectangle.grid.1x2")
+                        Label("加照片到这组", systemImage: "photo.badge.plus")
                     }
-                }
 
-                Divider()
+                    Button {
+                        openPhotoPicker(createNewProject: true)
+                    } label: {
+                        Label("新建一组照片", systemImage: "plus.rectangle.on.folder")
+                    }
 
-                Menu("外观") {
-                    ForEach(FolioThemePreference.allCases, id: \.self) { pref in
+                    Divider()
+
+                    Button {
+                        showUnselectedPoolSheet = true
+                    } label: {
+                        Label(
+                            unselectedCount > 0 ? "备选照片（\(unselectedCount)）" : "备选照片",
+                            systemImage: "photo.stack"
+                        )
+                    }
+
+                    if mode == .longFormZine {
                         Button {
-                            store.setThemePreference(pref)
+                            draftStyle = store.snapshot.narrativeStyle
+                            draftAnchor = store.snapshot.narrativeAnchor ?? ""
+                            draftError = nil
+                            showLayoutStyleSheet = true
                         } label: {
-                            if store.snapshot.themePreference == pref {
-                                Label(pref.label, systemImage: "checkmark")
-                            } else {
-                                Text(pref.label)
+                            Label("换长图版式", systemImage: "rectangle.grid.1x2")
+                        }
+                    }
+
+                    Divider()
+
+                    Menu("外观") {
+                        ForEach(FolioThemePreference.allCases, id: \.self) { pref in
+                            Button {
+                                store.setThemePreference(pref)
+                            } label: {
+                                if store.snapshot.themePreference == pref {
+                                    Label(pref.label, systemImage: "checkmark")
+                                } else {
+                                    Text(pref.label)
+                                }
                             }
                         }
                     }
-                }
 
-                if !store.savedSceneStylePreferences.isEmpty {
-                    Button {
-                        store.clearSavedStylePreferences()
-                    } label: {
-                        Label("重置常用风格", systemImage: "arrow.counterclockwise")
+                    if !store.savedSceneStylePreferences.isEmpty {
+                        Button {
+                            store.clearSavedStylePreferences()
+                        } label: {
+                            Label("重置常用风格", systemImage: "arrow.counterclockwise")
+                        }
                     }
-                }
 
-                Button {
-                    showPrivacySheet = true
+                    Button {
+                        showPrivacySheet = true
+                    } label: {
+                        Label("隐私与安心", systemImage: "checkmark.shield")
+                    }
+
+                    if !store.isReadOnlyDemoSession {
+                        Button {
+                            store.openReadOnlyDemoShowcase(kind: .concreteAndSun)
+                        } label: {
+                            Label("翻翻 3 组小样", systemImage: "sparkles.rectangle.stack")
+                        }
+                    } else {
+                        Button {
+                            store.openGalleryWall()
+                        } label: {
+                            Label("退出小样", systemImage: "xmark.circle")
+                        }
+                    }
                 } label: {
-                    Label("隐私与安心", systemImage: "checkmark.shield")
+                    FolioTopBarCircleGlyph(
+                        systemName: "ellipsis",
+                        palette: chromePalette,
+                        iconSize: 15,
+                        iconWeight: .semibold,
+                        hitAlignment: .trailing
+                    )
                 }
-
-                if !store.isReadOnlyDemoSession {
-                    Button {
-                        store.openReadOnlyDemoShowcase(kind: .concreteAndSun)
-                    } label: {
-                        Label("翻翻 3 组小样", systemImage: "sparkles.rectangle.stack")
-                    }
-                } else {
-                    Button {
-                        store.openGalleryWall()
-                    } label: {
-                        Label("退出小样", systemImage: "xmark.circle")
-                    }
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(chromePalette.primaryText)
-                    .frame(width: 56, height: 44, alignment: .trailing)
-                    .contentShape(Rectangle())
+                .accessibilityLabel("更多选项")
+                .accessibilityIdentifier("stage_topbar_more_menu")
             }
-            .accessibilityLabel("更多选项")
-            .accessibilityIdentifier("stage_topbar_more_menu")
         }
     }
 
@@ -749,84 +774,93 @@ extension FolioZeroRootView {
             "胶片接触印样 · 时间注脚",
             "轻盈日系画册 · 暖棉纸质感",
         ]
-        return NavigationStack {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("说说你想要的氛围或排版方向，系统会结合每张照片的构图与光影重新编排，自动避让笑脸并保留已钉住的主角。")
-                    .font(FolioType.label)
-                    .foregroundStyle(palette.secondaryText)
-                    .lineSpacing(2)
+        return VStack(spacing: 0) {
+            FolioSheetHeader(
+                title: "自由构图重排",
+                subtitle: "写下想要的氛围，保留已钉住的主角",
+                palette: palette,
+                onDismiss: { showCustomComposeSheet = false }
+            )
 
-                TextField("描述想要的画面感觉（留空则自动读图编排）", text: $customComposePromptDraft)
-                    .font(FolioType.body)
-                    .foregroundStyle(palette.primaryText)
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 44)
-                    .background(palette.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(palette.copperStroke, lineWidth: 1)
-                    )
-                    .submitLabel(.go)
-                    .onSubmit {
-                        submitCustomComposePrompt()
-                    }
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 7) {
-                        ForEach(inspirationChips, id: \.self) { chip in
-                            Button {
-                                customComposePromptDraft = chip
-                                customComposePromptError = nil
-                            } label: {
-                                Text(chip)
-                                    .font(FolioType.label)
-                                    .foregroundStyle(palette.primaryText)
-                                    .padding(.horizontal, 11)
-                                    .padding(.vertical, 6)
-                                    .background(palette.ghostButtonBg)
-                                    .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
-                if let customComposePromptError {
-                    Text(customComposePromptError)
-                        .font(FolioType.label)
-                        .foregroundStyle(palette.dangerText)
-                }
-
-                Button {
-                    submitCustomComposePrompt()
-                } label: {
-                    Text(customComposePromptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "自动读图重新编排" : "按这个想法重排")
-                        .font(FolioType.bodySemibold)
-                        .frame(maxWidth: .infinity, minHeight: 46)
-                        .background(palette.copperFill)
-                        .foregroundStyle(palette.copperAccent)
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 16) {
+                    TextField("描述想要的画面感觉（留空则自动读图编排）", text: $customComposePromptDraft)
+                        .font(FolioType.body)
+                        .foregroundStyle(palette.primaryText)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 48)
+                        .background(palette.surface)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(palette.copperAccent, lineWidth: 1.0)
+                                .stroke(palette.copperStroke, lineWidth: 1.0)
                         )
-                }
-                .buttonStyle(.plain)
+                        .submitLabel(.go)
+                        .onSubmit {
+                            submitCustomComposePrompt()
+                        }
 
-                Spacer(minLength: 0)
-            }
-            .padding(18)
-            .background(palette.canvas.ignoresSafeArea())
-            .navigationTitle("自由构图重排")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") { showCustomComposeSheet = false }
-                        .foregroundStyle(palette.secondaryText)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("灵感方向")
+                            .font(FolioType.micro)
+                            .tracking(FolioType.microTracking)
+                            .foregroundStyle(palette.secondaryText)
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(inspirationChips, id: \.self) { chip in
+                                    Button {
+                                        FolioHaptics.trigger(.detent)
+                                        customComposePromptDraft = chip
+                                        customComposePromptError = nil
+                                    } label: {
+                                        Text(chip)
+                                            .font(FolioType.label)
+                                            .foregroundStyle(palette.primaryText)
+                                            .padding(.horizontal, 12)
+                                            .frame(minHeight: 34)
+                                            .background(palette.surface)
+                                            .clipShape(Capsule())
+                                            .overlay(
+                                                Capsule()
+                                                    .stroke(palette.border, lineWidth: hairline)
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+
+                    if let customComposePromptError {
+                        Text(customComposePromptError)
+                            .font(FolioType.label)
+                            .foregroundStyle(palette.dangerText)
+                    }
+
+                    Button {
+                        FolioHaptics.trigger(.detent)
+                        submitCustomComposePrompt()
+                    } label: {
+                        Text(customComposePromptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "自动读图重新编排" : "按这个想法重排")
+                            .font(FolioType.bodySemibold)
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .background(palette.copperFill)
+                            .foregroundStyle(palette.copperAccent)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(palette.copperAccent, lineWidth: 1.0)
+                            )
+                    }
+                    .buttonStyle(.plain)
                 }
+                .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+                .padding(.top, 16)
+                .padding(.bottom, 24)
             }
         }
+        .background(palette.canvas.ignoresSafeArea())
     }
 
     private func submitCustomComposePrompt() {
@@ -851,30 +885,41 @@ extension FolioZeroRootView {
     // MARK: - Simplified Layer 3 Long-Form Layout Picker Sheet
 
     var simplifiedLayoutStyleSheet: some View {
-        NavigationStack {
-            ZStack {
-                palette.canvas.ignoresSafeArea()
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("选一种长图排布（已固定的照片永远保留）")
-                        .font(FolioType.label)
-                        .foregroundStyle(palette.secondaryText)
+        VStack(spacing: 0) {
+            FolioSheetHeader(
+                title: "换长图版式",
+                subtitle: "已固定的照片永远保留",
+                palette: palette,
+                onDismiss: { showLayoutStyleSheet = false }
+            )
 
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 16) {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                         ForEach(NarrativeStyle.allCases, id: \.self) { style in
                             let selected = draftStyle == style
                             Button {
+                                FolioHaptics.trigger(.detent)
                                 draftStyle = style
                             } label: {
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text(style.displayName)
-                                        .font(FolioType.bodySemibold)
-                                        .foregroundStyle(selected ? palette.copperAccent : palette.primaryText)
+                                    HStack {
+                                        Text(style.displayName)
+                                            .font(FolioType.bodySemibold)
+                                            .foregroundStyle(selected ? palette.copperAccent : palette.primaryText)
+                                        Spacer(minLength: 4)
+                                        if selected {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.system(size: 14, weight: .semibold))
+                                                .foregroundStyle(palette.copperAccent)
+                                        }
+                                    }
                                     Text(style.layoutHint)
                                         .font(FolioType.micro)
                                         .foregroundStyle(palette.secondaryText)
                                         .lineLimit(2)
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(maxWidth: .infinity, minHeight: 74, alignment: .topLeading)
                                 .padding(12)
                                 .background(selected ? palette.copperFill : palette.surface)
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -890,12 +935,12 @@ extension FolioZeroRootView {
                     TextField("标题（选填，不填按拍摄时间命名）", text: $draftAnchor)
                         .font(FolioType.body)
                         .foregroundStyle(palette.primaryText)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 44)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 46)
                         .background(palette.surface)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .stroke(palette.border, lineWidth: hairline)
                         )
 
@@ -905,9 +950,8 @@ extension FolioZeroRootView {
                             .foregroundStyle(palette.dangerText)
                     }
 
-                    Spacer()
-
                     Button {
+                        FolioHaptics.trigger(.detent)
                         applyLayoutStyleSelection()
                     } label: {
                         Text("应用版式")
@@ -924,17 +968,12 @@ extension FolioZeroRootView {
                     .buttonStyle(.plain)
                     .disabled(isRelayoutRunning)
                 }
-                .padding(18)
-            }
-            .navigationTitle("换长图版式")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") { showLayoutStyleSheet = false }
-                        .foregroundStyle(palette.secondaryText)
-                }
+                .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+                .padding(.top, 16)
+                .padding(.bottom, 24)
             }
         }
+        .background(palette.canvas.ignoresSafeArea())
     }
 
     // MARK: - Busy Overlay

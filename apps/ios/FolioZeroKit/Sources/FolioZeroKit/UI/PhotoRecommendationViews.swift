@@ -182,64 +182,68 @@ struct RecommendationConsentExplainerSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                palette.canvas.ignoresSafeArea()
+        VStack(spacing: 0) {
+            FolioSheetHeader(
+                title: "自动发现可冲洗胶卷",
+                subtitle: "按时间地点安静成卷，一切只在手机内完成",
+                palette: palette,
+                onDismiss: { dismiss() }
+            )
+
+            ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 18) {
                     HStack(spacing: 12) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .fill(palette.copperFill)
-                                .frame(width: 48, height: 48)
+                                .frame(width: 46, height: 46)
                             Image(systemName: "photo.stack.fill")
-                                .font(.system(size: 20, weight: .medium))
+                                .font(.system(size: 19, weight: .medium))
                                 .foregroundStyle(palette.copperAccent)
                         }
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("要不要从最近的照片里帮你挑几组？")
-                                .font(.system(size: 17, weight: .semibold))
+                            Text("从最近的照片里帮你挑几卷？")
+                                .font(FolioType.bodySemibold)
                                 .foregroundStyle(palette.primaryText)
-                            Text("可以选「允许访问所有照片」，也可以只挑几张给我看")
-                                .font(.system(size: 13))
+                            Text("可以开放全部照片，也可以只挑几张给我看")
+                                .font(FolioType.label)
                                 .foregroundStyle(palette.secondaryText)
                         }
                     }
 
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 14) {
                         explainerRow(
                             icon: "iphone",
                             title: "只在打开时安静整理",
-                            detail: "看看最近一起拍的照片，自动跳过截图和票据，不会在后台乱扫。"
+                            detail: "按拍摄节奏自动成卷，跳过截图和票据，不会在后台扫描。"
                         )
                         explainerRow(
                             icon: "checkmark.shield",
-                            title: "照片一直留在你手机里",
-                            detail: "绝不上传任何原图，也不会改动或删除你相册里的照片。"
+                            title: "原图始终留在你手机里",
+                            detail: "绝不上传任何原图，也不会改动或删除系统相册里的照片。"
                         )
                         explainerRow(
                             icon: "hand.raised",
                             title: "随时可以关掉",
-                            detail: "在「隐私与安心」里点一下就能停用，已经做好的作品不会丢。"
+                            detail: "在「隐私与安心」里点一下就能停用，已做好的作品不受影响。"
                         )
                     }
-                    .padding(14)
+                    .padding(16)
                     .background(palette.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .stroke(palette.border, lineWidth: hairline)
                     )
 
-                    Spacer(minLength: 8)
-
                     VStack(spacing: 10) {
                         Button {
-                            FolioHaptics.selection()
+                            FolioHaptics.trigger(.detent)
                             dismiss()
                             onConfirmAuthorize()
                         } label: {
                             Text("去选允许查看的照片")
-                                .font(.system(size: 15, weight: .semibold))
+                                .font(FolioType.bodySemibold)
                                 .frame(maxWidth: .infinity, minHeight: 50)
                                 .background(palette.primaryButtonBg)
                                 .foregroundStyle(palette.primaryButtonFg)
@@ -248,43 +252,45 @@ struct RecommendationConsentExplainerSheet: View {
                         .buttonStyle(.plain)
 
                         Button {
-                            FolioHaptics.selection()
+                            FolioHaptics.trigger(.detent)
                             dismiss()
                             onChooseManuallyInstead()
                         } label: {
                             Text("不用了，我自己挑")
-                                .font(.system(size: 14, weight: .medium))
+                                .font(FolioType.labelSemibold)
                                 .frame(maxWidth: .infinity, minHeight: 44)
                                 .foregroundStyle(palette.secondaryText)
                         }
                         .buttonStyle(.plain)
                     }
+                    .padding(.top, 4)
                 }
-                .padding(20)
-            }
-            .navigationTitle("帮你整理最近的照片")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") { dismiss() }
-                        .foregroundStyle(palette.secondaryText)
-                }
+                .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+                .padding(.top, 18)
+                .padding(.bottom, 24)
             }
         }
+        .background(palette.canvas.ignoresSafeArea())
     }
 
     private func explainerRow(icon: String, title: String, detail: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: icon)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(palette.copperAccent)
-                .frame(width: 24, height: 24)
+        HStack(alignment: .top, spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(palette.copperFill)
+                    .frame(width: 28, height: 28)
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.copperAccent)
+            }
+            .padding(.top, 1)
+
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(FolioType.labelSemibold)
                     .foregroundStyle(palette.primaryText)
                 Text(detail)
-                    .font(.system(size: 12))
+                    .font(FolioType.label)
                     .foregroundStyle(palette.secondaryText)
                     .lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -315,7 +321,7 @@ struct RecommendedAlbumCarouselSection: View {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(controller.accessStatus == .limited ? "只看你允许的照片" : "为你挑好的图集")
-                        .font(.system(size: compact ? 13.5 : 15, weight: .semibold))
+                        .font(compact ? FolioType.labelSemibold : FolioType.bodySemibold)
                         .foregroundStyle(palette.primaryText)
                     if !compact {
                         Text("自动跳过截图和拍糊的 · 点一下就能看效果")
@@ -557,7 +563,7 @@ struct RecommendedAlbumCardView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .center, spacing: 6) {
                     Text(card.title)
-                        .font(.system(size: compact ? 14 : 15.5, weight: .semibold))
+                        .font(compact ? FolioType.labelSemibold : FolioType.bodySemibold)
                         .foregroundStyle(primaryInk)
                         .lineLimit(1)
 
@@ -622,85 +628,68 @@ struct InlineZeroPermissionPickerSheet: View {
     @State private var selection: [PhotosPickerItem] = []
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                palette.canvas.ignoresSafeArea()
-                VStack(spacing: 0) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark.shield")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(palette.emeraldText)
-                        Text("只看你亲手挑出的照片，已自动帮你跳过截图")
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.secondaryText)
-                            .lineLimit(1)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(palette.surface)
+        VStack(spacing: 0) {
+            FolioSheetHeader(
+                title: createNewProject ? "挑几张照片" : "再加几张照片",
+                subtitle: "只看你亲手挑出的照片，自动跳过截图",
+                palette: palette,
+                onDismiss: { dismiss() }
+            )
 
-                    Rectangle().fill(palette.border).frame(height: hairline)
-
-                    // Native iOS 17 embedded inline PhotosPicker (runs out-of-process with ZERO photo library permission)
-                    PhotosPicker(
-                        selection: $selection,
-                        maxSelectionCount: SurfaceStore.maxBatchImportCount,
-                        selectionBehavior: .continuousAndOrdered,
-                        matching: .all(of: [.images, .not(.screenshots)]),
-                        photoLibrary: .shared()
-                    ) {
-                        EmptyView()
-                    }
-                    .photosPickerStyle(.inline)
-                    .photosPickerDisabledCapabilities([.collectionNavigation])
-                    .photosPickerAccessoryVisibility(.hidden, edges: .bottom)
-                    .ignoresSafeArea(.keyboard)
-
-                    Rectangle().fill(palette.border).frame(height: hairline)
-
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(selection.isEmpty ? "点选 2–36 张照片" : "已选 \(selection.count) 张")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(palette.primaryText)
-                            Text("原图稳稳留在你手机里，选好马上帮你排")
-                                .font(.system(size: 11))
-                                .foregroundStyle(palette.secondaryText)
-                        }
-                        Spacer()
-                        Button {
-                            guard !selection.isEmpty else { return }
-                            FolioHaptics.selection()
-                            let chosen = selection
-                            dismiss()
-                            onConfirmItems(chosen)
-                        } label: {
-                            Text(selection.isEmpty ? "请先点选" : "开始整理（\(selection.count)）")
-                                .font(.system(size: 15, weight: .semibold))
-                                .padding(.horizontal, 18)
-                                .frame(minHeight: 44)
-                                .background(selection.isEmpty ? palette.ghostButtonBg : palette.primaryButtonBg)
-                                .foregroundStyle(selection.isEmpty ? palette.secondaryText : palette.primaryButtonFg)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(selection.isEmpty)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .background(palette.dockSurface)
-                }
+            // Native iOS 17 embedded inline PhotosPicker (runs out-of-process with ZERO photo library permission)
+            PhotosPicker(
+                selection: $selection,
+                maxSelectionCount: SurfaceStore.maxBatchImportCount,
+                selectionBehavior: .continuousAndOrdered,
+                matching: .all(of: [.images, .not(.screenshots)]),
+                photoLibrary: .shared()
+            ) {
+                EmptyView()
             }
-            .navigationTitle(createNewProject ? "挑几张照片" : "再加几张照片")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("取消") { dismiss() }
+            .photosPickerStyle(.inline)
+            .photosPickerDisabledCapabilities([.collectionNavigation])
+            .photosPickerAccessoryVisibility(.hidden, edges: .bottom)
+            .ignoresSafeArea(.keyboard)
+
+            Rectangle().fill(palette.border).frame(height: hairline)
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(selection.isEmpty ? "点选 2–36 张照片" : "已选 \(selection.count) 张")
+                        .font(FolioType.bodySemibold)
+                        .foregroundStyle(palette.primaryText)
+                    Text("原图稳稳留在你手机里，选好马上冲洗")
+                        .font(FolioType.micro)
                         .foregroundStyle(palette.secondaryText)
                 }
+                Spacer()
+                Button {
+                    guard !selection.isEmpty else { return }
+                    FolioHaptics.trigger(.detent)
+                    let chosen = selection
+                    dismiss()
+                    onConfirmItems(chosen)
+                } label: {
+                    Text(selection.isEmpty ? "请先点选" : "开始冲洗（\(selection.count)）")
+                        .font(FolioType.bodySemibold)
+                        .padding(.horizontal, 18)
+                        .frame(minHeight: 46)
+                        .background(selection.isEmpty ? palette.ghostButtonBg : palette.copperFill)
+                        .foregroundStyle(selection.isEmpty ? palette.secondaryText : palette.copperAccent)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(selection.isEmpty ? Color.clear : palette.copperAccent, lineWidth: 1.0)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(selection.isEmpty)
             }
+            .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+            .padding(.vertical, 12)
+            .background(palette.dockSurface)
         }
+        .background(palette.canvas.ignoresSafeArea())
     }
 }
 
@@ -836,126 +825,139 @@ struct RecommendationPrivacyStatusCardView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: "photo.on.rectangle.angled")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(palette.copperAccent)
-                Text("最近照片推荐与相册权限")
-                    .font(.system(size: 14, weight: .semibold))
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle()
+                        .fill(palette.copperFill)
+                        .frame(width: 30, height: 30)
+                    Image(systemName: "film.stack")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.copperAccent)
+                }
+                Text("最近胶卷推荐与相册权限")
+                    .font(FolioType.bodySemibold)
                     .foregroundStyle(palette.primaryText)
                 Spacer(minLength: 4)
                 Text(statusBadgeText)
-                    .font(.system(size: 11, weight: .semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
+                    .font(FolioType.micro)
+                    .padding(.horizontal, 9)
+                    .frame(height: 24)
                     .background(controller.isFeatureEnabled && controller.accessStatus.canReadLibrary ? palette.emeraldFill : palette.ghostButtonBg)
                     .foregroundStyle(controller.isFeatureEnabled && controller.accessStatus.canReadLibrary ? palette.emeraldText : palette.secondaryText)
                     .clipShape(Capsule())
             }
 
             Text(statusDetailText)
-                .font(.system(size: 13))
+                .font(FolioType.label)
                 .foregroundStyle(palette.secondaryText)
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
 
             if let actionBanner {
                 Text(actionBanner)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(FolioType.label)
                     .foregroundStyle(palette.emeraldText)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(palette.emeraldFill)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
 
             // Action row tailored to exact authorization & toggle state
             VStack(spacing: 8) {
                 if controller.accessStatus == .notDetermined {
                     Button {
-                        FolioHaptics.selection()
+                        FolioHaptics.trigger(.detent)
                         onRequestEnableRecommendation()
                     } label: {
-                        Text("开启最近照片推荐")
-                            .font(.system(size: 13, weight: .semibold))
-                            .frame(maxWidth: .infinity, minHeight: 42)
-                            .background(palette.primaryButtonBg)
-                            .foregroundStyle(palette.primaryButtonFg)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        Text("开启最近胶卷推荐")
+                            .font(FolioType.labelSemibold)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(palette.copperFill)
+                            .foregroundStyle(palette.copperAccent)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(palette.copperStroke, lineWidth: 1.0)
+                            )
                     }
                     .buttonStyle(.plain)
                 } else if controller.accessStatus == .denied {
                     Button {
-                        FolioHaptics.selection()
+                        FolioHaptics.trigger(.detent)
                         onOpenSettings()
                     } label: {
                         Text("去系统设置开启相册读取")
-                            .font(.system(size: 13, weight: .semibold))
-                            .frame(maxWidth: .infinity, minHeight: 42)
+                            .font(FolioType.labelSemibold)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                             .background(palette.ghostButtonBg)
                             .foregroundStyle(palette.primaryText)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 } else if controller.accessStatus.canReadLibrary {
                     if controller.accessStatus == .limited {
                         Button {
-                            FolioHaptics.selection()
+                            FolioHaptics.trigger(.detent)
                             controller.presentLimitedLibraryPicker()
                         } label: {
                             Text("管理可见照片")
-                                .font(.system(size: 13, weight: .semibold))
-                                .frame(maxWidth: .infinity, minHeight: 42)
+                                .font(FolioType.labelSemibold)
+                                .frame(maxWidth: .infinity, minHeight: 44)
                                 .background(palette.ghostButtonBg)
                                 .foregroundStyle(palette.primaryText)
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
 
                     if controller.isFeatureEnabled {
                         Button {
-                            FolioHaptics.lightImpact()
+                            FolioHaptics.trigger(.detent)
                             controller.stopRecommendationsAndClearCache()
-                            actionBanner = "已停用自动推荐并清空临时缓存，你已经做好的作品不受影响。"
+                            actionBanner = "已停用自动推荐并清空临时缓存，已做好的作品不受影响。"
                         } label: {
                             Text("停止推荐并清除缓存")
-                                .font(.system(size: 13, weight: .semibold))
-                                .frame(maxWidth: .infinity, minHeight: 42)
-                                .background(palette.dangerText.opacity(palette.isDark ? 0.16 : 0.10))
+                                .font(FolioType.labelSemibold)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(palette.dangerBg)
                                 .foregroundStyle(palette.dangerText)
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .stroke(palette.dangerText.opacity(0.28), lineWidth: hairline)
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(palette.dangerStroke, lineWidth: hairline)
                                 )
                         }
                         .buttonStyle(.plain)
                     } else {
                         Button {
-                            FolioHaptics.selection()
+                            FolioHaptics.trigger(.detent)
                             actionBanner = nil
                             controller.enableRecommendationsIfAuthorized()
                         } label: {
-                            Text("重新开启最近照片推荐")
-                                .font(.system(size: 13, weight: .semibold))
-                                .frame(maxWidth: .infinity, minHeight: 42)
-                                .background(palette.primaryButtonBg)
-                                .foregroundStyle(palette.primaryButtonFg)
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            Text("重新开启最近胶卷推荐")
+                                .font(FolioType.labelSemibold)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(palette.copperFill)
+                                .foregroundStyle(palette.copperAccent)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(palette.copperStroke, lineWidth: 1.0)
+                                )
                         }
                         .buttonStyle(.plain)
                     }
                 }
             }
         }
-        .padding(16)
+        .padding(18)
         .background(palette.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .stroke(palette.border, lineWidth: hairline)
         )
     }

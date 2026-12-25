@@ -187,6 +187,14 @@ public enum FolioType {
         .system(size: labelSize, weight: .semibold, design: .default)
     }
 
+    public static var labelMono: Font {
+        .system(size: labelSize, weight: .semibold, design: .monospaced)
+    }
+
+    public static var displayMono: Font {
+        .system(size: displaySize, weight: .semibold, design: .rounded)
+    }
+
     public static var mono: Font {
         .system(size: monoSize, weight: .medium, design: .monospaced)
     }
@@ -883,6 +891,200 @@ public struct StrategyPreviewRow: View {
         }
 
         return ordered
+    }
+}
+
+// MARK: - Unified App-Wide Top Bar & Secondary Sheet Chrome (Phase 2C Precision Spec)
+
+/// Canonical top-bar & sheet chrome constants shared across Gallery Wall, Full-Screen Stage,
+/// Darkroom Grading Deck, and every secondary sheet.
+public enum FolioChromeLayout {
+    public static let topBarHeight: CGFloat = 52
+    public static let horizontalPadding: CGFloat = 20
+    public static let sheetCornerRadius: CGFloat = 26
+    public static let topBarCircleSize: CGFloat = 36
+    public static let sheetCloseCircleSize: CGFloat = 32
+}
+
+/// Tactile 36x36pt circular chrome button visual (inside a >=44x44pt hit target) for top-bar actions (`⋯`, info, close).
+public struct FolioTopBarCircleGlyph: View {
+    public let systemName: String
+    public let palette: DarkroomPalette
+    public var iconSize: CGFloat = 15
+    public var iconWeight: Font.Weight = .semibold
+    public var iconColor: Color? = nil
+    public var hitAlignment: Alignment = .center
+    @Environment(\.displayScale) private var displayScale
+
+    public init(
+        systemName: String,
+        palette: DarkroomPalette,
+        iconSize: CGFloat = 15,
+        iconWeight: Font.Weight = .semibold,
+        iconColor: Color? = nil,
+        hitAlignment: Alignment = .center
+    ) {
+        self.systemName = systemName
+        self.palette = palette
+        self.iconSize = iconSize
+        self.iconWeight = iconWeight
+        self.iconColor = iconColor
+        self.hitAlignment = hitAlignment
+    }
+
+    private var hairline: CGFloat { 1.0 / max(1.0, displayScale) }
+
+    public var body: some View {
+        ZStack {
+            Circle()
+                .fill(palette.surface.opacity(palette.isDark ? 0.92 : 0.88))
+                .frame(width: FolioChromeLayout.topBarCircleSize, height: FolioChromeLayout.topBarCircleSize)
+                .overlay(
+                    Circle()
+                        .stroke(palette.border.opacity(palette.isDark ? 0.95 : 0.85), lineWidth: hairline)
+                )
+            Image(systemName: systemName)
+                .font(.system(size: iconSize, weight: iconWeight))
+                .foregroundStyle(iconColor ?? palette.primaryText)
+        }
+        .frame(width: 44, height: 44, alignment: hitAlignment)
+        .contentShape(Rectangle())
+    }
+}
+
+/// Sculpted low-contrast micro-capsule back control (`‹ 画廊`) with >=44x44pt touch target
+/// and visual weight balanced against the 36pt circular trailing action button.
+public struct FolioTopBarBackCapsule: View {
+    public let title: String
+    public let palette: DarkroomPalette
+    @Environment(\.displayScale) private var displayScale
+
+    public init(title: String = "画廊", palette: DarkroomPalette) {
+        self.title = title
+        self.palette = palette
+    }
+
+    private var hairline: CGFloat { 1.0 / max(1.0, displayScale) }
+
+    public var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "chevron.backward")
+                .font(.system(size: 13, weight: .semibold))
+            Text(title)
+                .font(FolioType.bodySemibold)
+                .lineLimit(1)
+        }
+        .foregroundStyle(palette.primaryText)
+        .padding(.leading, 10)
+        .padding(.trailing, 13)
+        .frame(height: FolioChromeLayout.topBarCircleSize)
+        .background(palette.surface.opacity(palette.isDark ? 0.92 : 0.88))
+        .clipShape(Capsule())
+        .overlay(
+            Capsule()
+                .stroke(palette.border.opacity(palette.isDark ? 0.95 : 0.85), lineWidth: hairline)
+        )
+        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
+/// Unified gallery/darkroom sheet header replacing fragmented default iOS navigation bars.
+/// Left-aligned crisp title (+ optional muted subtitle) paired with a 32pt circular `xmark` close button (>=44pt hit area).
+public struct FolioSheetHeader: View {
+    public let title: String
+    public var subtitle: String? = nil
+    public let palette: DarkroomPalette
+    public var showDivider: Bool = true
+    public let onDismiss: () -> Void
+    @Environment(\.displayScale) private var displayScale
+
+    public init(
+        title: String,
+        subtitle: String? = nil,
+        palette: DarkroomPalette,
+        showDivider: Bool = true,
+        onDismiss: @escaping () -> Void
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.palette = palette
+        self.showDivider = showDivider
+        self.onDismiss = onDismiss
+    }
+
+    private var hairline: CGFloat { 1.0 / max(1.0, displayScale) }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(FolioType.title)
+                        .foregroundStyle(palette.primaryText)
+                        .lineLimit(1)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(FolioType.label)
+                            .foregroundStyle(palette.secondaryText)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                Button {
+                    FolioHaptics.trigger(.detent)
+                    onDismiss()
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(palette.ghostButtonBg)
+                            .frame(
+                                width: FolioChromeLayout.sheetCloseCircleSize,
+                                height: FolioChromeLayout.sheetCloseCircleSize
+                            )
+                            .overlay(
+                                Circle()
+                                    .stroke(palette.border.opacity(0.85), lineWidth: hairline)
+                            )
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                    .frame(width: 44, height: 44, alignment: .trailing)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭")
+                .accessibilityIdentifier("folio_sheet_close_button")
+            }
+            .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+            .padding(.top, 18)
+            .padding(.bottom, 12)
+            .frame(minHeight: FolioChromeLayout.topBarHeight + 16)
+
+            if showDivider {
+                Rectangle()
+                    .fill(palette.border.opacity(0.65))
+                    .frame(height: hairline)
+            }
+        }
+        .background(palette.canvas)
+    }
+}
+
+public extension View {
+    /// Applies unified Paper Day / Gallery Night sheet presentation chrome across every secondary sheet.
+    func folioSheetChrome(
+        palette: DarkroomPalette,
+        detents: Set<PresentationDetent>
+    ) -> some View {
+        self
+            .presentationDetents(detents)
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(FolioChromeLayout.sheetCornerRadius)
+            .presentationBackground(palette.canvas)
     }
 }
 #endif

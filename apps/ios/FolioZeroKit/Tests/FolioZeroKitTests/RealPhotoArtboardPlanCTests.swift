@@ -2544,6 +2544,73 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
         XCTAssertFalse(chromeSource.contains("publish_mode_"), "Phase 2B: Top-bar format tabs must not reappear in stage top bar")
     }
 
+    func testPhase2CChromeConsistencyZeroLegacySheetsZeroFractionalFontsAndCompactFilmCanisterMeta() throws {
+        // 1. Film canister card metadata must never duplicate photo count or risk ellipsis truncation
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600) ?? .current
+        let sampleDate = cal.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 17, minute: 20)) ?? Date()
+        let dna = CollectionAtmosphereEngine.analyze(frames: [], localMetadata: [:], paletteHexes: [], isBuiltInDemo: true)
+        let card = RecommendedAlbumCard(
+            id: "roll-1",
+            title: "周一傍晚",
+            subtitle: "6 张 · 17:20–17:45",
+            badgeLabel: "暖白画报 · 6 张",
+            coverLocalIdentifier: "c1",
+            previewLocalIdentifiers: ["c1"],
+            assetLocalIdentifiers: ["c1"],
+            totalClusterPhotoCount: 6,
+            favoriteCount: 1,
+            earliestCreationDate: sampleDate,
+            latestCreationDate: sampleDate.addingTimeInterval(1500),
+            previewDNA: dna,
+            localAvailableSampleCount: 6,
+            sampleCount: 6
+        )
+        let compactMeta = card.compactFilmCanisterMeta(calendar: cal)
+        XCTAssertEqual(compactMeta, "06 EXP · 17:20")
+        XCTAssertFalse(compactMeta.contains("张"))
+        XCTAssertLessThanOrEqual(compactMeta.count, 16)
+
+        // 2. Scan all UI Swift files to lock Phase 2C redlines:
+        //    - 0 hardcoded Color(hex: "#...") outside DarkroomTheme.swift
+        //    - 0 fractional font sizes (e.g. 13.5pt / 15.5pt)
+        //    - 0 legacy .navigationTitle( in secondary sheets (unified FolioSheetHeader)
+        let uiDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/FolioZeroKit/UI")
+        let files = try FileManager.default.contentsOfDirectory(at: uiDir, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "swift" }
+        XCTAssertFalse(files.isEmpty)
+
+        let fractionalFontRegex = try NSRegularExpression(pattern: #"size:\s*[0-9]+\.[0-9]+"#)
+        let hardcodedHexRegex = try NSRegularExpression(pattern: #"Color\(hex:\s*\""#)
+
+        for file in files {
+            let source = try String(contentsOf: file, encoding: .utf8)
+            let range = NSRange(source.startIndex..<source.endIndex, in: source)
+            let name = file.lastPathComponent
+
+            XCTAssertEqual(
+                fractionalFontRegex.numberOfMatches(in: source, range: range),
+                0,
+                "Phase 2C: \(name) must not contain fractional font sizes outside the 6-tier FolioType scale"
+            )
+            XCTAssertFalse(
+                source.contains(".navigationTitle("),
+                "Phase 2C: \(name) must use FolioSheetHeader instead of fragmented system .navigationTitle"
+            )
+            if name != "DarkroomTheme.swift" {
+                XCTAssertEqual(
+                    hardcodedHexRegex.numberOfMatches(in: source, range: range),
+                    0,
+                    "Phase 2C: \(name) must use DarkroomPalette semantic tokens instead of hardcoded Color(hex:)"
+                )
+            }
+        }
+    }
+
     private func samplePixelRGB(in image: CGImage, x: Int, y: Int) -> (r: Double, g: Double, b: Double) {
         let w = image.width
         let h = image.height

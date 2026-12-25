@@ -566,8 +566,7 @@ public struct FolioZeroRootView: View {
                 }
             )
             .preferredColorScheme(preferredScheme)
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
+            .folioSheetChrome(palette: palette, detents: [.medium, .large])
         }
         .sheet(isPresented: $showRecommendationExplainerSheet) {
             RecommendationConsentExplainerSheet(
@@ -586,8 +585,7 @@ public struct FolioZeroRootView: View {
                 }
             )
             .preferredColorScheme(preferredScheme)
-            .presentationDetents([.medium])
-            .presentationDragIndicator(.visible)
+            .folioSheetChrome(palette: palette, detents: [.medium])
         }
         .sheet(isPresented: $showInlinePickerSheet) {
             InlineZeroPermissionPickerSheet(
@@ -600,8 +598,7 @@ public struct FolioZeroRootView: View {
                 }
             )
             .preferredColorScheme(preferredScheme)
-            .presentationDetents([.large])
-            .presentationDragIndicator(.visible)
+            .folioSheetChrome(palette: palette, detents: [.large])
         }
         .sheet(isPresented: $showUnselectedPoolSheet) {
             UnselectedPoolSheetView(
@@ -612,8 +609,7 @@ public struct FolioZeroRootView: View {
                 }
             )
             .preferredColorScheme(preferredScheme)
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
+            .folioSheetChrome(palette: palette, detents: [.medium, .large])
         }
         .sheet(isPresented: $showPrivacySheet, onDismiss: {
             pendingRemotePromptForAudit = nil
@@ -655,8 +651,7 @@ public struct FolioZeroRootView: View {
                 }
             )
             .preferredColorScheme(preferredScheme)
-            .presentationDetents([.large])
-            .presentationDragIndicator(.visible)
+            .folioSheetChrome(palette: palette, detents: [.large])
         }
         .sheet(isPresented: $showMoreLayoutsSheet) {
             FolioMoreLayoutsSheet(
@@ -668,14 +663,12 @@ public struct FolioZeroRootView: View {
                 }
             )
             .preferredColorScheme(preferredScheme)
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
+            .folioSheetChrome(palette: palette, detents: [.medium, .large])
         }
         .sheet(isPresented: $showCustomComposeSheet) {
             customComposePromptSheet
                 .preferredColorScheme(preferredScheme)
-                .presentationDetents([.height(320), .medium])
-                .presentationDragIndicator(.visible)
+                .folioSheetChrome(palette: palette, detents: [.height(340), .medium])
         }
         .confirmationDialog(
             "这张照片上写了旁注，换图后怎么处理？",
@@ -706,8 +699,7 @@ public struct FolioZeroRootView: View {
         .sheet(isPresented: $showLayoutStyleSheet) {
             simplifiedLayoutStyleSheet
                 .preferredColorScheme(preferredScheme)
-                .presentationDetents([.medium])
-                .presentationDragIndicator(.visible)
+                .folioSheetChrome(palette: palette, detents: [.medium])
         }
         .sheet(item: $sharePayload) { payload in
             SystemShareSheetView(activityItems: payload.fileURLs) { completed in

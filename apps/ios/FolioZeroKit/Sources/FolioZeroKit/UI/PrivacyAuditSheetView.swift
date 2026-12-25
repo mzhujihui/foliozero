@@ -29,6 +29,7 @@ public struct PrivacyAuditSheetView: View {
     @Environment(\.openURL) private var openURL
 
     @State private var activeTab: Tab
+    @State private var showFrameAuditDrawer: Bool = false
     @State private var showCulledDescriptions: Bool = false
     @State private var showAllSerializedFields: Bool = false
     @State private var showEligibleCullManager: Bool = false
@@ -86,41 +87,36 @@ public struct PrivacyAuditSheetView: View {
     }
 
     public var body: some View {
-        NavigationStack {
-            ZStack {
-                palette.canvas.ignoresSafeArea()
+        VStack(spacing: 0) {
+            FolioSheetHeader(
+                title: "隐私与安心",
+                subtitle: "离线暗房冲洗 · 原图始终留在手机里",
+                palette: palette,
+                onDismiss: { dismiss() }
+            )
 
-                ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 20) {
-                        if activeTab == .cullBasket {
-                            segmentedBar
-                            cullBasketContent
-                        } else {
-                            summaryContent
-                        }
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 18) {
+                    if activeTab == .cullBasket {
+                        segmentedBar
+                        cullBasketContent
+                    } else {
+                        summaryContent
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 8)
-                    .padding(.bottom, 32)
                 }
-            }
-            .navigationTitle("隐私与安心")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") {
-                        dismiss()
-                    }
-                    .font(FolioFonts.action())
-                    .foregroundStyle(palette.primaryText)
-                }
+                .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+                .padding(.top, 18)
+                .padding(.bottom, 32)
             }
         }
+        .background(palette.canvas.ignoresSafeArea())
+        .accessibilityIdentifier("privacy_audit_sheet")
         .onAppear {
             serverDraftURL = store.snapshot.serverBaseURL
             let configuredURL = store.snapshot.serverBaseURL
             let usesLoopback = FolioSnapshot.isLoopbackServerURL(configuredURL)
             if pendingRemotePrompt != nil {
+                showFrameAuditDrawer = true
                 if !store.serverConnected || usesLoopback {
                     showDeveloperOptions = true
                 }
@@ -170,14 +166,14 @@ public struct PrivacyAuditSheetView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Tab 1: Privacy Summary Booth
+    // MARK: - Tab 1: Privacy Summary Booth (Calm Editorial Cards, Zero Engineering Clutter)
 
     private var summaryContent: some View {
         let inspection = preflightInspection
         let report = inspection.report
         let hasPendingRequest = pendingRemotePrompt != nil
 
-        return VStack(alignment: .leading, spacing: 20) {
+        return VStack(alignment: .leading, spacing: 18) {
             zeroBytesHeroStage(report: report, hasPendingRequest: hasPendingRequest)
 
             if let recController = recommendationController {
@@ -189,85 +185,209 @@ public struct PrivacyAuditSheetView: View {
             }
 
             if !store.snapshot.frames.isEmpty {
-                localVsStructuredSection(report: report, encodedData: inspection.data)
-            } else {
-                Text("当前还没有打开任何照片组。")
-                    .font(FolioFonts.secondary())
-                    .foregroundStyle(palette.secondaryText)
+                VStack(alignment: .leading, spacing: 0) {
+                    Button {
+                        FolioHaptics.trigger(.detent)
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.20)) {
+                            showFrameAuditDrawer.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                Circle()
+                                    .fill(palette.copperFill)
+                                    .frame(width: 34, height: 34)
+                                Image(systemName: "doc.text.magnifyingglass")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(palette.copperAccent)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("查看当前这组的本地分析摘要")
+                                    .font(FolioType.bodySemibold)
+                                    .foregroundStyle(palette.primaryText)
+                                Text("共 \(report.totalFrameCount) 张 · 原图均未离开手机")
+                                    .font(FolioType.label)
+                                    .foregroundStyle(palette.secondaryText)
+                            }
+                            Spacer(minLength: 6)
+                            Image(systemName: showFrameAuditDrawer ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(palette.secondaryText)
+                        }
+                        .padding(16)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if showFrameAuditDrawer {
+                        Rectangle().fill(palette.border).frame(height: hairline)
+                        localVsStructuredSection(report: report, encodedData: inspection.data)
+                            .padding(16)
+                    }
+                }
+                .background(palette.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(palette.border, lineWidth: hairline)
+                )
             }
 
-            Rectangle().fill(palette.border).frame(height: hairline)
+            VStack(alignment: .leading, spacing: 0) {
+                Button {
+                    FolioHaptics.trigger(.detent)
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.20)) {
+                        showDeveloperOptions.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("进阶与安全校验")
+                                .font(FolioType.labelSemibold)
+                                .foregroundStyle(palette.secondaryText)
+                            Text("本机隐私防线自检与可选局域网服务，日常无需操心")
+                                .font(FolioType.micro)
+                                .foregroundStyle(palette.secondaryText.opacity(0.85))
+                        }
+                        Spacer(minLength: 6)
+                        Image(systemName: showDeveloperOptions ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                    .padding(16)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
 
-            DisclosureGroup(isExpanded: $showDeveloperOptions) {
-                VStack(alignment: .leading, spacing: 20) {
-                    isolatedChaosSelfTestSection
+                if showDeveloperOptions {
                     Rectangle().fill(palette.border).frame(height: hairline)
-                    advancedServerConnectionSection
-                }
-                .padding(.top, 14)
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("高级与开发者选项")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(palette.secondaryText)
-                    Text("仅用于安全自检或连接自建排版服务，日常使用不用管")
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.secondaryText.opacity(0.85))
+                    VStack(alignment: .leading, spacing: 20) {
+                        isolatedChaosSelfTestSection
+                        Rectangle().fill(palette.border).frame(height: hairline)
+                        advancedServerConnectionSection
+                    }
+                    .padding(16)
                 }
             }
-            .tint(palette.secondaryText)
+            .background(palette.surface.opacity(0.72))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(palette.border, lineWidth: hairline)
+            )
         }
     }
 
-    // MARK: - 0 Bytes Raw Image Hero Booth (Honest Preflight vs Confirmed Send)
+    // MARK: - 0 Bytes Raw Image Hero Booth (Gallery-Grade Reassurance Card)
 
     private func zeroBytesHeroStage(report: PrivacyAuditReport, hasPendingRequest: Bool) -> some View {
         let statusPresentation = resolveStatusPresentation(report: report, hasPendingRequest: hasPendingRequest)
 
-        return VStack(alignment: .leading, spacing: 14) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 16) {
-                    zeroBytesBigReadout(statusColor: statusPresentation.tint, iconName: statusPresentation.icon)
-                    Rectangle().fill(palette.border).frame(width: hairline, height: 84)
-                    requestStatusColumn(report: report, status: statusPresentation)
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("0")
+                            .font(FolioType.displayMono)
+                            .monospacedDigit()
+                            .foregroundStyle(palette.copperAccent)
+                        Text("字节原图外发")
+                            .font(FolioType.bodySemibold)
+                            .foregroundStyle(palette.primaryText)
+                    }
+                    Text(statusPresentation.detail)
+                        .font(FolioType.label)
+                        .foregroundStyle(palette.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
-                VStack(alignment: .leading, spacing: 14) {
-                    zeroBytesBigReadout(statusColor: statusPresentation.tint, iconName: statusPresentation.icon)
-                    Rectangle().fill(palette.border).frame(height: hairline)
-                    requestStatusColumn(report: report, status: statusPresentation)
+                Spacer(minLength: 6)
+
+                HStack(spacing: 5) {
+                    Image(systemName: statusPresentation.icon)
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(statusPresentation.shortPill)
+                        .font(FolioType.micro)
+                        .lineLimit(1)
                 }
+                .foregroundStyle(statusPresentation.tint)
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(statusPresentation.pillBackground)
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(statusPresentation.pillStroke, lineWidth: hairline)
+                )
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("原图不离手机，上传原图 0 字节，\(statusPresentation.heading)")
 
-            // Honest dynamic scope & permission status statement
-            VStack(alignment: .leading, spacing: 6) {
-                Text(dynamicPermissionHeadline)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(palette.primaryText)
-                Text("默认不申请相册读取权限；开启近期推荐后，也只在打开 App 时于手机内整理照片，绝不上传原图或相册记录。若你主动连外部排版服务，也只会发文字说明，不包含原图。")
-                    .font(.system(size: 13))
-                    .foregroundStyle(palette.secondaryText)
-                    .lineSpacing(3)
+            Rectangle().fill(palette.border.opacity(0.8)).frame(height: hairline)
+
+            VStack(alignment: .leading, spacing: 12) {
+                privacyPromiseRow(
+                    icon: "iphone",
+                    title: "选片、调色与成片全在手机内完成",
+                    detail: "无需登录账号，也不用把原片上传到任何云端。"
+                )
+                privacyPromiseRow(
+                    icon: "photo.on.rectangle.angled",
+                    title: "永不改动或删除系统相册里的原片",
+                    detail: dynamicPermissionHeadline
+                )
+                privacyPromiseRow(
+                    icon: "checkmark.shield",
+                    title: "默认零联网 · 外部排版须你逐次确认",
+                    detail: "即使主动连接自建服务，也只会发送文字构图描述，不含原图。"
+                )
             }
 
             if let anchor = store.snapshot.narrativeAnchor, !anchor.isEmpty {
                 HStack(spacing: 6) {
-                    Text("附带主题")
-                        .font(.system(size: 12, weight: .semibold))
+                    Text("当前主题")
+                        .font(FolioType.micro)
+                        .tracking(FolioType.microTracking)
                         .foregroundStyle(palette.secondaryText)
                     Text("「\(anchor)」")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(palette.primaryText)
+                        .font(FolioType.labelSemibold)
+                        .foregroundStyle(palette.copperAccent)
                 }
+                .padding(.top, 2)
             }
         }
-        .padding(16)
+        .padding(18)
         .background(palette.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(palette.border, lineWidth: hairline)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(palette.copperStroke.opacity(0.7), lineWidth: 1.0)
         )
+    }
+
+    private func privacyPromiseRow(icon: String, title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(palette.copperFill)
+                    .frame(width: 28, height: 28)
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.copperAccent)
+            }
+            .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(FolioType.labelSemibold)
+                    .foregroundStyle(palette.primaryText)
+                Text(detail)
+                    .font(FolioType.label)
+                    .foregroundStyle(palette.secondaryText)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     private var dynamicPermissionHeadline: String {
@@ -298,120 +418,106 @@ public struct PrivacyAuditSheetView: View {
         )
     }
 
-    private func zeroBytesBigReadout(statusColor: Color, iconName: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text("0")
-                    .font(.system(size: 52, weight: .medium, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(statusColor)
-                Text("字节")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(statusColor)
-                Image(systemName: iconName)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(statusColor)
-                    .padding(.leading, 2)
-            }
-            Text("原图稳稳留在你手机里")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(palette.secondaryText)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("原图不离手机，上传原图 0 字节")
-    }
-
     private struct StatusPresentation {
         let heading: String
+        let shortPill: String
         let detail: String
         let icon: String
         let tint: Color
+        let pillBackground: Color
+        let pillStroke: Color
     }
 
     private func resolveStatusPresentation(report: PrivacyAuditReport, hasPendingRequest: Bool) -> StatusPresentation {
         if store.snapshot.frames.isEmpty {
             return StatusPresentation(
                 heading: "本机运行 · 尚未联网",
-                detail: "尚未选择照片，0 字节外发",
+                shortPill: "离线中",
+                detail: "尚未选择照片，全部流程均在手机本地待命",
                 icon: "checkmark.shield",
-                tint: palette.emeraldText
+                tint: palette.emeraldText,
+                pillBackground: palette.emeraldFill,
+                pillStroke: palette.emeraldStroke
             )
         }
         if report.hasPrivacyViolation {
             return StatusPresentation(
                 heading: "已拦下发送",
-                detail: "检测到不合规内容，已停止发送",
+                shortPill: "已拦截",
+                detail: "检测到不合规内容，已自动停止发送",
                 icon: "exclamationmark.shield.fill",
-                tint: palette.dangerText
+                tint: palette.dangerText,
+                pillBackground: palette.dangerBg,
+                pillStroke: palette.dangerStroke
             )
         }
         if store.snapshot.frames.count > 60 {
             return StatusPresentation(
                 heading: "仅在本机排版",
-                detail: "当前 \(store.snapshot.frames.count) 张（超过单次 60 张远端上限），全部在手机内完成",
-                icon: "exclamationmark.triangle.fill",
-                tint: palette.copperAccent
+                shortPill: "本机模式",
+                detail: "当前 \(store.snapshot.frames.count) 张，全部在手机内离线完成",
+                icon: "checkmark.shield",
+                tint: palette.copperAccent,
+                pillBackground: palette.copperFill,
+                pillStroke: palette.copperStroke
             )
         }
         switch store.outboundState {
         case .localPreflight:
             let label = hasPendingRequest ? "待确认 · 尚未发送" : "本机运行 · 尚未联网"
-            let sizeLine = "已分析 \(report.totalFrameCount) 张（\(report.eligibleFrameCount) 选中 + \(report.culledFrameCount) 暂未选中）"
+            let sizeLine = "当前 \(report.totalFrameCount) 张照片均在手机内离线冲洗"
             return StatusPresentation(
                 heading: label,
+                shortPill: hasPendingRequest ? "待确认" : "纯离线",
                 detail: sizeLine,
                 icon: "checkmark.shield",
-                tint: palette.primaryText
+                tint: hasPendingRequest ? palette.copperAccent : palette.emeraldText,
+                pillBackground: hasPendingRequest ? palette.copperFill : palette.emeraldFill,
+                pillStroke: hasPendingRequest ? palette.copperStroke : palette.emeraldStroke
             )
         case .blocked(let reasons):
             return StatusPresentation(
                 heading: "已拦下发送",
+                shortPill: "已拦截",
                 detail: reasons.first ?? "未通过安全检查",
                 icon: "xmark.shield.fill",
-                tint: palette.dangerText
+                tint: palette.dangerText,
+                pillBackground: palette.dangerBg,
+                pillStroke: palette.dangerStroke
             )
         case .sending(let host):
             return StatusPresentation(
                 heading: "正在发送文字信息…",
+                shortPill: "发送中",
                 detail: "目标地址：\(host)",
                 icon: "arrow.up.circle",
-                tint: palette.copperAccent
+                tint: palette.copperAccent,
+                pillBackground: palette.copperFill,
+                pillStroke: palette.copperStroke
             )
         case .unconfirmedTimeout(let host, let reason):
             return StatusPresentation(
                 heading: "未收到响应",
+                shortPill: "未连通",
                 detail: "\(host) · \(reason)",
                 icon: "clock.badge.exclamationmark",
-                tint: palette.copperAccent
+                tint: palette.copperAccent,
+                pillBackground: palette.copperFill,
+                pillStroke: palette.copperStroke
             )
         case .serverConfirmed(let host, let sentBytes, let frameCount, let at):
             let kb = sentBytes < 1024 ? "\(sentBytes) 字节" : String(format: "%.2f KB", Double(sentBytes) / 1024.0)
             let timeStr = at.formatted(date: .omitted, time: .shortened)
             return StatusPresentation(
                 heading: "服务已响应 · \(timeStr)",
-                detail: "\(host) · 仅发 \(frameCount) 条文字信息 \(kb)",
+                shortPill: "仅发文字",
+                detail: "\(host) · 仅发 \(frameCount) 条文字说明 \(kb)",
                 icon: "checkmark.shield.fill",
-                tint: palette.emeraldText
+                tint: palette.emeraldText,
+                pillBackground: palette.emeraldFill,
+                pillStroke: palette.emeraldStroke
             )
         }
-    }
-
-    private func requestStatusColumn(report: PrivacyAuditReport, status: StatusPresentation) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("当前运行状态")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(palette.secondaryText)
-
-            Text(status.heading)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(status.tint)
-
-            Text(status.detail)
-                .font(.system(size: 13))
-                .foregroundStyle(palette.bodyText)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Pending Remote Send Approval Card (Single-Use SHA-256 Byte-Bound ConsentGrant)
@@ -968,8 +1074,8 @@ public struct PrivacyAuditSheetView: View {
                 Image(systemName: "checkmark.shield")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(palette.secondaryText)
-                Text("都还在你的相册里，FolioZero 不会删除任何照片")
-                    .font(.system(size: 13, weight: .medium))
+                Text("都还在你的相册里，零印不会删除任何照片")
+                    .font(FolioType.label)
                     .foregroundStyle(palette.secondaryText)
             }
             .frame(maxWidth: .infinity, alignment: .center)

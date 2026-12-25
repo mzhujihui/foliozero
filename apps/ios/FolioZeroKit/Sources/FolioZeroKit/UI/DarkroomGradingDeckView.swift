@@ -204,15 +204,16 @@ public struct DarkroomGradingDeckView: View {
             let safeHeight = rootGeo.size.height
             let isCompactHeight = safeHeight < 704
             let controlDeckHeight: CGFloat = isCompactHeight ? 296 : 344
-            let photoHeight = max(220, safeHeight - controlDeckHeight - 48)
+            let photoHeight = max(220, safeHeight - controlDeckHeight - FolioChromeLayout.topBarHeight - 8)
 
             ZStack(alignment: .bottom) {
                 stageBg.ignoresSafeArea()
 
                 VStack(spacing: 0) {
                     darkroomTopBar
-                        .frame(height: 48)
-                        .padding(.horizontal, 16)
+                        .frame(height: FolioChromeLayout.topBarHeight)
+                        .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+                        .padding(.bottom, 8)
 
                     // Full-bleed edge-to-edge photo comparison viewport (zero corner radius, zero vignette)
                     comparisonViewport
@@ -271,41 +272,71 @@ public struct DarkroomGradingDeckView: View {
         }
     }
 
-    // MARK: - Top Bar (Cancel/Close | 01 / 04 | Done)
+    // MARK: - Top Bar (52pt Symmetrical: Cancel/Close | 01 / 04 | Copper Done)
 
     private var darkroomTopBar: some View {
-        HStack {
-            Button(didCommitAnyChange ? "关闭" : "取消") {
-                FolioHaptics.selection()
-                dismiss()
-            }
-            .font(.system(size: 15, weight: .regular))
-            .foregroundStyle(deckSecondary)
-            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-
-            Spacer()
-
-            VStack(spacing: 1) {
+        let studioDark = DarkroomPalette(isDark: true)
+        return ZStack {
+            // Optically centered monospaced position readout + current stock/state tag
+            VStack(spacing: 2) {
                 Text(framePositionLabel)
-                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .font(FolioType.labelMono)
+                    .tracking(1.0)
                     .monospacedDigit()
                     .foregroundStyle(deckInk)
                 if let badge = activePresetOrCustomLabel {
                     Text(badge)
-                        .font(.system(size: 10, weight: .medium))
+                        .font(FolioType.micro)
+                        .tracking(0.6)
                         .foregroundStyle(deckSecondary)
                         .lineLimit(1)
                 }
             }
 
-            Spacer()
+            HStack {
+                Button {
+                    FolioHaptics.trigger(.detent)
+                    dismiss()
+                } label: {
+                    Text(didCommitAnyChange ? "关闭" : "取消")
+                        .font(FolioType.body)
+                        .foregroundStyle(palette.studioSoftInk)
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
+                        .background(studioDark.surface.opacity(0.90))
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(deckHairline, lineWidth: 0.75)
+                        )
+                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("darkroom_topbar_cancel")
 
-            Button("好了") {
-                commitAndDismiss()
+                Spacer()
+
+                Button {
+                    commitAndDismiss()
+                } label: {
+                    Text("好了")
+                        .font(FolioType.bodySemibold)
+                        .foregroundStyle(copperInk)
+                        .padding(.horizontal, 15)
+                        .frame(height: 34)
+                        .background(studioDark.copperFill)
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(studioDark.copperStroke, lineWidth: 1.0)
+                        )
+                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("darkroom_topbar_done")
             }
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(copperInk)
-            .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
         }
     }
 

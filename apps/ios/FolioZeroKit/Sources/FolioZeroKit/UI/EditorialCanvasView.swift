@@ -97,8 +97,7 @@ public struct EditorialCanvasView: View {
                     onOpenDarkroom(token)
                 }
             )
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
+            .folioSheetChrome(palette: palette, detents: [.medium, .large])
         }
     }
 
@@ -1219,50 +1218,59 @@ private struct AllFramesPickerSheet: View {
     let palette: DarkroomPalette
     let onSelect: (String) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.displayScale) private var displayScale
+
+    private var hairline: CGFloat { 1.0 / max(1.0, displayScale) }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                palette.canvas.ignoresSafeArea()
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 10)], spacing: 12) {
-                        ForEach(Array(store.snapshot.eligibleFrames.enumerated()), id: \.element.assetToken) { idx, frame in
-                            Button {
-                                onSelect(frame.assetToken)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    GradedPhotoView(
-                                        assetToken: frame.assetToken,
-                                        grade: frame.manualGrade,
-                                        isMonochrome: store.isMonochrome(assetToken: frame.assetToken),
-                                        tier: .analysis,
-                                        saliencyBox: frame.saliencyBox
-                                    )
-                                    .frame(height: 124)
-                                    .frame(maxWidth: .infinity)
-                                    .clipped()
-                                    .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+        VStack(spacing: 0) {
+            FolioSheetHeader(
+                title: "全部 \(store.snapshot.eligibleFrames.count) 张精选",
+                subtitle: "轻点任意一张进入暗房细调",
+                palette: palette,
+                onDismiss: { dismiss() }
+            )
 
-                                    Text(String(format: "%02d · %@", idx + 1, frame.sceneCategory.displayName))
-                                        .font(FolioFonts.indexMono())
-                                        .foregroundStyle(palette.secondaryText)
-                                }
+            ScrollView(showsIndicators: false) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 12)], spacing: 14) {
+                    ForEach(Array(store.snapshot.eligibleFrames.enumerated()), id: \.element.assetToken) { idx, frame in
+                        Button {
+                            FolioHaptics.trigger(.detent)
+                            onSelect(frame.assetToken)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                GradedPhotoView(
+                                    assetToken: frame.assetToken,
+                                    grade: frame.manualGrade,
+                                    isMonochrome: store.isMonochrome(assetToken: frame.assetToken),
+                                    tier: .analysis,
+                                    saliencyBox: frame.saliencyBox
+                                )
+                                .frame(height: 124)
+                                .frame(maxWidth: .infinity)
+                                .clipped()
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .stroke(palette.border.opacity(0.8), lineWidth: hairline)
+                                )
+
+                                Text(String(format: "%02d · %@", idx + 1, frame.sceneCategory.displayName))
+                                    .font(FolioType.monoSemibold)
+                                    .monospacedDigit()
+                                    .foregroundStyle(palette.secondaryText)
+                                    .lineLimit(1)
                             }
-                            .buttonStyle(.plain)
                         }
+                        .buttonStyle(.plain)
                     }
-                    .padding(16)
                 }
-            }
-            .navigationTitle("全部 \(store.snapshot.eligibleFrames.count) 张精选")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
-                        .foregroundStyle(palette.primaryText)
-                }
+                .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+                .padding(.top, 18)
+                .padding(.bottom, 28)
             }
         }
+        .background(palette.canvas.ignoresSafeArea())
     }
 }
 

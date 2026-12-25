@@ -626,9 +626,8 @@ public struct ArtboardShowcaseView: View {
             VStack(spacing: 0) {
                 if !isFullScreenInspect {
                     topHeaderBar
-                        .padding(.horizontal, 16)
-                        .padding(.top, 8)
-                        .padding(.bottom, 10)
+                        .frame(height: FolioChromeLayout.topBarHeight)
+                        .padding(.horizontal, FolioChromeLayout.horizontalPadding)
                 }
 
                 // Main canvas stage — absolute focal point with generous breathing room
@@ -705,8 +704,7 @@ public struct ArtboardShowcaseView: View {
         .sheet(isPresented: $showInfoDrawer) {
             storyAndGuardDetailsSheet
                 .preferredColorScheme(palette.isDark ? .dark : .light)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+                .folioSheetChrome(palette: palette, detents: [.medium, .large])
         }
         .sheet(item: $shareItem) { item in
             ArtboardActivityShareView(items: [item.url])
@@ -714,31 +712,32 @@ public struct ArtboardShowcaseView: View {
         }
     }
 
-    // MARK: - Quiet Minimal Top Bar (Zero Engineering Metrics · Discreet Info Icon)
+    // MARK: - Quiet Minimal 52pt Top Bar (Unified Circle Buttons & 6-Tier Type Scale)
 
     private var topHeaderBar: some View {
         HStack(spacing: 10) {
             Button {
-                FolioHaptics.selection()
+                FolioHaptics.trigger(.detent)
                 dismiss()
             } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(palette.primaryText)
-                    .frame(width: 38, height: 38)
-                    .background(palette.ghostButtonBg)
-                    .clipShape(Circle())
+                FolioTopBarCircleGlyph(
+                    systemName: "chevron.down",
+                    palette: palette,
+                    iconSize: 14,
+                    iconWeight: .semibold,
+                    hitAlignment: .leading
+                )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("返回首页")
+            .accessibilityLabel("返回画廊")
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text(sceneShortTitle)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(FolioType.micro)
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)
                 Text(currentDirectionTitle)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(FolioType.bodySemibold)
                     .foregroundStyle(palette.primaryText)
                     .lineLimit(1)
             }
@@ -749,7 +748,7 @@ public struct ArtboardShowcaseView: View {
                 Menu {
                     ForEach(showcaseStore.packs) { pack in
                         Button {
-                            FolioHaptics.selection()
+                            FolioHaptics.trigger(.detent)
                             currentPack = pack
                         } label: {
                             let name = ArtboardWarmCopy.cardTitle(for: pack.scene)
@@ -763,27 +762,36 @@ public struct ArtboardShowcaseView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Text("换一组")
-                            .font(.system(size: 13, weight: .medium))
+                            .font(FolioType.labelSemibold)
                         Image(systemName: "chevron.up.chevron.down")
                             .font(.system(size: 10, weight: .semibold))
                     }
                     .foregroundStyle(palette.primaryText)
-                    .padding(.horizontal, 11)
-                    .frame(minHeight: 34)
-                    .background(palette.ghostButtonBg)
+                    .padding(.horizontal, 12)
+                    .frame(height: FolioChromeLayout.topBarCircleSize)
+                    .background(palette.surface.opacity(palette.isDark ? 0.92 : 0.88))
                     .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(palette.border.opacity(0.85), lineWidth: hairline)
+                    )
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
             }
 
             Button {
-                FolioHaptics.selection()
+                FolioHaptics.trigger(.detent)
                 showInfoDrawer = true
             } label: {
-                Image(systemName: "info.circle")
-                    .font(.system(size: 16, weight: .regular))
-                    .foregroundStyle(palette.secondaryText)
-                    .frame(width: 36, height: 36)
-                    .contentShape(Circle())
+                FolioTopBarCircleGlyph(
+                    systemName: "info",
+                    palette: palette,
+                    iconSize: 14,
+                    iconWeight: .semibold,
+                    iconColor: palette.secondaryText,
+                    hitAlignment: .trailing
+                )
             }
             .buttonStyle(.plain)
             .accessibilityLabel("查看设计说明与画面守护详情")
@@ -1005,54 +1013,122 @@ public struct ArtboardShowcaseView: View {
         }
     }
 
-    // MARK: - Secondary Info Drawer (Design Rationale + Complete Guard Details)
+    // MARK: - Secondary Info Drawer (Gallery Darkroom Sheet — Design Rationale + Guard Details)
 
     private var storyAndGuardDetailsSheet: some View {
-        NavigationStack {
-            List {
-                Section("为什么这样排") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(currentDoc.direction.title)
-                            .font(.system(size: 15, weight: .semibold))
-                        Text(currentDoc.direction.why)
-                            .font(.system(size: 13))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+        let axes = currentDoc.direction.axes
+        let faceCount = currentReport?.protectedFaceCount ?? 0
+
+        return VStack(spacing: 0) {
+            FolioSheetHeader(
+                title: "设计说明与画面守护",
+                subtitle: currentDoc.direction.title,
+                palette: palette,
+                onDismiss: { showInfoDrawer = false }
+            )
+
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("为什么这样排")
+                            .font(FolioType.micro)
+                            .tracking(FolioType.microTracking)
+                            .foregroundStyle(palette.secondaryText)
+
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(currentDoc.direction.why)
+                                .font(FolioType.body)
+                                .foregroundStyle(palette.bodyText)
+                                .lineSpacing(3)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            Rectangle().fill(palette.border).frame(height: hairline)
+
+                            storyDetailRow(label: "版式节奏", value: axes.layout)
+                            storyDetailRow(label: "纸感气质", value: axes.material)
+                            storyDetailRow(label: "字体搭配", value: axes.type)
+                        }
+                        .padding(16)
+                        .background(palette.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(palette.border, lineWidth: hairline)
+                        )
                     }
-                    .padding(.vertical, 2)
 
-                    let axes = currentDoc.direction.axes
-                    LabeledContent("版式节奏", value: axes.layout)
-                    LabeledContent("纸感气质", value: axes.material)
-                    LabeledContent("字体搭配", value: axes.type)
-                }
+                    if let post = currentDoc.post {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("顺手配一句话")
+                                .font(FolioType.micro)
+                                .tracking(FolioType.microTracking)
+                                .foregroundStyle(palette.secondaryText)
 
-                if let post = currentDoc.post {
-                    Section("顺手配一句话") {
-                        Text(post.caption)
-                            .font(.system(size: 13))
-                        if let tags = post.hashtags, !tags.isEmpty {
-                            Text(tags.joined(separator: " "))
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(post.caption)
+                                    .font(FolioType.body)
+                                    .foregroundStyle(palette.primaryText)
+                                if let tags = post.hashtags, !tags.isEmpty {
+                                    Text(tags.joined(separator: " "))
+                                        .font(FolioType.label)
+                                        .foregroundStyle(palette.copperAccent)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                            .background(palette.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(palette.border, lineWidth: hairline)
+                            )
                         }
                     }
-                }
 
-                Section("画面守护详情") {
-                    let faceCount = currentReport?.protectedFaceCount ?? 0
-                    LabeledContent("笑脸与宠物避让", value: faceCount > 0 ? "已悄悄让开 \(faceCount) 处" : "原图完整保留")
-                    LabeledContent("原图零重绘", value: "仅做留白、取景与排版")
-                    LabeledContent("成片画质", value: "\(Int(currentDoc.canvas.width))×\(Int(currentDoc.canvas.height)) 高清广色域")
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("画面守护")
+                            .font(FolioType.micro)
+                            .tracking(FolioType.microTracking)
+                            .foregroundStyle(palette.secondaryText)
+
+                        VStack(alignment: .leading, spacing: 12) {
+                            storyDetailRow(
+                                label: "笑脸与宠物避让",
+                                value: faceCount > 0 ? "已悄悄让开 \(faceCount) 处" : "原图完整保留"
+                            )
+                            storyDetailRow(label: "原图零重绘", value: "仅做留白、取景与排版")
+                            storyDetailRow(
+                                label: "成片画质",
+                                value: "\(Int(currentDoc.canvas.width))×\(Int(currentDoc.canvas.height)) 高清广色域"
+                            )
+                        }
+                        .padding(16)
+                        .background(palette.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(palette.border, lineWidth: hairline)
+                        )
+                    }
                 }
+                .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+                .padding(.top, 18)
+                .padding(.bottom, 28)
             }
-            .navigationTitle("设计说明与画面守护")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { showInfoDrawer = false }
-                }
-            }
+        }
+        .background(palette.canvas.ignoresSafeArea())
+    }
+
+    private func storyDetailRow(label: String, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(label)
+                .font(FolioType.label)
+                .foregroundStyle(palette.secondaryText)
+            Spacer(minLength: 8)
+            Text(value)
+                .font(FolioType.labelSemibold)
+                .foregroundStyle(palette.primaryText)
+                .multilineTextAlignment(.trailing)
         }
     }
 

@@ -614,7 +614,7 @@ public struct EditorialCarouselView: View {
         let count = max(1, totalPageCount)
         let columnCount = count >= 5 ? 3 : 2
         let spacing: CGFloat = 12
-        let horizontalPad: CGFloat = 18
+        let horizontalPad: CGFloat = FolioChromeLayout.horizontalPadding
         let cellW = max(92, ((availableSize.width - horizontalPad * 2 - spacing * CGFloat(columnCount - 1)) / CGFloat(columnCount)).rounded(.down))
         let cellH = (cellW * (4.0 / 3.0)).rounded(.down)
         let columns = Array(repeating: GridItem(.fixed(cellW), spacing: spacing), count: columnCount)
@@ -624,7 +624,7 @@ public struct EditorialCarouselView: View {
         return VStack(spacing: 12) {
             HStack(spacing: 8) {
                 Text(String(format: "印样总览 · %02d 页", count))
-                    .font(FolioType.monoSemibold)
+                    .font(FolioType.labelMono)
                     .monospacedDigit()
                     .foregroundStyle(palette.primaryText)
 
@@ -632,8 +632,8 @@ public struct EditorialCarouselView: View {
                     .font(FolioType.micro)
                     .tracking(FolioType.microTracking)
                     .foregroundStyle(palette.copperAccent)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
                     .background(palette.copperFill)
                     .clipShape(Capsule())
 
@@ -648,16 +648,22 @@ public struct EditorialCarouselView: View {
                     Text("回舞台")
                         .font(FolioType.labelSemibold)
                         .foregroundStyle(palette.copperAccent)
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 30)
+                        .padding(.horizontal, 12)
+                        .frame(height: 32)
                         .background(palette.copperFill)
                         .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(palette.copperStroke, lineWidth: 1.0)
+                        )
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("contact_sheet_close_button")
             }
             .padding(.horizontal, horizontalPad)
-            .padding(.top, 4)
+            .padding(.top, 2)
 
             ScrollView(showsIndicators: false) {
                 LazyVGrid(columns: columns, spacing: 14) {
