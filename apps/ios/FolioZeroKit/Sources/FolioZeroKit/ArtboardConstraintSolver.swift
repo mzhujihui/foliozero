@@ -651,29 +651,31 @@ public enum ArtboardConstraintSolver {
                 }
             }
 
-            // Check upscale ratio against originalPixelSize
+            // Check upscale ratio against originalPixelSize (allow up to 1.35x so WeChat-compressed
+            // 720-800px photos remain crisp editorial plates instead of shrinking into tiny stamps)
             var (win, mask) = ArtboardMaskGeometry.photoWindow(for: photo)
             let PW = Double(asset.cgPixelSize.width)
             let PH = Double(asset.cgPixelSize.height)
             let OW = Double(asset.cgOriginalPixelSize.width)
+            let maxAllowedUpscale = 1.35
             var scaleRatio = (Double(win.width) / max(1, Double(crop.width))) * (PW / max(1, OW)) * exportScale
 
-            if scaleRatio > 1.0001 {
-                let reducedExport = max(0.9, exportScale / scaleRatio)
+            if scaleRatio > maxAllowedUpscale + 0.0001 {
+                let reducedExport = max(0.9, exportScale * (maxAllowedUpscale / scaleRatio))
                 if reducedExport < exportScale - 1e-4 {
                     changes.append(ArtboardSolverChange(
                         rule: .R1,
                         nodeId: label,
                         action: "exportScaleClamped",
-                        detail: "Clamped exportScale to prevent upscaling photo",
+                        detail: "Clamped exportScale to keep upscale within 1.35x",
                         fromValue: String(format: "%.2f", exportScale),
                         toValue: String(format: "%.2f", reducedExport)
                     ))
                     exportScale = reducedExport
                     scaleRatio = (Double(win.width) / max(1, Double(crop.width))) * (PW / max(1, OW)) * exportScale
                 }
-                if scaleRatio > 1.0001 {
-                    let shrink = 1.0 / scaleRatio
+                if scaleRatio > maxAllowedUpscale + 0.0001 {
+                    let shrink = maxAllowedUpscale / scaleRatio
                     let oldX = photo.x
                     let oldY = photo.y
                     let oldW = photo.w
@@ -1460,8 +1462,8 @@ public enum ArtboardConstraintSolver {
         protectedZones: [ProtectedFaceZone],
         extraDelta: CGPoint = .zero
     ) -> Bool {
-        if case .photo(let p) = node, p.matte == .person {
-            // Same-asset person matte is explicitly exempt
+        if case .photo(let p) = node, (p.matte == .person || p.matte == .subject) {
+            // Same-asset foreground matte is explicitly exempt
             let qs = collisionQuads(for: node).map { q in
                 q.map { pt -> CGPoint in
                     let m = pt.applying(item.transform)

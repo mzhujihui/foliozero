@@ -224,8 +224,10 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
     public var selectedTokens: [String]
     /// Photo-bound notes keyed strictly by assetToken so notes always travel with their photo across hero/layout switches.
     public var notesByAssetToken: [String: String]
-    /// Optional user-written title; nil/empty means cleanly omitted (never fake copy).
+    /// Optional user-written title; nil falls back to factual auto-title unless `hideAutoTitle` is true.
     public var customTitle: String?
+    /// Explicit user toggle to suppress automatic factual title when they intentionally clear the headline.
+    public var hideAutoTitle: Bool
     /// Optional user-written bottom ticket note; nil/empty means cleanly omitted.
     public var customFootNote: String?
     /// Whether 「多页刊」 Slide 1 reuses the current rendered artboard poster as its cover.
@@ -238,6 +240,7 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
         selectedTokens: [String] = [],
         notesByAssetToken: [String: String] = [:],
         customTitle: String? = nil,
+        hideAutoTitle: Bool = false,
         customFootNote: String? = nil,
         useAsCarouselCover: Bool = true,
         toneVariantIndex: Int = 0
@@ -246,9 +249,26 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
         self.selectedTokens = selectedTokens
         self.notesByAssetToken = notesByAssetToken
         self.customTitle = customTitle
+        self.hideAutoTitle = hideAutoTitle
         self.customFootNote = customFootNote
         self.useAsCarouselCover = useAsCarouselCover
         self.toneVariantIndex = toneVariantIndex
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case layoutKind, selectedTokens, notesByAssetToken, customTitle, hideAutoTitle, customFootNote, useAsCarouselCover, toneVariantIndex
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        layoutKind = try c.decodeIfPresent(RealPhotoArtboardLayoutKind.self, forKey: .layoutKind) ?? .thisMoment
+        selectedTokens = try c.decodeIfPresent([String].self, forKey: .selectedTokens) ?? []
+        notesByAssetToken = try c.decodeIfPresent([String: String].self, forKey: .notesByAssetToken) ?? [:]
+        customTitle = try c.decodeIfPresent(String.self, forKey: .customTitle)
+        hideAutoTitle = try c.decodeIfPresent(Bool.self, forKey: .hideAutoTitle) ?? false
+        customFootNote = try c.decodeIfPresent(String.self, forKey: .customFootNote)
+        useAsCarouselCover = try c.decodeIfPresent(Bool.self, forKey: .useAsCarouselCover) ?? true
+        toneVariantIndex = try c.decodeIfPresent(Int.self, forKey: .toneVariantIndex) ?? 0
     }
 
     /// Deterministic compact signature for cache isolation & export identity verification.
@@ -262,6 +282,7 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
             selectedTokens.joined(separator: ","),
             sortedNotes,
             customTitle ?? "",
+            hideAutoTitle ? "H1" : "H0",
             customFootNote ?? "",
             useAsCarouselCover ? "1" : "0",
             "\(toneVariantIndex)",

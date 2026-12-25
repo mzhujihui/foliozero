@@ -112,26 +112,117 @@ public enum MomentsGridLayoutSpec {
 }
 
 public enum MomentsGridPlanner {
-    /// Selects the best automatic cover across the entire eligible set (highest combined aesthetics,
-    /// sharpness, and balanced subject coverage) instead of blindly taking the first frame.
+    private static let diningCohesionTokens: Set<String> = [
+        "food", "meal", "dish", "cuisine", "dining", "restaurant", "cafe", "coffee", "espresso",
+        "latte", "tea", "matcha", "bakery", "dessert", "cake", "pastry", "bread", "noodle",
+        "ramen", "soup", "hotpot", "hot_pot", "barbecue", "grill", "steak", "meat", "seafood",
+        "sushi", "pizza", "burger", "pasta", "salad", "drink", "beverage", "tableware", "plate", "bowl", "cup",
+    ]
+
+    private static let petCohesionTokens: Set<String> = [
+        "dog", "puppy", "canine", "retriever", "corgi", "poodle", "husky", "shiba", "beagle",
+        "bulldog", "terrier", "cat", "kitten", "feline", "tabby", "siamese", "rabbit", "bunny", "hamster",
+    ]
+
+    /// Selects the best automatic cover across the entire eligible set (combining aesthetics,
+    /// sharpness, balanced subject coverage, and dominant-scene cohesion so off-topic outliers
+    /// don't hijack a dining/pet/portrait set).
     public static func selectAutoCover(
         from eligible: [SemanticFrame],
         localMetadata: [String: FrameLocalMetadata] = [:]
     ) -> SemanticFrame? {
-        eligible.max { a, b in
-            autoCoverScore(for: a, metadata: localMetadata[a.assetToken])
-                < autoCoverScore(for: b, metadata: localMetadata[b.assetToken])
+        guard !eligible.isEmpty else { return nil }
+        if eligible.count == 1 { return eligible[0] }
+
+        // Detect dominant collection archetype (dining / pet / portrait / night)
+        func frameTokens(_ f: SemanticFrame) -> Set<String> {
+            var set = Set(f.semanticTags.map { $0.lowercased() })
+            if let classified = localMetadata[f.assetToken]?.classifiedTags {
+                for t in classified where t.confidence >= 0.35 {
+                    let id = t.identifier.lowercased()
+                    set.insert(id)
+                    for part in id.split(separator: "_") { set.insert(String(part)) }
+                }
+            }
+            return set
+        }
+
+        let diningMatches = eligible.map { !frameTokens($0).isDisjoint(with: diningCohesionTokens) }
+        let petMatches = eligible.map { f in
+            let metaPet = (localMetadata[f.assetToken]?.detectedFaceBoxes ?? []).contains { $0.kind == .pet }
+            return metaPet || !frameTokens(f).isDisjoint(with: petCohesionTokens)
+        }
+        let portraitMatches = eligible.map { $0.containsPortrait == true || $0.sceneCategory == .portrait }
+
+        let diningRatio = Double(diningMatches.filter { $0 }.count) / Double(eligible.count)
+        let petRatio = Double(petMatches.filter { $0 }.count) / Double(eligible.count)
+        let portraitRatio = Double(portraitMatches.filter { $0 }.count) / Double(eligible.count)
+
+        let dominantKind: String? = {
+            if diningRatio >= 0.50 { return "dining" }
+            if petRatio >= 0.50 { return "pet" }
+            if portraitRatio >= 0.50 { return "portrait" }
+            return nil
+        }()
+
+        return eligible.enumerated().max { lhs, rhs in
+            let scoreA = autoCoverScore(
+                for: lhs.element,
+                metadata: localMetadata[lhs.element.assetToken],
+                matchesDominant: matchesDominantKind(
+                    dominantKind,
+                    isDining: diningMatches[lhs.offset],
+                    isPet: petMatches[lhs.offset],
+                    isPortrait: portraitMatches[lhs.offset]
+                )
+            )
+            let scoreB = autoCoverScore(
+                for: rhs.element,
+                metadata: localMetadata[rhs.element.assetToken],
+                matchesDominant: matchesDominantKind(
+                    dominantKind,
+                    isDining: diningMatches[rhs.offset],
+                    isPet: petMatches[rhs.offset],
+                    isPortrait: portraitMatches[rhs.offset]
+                )
+            )
+            return scoreA < scoreB
+        }?.element
+    }
+
+    private static func matchesDominantKind(
+        _ kind: String?,
+        isDining: Bool,
+        isPet: Bool,
+        isPortrait: Bool
+    ) -> Bool? {
+        guard let kind else { return nil }
+        switch kind {
+        case "dining": return isDining
+        case "pet": return isPet
+        case "portrait": return isPortrait
+        default: return nil
         }
     }
 
-    private static func autoCoverScore(for frame: SemanticFrame, metadata: FrameLocalMetadata?) -> Double {
+    private static func autoCoverScore(
+        for frame: SemanticFrame,
+        metadata: FrameLocalMetadata?,
+        matchesDominant: Bool?
+    ) -> Double {
         let coverage = frame.subjectCoverage ?? (frame.saliencyBox.width * frame.saliencyBox.height)
         let coverageBonus: Double = (coverage >= 0.16 && coverage <= 0.72) ? 1.0 : 0.45
         let faceBonus = metadata?.faceCaptureQuality ?? (frame.containsPortrait == true ? 0.65 : 0.5)
-        var score = frame.aestheticsScore * 0.55
-            + frame.sharpnessScore * 0.25
+        var score = frame.aestheticsScore * 0.52
+            + frame.sharpnessScore * 0.24
             + coverageBonus * 0.14
             + faceBonus * 0.06
+        if let matchesDominant {
+            score += matchesDominant ? 0.16 : -0.10
+        }
+        if let shadow = frame.toneProfile?.shadowRatio, shadow > 0.78 {
+            score -= 0.14
+        }
         if metadata?.eyesOpenDetected == false {
             score -= 0.28
         }

@@ -149,6 +149,12 @@ public struct RealPhotoArtboardStageView: View {
                 narrativeControlsRow
                     .padding(.horizontal, metrics.horizontalMargin)
 
+                // 2.5 Factual 3-Candidate Editorial Title Quick-Switch Bar (zero hallucination, 1-tap switch or custom edit)
+                if let candidates = lastOutput?.suggestedTitles, !candidates.isEmpty {
+                    titleCandidateSwitchStrip(candidates: candidates)
+                        .padding(.horizontal, metrics.horizontalMargin)
+                }
+
                 // 3. Cooperative Selected Photo Action Bar OR Compact Active-Photo Strip
                 if let tappedToken = selectedAssetToken,
                    let output = lastOutput,
@@ -645,17 +651,17 @@ public struct RealPhotoArtboardStageView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("切换画报纸感配色")
 
-                // Optional title editor button (empty by default, zero fake text!)
+                // Title editor button (manual edit always wins over factual auto-title)
                 Button {
                     FolioHaptics.selection()
-                    let cur = draft.customTitle ?? store.snapshot.narrativeAnchor ?? ""
+                    let cur = draft.customTitle ?? store.snapshot.narrativeAnchor ?? lastOutput?.suggestedTitles.first ?? ""
                     editingDraftText = cur
                     editingTextSession = EditableTextSession(target: .posterTitle, initialText: cur)
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "character.textbox")
                             .font(.system(size: 11.5, weight: .semibold))
-                        Text((draft.customTitle?.isEmpty == false) ? "改标题" : "写标题")
+                        Text((draft.customTitle?.isEmpty == false || !draft.hideAutoTitle) ? "改标题" : "写标题")
                             .font(.system(size: 12, weight: .medium))
                     }
                     .foregroundStyle(palette.copperAccent)
@@ -666,6 +672,42 @@ public struct RealPhotoArtboardStageView: View {
                 }
                 .buttonStyle(.plain)
             }
+        }
+    }
+
+    private func titleCandidateSwitchStrip(candidates: [String]) -> some View {
+        let activeTitle: String? = {
+            if let custom = draft.customTitle, !custom.isEmpty { return custom }
+            if let anchor = store.snapshot.narrativeAnchor, !anchor.isEmpty { return anchor }
+            if draft.hideAutoTitle { return nil }
+            return candidates.first
+        }()
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                Text("标题")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.secondaryText)
+                ForEach(candidates, id: \.self) { candidate in
+                    let isSelected = (activeTitle == candidate)
+                    Button {
+                        FolioHaptics.selection()
+                        store.setArtboardCustomTitle(candidate)
+                    } label: {
+                        Text(candidate)
+                            .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? palette.primaryButtonFg : palette.primaryText)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 28)
+                            .background(isSelected ? palette.primaryButtonBg : palette.surface)
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule().stroke(isSelected ? Color.clear : palette.border, lineWidth: hairline)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 2)
         }
     }
 
@@ -1045,6 +1087,29 @@ public struct RealPhotoArtboardStageView: View {
                     .onSubmit {
                         commitTextEdit(session: session)
                     }
+
+                if session.target == .posterTitle, let candidates = lastOutput?.suggestedTitles, !candidates.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(candidates, id: \.self) { candidate in
+                                Button {
+                                    FolioHaptics.selection()
+                                    editingDraftText = candidate
+                                    commitTextEdit(session: session)
+                                } label: {
+                                    Text(candidate)
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .foregroundStyle(palette.primaryText)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 6)
+                                        .background(palette.ghostButtonBg)
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
 
                 HStack(spacing: 10) {
                     if !session.initialText.isEmpty {

@@ -906,9 +906,11 @@ public final class SurfaceStore: ObservableObject {
         let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         var draft = snapshot.resolvedArtboardDraft()
         let prev = draft.customTitle ?? ""
-        guard prev != trimmed else { return }
+        let nextHide = trimmed.isEmpty
+        guard prev != trimmed || draft.hideAutoTitle != nextHide else { return }
         pushUndoSnapshot(kind: .relayout, label: "撤回改标题")
         draft.customTitle = trimmed.isEmpty ? nil : String(trimmed.prefix(32))
+        draft.hideAutoTitle = nextHide
         snapshot.artboardDraft = draft
         snapshot.projectRevision &+= 1
         mutationGeneration += 1

@@ -248,10 +248,11 @@ final class SchemeCArtboardTests: XCTestCase {
         let report = ArtboardConstraintSolver.solve(document: doc, assets: ["asset://tiny/pic": tinyAsset])
         XCTAssertTrue(
             report.changes.contains { $0.rule == .R1 && ($0.action == "slotShrunk" || $0.action == "exportScaleClamped") },
-            "R1 must prevent upscaling small source photo beyond 1.0x"
+            "R1 must prevent upscaling small source photo beyond 1.35x"
         )
         if case .photo(let solvedPhoto) = report.document.nodes.first {
-            XCTAssertLessThanOrEqual(solvedPhoto.w, 450, "Photo slot should shrink so it does not upscale 400px photo")
+            // 400px photo at 1.35x allowed upscale (with 0.9 export scale clamp) stays <= 605px
+            XCTAssertLessThanOrEqual(solvedPhoto.w, 605, "Photo slot should shrink so it does not upscale 400px photo beyond 1.35x")
         }
     }
 
@@ -1061,7 +1062,7 @@ final class SchemeCArtboardTests: XCTestCase {
         let out = try XCTUnwrap(
             RealPhotoArtboardEngine.buildArtboard(
                 from: snapshot,
-                layoutOverride: .petJournal,
+                layoutOverride: .polaroidNote,
                 imageProvider: { imagesByToken[$0] }
             )
         )
@@ -1071,7 +1072,7 @@ final class SchemeCArtboardTests: XCTestCase {
             strict: true,
             imageProvider: { imagesByToken[$0] }
         )
-        XCTAssertNotNil(cg, "Pet journal with landscape pet subjects must render cleanly")
+        XCTAssertNotNil(cg, "Polaroid layout with landscape pet subjects must render cleanly")
         XCTAssertTrue(report.unresolvedViolations.isEmpty, "Expected 0 R1-R4 violations, got: \(report.unresolvedViolations)")
         XCTAssertFalse(
             report.changes.contains(where: { $0.action == "maskDowngradedToSafeRect" }),
@@ -1086,6 +1087,23 @@ final class SchemeCArtboardTests: XCTestCase {
         for photo in solvedPhotos {
             XCTAssertEqual(photo.mask?.shape, .polaroid, "Photo \(photo.id ?? photo.asset) lost polaroid border consistency")
         }
+
+        // Also verify Wave 1 petJournal uses crisp rectangular print edges with 0 R1-R4 violations
+        let petOut = try XCTUnwrap(
+            RealPhotoArtboardEngine.buildArtboard(
+                from: snapshot,
+                layoutOverride: .petJournal,
+                imageProvider: { imagesByToken[$0] }
+            )
+        )
+        let (petCG, petReport) = RealPhotoArtboardEngine.render(
+            output: petOut,
+            scale: 1.0,
+            strict: true,
+            imageProvider: { imagesByToken[$0] }
+        )
+        XCTAssertNotNil(petCG)
+        XCTAssertTrue(petReport.unresolvedViolations.isEmpty)
 
         // Also verify R1 slotReshaped accounts for Polaroid border+chin chrome when reshaping a tight portrait slot for a wide pet box
         let tightPolaroidJSON = """

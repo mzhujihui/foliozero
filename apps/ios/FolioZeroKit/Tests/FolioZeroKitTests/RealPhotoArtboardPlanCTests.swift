@@ -1162,4 +1162,112 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
         )
         XCTAssertNotNil(previewFallback.image, "Interactive preview fallback must still produce a valid image instead of spinning forever")
     }
+
+    // MARK: - 12. Wave 1 Visual Surgery Regressions: Zero Jargon, Unified Film LUT, 3 Factual Title Candidates, 1.35x R1 & Scene Cohesion
+
+    func testWave1ZeroMachineJargonUnifiedLUTAndThreeFactualTitleCandidates() throws {
+        let jargonRegex = try NSRegularExpression(
+            pattern: #"横画幅|竖画幅|方画幅|矿石棉纸|温润宣纸|明净高调|暗调微光|均衡影调|热敏原浆|暗房暖炭|奶油活页|QTY\s*\d+|NO\.|FOLIO\s*/|\b\d{2}P\b|主画面|TABLE SLIP|DAILY PAW LOG|COVER EDITION|CONTACT PROOF|SELECT"#,
+            options: []
+        )
+        let img1 = try makeSyntheticCGImage(width: 1600, height: 1200, r: 0.82, g: 0.62, b: 0.34)
+        let img2 = try makeSyntheticCGImage(width: 1200, height: 1600, r: 0.25, g: 0.44, b: 0.68)
+        let img3 = try makeSyntheticCGImage(width: 1500, height: 1000, r: 0.14, g: 0.16, b: 0.20)
+        let imgMap: [String: CGImage] = [
+            "asset://w1/food_a": img1,
+            "asset://w1/food_b": img2,
+            "asset://w1/beach_c": img3,
+        ]
+
+        var f1 = makeRealFrame(token: "asset://w1/food_a", aspectRatio: 1.33, palette: ["#D19E56", "#3A281A"], aesthetics: 0.78)
+        f1.semanticTags = ["food", "hotpot", "tableware"]
+        f1.ambientKeywords = ["rJmnoii"] // noisy mixed-case OCR must be filtered out!
+        var f2 = makeRealFrame(token: "asset://w1/food_b", aspectRatio: 0.75, palette: ["#4070AD", "#1D283A"], aesthetics: 0.76)
+        f2.semanticTags = ["dish", "meal", "soup"]
+        var f3 = makeRealFrame(token: "asset://w1/beach_c", aspectRatio: 1.50, palette: ["#242933", "#111318"], aesthetics: 0.82)
+        f3.semanticTags = ["sea", "beach", "sky"]
+
+        // Dominant scene cohesion must pick a dining photo over an off-topic beach photo with slightly higher raw aesthetics
+        let autoHero = try XCTUnwrap(MomentsGridPlanner.selectAutoCover(from: [f1, f2, f3]))
+        XCTAssertTrue(
+            autoHero.assetToken == "asset://w1/food_a" || autoHero.assetToken == "asset://w1/food_b",
+            "Dining-dominant set must not select off-topic beach photo as cover (got \(autoHero.assetToken))"
+        )
+
+        let snap = FolioSnapshot(
+            tripId: "w1_regression",
+            title: "这组照片",
+            publishMode: .artboardPoster,
+            frames: [f1, f2, f3],
+            palette: ["#D19E56", "#4070AD"],
+            frameLocalMetadata: [
+                "asset://w1/food_a": FrameLocalMetadata(
+                    capturedTimestamp: 1_714_035_600, // daytime afternoon
+                    hasReliableCaptureTime: true,
+                    classifiedTags: [ClassifiedSceneTag(identifier: "cuisine", confidence: 0.92)]
+                ),
+            ]
+        )
+
+        for kind in RealPhotoArtboardLayoutKind.allCases {
+            let out = try XCTUnwrap(
+                RealPhotoArtboardEngine.buildArtboard(from: snap, layoutOverride: kind, imageProvider: { imgMap[$0] })
+            )
+            // 3 distinct factual title candidates, zero noisy mixed-case OCR
+            XCTAssertEqual(out.suggestedTitles.count, 3, "Must emit 3 factual title candidates for \(kind)")
+            XCTAssertEqual(Set(out.suggestedTitles).count, 3, "3 title candidates must be distinct")
+            XCTAssertFalse(out.suggestedTitles.contains { $0.contains("rJmnoii") }, "Mixed-case OCR gibberish must be rejected")
+
+            // Zero machine jargon across all text nodes
+            let texts = allTextStrings(in: out.document)
+            for txt in texts {
+                let ns = txt as NSString
+                let hits = jargonRegex.matches(in: txt, options: [], range: NSRange(location: 0, length: ns.length))
+                XCTAssertTrue(hits.isEmpty, "Forbidden machine jargon '\(txt)' found in \(kind)")
+            }
+
+            // All non-matte photos share ONE unified film LUT at >= 0.62 intensity with halation, vignette, and grain
+            let photoNodes = out.document.nodes.compactMap { node -> ArtboardPhotoNode? in
+                if case .photo(let p) = node, p.matte == nil || p.matte == ArtboardMatteMode.none { return p }
+                return nil
+            }
+            let luts = Set(photoNodes.compactMap { $0.grade?.lut })
+            XCTAssertEqual(luts.count, 1, "All photos in a group must share ONE unified film LUT in \(kind)")
+            for p in photoNodes {
+                XCTAssertGreaterThanOrEqual(p.grade?.lutIntensity ?? 0, 0.62, "LUT intensity must be >= 0.62 in \(kind)")
+                XCTAssertNotNil(p.grade?.halation)
+                XCTAssertNotNil(p.grade?.vignette)
+                XCTAssertNotNil(p.grade?.grain)
+            }
+        }
+
+        // Verify R1 1.35x low-res tolerance prevents an 800px WeChat photo in a 1040px hero slot from shrinking into a postage stamp
+        let wechatCG = try makeSyntheticCGImage(width: 800, height: 600, r: 0.45, g: 0.55, b: 0.40)
+        let lowResAsset = ArtboardAssetMeta(file: "wechat.jpg", pixelSize: [800, 600], originalPixelSize: [800, 600])
+        let lowResDoc = ArtboardDocument(
+            id: "w1-lowres-wechat",
+            direction: ArtboardDirection(
+                title: "微信低清图", concept: "验证 1.35x 不缩成邮票", voice: "clean", why: "regression",
+                axes: ArtboardDirectionAxes(layout: "single", palette: "paper", type: "SongtiSC", material: "paper", density: .airy, voice: "clean")
+            ),
+            canvas: ArtboardCanvas(width: 1200, height: 1600, publishMode: .carousel34, background: "#F8F5EE", safeInset: 44),
+            designSystem: ArtboardDesignSystem(
+                palette: ["paper": "#F8F5EE", "ink": "#1E1A16"],
+                fonts: ["body": ArtboardFontStyle(family: .SongtiSC, weight: .bold, size: 72, fill: "ink")]
+            ),
+            nodes: [
+                .photo(ArtboardPhotoNode(id: "wechat_hero", role: .hero, x: 80, y: 200, w: 1040, h: 780, asset: "asset://w1/wechat", cropIntent: .salientCenter)),
+            ]
+        )
+        let lowResReport = ArtboardConstraintSolver.solve(
+            document: lowResDoc,
+            assets: ["asset://w1/wechat": lowResAsset],
+            imageProvider: { _ in wechatCG },
+            initialExportScale: 1.0
+        )
+        XCTAssertTrue(lowResReport.unresolvedViolations.isEmpty)
+        if case .photo(let solvedWechat) = lowResReport.document.nodes.first {
+            XCTAssertEqual(solvedWechat.w, 1040, accuracy: 1.0, "800px WeChat photo in 1040px slot (1.30x <= 1.35x) must NOT shrink into a postage stamp")
+        }
+    }
 }

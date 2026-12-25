@@ -1058,6 +1058,16 @@ public struct ArtboardPhotoGrade: Codable, Sendable, Equatable {
     public let lut: ArtboardFilmLUT?
     public let lutIntensity: Double?
     public let agxRollOff: Double?
+    /// Pre-LUT dynamic shadow recovery (0...1) for backlit faces & crushed night shadows.
+    public let shadowLift: Double?
+    /// Pre-LUT highlight protection (0...1) to preserve bright sky / specular detail.
+    public let highlightProtect: Double?
+    /// Post-LUT film halation warm red-orange highlight bloom (0...1).
+    public let halation: Double?
+    /// Post-LUT restrained optical lens vignette (0...1, typical 0.08...0.12).
+    public let vignette: Double?
+    /// Post-LUT luminance-weighted silver halide film grain applied to photo pixels (0...1).
+    public let grain: Double?
 
     public init(
         exposure: Double? = nil,
@@ -1068,7 +1078,12 @@ public struct ArtboardPhotoGrade: Codable, Sendable, Equatable {
         fade: Double? = nil,
         lut: ArtboardFilmLUT? = nil,
         lutIntensity: Double? = nil,
-        agxRollOff: Double? = nil
+        agxRollOff: Double? = nil,
+        shadowLift: Double? = nil,
+        highlightProtect: Double? = nil,
+        halation: Double? = nil,
+        vignette: Double? = nil,
+        grain: Double? = nil
     ) {
         self.exposure = exposure
         self.temperature = temperature
@@ -1079,6 +1094,11 @@ public struct ArtboardPhotoGrade: Codable, Sendable, Equatable {
         self.lut = lut
         self.lutIntensity = lutIntensity
         self.agxRollOff = agxRollOff
+        self.shadowLift = shadowLift
+        self.highlightProtect = highlightProtect
+        self.halation = halation
+        self.vignette = vignette
+        self.grain = grain
     }
 }
 
