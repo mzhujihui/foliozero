@@ -2589,13 +2589,36 @@ public enum RealPhotoArtboardEngine {
             }
         }()
 
+        let border: Double = 20
+        let bottomChin: Double = 84
+        let verticalChrome = border + bottomChin
+
         for (idx, frame) in ordered.prefix(slots.count).enumerated() {
             let slot = slots[idx]
-            let rect = slot.rect
+            var rect = slot.rect
             let pid = "photo::\(frame.assetToken)"
             photoMap[pid] = frame.assetToken
             let hasFaces = !(assets[frame.assetToken]?.faces.isEmpty ?? true)
-            let bottomChin: Double = 84
+
+            // Adapt Polaroid inner window aspect for landscape pet shots so wide subjects
+            // fit cleanly inside the Polaroid border without triggering R1 polaroid->rect fallback.
+            if ordered.count >= 2 && frame.aspectRatio > 1.15 {
+                let winW = max(120, Double(rect.width) - 2 * border)
+                let baseWinH = max(120, Double(rect.height) - verticalChrome)
+                let baseWinAspect = winW / baseWinH
+                let maxTargetAspect = (idx == 0 || hasFaces) ? 1.48 : 1.35
+                let targetWinAspect = min(max(baseWinAspect, frame.aspectRatio), maxTargetAspect)
+                let adaptedH = (winW / targetWinAspect + verticalChrome).rounded()
+                if adaptedH < Double(rect.height) - 8 {
+                    let yShift = ((Double(rect.height) - adaptedH) * (idx == 0 ? 0.18 : 0.30)).rounded()
+                    rect = CGRect(
+                        x: rect.minX,
+                        y: rect.minY + yShift,
+                        width: rect.width,
+                        height: adaptedH
+                    )
+                }
+            }
 
             // Polaroid mask keeps inner photo window rectangular & R1 pet-face safe!
             nodes.append(.photo(ArtboardPhotoNode(
@@ -2607,7 +2630,7 @@ public enum RealPhotoArtboardEngine {
                 w: rect.width,
                 h: rect.height,
                 asset: frame.assetToken,
-                mask: ArtboardPhotoMask(shape: .polaroid, border: 20, bottom: bottomChin, frameFill: "paper"),
+                mask: ArtboardPhotoMask(shape: .polaroid, border: border, bottom: bottomChin, frameFill: "paper"),
                 cropIntent: hasFaces ? .keepAllFaces : .salientCenter,
                 grade: photoGrade(for: frame, isMono: snapshot.monochromeAssets.contains(frame.assetToken)),
                 stroke: "rule",

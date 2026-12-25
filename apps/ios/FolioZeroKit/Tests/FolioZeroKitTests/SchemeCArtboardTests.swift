@@ -968,6 +968,205 @@ final class SchemeCArtboardTests: XCTestCase {
         XCTAssertFalse(haloEval.isCleanForCutout, "Mushy high-contrast clutter mask must be rejected by haloRisk guard")
     }
 
+    func testPetJournalLandscapeSubjectsKeepConsistentPolaroidBordersAndZeroViolations() throws {
+        // Reproduce 05-pet: landscape hero with wide twin-cat protection boxes + landscape dog + portrait dog
+        let catLandscapeImg = try makeTwoBandTestImage(width: 960, height: 720, topRGB: (210, 172, 134), bottomRGB: (64, 58, 54), splitY: 360)
+        let dogLandscapeImg = try makeTwoBandTestImage(width: 960, height: 640, topRGB: (186, 152, 118), bottomRGB: (118, 108, 96), splitY: 320)
+        let dogPortraitImg = try makeTwoBandTestImage(width: 720, height: 960, topRGB: (126, 156, 102), bottomRGB: (42, 44, 48), splitY: 480)
+
+        let imagesByToken: [String: CGImage] = [
+            "asset://pet_reg/cat_hero": catLandscapeImg,
+            "asset://pet_reg/dog_land": dogLandscapeImg,
+            "asset://pet_reg/dog_port": dogPortraitImg,
+        ]
+
+        let catFrame = SemanticFrame(
+            assetToken: "asset://pet_reg/cat_hero",
+            aspectRatio: 1920.0 / 1440.0,
+            orientation: .landscape,
+            aestheticsScore: 0.90,
+            sharpnessScore: 0.88,
+            sceneCategory: .indoor,
+            semanticTags: ["cat", "pet", "indoor"],
+            dominantPalette: ["#D2AC86", "#403A36"],
+            saliencyBox: SaliencyBox(x: 0.24, y: 0.24, width: 0.75, height: 0.74),
+            clusterId: "pet_1",
+            isCulled: false,
+            relativeStopLabel: "01",
+            capturedTimeBucket: "下午",
+            containsPet: true
+        )
+        let dogLandFrame = SemanticFrame(
+            assetToken: "asset://pet_reg/dog_land",
+            aspectRatio: 1920.0 / 1280.0,
+            orientation: .landscape,
+            aestheticsScore: 0.85,
+            sharpnessScore: 0.84,
+            sceneCategory: .daylight,
+            semanticTags: ["dog", "pet", "outdoor"],
+            dominantPalette: ["#BA9876", "#766C60"],
+            saliencyBox: SaliencyBox(x: 0.05, y: 0.18, width: 0.62, height: 0.80),
+            clusterId: "pet_2",
+            isCulled: false,
+            relativeStopLabel: "02",
+            capturedTimeBucket: "下午",
+            containsPet: true
+        )
+        let dogPortFrame = SemanticFrame(
+            assetToken: "asset://pet_reg/dog_port",
+            aspectRatio: 1536.0 / 2048.0,
+            orientation: .portrait,
+            aestheticsScore: 0.82,
+            sharpnessScore: 0.85,
+            sceneCategory: .daylight,
+            semanticTags: ["dog", "pet", "grass"],
+            dominantPalette: ["#7E9C66", "#2A2C30"],
+            saliencyBox: SaliencyBox(x: 0.20, y: 0.20, width: 0.60, height: 0.65),
+            clusterId: "pet_3",
+            isCulled: false,
+            relativeStopLabel: "03",
+            capturedTimeBucket: "下午",
+            containsPet: true
+        )
+
+        let localMeta: [String: FrameLocalMetadata] = [
+            "asset://pet_reg/cat_hero": FrameLocalMetadata(
+                detectedFaceCount: 0,
+                detectedFaceBoxes: [
+                    ArtboardFaceBox(box: [0.652, 0.245, 0.348, 0.742], kind: .pet, minor: false),
+                    ArtboardFaceBox(box: [0.247, 0.440, 0.298, 0.322], kind: .pet, minor: false),
+                ]
+            ),
+            "asset://pet_reg/dog_land": FrameLocalMetadata(
+                detectedFaceCount: 0,
+                detectedFaceBoxes: [
+                    ArtboardFaceBox(box: [0.001, 0.175, 0.639, 0.816], kind: .pet, minor: false),
+                ]
+            ),
+            "asset://pet_reg/dog_port": FrameLocalMetadata(
+                detectedFaceCount: 0,
+                detectedFaceBoxes: []
+            ),
+        ]
+
+        let snapshot = FolioSnapshot(
+            tripId: "pet_journal_regression",
+            title: "",
+            publishMode: .artboardPoster,
+            frames: [catFrame, dogLandFrame, dogPortFrame],
+            userLockedCoverToken: catFrame.assetToken,
+            frameLocalMetadata: localMeta
+        )
+
+        let out = try XCTUnwrap(
+            RealPhotoArtboardEngine.buildArtboard(
+                from: snapshot,
+                layoutOverride: .petJournal,
+                imageProvider: { imagesByToken[$0] }
+            )
+        )
+        let (cg, report) = RealPhotoArtboardEngine.render(
+            output: out,
+            scale: 1.0,
+            strict: true,
+            imageProvider: { imagesByToken[$0] }
+        )
+        XCTAssertNotNil(cg, "Pet journal with landscape pet subjects must render cleanly")
+        XCTAssertTrue(report.unresolvedViolations.isEmpty, "Expected 0 R1-R4 violations, got: \(report.unresolvedViolations)")
+        XCTAssertFalse(
+            report.changes.contains(where: { $0.action == "maskDowngradedToSafeRect" }),
+            "Landscape pet hero must not downgrade polaroid mask to rect: \(report.changes)"
+        )
+
+        let solvedPhotos = report.document.nodes.compactMap { node -> ArtboardPhotoNode? in
+            if case .photo(let p) = node { return p }
+            return nil
+        }
+        XCTAssertEqual(solvedPhotos.count, 3)
+        for photo in solvedPhotos {
+            XCTAssertEqual(photo.mask?.shape, .polaroid, "Photo \(photo.id ?? photo.asset) lost polaroid border consistency")
+        }
+
+        // Also verify R1 slotReshaped accounts for Polaroid border+chin chrome when reshaping a tight portrait slot for a wide pet box
+        let tightPolaroidJSON = """
+        {
+          "schema": "foliozero.artboard/1.0",
+          "id": "r1-polaroid-reshape-chrome-test",
+          "direction": {
+            "title": "Polaroid Reshape Chrome Guard",
+            "concept": "Preserve polaroid border on R1 reshape",
+            "voice": "clean",
+            "why": "regression",
+            "axes": { "layout": "poster", "palette": "warm", "type": "sans", "material": "paper", "density": "airy", "voice": "clean" }
+          },
+          "canvas": { "width": 1200, "height": 1600, "publishMode": "carousel34", "background": "#F5F2EB", "safeInset": 48 },
+          "designSystem": {
+            "palette": { "ink": "#2C2E30", "paper": "#F5F2EB" },
+            "fonts": {
+              "caption": { "family": "PingFangSC", "weight": "regular", "size": 24, "fill": "ink" }
+            }
+          },
+          "nodes": [
+            {
+              "type": "photo",
+              "id": "photo::wide_pet",
+              "role": "hero",
+              "x": 144,
+              "y": 142,
+              "w": 636,
+              "h": 680,
+              "asset": "asset://pet_reg/cat_hero",
+              "cropIntent": "keepAllFaces",
+              "mask": { "shape": "polaroid", "border": 20, "bottom": 84, "frameFill": "#FAF8F3" }
+            },
+            {
+              "type": "text",
+              "id": "note::wide_pet",
+              "role": "caption",
+              "x": 168,
+              "y": 752,
+              "w": 588,
+              "h": 64,
+              "text": "双猫对视",
+              "style": "caption",
+              "align": "center",
+              "vAlign": "middle"
+            }
+          ]
+        }
+        """
+        let tightDoc = try JSONDecoder().decode(ArtboardDocument.self, from: Data(tightPolaroidJSON.utf8))
+        let tightMeta = ArtboardAssetMeta(
+            file: "asset://pet_reg/cat_hero",
+            pixelSize: [960, 720],
+            originalPixelSize: [960, 720],
+            faces: [
+                ArtboardFaceBox(box: [0.652, 0.245, 0.348, 0.742], kind: .pet, minor: false),
+                ArtboardFaceBox(box: [0.247, 0.440, 0.298, 0.322], kind: .pet, minor: false),
+            ]
+        )
+        let tightReport = ArtboardConstraintSolver.solve(
+            document: tightDoc,
+            assets: ["asset://pet_reg/cat_hero": tightMeta],
+            imageProvider: { _ in catLandscapeImg }
+        )
+        XCTAssertTrue(tightReport.unresolvedViolations.isEmpty, "Tight polaroid reshape had violations: \(tightReport.unresolvedViolations)")
+        XCTAssertTrue(tightReport.changes.contains(where: { $0.action == "slotReshaped" }))
+        XCTAssertFalse(tightReport.changes.contains(where: { $0.action == "maskDowngradedToSafeRect" }))
+        let reshapedPhotoOpt: ArtboardPhotoNode? = tightReport.document.nodes.compactMap { node -> ArtboardPhotoNode? in
+            if case .photo(let p) = node, p.id == "photo::wide_pet" { return p }
+            return nil
+        }.first
+        let reshapedPhoto = try XCTUnwrap(reshapedPhotoOpt)
+        XCTAssertEqual(reshapedPhoto.mask?.shape, .polaroid, "Reshaped polaroid must preserve polaroid mask")
+        let shiftedNoteOpt: ArtboardTextNode? = tightReport.document.nodes.compactMap { node -> ArtboardTextNode? in
+            if case .text(let t) = node, t.id == "note::wide_pet" { return t }
+            return nil
+        }.first
+        let shiftedNote = try XCTUnwrap(shiftedNoteOpt)
+        XCTAssertLessThanOrEqual(shiftedNote.y + shiftedNote.h, reshapedPhoto.y + reshapedPhoto.h + 4, "Bottom-chin caption must track reshaped polaroid bottom edge")
+    }
+
     private func makeTwoBandTestImage(
         width: Int,
         height: Int,

@@ -615,10 +615,30 @@ public enum ArtboardConstraintSolver {
                     let ys1 = majorFaces.map { Double($0.normalizedRect.maxY) * H + 0.15 * Double($0.normalizedRect.height) * H }.max() ?? H
                     let uw = max(1, min(W, xs1) - max(0, xs0))
                     let uh = max(1, min(H, ys1) - max(0, ys0))
-                    let newH = max(60, min(doc.canvas.height - photo.y, photo.w * (uh / uw)))
+                    let (curWin, curMask) = ArtboardMaskGeometry.photoWindow(for: photo)
+                    let verticalChrome = max(0, photo.h - Double(curWin.height))
+                    let targetWinW = max(1, Double(curWin.width))
+                    let targetWinH = targetWinW * (uh / uw)
+                    let minOuterH = max(60, verticalChrome + 40)
+                    let newH = max(minOuterH, min(doc.canvas.height - photo.y, targetWinH + verticalChrome))
                     let oldH = photo.h
+                    let oldMaxY = photo.y + oldH
                     photo.h = newH
                     mutateNode(in: &doc.nodes, at: item.path) { $0 = .photo(photo) }
+                    if curMask.shape == .polaroid || curMask.shape == .stampNotch {
+                        let dyBottom = (photo.y + photo.h) - oldMaxY
+                        if abs(dyBottom) > 0.5 {
+                            for idx in doc.nodes.indices {
+                                if case .text(var t) = doc.nodes[idx],
+                                   t.x >= photo.x - 12 && (t.x + t.w) <= (photo.x + photo.w + 12) &&
+                                   t.y >= oldMaxY - 126 && t.y <= oldMaxY + 8
+                                {
+                                    t.y += dyBottom
+                                    doc.nodes[idx] = .text(t)
+                                }
+                            }
+                        }
+                    }
                     changes.append(ArtboardSolverChange(
                         rule: .R1,
                         nodeId: label,
