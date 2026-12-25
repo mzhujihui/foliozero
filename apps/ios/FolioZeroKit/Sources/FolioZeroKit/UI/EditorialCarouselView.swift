@@ -266,6 +266,14 @@ public struct EditorialCarouselView: View {
         store.snapshot.curatedArtboardDeck
     }
 
+    private var usesOfflineNativeDeck: Bool {
+        RealPhotoArtboardEngine.shouldUseOfflineNativeDeck(for: store.snapshot)
+    }
+
+    private var usesArtboardDeckStage: Bool {
+        (curatedDeck != nil && !(curatedDeck?.pages.isEmpty ?? true)) || usesOfflineNativeDeck
+    }
+
     private var slides: [EditorialCarouselSlide] {
         store.snapshot.plannedCarouselSlides()
     }
@@ -274,12 +282,20 @@ public struct EditorialCarouselView: View {
         if let deck = curatedDeck, !deck.pages.isEmpty {
             return deck.pages.count
         }
+        if usesOfflineNativeDeck {
+            if !curatedDeckOutputs.isEmpty {
+                return curatedDeckOutputs.count
+            }
+            return max(3, min(9, (store.snapshot.eligibleFrames.count + 1) / 2))
+        }
         return slides.count
     }
 
     private var extraAvailableCount: Int {
-        if !curatedDeckOutputs.isEmpty {
-            let activeTokens = Set(curatedDeckOutputs.flatMap(\.includedTokens))
+        if usesArtboardDeckStage {
+            let activeTokens = !curatedDeckOutputs.isEmpty
+                ? Set(curatedDeckOutputs.flatMap(\.includedTokens))
+                : RealPhotoArtboardEngine.activeCarouselTokens(for: store.snapshot)
             let overflowEligible = store.snapshot.eligibleFrames.filter { !activeTokens.contains($0.assetToken) }.count
             return overflowEligible + store.snapshot.culledFrames.count
         }
@@ -300,13 +316,16 @@ public struct EditorialCarouselView: View {
         if let anchor = store.snapshot.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty {
             return anchor
         }
+        if usesOfflineNativeDeck, let firstTitle = curatedDeckOutputs.first?.suggestedTitles.first, !firstTitle.isEmpty {
+            return firstTitle
+        }
         let trimmed = store.snapshot.title.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
         return store.snapshot.isBuiltInDemo ? BuiltInFixtures.defaultDemoTitle : "这组画刊"
     }
 
     private var usesArtboardCover: Bool {
-        curatedDeck == nil && store.snapshot.resolvedArtboardDraft().useAsCarouselCover && !store.snapshot.eligibleFrames.isEmpty
+        !usesArtboardDeckStage && store.snapshot.resolvedArtboardDraft().useAsCarouselCover && !store.snapshot.eligibleFrames.isEmpty
     }
 
     private var artboardCoverSignature: String {
@@ -314,9 +333,21 @@ public struct EditorialCarouselView: View {
     }
 
     private var curatedDeckSignature: String {
-        guard let deck = curatedDeck else { return "none" }
-        let pageIds = deck.pages.map(\.id).joined(separator: ",")
-        return "\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|\(deck.id)|\(pageIds)|\(store.snapshot.userLockedCoverToken ?? "")"
+        let draftSig = store.snapshot.resolvedArtboardDraft().draftSignature
+        let gradesSig = store.snapshot.eligibleFrames.prefix(RealPhotoArtboardEngine.offlineDeckMaxPhotoCount).map { f in
+            let g = f.manualGrade ?? .neutral
+            let mono = store.snapshot.monochromeAssets.contains(f.assetToken) ? 1 : 0
+            return "\(f.assetToken):\(mono):\(g.tempDeltaK):\(Int(g.contrast * 100)):\(Int(g.fade * 100))"
+        }.joined(separator: ",")
+        if let deck = curatedDeck, !deck.pages.isEmpty {
+            let pageIds = deck.pages.map(\.id).joined(separator: ",")
+            return "curated|\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|\(deck.id)|\(pageIds)|\(store.snapshot.userLockedCoverToken ?? "")|\(draftSig)|\(gradesSig)"
+        }
+        if usesOfflineNativeDeck {
+            let orderSig = store.snapshot.activeCarouselOrder.joined(separator: ",")
+            return "offline|\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|n\(store.snapshot.eligibleFrames.count)|\(store.snapshot.userLockedCoverToken ?? "")|\(draftSig)|\(orderSig)|\(gradesSig)"
+        }
+        return "none"
     }
 
     private func refreshArtboardCoverIfNeeded() {
@@ -341,7 +372,7 @@ public struct EditorialCarouselView: View {
     }
 
     private func refreshCuratedDeckIfNeeded() {
-        guard curatedDeck != nil else {
+        guard usesArtboardDeckStage else {
             curatedDeckImages = [:]
             curatedDeckOutputs = []
             curatedDeckRenderKey = nil
@@ -353,7 +384,7 @@ public struct EditorialCarouselView: View {
         let snap = store.snapshot
         failedDeckPageIndices = []
         Task.detached(priority: .userInitiated) {
-            guard let outputs = RealPhotoArtboardEngine.buildCuratedDeckOutputs(from: snap) else { return }
+            guard let outputs = RealPhotoArtboardEngine.buildDeckOutputs(from: snap) else { return }
             var rendered: [Int: UIImage] = [:]
             var failed: Set<Int> = []
             for (idx, pageOut) in outputs.enumerated() {
@@ -399,8 +430,8 @@ public struct EditorialCarouselView: View {
                         .padding(.horizontal, metrics.horizontalMargin)
                 }
 
-                // Quiet unified linkage toggle: reuse the current freeform artboard as Slide 1 cover when in offline mode
-                if curatedDeck == nil && slides.count >= 2 && (activeSlideIndex ?? 0) == 0 {
+                // Quiet unified linkage toggle: reuse the current freeform artboard as Slide 1 cover when in <5 legacy slide mode
+                if !usesArtboardDeckStage && slides.count >= 2 && (activeSlideIndex ?? 0) == 0 {
                     HStack(spacing: 8) {
                         Image(systemName: usesArtboardCover ? "checkmark.circle.fill" : "circle")
                             .font(.system(size: 13, weight: .semibold))
@@ -509,6 +540,11 @@ public struct EditorialCarouselView: View {
                     .font(FolioFonts.secondary())
                     .foregroundStyle(palette.copperAccent)
                     .lineLimit(1)
+            } else if usesOfflineNativeDeck {
+                Text("· \(totalPageCount) 页原生画刊")
+                    .font(FolioFonts.secondary())
+                    .foregroundStyle(palette.copperAccent)
+                    .lineLimit(1)
             } else if slides.count == 1, let first = slides.first, first.kind == .triptychPlate {
                 Text("· \(first.frames.count) 张合图")
                     .font(FolioFonts.secondary())
@@ -550,11 +586,19 @@ public struct EditorialCarouselView: View {
         let currentDNA = dna
 
         return Group {
-            if let activeDeck = curatedDeck, !activeDeck.pages.isEmpty {
+            if usesArtboardDeckStage {
+                let pageDocs: [ArtboardDocument] = {
+                    if let activeDeck = curatedDeck, !activeDeck.pages.isEmpty {
+                        return activeDeck.pages
+                    }
+                    return curatedDeckOutputs.map(\.document)
+                }()
+                let renderCount = max(pageDocs.count, curatedDeck == nil ? totalPageCount : 0)
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 14) {
-                        ForEach(Array(activeDeck.pages.enumerated()), id: \.element.id) { idx, pageDoc in
+                        ForEach(0..<renderCount, id: \.self) { idx in
                             let cardH = (cardWidth * (4.0 / 3.0)).rounded()
+                            let pageTitle = idx < pageDocs.count ? pageDocs[idx].direction.title : "第 \(idx + 1) 页"
                             Group {
                                 if let pageUI = curatedDeckImages[idx] {
                                     Image(uiImage: pageUI)
@@ -618,7 +662,7 @@ public struct EditorialCarouselView: View {
                                         .overlay(
                                             VStack(spacing: 8) {
                                                 ProgressView()
-                                                Text(pageDoc.direction.title)
+                                                Text(pageTitle)
                                                     .font(.system(size: 12.5, weight: .medium))
                                                     .foregroundStyle(palette.secondaryText)
                                             }
@@ -742,7 +786,7 @@ public struct EditorialCarouselView: View {
             }
             .buttonStyle(.plain)
 
-            if curatedDeck != nil {
+            if usesArtboardDeckStage {
                 Button {
                     FolioHaptics.selection()
                     store.cycleArtboardToneVariant()
@@ -761,15 +805,36 @@ public struct EditorialCarouselView: View {
                 }
                 .buttonStyle(.plain)
 
-                Button {
-                    FolioHaptics.selection()
-                    store.clearCuratedArtboardDeck()
-                } label: {
-                    Text("切回离线版")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(palette.secondaryText)
+                if usesOfflineNativeDeck {
+                    Button {
+                        FolioHaptics.selection()
+                        let cur = store.snapshot.resolvedArtboardDraft().layoutKind
+                        store.setArtboardLayoutKind(cur == .colorField ? .coverBleed : .colorField)
+                    } label: {
+                        Text("换封面风格")
+                            .font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 34)
+                            .background(palette.surface)
+                            .foregroundStyle(palette.secondaryText)
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule()
+                                    .stroke(palette.border, lineWidth: 1.0 / max(1.0, displayScale))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Button {
+                        FolioHaptics.selection()
+                        store.clearCuratedArtboardDeck()
+                    } label: {
+                        Text("切回离线版")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
             Spacer(minLength: 0)
         }

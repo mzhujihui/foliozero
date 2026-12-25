@@ -559,7 +559,7 @@ public enum RealPhotoArtboardEngine {
     }
 
     /// Computes maximum perceptual chromaticity (0...1) among the hero's dominant palette swatches.
-    private static func dominantChromaScore(from palette: [String]) -> Double {
+    static func dominantChromaScore(from palette: [String]) -> Double {
         var best = 0.0
         for hex in palette.prefix(3) {
             guard let c = ArtboardColor.parse(hex) else { continue }
@@ -572,7 +572,7 @@ public enum RealPhotoArtboardEngine {
     }
 
     /// Deterministic hash derived purely from real visual signals (aspect ratios, palette hexes, tone mood, count).
-    private static func computeVisualStyleFingerprint(frames: [SemanticFrame], hero: SemanticFrame) -> Int {
+    static func computeVisualStyleFingerprint(frames: [SemanticFrame], hero: SemanticFrame) -> Int {
         var parts: [String] = [
             "n=\(frames.count)",
             String(format: "hr=%.2f", hero.aspectRatio),
@@ -665,7 +665,7 @@ public enum RealPhotoArtboardEngine {
         return (chosen, heroToken)
     }
 
-    private static func candidateVisualScore(_ frame: SemanticFrame, meta: FrameLocalMetadata?) -> Double {
+    static func candidateVisualScore(_ frame: SemanticFrame, meta: FrameLocalMetadata?) -> Double {
         var score = frame.aestheticsScore * 0.55 + frame.sharpnessScore * 0.35
         if frame.containsPortrait == true && meta?.eyesOpenDetected != false {
             score += 0.14
@@ -703,9 +703,14 @@ public enum RealPhotoArtboardEngine {
             "green", "price", "order", "check", "phone", "email", "photo", "image", "video", "music", "start", "close", "enter",
             "place", "party", "happy", "today", "since", "brand", "style", "class", "super", "ultra", "extra", "local", "total",
             "chicken", "dinners", "dinner", "lunch", "drink", "drinks", "table", "street", "station", "center", "market", "park",
+            "circle", "tram", "south", "north", "east", "west", "line", "route", "zone", "central", "plaza", "square", "number",
         ]
 
-        let ordered = [heroFrame] + frames.filter { $0.assetToken != heroFrame.assetToken }
+        // When compiling a large multi-scene collection (>=5 frames), only trust Hero's own signage OCR for the cover title
+        // so signage on an unrelated companion frame never leaks onto the cover photo!
+        let ordered = frames.count >= 5
+            ? [heroFrame]
+            : ([heroFrame] + frames.filter { $0.assetToken != heroFrame.assetToken })
         for frame in ordered {
             for raw in frame.ambientKeywords ?? [] {
                 let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -750,6 +755,20 @@ public enum RealPhotoArtboardEngine {
     /// 2. Authentic EXIF capture date/time anchor (e.g. 「四月 · 午后」「星期六 · 傍晚」「APRIL 18」「21:40」)
     /// 3. 100% verifiable visual hard facts (high-purity dominant pigment 「蓝。」「琥珀。」, verified counts 「两杯。」「三杯。」, verified group 「同行。」, verified night 「夜色。」, high-confidence sea 「海边。」)
     /// 4. Restrained factual frame count / visual silence fallback (never fabricates scenery or dining mood!)
+    static func chineseDayLabel(for day: Int) -> String {
+        let digits = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九"]
+        switch day {
+        case 1...9: return digits[day]
+        case 10: return "十"
+        case 11...19: return "十\(digits[day - 10])"
+        case 20: return "二十"
+        case 21...29: return "二十\(digits[day - 20])"
+        case 30: return "三十"
+        case 31: return "三十一"
+        default: return "\(day)"
+        }
+    }
+
     public static func generateFactualTitleCandidates(
         frames: [SemanticFrame],
         heroFrame: SemanticFrame,
@@ -769,7 +788,7 @@ public enum RealPhotoArtboardEngine {
             let day = cal.component(.day, from: d)
             let mNames = ["", "一月", "二月", "三月", "四月", "五月", "六月", "七月", "八月", "九月", "十月", "十一月", "十二月"]
             guard m >= 1 && m <= 12 else { return "" }
-            return "\(mNames[m])\(day)日"
+            return "\(mNames[m])\(chineseDayLabel(for: day))日"
         }.flatMap { $0.isEmpty ? nil : $0 }
 
         let engFullMonthDay: String? = authenticDate.map { d in
@@ -867,6 +886,8 @@ public enum RealPhotoArtboardEngine {
         }
 
         // Paradigm-aligned 100% hard visual fact promotion (Color Field -> pigment mark; Typology -> cup/pet count; Cinema -> night)
+        // For large multi-scene collections (>=5 frames), only promote "同行。" onto the cover when Hero itself has human faces!
+        let heroHumanFaces = (localMetadata[heroFrame.assetToken]?.detectedFaceBoxes ?? []).filter { $0.kind == .human }.count
         switch detectedScene.recommendedLayout {
         case .colorField:
             if let cm = pureColorMark { pool.append(cm) }
@@ -878,7 +899,9 @@ public enum RealPhotoArtboardEngine {
         case .petJournal:
             if let p = petMark { pool.append(p) }
         default:
-            if maxHumanFaces >= 4, let g = groupMark { pool.append(g) }
+            if (frames.count < 5 ? maxHumanFaces >= 4 : heroHumanFaces >= 3), let g = groupMark {
+                pool.append(g)
+            }
         }
 
         // ② Priority 2: Authentic EXIF capture date / time anchors
@@ -1160,16 +1183,17 @@ public enum RealPhotoArtboardEngine {
     }
 
     /// Computes unified-LUT + Pre-LUT rescue + Hero-anchor harmonized grades AND outer-edge clutter scores.
-    private static func computeGroupPhotoGrades(
+    static func computeGroupPhotoGrades(
         frames: [SemanticFrame],
         heroFrame: SemanticFrame,
         layoutKind: RealPhotoArtboardLayoutKind,
         assets: [String: ArtboardAssetMeta],
         snapshot: FolioSnapshot,
         assetStore: LocalAssetStore,
-        imageProvider: ((String) -> CGImage?)?
+        imageProvider: ((String) -> CGImage?)?,
+        forcedFilmStock: GroupFilmStock? = nil
     ) -> (grades: [String: ArtboardPhotoGrade], edgeClutterByToken: [String: Double]) {
-        let stock = recommendedGroupFilmStock(frames: frames, heroFrame: heroFrame, layoutKind: layoutKind)
+        let stock = forcedFilmStock ?? recommendedGroupFilmStock(frames: frames, heroFrame: heroFrame, layoutKind: layoutKind)
 
         var metricsByToken: [String: FrameColorMetrics] = [:]
         var edgeClutterByToken: [String: Double] = [:]
@@ -1715,13 +1739,13 @@ public enum RealPhotoArtboardEngine {
             built = buildColorFieldNodes(ctx)
             direction = ArtboardDirection(
                 title: "色场对撞",
-                concept: "主图取色 42%–52% 纯色场与直角出血照片高反差对撞",
+                concept: "主图取色 34%–38% 精炼纯色场与高饱满直角出血照片高反差对撞",
                 voice: "潮刊撞色",
-                why: "从主图提取高辨识度杂志色相铺满近半画布，巨幅反白大字压住色场，直角照片出血贴边",
+                why: "从主图提取高辨识度杂志色相收束为精炼色场，120–156pt 巨幅反白大字压住色场，直角照片满幅饱满出血",
                 axes: ArtboardDirectionAxes(
                     layout: heroFrame.aspectRatio < 0.95 ? "左色场竖排巨字 + 右出血照片" : "上色场巨幅横标 + 下出血照片",
                     palette: paletteSpec.name,
-                    type: "粗宋巨字色场反白 + 11pt 等宽微注",
+                    type: "120–156pt 粗宋巨字色场反白 + 11pt 等宽微注",
                     material: paletteSpec.materialLabel,
                     density: .balanced,
                     voice: "独立潮刊"
@@ -1860,7 +1884,7 @@ public enum RealPhotoArtboardEngine {
 
     // MARK: - Verified Vision 2.5D Depth Matte Pre-Flight
 
-    private struct VerifiedHeroMatte {
+    struct VerifiedHeroMatte {
         let isAvailable: Bool
         let mode: ArtboardMatteMode
         let upperBandCoverage: Double
@@ -1868,7 +1892,7 @@ public enum RealPhotoArtboardEngine {
         let mask: CGImage?
     }
 
-    private static func resolveVerifiedHeroMatte(
+    static func resolveVerifiedHeroMatte(
         heroFrame: SemanticFrame,
         assetStore: LocalAssetStore,
         imageProvider: ((String) -> CGImage?)?
@@ -2393,7 +2417,7 @@ public enum RealPhotoArtboardEngine {
 
     // MARK: - Clean Gallery & Editorial Color Field Palette Derivation
 
-    private struct DerivedPaletteSpec {
+    struct DerivedPaletteSpec {
         let name: String
         let materialLabel: String
         let isDark: Bool
@@ -2469,7 +2493,7 @@ public enum RealPhotoArtboardEngine {
             : EditorialColorFieldPigment(bgHex: "#1E3540", inkHex: "#F5F7F8", mutedHex: "#BFCED5", name: "炭青色场")
     }
 
-    private static func derivePalette(
+    static func derivePalette(
         from frames: [SemanticFrame],
         heroFrame: SemanticFrame,
         toneVariantIndex: Int,
@@ -2631,7 +2655,7 @@ public enum RealPhotoArtboardEngine {
         )
     }
 
-    private static func buildDesignSystem(
+    static func buildDesignSystem(
         for spec: DerivedPaletteSpec,
         layoutKind: RealPhotoArtboardLayoutKind
     ) -> ArtboardDesignSystem {
@@ -2714,7 +2738,7 @@ public enum RealPhotoArtboardEngine {
 
     // MARK: - Shared Layout Context, Strict 2.5D Matte Gate & Smart Tight-Crop
 
-    private struct LayoutBuildContext {
+    struct LayoutBuildContext {
         let frames: [SemanticFrame]
         let heroFrame: SemanticFrame
         let assets: [String: ArtboardAssetMeta]
@@ -2741,7 +2765,7 @@ public enum RealPhotoArtboardEngine {
         }
     }
 
-    private struct BuiltLayout {
+    struct BuiltLayout {
         let nodes: [ArtboardNode]
         let photoMap: [String: String]
         let textMap: [String: ArtboardEditableTextTarget]
@@ -3004,7 +3028,7 @@ public enum RealPhotoArtboardEngine {
     }
 
     /// Emits a clean rectangular photo print (zero rounded corners!) with automatic Smart Tight-Crop on cluttered borders.
-    private static func makePrintPhotoNode(
+    static func makePrintPhotoNode(
         frame: SemanticFrame,
         id: String,
         rect: CGRect,
@@ -3040,7 +3064,7 @@ public enum RealPhotoArtboardEngine {
 
     /// Computes proportional widths & ideal aspect-matched height for a horizontal companion row (1...3 frames),
     /// eliminating vertical slicing of landscape photos and keeping crop loss tight.
-    private static func computeProportionalRow(
+    static func computeProportionalRow(
         frames: [SemanticFrame],
         x: Double,
         totalWidth: Double,
@@ -3097,7 +3121,7 @@ public enum RealPhotoArtboardEngine {
     }
 
     /// Selects dramatic 120–168pt giant masthead size based on title length for true 14:1 scale contrast vs 11pt micro date.
-    private static func giantCoverFontSize(for title: String, availableWidth: Double) -> Double {
+    static func giantCoverFontSize(for title: String, availableWidth: Double) -> Double {
         let len = max(1, title.count)
         let base: Double
         switch len {
@@ -3113,7 +3137,7 @@ public enum RealPhotoArtboardEngine {
 
     /// Helper: Paradigm A 1-photo Cover Kill (100% full-bleed + 14:1 contrast + strict upper-headroom 2.5D matte)
     /// OR Paradigm B 1-photo Gallery Silence (pure museum white wall, centered 38–52% + ultra-thin 12pt plate caption).
-    private static func buildSinglePhotoHeroShowcase(
+    static func buildSinglePhotoHeroShowcase(
         ctx: LayoutBuildContext,
         preferGalleryWall: Bool
     ) -> BuiltLayout {
@@ -4330,7 +4354,7 @@ public enum RealPhotoArtboardEngine {
     }
 
     // ⑥ 范式 B · 美术馆白墙（Gallery Silence）：纯白/极浅灰墙面、对称或非对称大呼吸留白、克制 12pt 单行展签
-    private static func buildMagazinePageNodes(_ ctx: LayoutBuildContext) -> BuiltLayout {
+    static func buildMagazinePageNodes(_ ctx: LayoutBuildContext) -> BuiltLayout {
         if ctx.frames.count == 1 {
             return buildSinglePhotoHeroShowcase(ctx: ctx, preferGalleryWall: true)
         }
@@ -4472,7 +4496,7 @@ public enum RealPhotoArtboardEngine {
     }
 
     // ⑦ 范式 A · 封面一击（Cover Kill）：满幅出血主视觉 + 120–168pt 极端字阶巨字 vs 11pt 微注 + 严格头顶 4–22% 景深穿字
-    private static func buildCoverBleedNodes(_ ctx: LayoutBuildContext) -> BuiltLayout {
+    static func buildCoverBleedNodes(_ ctx: LayoutBuildContext) -> BuiltLayout {
         if ctx.frames.count == 1 {
             return buildSinglePhotoHeroShowcase(ctx: ctx, preferGalleryWall: false)
         }
@@ -4704,8 +4728,24 @@ public enum RealPhotoArtboardEngine {
         return BuiltLayout(nodes: nodes, photoMap: photoMap, textMap: textMap)
     }
 
-    // ⑧ 范式 C · 色场对撞（Color Field）：42%–52% 主图提炼纯色块 + 直角出血照片占另一半 + 高对比巨幅横/竖排大字
-    private static func buildColorFieldNodes(_ ctx: LayoutBuildContext) -> BuiltLayout {
+    /// Computes magazine-cover Color Field display font size (120–156pt for punchy 2–6 char titles & single-word marks).
+    static func colorFieldTitleFontSize(for title: String, availableWidth: Double) -> Double {
+        let compact = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let len = max(1, compact.count)
+        let target: Double
+        switch len {
+        case 1...2: target = 156.0
+        case 3: target = 148.0
+        case 4: target = 136.0
+        case 5...6: target = 124.0
+        default: target = 114.0
+        }
+        let widthCap = availableWidth / max(1.8, Double(len) * 0.90)
+        return max(108.0, min(target, widthCap)).rounded()
+    }
+
+    // ⑧ 范式 C · 色场对撞（Color Field）：34%–38% 精炼主图纯色块 + 高饱满直角出血照片 + 120–156pt 高对比巨幅横/竖排大字
+    static func buildColorFieldNodes(_ ctx: LayoutBuildContext) -> BuiltLayout {
         var nodes: [ArtboardNode] = []
         var photoMap: [String: String] = [:]
         var textMap: [String: ArtboardEditableTextTarget] = [:]
@@ -4722,8 +4762,8 @@ public enum RealPhotoArtboardEngine {
         let useVerticalSplit = (hero.aspectRatio < 0.96 && !hasLowResHero && (others.count <= 1 || (others.count == 2 && othersAvgAR <= 1.15)))
 
         if useVerticalSplit {
-            // Left Vertical Color Field (~44–46% of canvas!) + Sharp Edge-Bleed Photo(s) flush to Right Edge!
-            let fieldW: Double = (others.isEmpty) ? 516.0 : 504.0
+            // Left Vertical Color Field (~38% of canvas!) + Sharp Edge-Bleed Photo(s) flush to Right Edge!
+            let fieldW: Double = (others.isEmpty) ? 464.0 : 456.0
             nodes.append(.rect(ArtboardRectNode(
                 id: "colorfield::block",
                 role: .decor,
@@ -4735,41 +4775,41 @@ public enum RealPhotoArtboardEngine {
                 fill: "colorField"
             )))
 
-            // Giant high-contrast title on the Color Field (Vertical-RL for clean CJK <= 6 chars, crisp horizontal otherwise!)
+            // Giant high-contrast title on the Color Field (Vertical-RL 120–156pt for clean CJK <= 6 chars, crisp horizontal otherwise!)
             if let title = ctx.activeTitle {
                 let tid = "poster::title"
                 let compactCJK = title.replacingOccurrences(of: " ", with: "")
-                let isPureShortCJK = compactCJK.range(of: #"^[\u4e00-\u9fff。·\d日]{2,6}$"#, options: .regularExpression) != nil
+                let isPureShortCJK = compactCJK.range(of: #"^[\u4e00-\u9fff。·日]{2,6}$"#, options: .regularExpression) != nil
                     && compactCJK.range(of: #"[\u4e00-\u9fff]"#, options: .regularExpression) != nil
                 if isPureShortCJK {
                     let vLen = compactCJK.count
-                    let vSize: Double = vLen <= 2 ? 168 : (vLen <= 3 ? 148 : (vLen <= 4 ? 128 : 114))
+                    let vSize: Double = vLen <= 2 ? 156 : (vLen <= 3 ? 148 : (vLen <= 4 ? 132 : 120))
                     nodes.append(.text(ArtboardTextNode(
                         id: tid,
                         role: .headline,
-                        x: 68,
+                        x: 56,
                         y: 120,
-                        w: fieldW - 136,
+                        w: fieldW - 112,
                         h: 1180,
                         text: compactCJK,
                         style: "giant",
                         fill: "colorFieldInk",
                         size: vSize,
                         letterSpacing: 10.0,
-                        lineHeight: 1.15,
+                        lineHeight: 1.14,
                         align: .center,
                         vAlign: .top,
                         writingMode: .verticalRL,
                         minScale: 0.62
                     )))
                 } else {
-                    let hSize = min(108.0, max(54.0, (fieldW - 96.0) / max(2.2, Double(title.count) * 0.88))).rounded()
+                    let hSize = min(124.0, max(58.0, (fieldW - 84.0) / max(2.0, Double(title.count) * 0.84))).rounded()
                     nodes.append(.text(ArtboardTextNode(
                         id: tid,
                         role: .headline,
-                        x: 48,
+                        x: 42,
                         y: 520,
-                        w: fieldW - 96,
+                        w: fieldW - 84,
                         h: 220,
                         text: title,
                         style: "giant",
@@ -4890,8 +4930,8 @@ public enum RealPhotoArtboardEngine {
             return BuiltLayout(nodes: nodes, photoMap: photoMap, textMap: textMap)
         }
 
-        // Horizontal Color Field Split: Top 43%–47% bold pure Color Field + Bottom 53%–57% full-bleed sharp photos!
-        let fieldH: Double = others.isEmpty ? 736.0 : (others.count == 1 ? 688.0 : 672.0)
+        // Horizontal Color Field Split: Top 34.5%–37% bold pure Color Field + Bottom 63%–65.5% full-bleed sharp photos!
+        let fieldH: Double = others.isEmpty ? 592.0 : (others.count == 1 ? 568.0 : 552.0)
         nodes.append(.rect(ArtboardRectNode(
             id: "colorfield::block",
             role: .decor,
@@ -4908,7 +4948,7 @@ public enum RealPhotoArtboardEngine {
                 id: "colorfield::date_micro",
                 role: .label,
                 x: 64,
-                y: 64,
+                y: 54,
                 w: 320,
                 h: 28,
                 text: formatAuthenticDate(date),
@@ -4922,13 +4962,13 @@ public enum RealPhotoArtboardEngine {
         if let title = ctx.activeTitle {
             let tid = "poster::title"
             let titleW = canvasWidth - 128
-            let giantSize = min(156.0, giantCoverFontSize(for: title, availableWidth: titleW))
+            let giantSize = colorFieldTitleFontSize(for: title, availableWidth: titleW)
             let titleH = (giantSize * 1.18).rounded()
             nodes.append(.text(ArtboardTextNode(
                 id: tid,
                 role: .headline,
                 x: 64,
-                y: fieldH - titleH - 56,
+                y: max(112.0, fieldH - titleH - 42),
                 w: titleW,
                 h: titleH,
                 text: title,
@@ -4938,7 +4978,7 @@ public enum RealPhotoArtboardEngine {
                 align: .start,
                 vAlign: .bottom,
                 maxLines: 1,
-                minScale: 0.54
+                minScale: 0.56
             )))
             textMap[tid] = .posterTitle
         }
@@ -5039,7 +5079,7 @@ public enum RealPhotoArtboardEngine {
     }
 
     // ⑨ 范式 D · 标本陈列（Typology）：2 联等大 / 品字等大三联 / 2×2 等距方阵，纯净白纸 + 居中紧裁
-    private static func buildTypologyGridNodes(_ ctx: LayoutBuildContext) -> BuiltLayout {
+    static func buildTypologyGridNodes(_ ctx: LayoutBuildContext) -> BuiltLayout {
         var nodes: [ArtboardNode] = []
         var photoMap: [String: String] = [:]
         var textMap: [String: ArtboardEditableTextTarget] = [:]
@@ -5203,7 +5243,7 @@ public enum RealPhotoArtboardEngine {
     }
 
     // ⑩ 范式 E · 电影分镜（Cinema Sequence）：纯黑/深炭影院底 + 2.39:1 宽银幕竖向叠放 + 电影光晕颗粒 + 克制白字幕
-    private static func buildCinemaSequenceNodes(_ ctx: LayoutBuildContext) -> BuiltLayout {
+    static func buildCinemaSequenceNodes(_ ctx: LayoutBuildContext) -> BuiltLayout {
         var nodes: [ArtboardNode] = []
         var photoMap: [String: String] = [:]
         var textMap: [String: ArtboardEditableTextTarget] = [:]
@@ -5217,8 +5257,9 @@ public enum RealPhotoArtboardEngine {
         /// and clean aspect-safe cinema pillarbox if a 4:3/portrait frame enters so cropLoss stays <= 34%!
         func cinemaFrameRect(for frame: SemanticFrame, y: Double, stripHeight: Double, maxWidth: Double) -> CGRect {
             let targetW = min(maxWidth, (stripHeight * 2.39).rounded())
-            let maxSafeW = (stripHeight * max(0.62, frame.aspectRatio) * 1.48).rounded()
-            let w = max(320.0, min(targetW, maxSafeW)).rounded()
+            let stretchCap = (frame.aspectRatio < 0.95 && ctx.hasFaces(frame.assetToken)) ? 1.12 : (frame.aspectRatio < 0.95 ? 1.24 : 1.48)
+            let maxSafeW = (stripHeight * max(0.62, frame.aspectRatio) * stretchCap).rounded()
+            let w = max(280.0, min(targetW, maxSafeW)).rounded()
             let x = ((canvasWidth - w) * 0.5).rounded()
             return CGRect(x: x, y: y, width: w, height: stripHeight)
         }
@@ -5648,7 +5689,7 @@ public enum RealPhotoArtboardEngine {
 
     // MARK: - Helpers (Authentic Date & Cache Signature)
 
-    private static func resolveAuthenticPosterDate(
+    static func resolveAuthenticPosterDate(
         frames: [SemanticFrame],
         heroToken: String,
         localMetadata: [String: FrameLocalMetadata],
@@ -5668,28 +5709,28 @@ public enum RealPhotoArtboardEngine {
         return nil
     }
 
-    private static func formatAuthenticDate(_ date: Date) -> String {
+    static func formatAuthenticDate(_ date: Date) -> String {
         let fmt = DateFormatter()
         fmt.locale = Locale(identifier: "en_US_POSIX")
         fmt.dateFormat = "yyyy.MM.dd"
         return fmt.string(from: date)
     }
 
-    private static func formatAuthenticTime(_ date: Date) -> String {
+    static func formatAuthenticTime(_ date: Date) -> String {
         let fmt = DateFormatter()
         fmt.locale = Locale(identifier: "en_US_POSIX")
         fmt.dateFormat = "HH:mm"
         return fmt.string(from: date)
     }
 
-    private static func formatAuthenticDateTime(_ date: Date) -> String {
+    static func formatAuthenticDateTime(_ date: Date) -> String {
         let fmt = DateFormatter()
         fmt.locale = Locale(identifier: "en_US_POSIX")
         fmt.dateFormat = "yyyy.MM.dd · HH:mm"
         return fmt.string(from: date)
     }
 
-    private static func gradeSignature(for frame: SemanticFrame, isMono: Bool) -> String {
+    static func gradeSignature(for frame: SemanticFrame, isMono: Bool) -> String {
         let stock = recommendedFilmStock(for: frame)
         if let g = frame.manualGrade {
             let modeTag = g.isNeutral ? "orig" : stock.lut.rawValue

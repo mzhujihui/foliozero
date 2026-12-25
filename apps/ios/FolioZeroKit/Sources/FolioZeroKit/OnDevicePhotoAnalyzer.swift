@@ -898,34 +898,40 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             }
         let ambientKeywords = PrivacyFirewall.sanitizeAmbientKeywords(rawSignageStrings, maxCount: 4)
 
-        // Build reusable local-only top-left normalized face/pet boxes for the real-photo artboard solver
+        // Build reusable local-only top-left normalized face/pet boxes clamped strictly inside [0, 1] x [0, 1]
+        // (Vision may extrapolate boundingBox beyond [0, 1] for partially visible edge faces).
+        func clampedNormalizedBox(_ bb: CGRect) -> [Double]? {
+            let x0 = max(0.0, min(1.0, Double(bb.origin.x)))
+            let x1 = max(x0, min(1.0, Double(bb.origin.x + bb.size.width)))
+            let rawTopY = Double(1.0 - bb.origin.y - bb.size.height)
+            let y0 = max(0.0, min(1.0, rawTopY))
+            let y1 = max(y0, min(1.0, rawTopY + Double(bb.size.height)))
+            let w = x1 - x0
+            let h = y1 - y0
+            guard w >= 0.01 && h >= 0.01 else { return nil }
+            return [
+                GradingEngine.roundTo(x0, decimals: 4),
+                GradingEngine.roundTo(y0, decimals: 4),
+                GradingEngine.roundTo(w, decimals: 4),
+                GradingEngine.roundTo(h, decimals: 4),
+            ]
+        }
+
         var detectedFaceBoxes: [ArtboardFaceBox] = []
         for face in faceObservations {
-            let bb = face.boundingBox
-            let topY = max(0.0, min(1.0, Double(1.0 - bb.origin.y - bb.size.height)))
-            let isMinor = bb.width < 0.06 && bb.height < 0.06
+            guard let box = clampedNormalizedBox(face.boundingBox) else { continue }
+            let isMinor = box[2] < 0.06 && box[3] < 0.06
             detectedFaceBoxes.append(ArtboardFaceBox(
-                box: [
-                    GradingEngine.roundTo(Double(bb.origin.x), decimals: 4),
-                    GradingEngine.roundTo(topY, decimals: 4),
-                    GradingEngine.roundTo(Double(bb.width), decimals: 4),
-                    GradingEngine.roundTo(Double(bb.height), decimals: 4),
-                ],
+                box: box,
                 kind: .human,
                 minor: isMinor ? true : nil,
                 note: "Vision face"
             ))
         }
         for animal in animalResults {
-            let bb = animal.boundingBox
-            let topY = max(0.0, min(1.0, Double(1.0 - bb.origin.y - bb.size.height)))
+            guard let box = clampedNormalizedBox(animal.boundingBox) else { continue }
             detectedFaceBoxes.append(ArtboardFaceBox(
-                box: [
-                    GradingEngine.roundTo(Double(bb.origin.x), decimals: 4),
-                    GradingEngine.roundTo(topY, decimals: 4),
-                    GradingEngine.roundTo(Double(bb.width), decimals: 4),
-                    GradingEngine.roundTo(Double(bb.height), decimals: 4),
-                ],
+                box: box,
                 kind: .pet,
                 minor: nil,
                 note: "Vision pet"

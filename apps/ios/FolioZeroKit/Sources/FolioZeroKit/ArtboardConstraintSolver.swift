@@ -105,14 +105,24 @@ public enum ArtboardConstraintSolver {
         let animalRequest = VNRecognizeAnimalsRequest()
         try? handler.perform([faceRequest, animalRequest])
 
+        func clampedVisionBox(_ bb: CGRect) -> [Double]? {
+            let x0 = max(0.0, min(1.0, Double(bb.origin.x)))
+            let x1 = max(x0, min(1.0, Double(bb.origin.x + bb.size.width)))
+            let rawTopY = Double(1.0 - bb.origin.y - bb.size.height)
+            let y0 = max(0.0, min(1.0, rawTopY))
+            let y1 = max(y0, min(1.0, rawTopY + Double(bb.size.height)))
+            let w = x1 - x0
+            let h = y1 - y0
+            guard w >= 0.01 && h >= 0.01 else { return nil }
+            return [x0, y0, w, h]
+        }
+
         if let faceObs = faceRequest.results {
             for obs in faceObs {
-                let bb = obs.boundingBox
-                // Vision uses bottom-left origin; Artboard uses top-left origin.
-                let topY = max(0, min(1, 1.0 - bb.origin.y - bb.size.height))
-                let isMinor = bb.width < 0.06 && bb.height < 0.06
+                guard let box = clampedVisionBox(obs.boundingBox) else { continue }
+                let isMinor = box[2] < 0.06 && box[3] < 0.06
                 results.append(ArtboardFaceBox(
-                    box: [Double(bb.origin.x), Double(topY), Double(bb.width), Double(bb.height)],
+                    box: box,
                     kind: .human,
                     minor: isMinor ? true : nil,
                     note: "Vision face"
@@ -121,10 +131,9 @@ public enum ArtboardConstraintSolver {
         }
         if let animalObs = animalRequest.results {
             for obs in animalObs {
-                let bb = obs.boundingBox
-                let topY = max(0, min(1, 1.0 - bb.origin.y - bb.size.height))
+                guard let box = clampedVisionBox(obs.boundingBox) else { continue }
                 results.append(ArtboardFaceBox(
-                    box: [Double(bb.origin.x), Double(topY), Double(bb.width), Double(bb.height)],
+                    box: box,
                     kind: .pet,
                     minor: nil,
                     note: "Vision pet"
@@ -619,7 +628,17 @@ public enum ArtboardConstraintSolver {
                     let verticalChrome = max(0, photo.h - Double(curWin.height))
                     let horizontalChrome = max(0, photo.w - Double(curWin.width))
                     let targetWinW = max(1, Double(curWin.width))
-                    let targetWinH = targetWinW * (uh / uw)
+                    let photoNaturalAR = W / max(1.0, H)
+                    // Clamp target aspect between natural photo aspect and face-union aspect so we NEVER slice horizontally
+                    // when fitting vertical face spans (at natural photo aspect, crop = full 100% image -> 100% face coverage!).
+                    let safeFitAR: Double = {
+                        let unionAR = uw / max(1.0, uh)
+                        if doubleTargetNeedsFullFrame(uWidth: uw, uHeight: uh, imgW: W, imgH: H, unionAR: unionAR) {
+                            return photoNaturalAR
+                        }
+                        return unionAR
+                    }()
+                    let targetWinH = targetWinW / max(0.25, safeFitAR)
                     let minOuterH = max(60, verticalChrome + 40)
                     let oldH = photo.h
                     let oldW = photo.w
@@ -639,13 +658,13 @@ public enum ArtboardConstraintSolver {
                         }
                     }
 
-                    let desiredOuterH = max(minOuterH, min(doc.canvas.height - photo.y, targetWinH + verticalChrome))
-                    let maxSafeOuterH = max(minOuterH, maxNonOverlappingBottom - photo.y)
-                    if desiredOuterH > maxSafeOuterH + 0.5 && maxSafeOuterH < doc.canvas.height - photo.y {
-                        // Clamp height cleanly above the sibling photo below and narrow width proportionally
-                        // so the slot still contains all faces at their exact union aspect without colliding!
+                    let desiredOuterH = max(minOuterH, targetWinH + verticalChrome)
+                    let maxSafeOuterH = max(minOuterH, min(doc.canvas.height, maxNonOverlappingBottom) - photo.y)
+                    if desiredOuterH > maxSafeOuterH + 0.5 {
+                        // Clamp height cleanly inside canvas/above sibling photo and narrow width to photoNaturalAR
+                        // so computeCropRect retains 100% of the source photo (guaranteed 100% face coverage, 0 sibling collision!).
                         let safeWinH = max(40.0, maxSafeOuterH - verticalChrome)
-                        let neededWinW = max(60.0, min(targetWinW, safeWinH * (uw / max(1.0, uh))))
+                        let neededWinW = max(60.0, min(targetWinW, safeWinH * photoNaturalAR))
                         let newOuterW = max(80.0, min(oldW, neededWinW + horizontalChrome))
                         let oldCenterX = photo.x + oldW * 0.5
                         photo.h = maxSafeOuterH
@@ -845,12 +864,15 @@ public enum ArtboardConstraintSolver {
                     var minCov = 1.0
                     for f in nonMinorFaces {
                         let r = f.normalizedRect
-                        let fx = Double(r.minX) * PW
-                        let fy = Double(r.minY) * PH
-                        let fw = Double(r.width) * PW
-                        let fh = Double(r.height) * PH
-                        let lx = Double(win.minX) + (fx - Double(crop.minX)) * s
-                        let ly = Double(win.minY) + (fy - Double(crop.minY)) * s
+                        let fx0 = max(0.0, min(PW, Double(r.minX) * PW))
+                        let fy0 = max(0.0, min(PH, Double(r.minY) * PH))
+                        let fx1 = max(fx0, min(PW, Double(r.maxX) * PW))
+                        let fy1 = max(fy0, min(PH, Double(r.maxY) * PH))
+                        let fw = fx1 - fx0
+                        let fh = fy1 - fy0
+                        guard fw > 1.0 && fh > 1.0 else { continue }
+                        let lx = Double(win.minX) + (fx0 - Double(crop.minX)) * s
+                        let ly = Double(win.minY) + (fy0 - Double(crop.minY)) * s
                         let lw = fw * s
                         let lh = fh * s
                         let faceArea = max(1e-6, lw * lh)
@@ -978,6 +1000,21 @@ public enum ArtboardConstraintSolver {
         }
 
         return (crops, protectedZones)
+    }
+
+    private static func doubleTargetNeedsFullFrame(
+        uWidth: Double,
+        uHeight: Double,
+        imgW: Double,
+        imgH: Double,
+        unionAR: Double
+    ) -> Bool {
+        let imgAR = imgW / max(1.0, imgH)
+        // If unionAR is narrower than imgAR while face union spans > 82% of width,
+        // or wider than imgAR while spanning > 82% of height, snap to imgAR for 100% safe full-frame fit.
+        if unionAR < imgAR && uWidth > imgW * 0.82 { return true }
+        if unionAR > imgAR && uHeight > imgH * 0.82 { return true }
+        return false
     }
 
     private static func maskInteriorPolygon(for mask: ArtboardMaskGeometry.ResolvedMask, in win: CGRect) -> [CGPoint]? {

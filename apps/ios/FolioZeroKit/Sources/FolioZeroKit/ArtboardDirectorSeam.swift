@@ -1268,90 +1268,29 @@ public struct OfflineSceneBriefArtboardDeckDirector: ArtboardDeckDirectorProvide
             throw ArtboardDirectorError.noEligibleFrames
         }
 
-        let detected = RealPhotoArtboardEngine.detectScene(from: input.snapshot)
         let parsed = ArtboardAgUiEnvelopeBuilder.parseRequestedLayout(from: input.userPrompt)
-        let lockedCover = input.snapshot.userLockedCoverToken
-            ?? input.snapshot.coverAssetToken
-            ?? eligible[0].assetToken
-        let coverFrame = eligible.first(where: { $0.assetToken == lockedCover }) ?? eligible[0]
-        let remaining = eligible.filter { $0.assetToken != coverFrame.assetToken }
-
-        var slices: [[SemanticFrame]] = [[coverFrame]]
-        var idx = 0
-        while idx < remaining.count && slices.count < 6 {
-            let take = (remaining.count - idx >= 3 && slices.count < 4) ? 2 : 1
-            slices.append(Array(remaining[idx..<min(remaining.count, idx + take)]))
-            idx += take
-        }
-
-        let rhythm: [RealPhotoArtboardLayoutKind] = [
-            parsed.layout ?? .coverBleed,
-            .magazinePage,
-            .colorField,
-            .typologyGrid,
-            .cinemaSequence,
-            detected.recommendedLayout,
-        ]
-
-        var pages: [ArtboardDocument] = []
-        for (pIdx, slice) in slices.enumerated() {
-            var pageSnap = input.snapshot
-            var draft = pageSnap.resolvedArtboardDraft()
-            draft.selectedTokens = slice.map(\.assetToken)
-            draft.layoutKind = pIdx == 0
-                ? (parsed.layout ?? .coverBleed)
-                : (pIdx == slices.count - 1 && slices.count > 1 ? .outingTicket : rhythm[pIdx % rhythm.count])
-            if let tone = parsed.toneVariant {
-                draft.toneVariantIndex = tone
-            }
-            pageSnap.artboardDraft = draft
-            pageSnap.userLockedCoverToken = slice[0].assetToken
-            if let built = RealPhotoArtboardEngine.buildArtboard(
-                from: pageSnap,
-                layoutOverride: draft.layoutKind,
-                ignoreCuratedDocument: true,
-                assetStore: assetStore
-            ) {
-                var pageDoc = built.document
-                pageDoc = ArtboardDocument(
-                    schema: pageDoc.schema,
-                    id: "\(input.snapshot.tripId)_offline_deck_p\(pIdx + 1)",
-                    direction: pageDoc.direction,
-                    canvas: pageDoc.canvas,
-                    designSystem: pageDoc.designSystem,
-                    nodes: pageDoc.nodes,
-                    post: pageDoc.post
-                )
-                pages.append(pageDoc)
-            }
-        }
-
-        guard !pages.isEmpty else {
+        guard let builtDeck = RealPhotoArtboardEngine.buildOfflineNativeDeck(
+            from: input.snapshot,
+            minimumPhotoCount: 1,
+            toneVariantOverride: parsed.toneVariant,
+            coverLayoutOverride: parsed.layout,
+            assetStore: assetStore
+        ) else {
             throw ArtboardDirectorError.noEligibleFrames
         }
-        let titleText = input.snapshot.narrativeAnchor ?? input.snapshot.title
-        let deck = ArtboardDeck(
-            id: "\(input.snapshot.tripId)_offline_deck",
-            title: titleText,
-            concept: "本机无网 \(pages.count) 页 3:4 画刊速排",
-            pages: pages,
-            post: ArtboardDeckPost(
-                title: titleText,
-                caption: "\(titleText)｜\(pages.count) 页 3:4 独立画刊记录，原图 0 字节离开手机。",
-                hashtags: ["#零印", "#FolioZero", "#多页画刊"]
-            )
-        )
+
         let enforced = ArtboardAgUiEnvelopeBuilder.enforceLockedCoverOnDeck(
-            in: deck,
+            in: builtDeck.deck,
             lockedHeroToken: input.snapshot.userLockedCoverToken,
             eligibleFrames: eligible
         )
+        let crossNote = builtDeck.crossSpreadPlacements.isEmpty ? "" : "（含跨页无缝出血拉页）"
         let wrapped = try ArtboardAgUiEnvelopeBuilder.wrapDeckAsAgUiStream(
             snapshot: input.snapshot,
             deck: enforced.deck,
             coverToken: enforced.coverToken,
-            reasoning: "本机无网多页刊兜底（0 字节外发）：将 \(eligible.count) 帧样片编排为 \(pages.count) 页 3:4 原语画刊。",
-            assistantMessage: "已在本机无网模式下排好 \(pages.count) 页画刊（连上大模型可解锁完全自由的多页分镜现画）。",
+            reasoning: "本机无网多页画刊引擎（0 字节外发）：将 \(builtDeck.renderedPhotoCount)/\(min(RealPhotoArtboardEngine.offlineDeckMaxPhotoCount, eligible.count)) 帧编排为 \(builtDeck.deck.pages.count) 页起承转合画刊\(crossNote)，全本锁定 \(builtDeck.unifiedFilmLUT.rawValue) 胶片影调。",
+            assistantMessage: "已在本机离线排好 \(builtDeck.deck.pages.count) 页多页画刊\(crossNote)（全本统一胶片色调，原图 0 字节离开手机）。",
             runIdPrefix: "run_offline_deck"
         )
         return ArtboardDirectorRunOutput(

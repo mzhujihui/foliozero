@@ -238,7 +238,7 @@ public struct InPlaceTileActionDockView: View {
         case .momentsGrid:
             Set(store.snapshot.plannedMomentsCells().map(\.frame.assetToken))
         case .xiaohongshuCarousel:
-            Set(store.snapshot.plannedCarouselSlides().flatMap { $0.frames.map(\.assetToken) })
+            RealPhotoArtboardEngine.activeCarouselTokens(for: store.snapshot)
         case .longFormZine:
             Set(store.snapshot.eligibleFrames.map(\.assetToken))
         }

@@ -1,0 +1,1444 @@
+import CoreGraphics
+import CryptoKit
+import Foundation
+
+// MARK: - Offline Native Multi-Page Artboard Deck (5–18 Photos, 0-Key, 3–9 Pages, Cross-Spread Seamless Bleed)
+
+public struct CrossSpreadPlacement: Sendable, Equatable {
+    public let leftPageIndex: Int
+    public let rightPageIndex: Int
+    public let assetToken: String
+    public let seamNormalizedX: Double
+    public let spreadRectLeft: CGRect
+    public let spreadRectRight: CGRect
+
+    public init(
+        leftPageIndex: Int,
+        rightPageIndex: Int,
+        assetToken: String,
+        seamNormalizedX: Double = 0.5,
+        spreadRectLeft: CGRect,
+        spreadRectRight: CGRect
+    ) {
+        self.leftPageIndex = leftPageIndex
+        self.rightPageIndex = rightPageIndex
+        self.assetToken = assetToken
+        self.seamNormalizedX = seamNormalizedX
+        self.spreadRectLeft = spreadRectLeft
+        self.spreadRectRight = spreadRectRight
+    }
+}
+
+public struct OfflineArtboardDeckResult: Sendable {
+    public let deck: ArtboardDeck
+    public let pageOutputs: [RealPhotoArtboardOutput]
+    public let pageLayouts: [RealPhotoArtboardLayoutKind]
+    public let crossSpreadPlacements: [CrossSpreadPlacement]
+    public let unifiedFilmLUT: ArtboardFilmLUT
+    public let usedToneName: String
+    public let eligiblePhotoCount: Int
+    public let renderedPhotoCount: Int
+    public let culledPhotoCount: Int
+
+    public var adjacentRepeatCount: Int {
+        guard pageLayouts.count >= 2 else { return 0 }
+        var repeats = 0
+        for idx in 1..<pageLayouts.count where pageLayouts[idx] == pageLayouts[idx - 1] {
+            repeats += 1
+        }
+        return repeats
+    }
+
+    public var droppedPhotoCount: Int {
+        let cappedTarget = min(RealPhotoArtboardEngine.offlineDeckMaxPhotoCount, eligiblePhotoCount)
+        return max(0, cappedTarget - renderedPhotoCount)
+    }
+}
+
+extension RealPhotoArtboardEngine {
+    /// Minimum eligible non-junk photo count for automatic offline multi-page zine deck mode.
+    public static let offlineDeckMinPhotoCount: Int = 5
+    /// Xiaohongshu carousel upper bound supported natively offline with zero silent drops.
+    public static let offlineDeckMaxPhotoCount: Int = 18
+
+    /// True when the snapshot has no cloud/curated deck and meets the 5-photo threshold for offline native multi-page zine mode.
+    public static func shouldUseOfflineNativeDeck(for snapshot: FolioSnapshot) -> Bool {
+        snapshot.curatedArtboardDeck == nil && snapshot.eligibleFrames.count >= offlineDeckMinPhotoCount
+    }
+
+    /// Fast O(N) set of active photo tokens included in the current Carousel / Multi-Page Deck tab.
+    public static func activeCarouselTokens(for snapshot: FolioSnapshot) -> Set<String> {
+        if let deck = snapshot.curatedArtboardDeck, !deck.pages.isEmpty {
+            var out = Set<String>()
+            func collect(_ nodes: [ArtboardNode]) {
+                for n in nodes {
+                    switch n {
+                    case .photo(let p): out.insert(p.asset)
+                    case .group(let g): collect(g.children)
+                    default: break
+                    }
+                }
+            }
+            for page in deck.pages { collect(page.nodes) }
+            return out
+        }
+        if shouldUseOfflineNativeDeck(for: snapshot) {
+            return Set(snapshot.eligibleFrames.prefix(offlineDeckMaxPhotoCount).map(\.assetToken))
+        }
+        return Set(snapshot.plannedCarouselSlides().flatMap { $0.frames.map(\.assetToken) })
+    }
+
+    /// Evaluates whether a wide landscape frame is safe for a seamless 50/50 cross-spread bleed
+    /// across Page k (right edge) and Page k+1 (left edge) without slicing any human or pet face.
+    public static func isCrossSpreadSafe(
+        frame: SemanticFrame,
+        asset: ArtboardAssetMeta?,
+        seamNormalizedX: Double = 0.50,
+        faceMargin: Double = 0.06
+    ) -> Bool {
+        guard frame.aspectRatio >= 1.45 else { return false }
+        guard frame.aestheticsScore >= 0.36, frame.sharpnessScore >= 0.28 else { return false }
+        let origW = Double(asset?.cgOriginalPixelSize.width ?? 1600)
+        let origH = Double(asset?.cgOriginalPixelSize.height ?? 1000)
+        guard origW >= 1000.0, origH >= 560.0 else { return false }
+
+        let faces = asset?.faces ?? []
+        for face in faces {
+            let r = face.normalizedRect
+            if Double(r.minX) - faceMargin < seamNormalizedX && Double(r.maxX) + faceMargin > seamNormalizedX {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Unified deck builder: returns hydrated cloud/curated deck when present,
+    /// otherwise automatically synthesizes the offline native 3–9 page zine deck when eligible photos >= 5.
+    public static func buildDeckOutputs(
+        from snapshot: FolioSnapshot,
+        assetStore: LocalAssetStore = .shared,
+        imageProvider: ((String) -> CGImage?)? = nil
+    ) -> [RealPhotoArtboardOutput]? {
+        if let curated = buildCuratedDeckOutputs(from: snapshot, assetStore: assetStore, imageProvider: imageProvider),
+           !curated.isEmpty
+        {
+            return curated
+        }
+        return buildOfflineNativeDeck(
+            from: snapshot,
+            minimumPhotoCount: offlineDeckMinPhotoCount,
+            assetStore: assetStore,
+            imageProvider: imageProvider
+        )?.pageOutputs
+    }
+
+    /// Strict Display P3 1200×1600 multi-page JPEG exporter supporting both curated and offline native decks.
+    public static func exportStrictDeck1200x1600JPEGs(
+        from snapshot: FolioSnapshot,
+        assetStore: LocalAssetStore = .shared,
+        imageProvider: ((String) -> CGImage?)? = nil
+    ) -> (fileURLs: [URL], datas: [Data], reports: [ArtboardSolverResult])? {
+        guard let outputs = buildDeckOutputs(
+            from: snapshot,
+            assetStore: assetStore,
+            imageProvider: imageProvider
+        ), !outputs.isEmpty else {
+            return nil
+        }
+
+        let exportDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZeroExports", isDirectory: true)
+            .appendingPathComponent("ArtboardDeck-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+        } catch {
+            return nil
+        }
+
+        var urls: [URL] = []
+        var datas: [Data] = []
+        var reports: [ArtboardSolverResult] = []
+
+        for (idx, pageOut) in outputs.enumerated() {
+            let (cgOpt, report) = render(
+                output: pageOut,
+                scale: 1.0,
+                strict: true,
+                assetStore: assetStore,
+                imageProvider: imageProvider
+            )
+            guard let cg = cgOpt,
+                  report.unresolvedViolations.isEmpty,
+                  let jpegData = ArtboardNativeRenderer.shared.exportDisplayP3JPEGData(from: cg, quality: 0.93)
+            else {
+                try? FileManager.default.removeItem(at: exportDir)
+                return nil
+            }
+            let fileURL = exportDir.appendingPathComponent(String(format: "foliozero-deck-p%02d.jpg", idx + 1))
+            do {
+                try jpegData.write(to: fileURL, options: [.atomic])
+            } catch {
+                try? FileManager.default.removeItem(at: exportDir)
+                return nil
+            }
+            urls.append(fileURL)
+            datas.append(jpegData)
+            reports.append(report)
+        }
+        return (urls, datas, reports)
+    }
+
+    // MARK: - Core Offline Native Multi-Page Deck Synthesizer
+
+    /// Pure on-device 0-Key multi-page editorial zine engine (`5...18` photos -> `3...9` pages, 1200×1600 Display P3).
+    /// - Enforces 起承转合 rhythm: P1 Cover Kill / Color Field -> alternating Gallery Silence / Typology / Cinema / Color Field
+    ///   (plus Cross-Spread Seamless Bleed on wide face-safe photos) -> minimalist Gallery Silence Finale.
+    /// - Strictly locks ONE film stock LUT & cohesive palette across the entire deck.
+    /// - Zero silent photo drops for up to 18 eligible non-junk photos.
+    public static func buildOfflineNativeDeck(
+        from snapshot: FolioSnapshot,
+        minimumPhotoCount: Int = offlineDeckMinPhotoCount,
+        toneVariantOverride: Int? = nil,
+        coverLayoutOverride: RealPhotoArtboardLayoutKind? = nil,
+        assetStore: LocalAssetStore = .shared,
+        imageProvider: ((String) -> CGImage?)? = nil
+    ) -> OfflineArtboardDeckResult? {
+        let allEligible = snapshot.eligibleFrames
+        guard allEligible.count >= max(1, minimumPhotoCount) else { return nil }
+
+        // Respect custom carousel order if user manually reordered slides; otherwise preserve natural order
+        let orderedEligible: [SemanticFrame] = {
+            guard !snapshot.activeCarouselOrder.isEmpty else { return allEligible }
+            let byToken = Dictionary(uniqueKeysWithValues: allEligible.map { ($0.assetToken, $0) })
+            var out: [SemanticFrame] = []
+            var seen = Set<String>()
+            for tok in snapshot.activeCarouselOrder {
+                if let f = byToken[tok], seen.insert(tok).inserted {
+                    out.append(f)
+                }
+            }
+            for f in allEligible where seen.insert(f.assetToken).inserted {
+                out.append(f)
+            }
+            return out
+        }()
+
+        // Support up to Xiaohongshu 18-photo limit with zero silent drops of normal photos
+        let deckFrames = Array(orderedEligible.prefix(offlineDeckMaxPhotoCount))
+        let culledCount = snapshot.culledFrames.count
+        let draft = snapshot.resolvedArtboardDraft()
+        let detectedScene = detectScene(frames: deckFrames, localMetadata: snapshot.frameLocalMetadata)
+
+        // 1. Build asset metadata once for the entire deck (fast, single pass)
+        var allAssets: [String: ArtboardAssetMeta] = [:]
+        var pixelWidthByToken: [String: CGFloat] = [:]
+        var hashPartByToken: [String: String] = [:]
+
+        for frame in deckFrames {
+            let token = frame.assetToken
+            let meta = snapshot.frameLocalMetadata[token]
+            let pxSize: CGSize = {
+                if let customImg = imageProvider?(token) {
+                    return CGSize(width: customImg.width, height: customImg.height)
+                }
+                if let dims = assetStore.pixelDimensions(for: token) {
+                    return dims
+                }
+                let ratio = max(0.35, min(3.0, frame.aspectRatio))
+                return ratio >= 1
+                    ? CGSize(width: 1600, height: (1600.0 / ratio).rounded())
+                    : CGSize(width: (1600.0 * ratio).rounded(), height: 1600)
+            }()
+            pixelWidthByToken[token] = pxSize.width
+
+            var faceBoxes: [ArtboardFaceBox] = meta?.detectedFaceBoxes ?? []
+            if faceBoxes.isEmpty && (meta?.detectedFaceCount ?? 0) > 0 {
+                if let cg = imageProvider?(token) ?? assetStore.loadDownsampledCGImage(for: token, tier: .analysis) {
+                    faceBoxes = ArtboardConstraintSolver.detectFacesWithVision(cgImage: cg)
+                }
+            }
+            let salient = [
+                ArtboardSalientBox(
+                    label: "subject",
+                    box: [frame.saliencyBox.x, frame.saliencyBox.y, frame.saliencyBox.width, frame.saliencyBox.height]
+                ),
+            ]
+            allAssets[token] = ArtboardAssetMeta(
+                file: token,
+                pixelSize: [max(1, Int(pxSize.width.rounded())), max(1, Int(pxSize.height.rounded()))],
+                originalPixelSize: [max(1, Int(pxSize.width.rounded())), max(1, Int(pxSize.height.rounded()))],
+                faces: faceBoxes,
+                salient: salient,
+                observed: Array(frame.semanticTags.prefix(6))
+            )
+            let cHash = assetStore.contentHash(for: token) ?? token
+            let gradeStr = gradeSignature(for: frame, isMono: snapshot.monochromeAssets.contains(token))
+            hashPartByToken[token] = "\(token):\(cHash):\(Int(pxSize.width))x\(Int(pxSize.height)):\(gradeStr)"
+        }
+
+        // 2. Choose strongest Cover Hero (honoring userLockedCoverToken)
+        let heroFrame: SemanticFrame = {
+            if let pinned = snapshot.userLockedCoverToken,
+               let pinnedFrame = deckFrames.first(where: { $0.assetToken == pinned })
+            {
+                return pinnedFrame
+            }
+            let base = MomentsGridPlanner.selectAutoCover(
+                from: deckFrames,
+                localMetadata: snapshot.frameLocalMetadata
+            ) ?? deckFrames[0]
+            let heroW = pixelWidthByToken[base.assetToken] ?? 1600
+            if heroW < 760, deckFrames.count >= 2,
+               let crisp = deckFrames
+                   .filter({ (pixelWidthByToken[$0.assetToken] ?? 0) >= 1100 })
+                   .max(by: {
+                       candidateVisualScore($0, meta: snapshot.frameLocalMetadata[$0.assetToken])
+                           < candidateVisualScore($1, meta: snapshot.frameLocalMetadata[$1.assetToken])
+                   })
+            {
+                return crisp
+            }
+            return base
+        }()
+
+        // 3. Decide P1 Cover paradigm: Cover Kill (.coverBleed) or Color Field (.colorField)
+        let fingerprint = computeVisualStyleFingerprint(frames: deckFrames, hero: heroFrame)
+        let heroChroma = dominantChromaScore(from: heroFrame.dominantPalette)
+        let coverLayout: RealPhotoArtboardLayoutKind = {
+            if let explicit = coverLayoutOverride, (explicit == .coverBleed || explicit == .colorField) {
+                return explicit
+            }
+            if draft.layoutKind == .colorField && heroChroma >= 0.16 {
+                return .colorField
+            }
+            if heroChroma >= 0.26 && heroFrame.sceneCategory != .nightScene && (fingerprint % 3 == 0) {
+                return .colorField
+            }
+            return .coverBleed
+        }()
+
+        // 4. Lock ONE unified film stock LUT & harmonized color grades across ALL pages in the deck!
+        let unifiedFilmStock = recommendedGroupFilmStock(
+            frames: deckFrames,
+            heroFrame: heroFrame,
+            layoutKind: detectedScene.recommendedLayout == .cinemaSequence ? .cinemaSequence : coverLayout
+        )
+        let (allGrades, allEdgeClutters) = computeGroupPhotoGrades(
+            frames: deckFrames,
+            heroFrame: heroFrame,
+            layoutKind: coverLayout,
+            assets: allAssets,
+            snapshot: snapshot,
+            assetStore: assetStore,
+            imageProvider: imageProvider,
+            forcedFilmStock: unifiedFilmStock
+        )
+
+        // 5. Authentic EXIF date & factual 3-candidate editorial titles (user title always wins)
+        let deckAuthenticDate = resolveAuthenticPosterDate(
+            frames: deckFrames,
+            heroToken: heroFrame.assetToken,
+            localMetadata: snapshot.frameLocalMetadata,
+            assetStore: assetStore
+        )
+        let deckSuggestedTitles = generateFactualTitleCandidates(
+            frames: deckFrames,
+            heroFrame: heroFrame,
+            localMetadata: snapshot.frameLocalMetadata,
+            authenticDate: deckAuthenticDate,
+            detectedScene: detectedScene
+        )
+        let coverTitle: String? = {
+            if let custom = draft.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+                return custom
+            }
+            if let anchor = snapshot.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty {
+                return anchor
+            }
+            if draft.hideAutoTitle { return nil }
+            return deckSuggestedTitles.first
+        }()
+        let chapterTitle: String? = {
+            let secondary = deckSuggestedTitles.first(where: { $0 != coverTitle })
+            return secondary
+        }()
+        let userFootNote: String? = {
+            let trimmed = draft.customFootNote?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? nil : trimmed
+        }()
+        let notesByToken: [String: String] = draft.notesByAssetToken.reduce(into: [:]) { acc, pair in
+            let cleaned = pair.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleaned.isEmpty { acc[pair.key] = cleaned }
+        }
+
+        // Single-page fast fallback when minimumPhotoCount < 5 and deckFrames.count <= 2
+        if deckFrames.count <= 2 {
+            var singleSnap = snapshot
+            var singleDraft = draft
+            singleDraft.selectedTokens = deckFrames.map(\.assetToken)
+            singleDraft.layoutKind = coverLayout
+            if let toneVariantOverride { singleDraft.toneVariantIndex = toneVariantOverride }
+            singleSnap.artboardDraft = singleDraft
+            singleSnap.userLockedCoverToken = heroFrame.assetToken
+            guard let built = buildArtboard(
+                from: singleSnap,
+                layoutOverride: coverLayout,
+                ignoreCuratedDocument: true,
+                assetStore: assetStore,
+                imageProvider: imageProvider
+            ) else { return nil }
+            let deckTitle = coverTitle ?? deckSuggestedTitles.first ?? "画刊"
+            let deck = ArtboardDeck(
+                id: "\(snapshot.tripId)_native_deck",
+                title: deckTitle,
+                concept: "离线原生画刊",
+                pages: [built.document],
+                post: buildOfflineDeckPost(title: deckTitle, pageCount: 1, date: deckAuthenticDate)
+            )
+            return OfflineArtboardDeckResult(
+                deck: deck,
+                pageOutputs: [built],
+                pageLayouts: [coverLayout],
+                crossSpreadPlacements: [],
+                unifiedFilmLUT: unifiedFilmStock.lut,
+                usedToneName: built.usedToneName,
+                eligiblePhotoCount: allEligible.count,
+                renderedPhotoCount: built.includedTokens.count,
+                culledPhotoCount: culledCount
+            )
+        }
+
+        // 6. Pick Finale frame & Cross-Spread Seamless Bleed candidate (non-hero, aspect >= 1.45, face-safe seam!)
+        let nonHeroFrames = deckFrames.filter { $0.assetToken != heroFrame.assetToken }
+
+        let crossSpreadCandidate: SemanticFrame? = {
+            guard deckFrames.count >= 5 else { return nil }
+            let safeWides = nonHeroFrames.filter {
+                isCrossSpreadSafe(frame: $0, asset: allAssets[$0.assetToken])
+            }
+            return safeWides.max(by: {
+                let s0 = $0.aestheticsScore * 0.6 + $0.sharpnessScore * 0.25 + min(0.35, ($0.aspectRatio - 1.40) * 0.4)
+                let s1 = $1.aestheticsScore * 0.6 + $1.sharpnessScore * 0.25 + min(0.35, ($1.aspectRatio - 1.40) * 0.4)
+                return s0 < s1
+            })
+        }()
+
+        // Pick Finale frame (prefer quiet last/calm frame, distinct from hero & cross-spread candidate)
+        let finaleCandidates = nonHeroFrames.filter { $0.assetToken != crossSpreadCandidate?.assetToken }
+        let finaleFrame: SemanticFrame = {
+            if let lastCalm = finaleCandidates.last {
+                // Prefer a crisp non-blurred closing image from the second half of the sequence
+                let tailPool = Array(finaleCandidates.suffix(max(1, finaleCandidates.count / 2)))
+                return tailPool.max(by: {
+                    let s0 = $0.aestheticsScore * 0.55 + $0.sharpnessScore * 0.45
+                    let s1 = $1.aestheticsScore * 0.55 + $1.sharpnessScore * 0.45
+                    return s0 < s1
+                }) ?? lastCalm
+            }
+            return nonHeroFrames.last!
+        }()
+
+        let middleRegularFrames = nonHeroFrames.filter {
+            $0.assetToken != finaleFrame.assetToken && $0.assetToken != crossSpreadCandidate?.assetToken
+        }
+
+        // 7. Plan 起承转合 page specs (3...9 pages, zero dropped photos, zero adjacent layout repeats!)
+        let plannedPages = planDeckPages(
+            heroFrame: heroFrame,
+            coverLayout: coverLayout,
+            middleRegularFrames: middleRegularFrames,
+            crossSpreadFrame: crossSpreadCandidate,
+            finaleFrame: finaleFrame,
+            fingerprint: fingerprint
+        )
+
+        // 8. Pre-flight Vision 2.5D matte ONLY once for P1 cover hero (saves latency for 6–9 page decks!)
+        let coverMatte: VerifiedHeroMatte = (coverLayout == .coverBleed)
+            ? resolveVerifiedHeroMatte(heroFrame: heroFrame, assetStore: assetStore, imageProvider: imageProvider)
+            : VerifiedHeroMatte(isAvailable: false, mode: .none, upperBandCoverage: 0, lowerBandCoverage: 0, mask: nil)
+        let emptyMatte = VerifiedHeroMatte(isAvailable: false, mode: .none, upperBandCoverage: 0, lowerBandCoverage: 0, mask: nil)
+
+        // Derive unified base palette anchored to the entire deck's hero & toneVariant
+        let toneVariant = toneVariantOverride ?? draft.toneVariantIndex
+        let unifiedBasePalette = derivePalette(
+            from: deckFrames,
+            heroFrame: heroFrame,
+            toneVariantIndex: toneVariant,
+            layoutKind: .magazinePage
+        )
+
+        // Decide which single middle page carries the secondary chapter title (max 2 big titles across entire deck!)
+        let chapterTitlePageIndex: Int? = {
+            guard chapterTitle != nil else { return nil }
+            if let idx = plannedPages.indices.first(where: { idx in
+                idx > 0 && idx < plannedPages.count - 1
+                    && (plannedPages[idx].kind == .crossSpreadRight || plannedPages[idx].layout == .colorField)
+            }) {
+                return idx
+            }
+            if let idx = plannedPages.indices.first(where: { idx in
+                idx > 0 && idx < plannedPages.count - 1 && plannedPages[idx].layout == .cinemaSequence
+            }) {
+                return idx
+            }
+            return nil
+        }()
+
+        // 9. Build each page as a standard 1200×1600 ArtboardDocument + RealPhotoArtboardOutput
+        var pageOutputs: [RealPhotoArtboardOutput] = []
+        var pageDocuments: [ArtboardDocument] = []
+        var pageLayouts: [RealPhotoArtboardLayoutKind] = []
+        var crossPlacements: [CrossSpreadPlacement] = []
+        var pendingCrossLeftRect: CGRect? = nil
+
+        for (pageIdx, plan) in plannedPages.enumerated() {
+            let pageFrames = plan.frames
+            let pageHero = pageFrames[0]
+            let pageAssets = Dictionary(uniqueKeysWithValues: pageFrames.compactMap { f in
+                allAssets[f.assetToken].map { (f.assetToken, $0) }
+            })
+            let pageDate = resolveAuthenticPosterDate(
+                frames: pageFrames,
+                heroToken: pageHero.assetToken,
+                localMetadata: snapshot.frameLocalMetadata,
+                assetStore: assetStore
+            ) ?? (plan.kind == .cover || plan.kind == .finale ? deckAuthenticDate : nil)
+
+            // Cohesive deck palette: preserve unified paper/ink/colorField pigment across pages;
+            // allow Cinema Sequence to breathe with deep matte cinema charcoal while keeping the SAME film LUT!
+            let pagePalette = deriveCohesiveDeckPagePalette(
+                basePalette: unifiedBasePalette,
+                deckFrames: deckFrames,
+                deckHero: heroFrame,
+                toneVariant: toneVariant,
+                pageLayout: plan.layout
+            )
+
+            let pageTitle: String? = {
+                switch plan.kind {
+                case .cover: return coverTitle
+                case .finale: return nil
+                default: return (pageIdx == chapterTitlePageIndex) ? chapterTitle : nil
+                }
+            }()
+
+            let pageFoot: String? = (plan.kind == .cover || plan.kind == .finale) ? userFootNote : nil
+
+            let ctx = LayoutBuildContext(
+                frames: pageFrames,
+                heroFrame: pageHero,
+                assets: pageAssets,
+                snapshot: snapshot,
+                paletteSpec: pagePalette,
+                gradesByToken: allGrades,
+                edgeClutterByToken: allEdgeClutters,
+                activeTitle: pageTitle,
+                userFootNote: pageFoot,
+                authenticDate: pageDate,
+                notesByToken: notesByToken,
+                heroMatte: plan.kind == .cover ? coverMatte : emptyMatte
+            )
+
+            let built: BuiltLayout
+            let direction: ArtboardDirection
+
+            switch plan.kind {
+            case .cover:
+                if plan.layout == .colorField {
+                    built = buildColorFieldNodes(ctx)
+                    direction = ArtboardDirection(
+                        title: "封面 · 色场对撞",
+                        concept: "多页画刊首封：主图提炼纯色场与直角出血主视觉",
+                        voice: "独立潮刊",
+                        why: "以高反差纯色场与大字定下整本画刊主基调",
+                        axes: ArtboardDirectionAxes(
+                            layout: plan.layout.rawValue,
+                            palette: pagePalette.name,
+                            type: "120–156pt 粗宋巨字",
+                            material: pagePalette.materialLabel,
+                            density: .balanced,
+                            voice: "画刊首封"
+                        )
+                    )
+                } else {
+                    built = buildCoverBleedNodes(ctx)
+                    direction = ArtboardDirection(
+                        title: "封面 · 封面一击",
+                        concept: "多页画刊首封：100% 满幅出血主视觉与巨幅标题",
+                        voice: "先锋刊物",
+                        why: "最强主图满幅出血建立首图统治力，开启整本翻页节奏",
+                        axes: ArtboardDirectionAxes(
+                            layout: plan.layout.rawValue,
+                            palette: pagePalette.name,
+                            type: "120–168pt 粗宋巨字",
+                            material: pagePalette.materialLabel,
+                            density: .balanced,
+                            voice: "画刊首封"
+                        )
+                    )
+                }
+
+            case .crossSpreadLeft:
+                let spreadGeom = computeCrossSpreadGeometry(frame: pageHero, asset: pageAssets[pageHero.assetToken])
+                pendingCrossLeftRect = spreadGeom.leftRect
+                built = buildCrossSpreadLeftNodes(ctx: ctx, spreadRect: spreadGeom.leftRect, pageNumber: pageIdx + 1, totalPages: plannedPages.count)
+                direction = ArtboardDirection(
+                    title: "跨页拉页 · 左",
+                    concept: "宽幅横图无缝跨页右缘出血，与下一页构成连续长卷",
+                    voice: "画册拉页",
+                    why: "高分宽幅图安全避让人脸中缝，直通右缘与下一页无缝衔接",
+                    axes: ArtboardDirectionAxes(
+                        layout: plan.layout.rawValue,
+                        palette: pagePalette.name,
+                        type: "留白呼吸 + 极细页码微注",
+                        material: pagePalette.materialLabel,
+                        density: .airy,
+                        voice: "跨页长卷"
+                    )
+                )
+
+            case .crossSpreadRight:
+                let spreadGeom = computeCrossSpreadGeometry(frame: pageHero, asset: pageAssets[pageHero.assetToken])
+                let leftRect = pendingCrossLeftRect ?? spreadGeom.leftRect
+                built = buildCrossSpreadRightNodes(
+                    ctx: ctx,
+                    spreadRect: spreadGeom.rightRect,
+                    useColorFieldWing: plan.layout == .colorField,
+                    pageNumber: pageIdx + 1,
+                    totalPages: plannedPages.count
+                )
+                crossPlacements.append(CrossSpreadPlacement(
+                    leftPageIndex: max(0, pageIdx - 1),
+                    rightPageIndex: pageIdx,
+                    assetToken: pageHero.assetToken,
+                    seamNormalizedX: 0.50,
+                    spreadRectLeft: leftRect,
+                    spreadRectRight: spreadGeom.rightRect
+                ))
+                pendingCrossLeftRect = nil
+                direction = ArtboardDirection(
+                    title: "跨页拉页 · 右",
+                    concept: "宽幅横图无缝承接左缘，右侧色场/留白收束章节",
+                    voice: "画册拉页",
+                    why: "与前页同高同胶片无缝对接，形成小红书丝滑跨页滑图体验",
+                    axes: ArtboardDirectionAxes(
+                        layout: plan.layout.rawValue,
+                        palette: pagePalette.name,
+                        type: "竖排章节字 + 等宽微注",
+                        material: pagePalette.materialLabel,
+                        density: .balanced,
+                        voice: "跨页长卷"
+                    )
+                )
+
+            case .finale:
+                built = buildDeckFinaleNodes(ctx: ctx, deckDate: deckAuthenticDate)
+                direction = ArtboardDirection(
+                    title: "封底 · 极简收束",
+                    concept: "美术馆白墙居中留白小图与真实拍摄时段收尾",
+                    voice: "静谧收束",
+                    why: "以克制白墙小图和真实日期/时段为整本画刊画上句点",
+                    axes: ArtboardDirectionAxes(
+                        layout: plan.layout.rawValue,
+                        palette: pagePalette.name,
+                        type: "极细 12pt 时间微注",
+                        material: pagePalette.materialLabel,
+                        density: .airy,
+                        voice: "画刊尾页"
+                    )
+                )
+
+            case .interior:
+                switch plan.layout {
+                case .magazinePage:
+                    built = buildMagazinePageNodes(ctx)
+                case .typologyGrid:
+                    built = buildTypologyGridNodes(ctx)
+                case .cinemaSequence:
+                    built = buildCinemaSequenceNodes(ctx)
+                case .colorField:
+                    built = buildColorFieldNodes(ctx)
+                default:
+                    built = buildMagazinePageNodes(ctx)
+                }
+                let pageDensity: ArtboardDensity = {
+                    switch plan.layout {
+                    case .magazinePage: return .airy
+                    case .typologyGrid: return .dense
+                    default: return .balanced
+                    }
+                }()
+                direction = ArtboardDirection(
+                    title: "第 \(pageIdx + 1) 页 · \(plan.layout.displayTitle)",
+                    concept: "起承转合内页 · \(plan.layout.displayTitle)",
+                    voice: "独立画刊",
+                    why: "与相邻页保持不同范式与密度，整本锁定同一卷胶片影调",
+                    axes: ArtboardDirectionAxes(
+                        layout: plan.layout.rawValue,
+                        palette: pagePalette.name,
+                        type: "粗宋标题 + 11pt 微注",
+                        material: pagePalette.materialLabel,
+                        density: pageDensity,
+                        voice: "画刊内页"
+                    )
+                )
+            }
+
+            let designSystem = buildDesignSystem(for: pagePalette, layoutKind: plan.layout)
+            let docId = "deck_\(snapshot.tripId)_p\(pageIdx + 1)_\(plan.layout.rawValue)_r\(snapshot.projectRevision)_t\(toneVariant)"
+            let doc = ArtboardDocument(
+                id: docId,
+                direction: direction,
+                canvas: ArtboardCanvas(
+                    width: canvasWidth,
+                    height: canvasHeight,
+                    publishMode: .carousel34,
+                    background: "paper",
+                    safeInset: 44
+                ),
+                designSystem: designSystem,
+                nodes: built.nodes
+            )
+
+            let pageHashParts = pageFrames.compactMap { hashPartByToken[$0.assetToken] }
+            let rawSig = (pageHashParts + [
+                docId,
+                draft.draftSignature,
+                "lut=\(unifiedFilmStock.lut.rawValue)",
+                pageTitle ?? "",
+                pagePalette.name,
+            ]).joined(separator: "||")
+            let sigDigest = SHA256.hash(data: Data(rawSig.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+            let cacheKey = ArtboardRenderCacheKey(
+                projectId: snapshot.tripId,
+                projectRevision: snapshot.projectRevision,
+                documentId: docId,
+                scale: 1.0,
+                contentSignature: sigDigest
+            )
+
+            let out = RealPhotoArtboardOutput(
+                document: doc,
+                assets: pageAssets,
+                layoutKind: plan.layout,
+                includedTokens: pageFrames.map(\.assetToken),
+                heroToken: pageHero.assetToken,
+                photoNodeTokenMap: built.photoMap,
+                textNodeBindingMap: built.textMap,
+                cacheKey: cacheKey,
+                usesAuthenticDate: pageDate != nil,
+                usedToneName: pagePalette.name,
+                detectedScene: detectedScene,
+                bindContext: .empty,
+                isDirectorCurated: false,
+                suggestedTitles: pageIdx == 0 ? deckSuggestedTitles : []
+            )
+            pageOutputs.append(out)
+            pageDocuments.append(doc)
+            pageLayouts.append(plan.layout)
+        }
+
+        let deckTitle = coverTitle ?? deckSuggestedTitles.first ?? "这组画刊"
+        let deck = ArtboardDeck(
+            id: "\(snapshot.tripId)_offline_native_deck_r\(snapshot.projectRevision)",
+            title: deckTitle,
+            concept: "离线原生 \(pageDocuments.count) 页画刊 · \(unifiedFilmStock.lut.rawValue)",
+            pages: pageDocuments,
+            post: buildOfflineDeckPost(title: deckTitle, pageCount: pageDocuments.count, date: deckAuthenticDate)
+        )
+
+        let uniqueRendered = Set(pageOutputs.flatMap(\.includedTokens))
+        return OfflineArtboardDeckResult(
+            deck: deck,
+            pageOutputs: pageOutputs,
+            pageLayouts: pageLayouts,
+            crossSpreadPlacements: crossPlacements,
+            unifiedFilmLUT: unifiedFilmStock.lut,
+            usedToneName: unifiedBasePalette.name,
+            eligiblePhotoCount: allEligible.count,
+            renderedPhotoCount: uniqueRendered.count,
+            culledPhotoCount: culledCount
+        )
+    }
+
+    // MARK: - 起承转合 Page Planning State Machine (3–9 Pages, 0 Drops, 0 Adjacent Repeats)
+
+    private enum PlannedDeckPageKind {
+        case cover
+        case interior
+        case crossSpreadLeft
+        case crossSpreadRight
+        case finale
+    }
+
+    private struct PlannedDeckPage {
+        let kind: PlannedDeckPageKind
+        let layout: RealPhotoArtboardLayoutKind
+        let frames: [SemanticFrame]
+    }
+
+    private static func planDeckPages(
+        heroFrame: SemanticFrame,
+        coverLayout: RealPhotoArtboardLayoutKind,
+        middleRegularFrames: [SemanticFrame],
+        crossSpreadFrame: SemanticFrame?,
+        finaleFrame: SemanticFrame,
+        fingerprint: Int
+    ) -> [PlannedDeckPage] {
+        let hasCross = (crossSpreadFrame != nil)
+        let r = middleRegularFrames.count
+
+        // Target interior regular page count so total pages = 1 (cover) + regularPages + (hasCross ? 2 : 0) + 1 (finale) ∈ [3, 9]
+        // and every regular interior page holds 1...4 photos (0 dropped!).
+        let regularSizes: [Int]
+        if hasCross {
+            // Available regular interior pages: max 5 (since cover + 2 cross + finale = 4, total <= 9)
+            regularSizes = partitionRegularMiddle(count: r, minPages: r == 0 ? 0 : 1, maxPages: 5)
+        } else {
+            // Available regular interior pages: 1...7 (total 3...9)
+            regularSizes = partitionRegularMiddle(count: r, minPages: max(1, min(r, 2)), maxPages: 7)
+        }
+
+        // Slice regular middle frames according to regularSizes
+        var regularSlices: [[SemanticFrame]] = []
+        var cursor = 0
+        for sz in regularSizes {
+            let end = min(middleRegularFrames.count, cursor + sz)
+            if cursor < end {
+                regularSlices.append(Array(middleRegularFrames[cursor..<end]))
+            }
+            cursor = end
+        }
+        // Safety net: ensure zero remaining frames
+        if cursor < middleRegularFrames.count {
+            let leftovers = Array(middleRegularFrames[cursor...])
+            if var last = regularSlices.popLast(), last.count + leftovers.count <= 4 {
+                last.append(contentsOf: leftovers)
+                regularSlices.append(last)
+            } else {
+                regularSlices.append(leftovers)
+            }
+        }
+
+        // Decide where to insert the Cross-Spread Seamless Bleed pair (ideally right after P1/P2 breathing page)
+        let crossInsertIndex: Int? = {
+            guard hasCross else { return nil }
+            if regularSlices.isEmpty { return 0 }
+            if regularSlices.count == 1 { return 0 }
+            // Insert after 1st or 2nd regular interior page for peak mid-book visual crescendo!
+            return min(regularSlices.count - 1, regularSlices.count >= 4 ? 2 : 1)
+        }()
+
+        // Build ordered skeleton before paradigm assignment
+        enum SlotKind {
+            case cover
+            case regular([SemanticFrame])
+            case crossLeft(SemanticFrame)
+            case crossRight(SemanticFrame)
+            case finale
+        }
+        var slots: [SlotKind] = [.cover]
+        for (idx, slice) in regularSlices.enumerated() {
+            if let ins = crossInsertIndex, idx == ins, let cf = crossSpreadFrame {
+                slots.append(.crossLeft(cf))
+                slots.append(.crossRight(cf))
+            }
+            slots.append(.regular(slice))
+        }
+        if let ins = crossInsertIndex, ins >= regularSlices.count, let cf = crossSpreadFrame {
+            slots.append(.crossLeft(cf))
+            slots.append(.crossRight(cf))
+        }
+        slots.append(.finale)
+
+        // Assign distinct paradigms obeying:
+        // 1. P1 = coverLayout (.coverBleed or .colorField)
+        // 2. Finale = .magazinePage (minimalist Gallery Silence white wall)
+        // 3. Adjacent pages NEVER share the same layoutKind!
+        // 4. Cross-spread pair uses .editorialDiptych (left white-wall bleed) -> .colorField (right pigment wing)
+        //    or .cinemaSequence if preceded/followed by .colorField.
+        var pages: [PlannedDeckPage] = []
+        let finaleLayout: RealPhotoArtboardLayoutKind = .magazinePage
+
+        for (idx, slot) in slots.enumerated() {
+            let prevLayout: RealPhotoArtboardLayoutKind? = pages.last?.layout
+            let isBeforeFinale = (idx == slots.count - 2)
+            let isBeforeCrossLeft: Bool = {
+                guard idx + 1 < slots.count else { return false }
+                if case .crossLeft = slots[idx + 1] { return true }
+                return false
+            }()
+
+            switch slot {
+            case .cover:
+                pages.append(PlannedDeckPage(kind: .cover, layout: coverLayout, frames: [heroFrame]))
+
+            case .finale:
+                pages.append(PlannedDeckPage(kind: .finale, layout: finaleLayout, frames: [finaleFrame]))
+
+            case .crossLeft(let cf):
+                let leftLayout: RealPhotoArtboardLayoutKind = (prevLayout == .editorialDiptych) ? .magazinePage : .editorialDiptych
+                pages.append(PlannedDeckPage(kind: .crossSpreadLeft, layout: leftLayout, frames: [cf]))
+
+            case .crossRight(let cf):
+                let forbidNext: RealPhotoArtboardLayoutKind? = isBeforeFinale ? finaleLayout : nil
+                var rightLayout: RealPhotoArtboardLayoutKind = .colorField
+                if rightLayout == prevLayout || rightLayout == forbidNext {
+                    rightLayout = .cinemaSequence
+                }
+                pages.append(PlannedDeckPage(kind: .crossSpreadRight, layout: rightLayout, frames: [cf]))
+
+            case .regular(let slice):
+                var forbidden = Set<RealPhotoArtboardLayoutKind>()
+                if let prevLayout { forbidden.insert(prevLayout) }
+                if isBeforeFinale { forbidden.insert(finaleLayout) }
+                if isBeforeCrossLeft { forbidden.insert(.editorialDiptych) }
+
+                let chosen = chooseInteriorParadigm(
+                    for: slice,
+                    pageIndex: idx,
+                    forbidden: forbidden,
+                    fingerprint: fingerprint
+                )
+                pages.append(PlannedDeckPage(kind: .interior, layout: chosen, frames: slice))
+            }
+        }
+
+        // Aspect-smart frame matching across interior pages:
+        // Route landscape/wide frames into Cinema Sequence pages & portrait/square frames into Typology/Gallery pages
+        // while keeping total frame membership 100% identical (0 drops, 0 duplicates!).
+        let interiorIndices = pages.indices.filter { pages[$0].kind == .interior }
+        let cinemaInteriorIndices = interiorIndices.filter { pages[$0].layout == .cinemaSequence }
+        if !cinemaInteriorIndices.isEmpty && interiorIndices.count >= 2 {
+            var pool = interiorIndices.flatMap { pages[$0].frames }
+            // Sort wide landscape frames first so Cinema Sequence gets true widescreen frames
+            pool.sort { a, b in
+                if abs(a.aspectRatio - b.aspectRatio) > 0.08 {
+                    return a.aspectRatio > b.aspectRatio
+                }
+                return a.aestheticsScore > b.aestheticsScore
+            }
+            var assignedByPage: [Int: [SemanticFrame]] = [:]
+            var usedStart = 0
+            // Fill Cinema Sequence pages with the widest frames first
+            for pIdx in cinemaInteriorIndices {
+                let need = pages[pIdx].frames.count
+                let slice = Array(pool[usedStart..<min(pool.count, usedStart + need)])
+                assignedByPage[pIdx] = slice
+                usedStart += slice.count
+            }
+            // Distribute remaining frames cleanly across the other interior pages
+            let otherInteriorIndices = interiorIndices.filter { pages[$0].layout != .cinemaSequence }
+            for pIdx in otherInteriorIndices {
+                let need = pages[pIdx].frames.count
+                let slice = Array(pool[usedStart..<min(pool.count, usedStart + need)])
+                assignedByPage[pIdx] = slice
+                usedStart += slice.count
+            }
+            for pIdx in interiorIndices {
+                if let reassigned = assignedByPage[pIdx], !reassigned.isEmpty {
+                    pages[pIdx] = PlannedDeckPage(kind: pages[pIdx].kind, layout: pages[pIdx].layout, frames: reassigned)
+                }
+            }
+        }
+
+        return pages
+    }
+
+    /// Partitions `count` middle photos into `minPages...maxPages` slices where every slice has `1...4` photos
+    /// and favors dynamic 起承转合 density contrasts (e.g. airy 1-photo breathers + dense 3–4 photo typologies).
+    private static func partitionRegularMiddle(count: Int, minPages: Int, maxPages: Int) -> [Int] {
+        guard count > 0, maxPages > 0 else { return [] }
+        let lo = max(minPages, Int(ceil(Double(count) / 4.0)))
+        let hi = min(maxPages, count)
+        guard lo <= hi else {
+            // Fallback evenly split
+            let p = max(1, maxPages)
+            var arr = Array(repeating: count / p, count: p)
+            for i in 0..<(count % p) { arr[i] += 1 }
+            return arr.filter { $0 > 0 }
+        }
+
+        // Choose ideal interior page count for pleasant magazine pacing
+        let targetPages: Int = {
+            switch count {
+            case 1: return min(hi, max(lo, 1))
+            case 2: return min(hi, max(lo, 1))
+            case 3: return min(hi, max(lo, 2)) // [2, 1] or [1, 2]
+            case 4: return min(hi, max(lo, 2)) // [1, 3] or [2, 2]
+            case 5: return min(hi, max(lo, 3)) // [1, 2, 2] or [1, 3, 1]
+            case 6: return min(hi, max(lo, 3)) // [1, 3, 2]
+            case 7: return min(hi, max(lo, 4)) // [1, 3, 2, 1]
+            case 8: return min(hi, max(lo, 4)) // [1, 3, 2, 2]
+            case 9...10: return min(hi, max(lo, 5))
+            case 11...13: return min(hi, max(lo, 6))
+            default: return hi
+            }
+        }()
+
+        // Start with 1 photo per page so P2 is an airy breather, then distribute remaining photos
+        // into dense focal spreads (creating 1 -> 3/4 -> 2 -> 3/2 -> 1 breathing cadence!)
+        var sizes = Array(repeating: 1, count: targetPages)
+        var remaining = count - targetPages
+        guard remaining > 0 else { return sizes }
+
+        // Prioritize index 1 (P3 main typology/spread), then alternating middle pages, keeping index 0 airy when possible
+        var priorityOrder: [Int] = []
+        if targetPages >= 2 {
+            for i in stride(from: 1, to: targetPages, by: 2) { priorityOrder.append(i) }
+            for i in stride(from: 2, to: targetPages, by: 2) { priorityOrder.append(i) }
+            priorityOrder.append(0)
+        } else {
+            priorityOrder = [0]
+        }
+
+        // First pass: elevate dense peaks up to 3–4
+        var round = 0
+        while remaining > 0 && round < 12 {
+            var progressed = false
+            for idx in priorityOrder where remaining > 0 {
+                let cap: Int
+                if idx == 0 && targetPages >= 3 && round < 2 {
+                    cap = 1 // Keep P2 airy until all other pages are filled!
+                } else if idx == 1 || (idx % 2 == 1) {
+                    cap = 4
+                } else {
+                    cap = min(4, round == 0 ? 2 : 3)
+                }
+                if sizes[idx] < cap {
+                    sizes[idx] += 1
+                    remaining -= 1
+                    progressed = true
+                }
+            }
+            if !progressed {
+                for idx in priorityOrder where remaining > 0 && sizes[idx] < 4 {
+                    sizes[idx] += 1
+                    remaining -= 1
+                }
+                break
+            }
+            round += 1
+        }
+        return sizes
+    }
+
+    private static func chooseInteriorParadigm(
+        for slice: [SemanticFrame],
+        pageIndex: Int,
+        forbidden: Set<RealPhotoArtboardLayoutKind>,
+        fingerprint: Int
+    ) -> RealPhotoArtboardLayoutKind {
+        let count = slice.count
+        let wideCount = slice.filter { $0.aspectRatio >= 1.20 }.count
+        let nightOrDusk = slice.filter { $0.sceneCategory == .nightScene || $0.sceneCategory == .goldenHour }.count
+        let chroma = dominantChromaScore(from: slice[0].dominantPalette)
+
+        // Build preference order matching photo count & content characteristics
+        var preferred: [RealPhotoArtboardLayoutKind]
+        switch count {
+        case 1:
+            // Single-frame breathing page: prefer Gallery Silence, then Color Field, then Cinema Sequence
+            if pageIndex == 1 {
+                preferred = [.magazinePage, .colorField, .cinemaSequence, .typologyGrid]
+            } else if nightOrDusk >= 1 || slice[0].aspectRatio >= 1.30 {
+                preferred = [.cinemaSequence, .magazinePage, .colorField, .typologyGrid]
+            } else if chroma >= 0.22 {
+                preferred = [.colorField, .magazinePage, .cinemaSequence, .typologyGrid]
+            } else {
+                preferred = [.magazinePage, .colorField, .cinemaSequence, .typologyGrid]
+            }
+
+        case 2:
+            if nightOrDusk >= 1 || wideCount == 2 {
+                preferred = [.cinemaSequence, .typologyGrid, .colorField, .magazinePage]
+            } else if chroma >= 0.22 {
+                preferred = [.colorField, .typologyGrid, .cinemaSequence, .magazinePage]
+            } else {
+                preferred = [.typologyGrid, .cinemaSequence, .colorField, .magazinePage]
+            }
+
+        case 3:
+            if nightOrDusk >= 2 || wideCount >= 2 {
+                preferred = [.cinemaSequence, .typologyGrid, .colorField, .magazinePage]
+            } else {
+                preferred = [.typologyGrid, .colorField, .cinemaSequence, .magazinePage]
+            }
+
+        default: // 4 photos
+            if nightOrDusk >= 2 && wideCount >= 2 {
+                preferred = [.cinemaSequence, .typologyGrid, .colorField, .magazinePage]
+            } else {
+                preferred = [.typologyGrid, .cinemaSequence, .colorField, .magazinePage]
+            }
+        }
+
+        // Gentle deterministic tie-break variation across different interior pages
+        if preferred.count >= 3 && (pageIndex + fingerprint) % 4 == 3 && count == 2 {
+            preferred.swapAt(0, 1)
+        }
+
+        if let pick = preferred.first(where: { !forbidden.contains($0) }) {
+            return pick
+        }
+        let allFallbacks: [RealPhotoArtboardLayoutKind] = [.typologyGrid, .colorField, .cinemaSequence, .magazinePage]
+        return allFallbacks.first(where: { !forbidden.contains($0) }) ?? .typologyGrid
+    }
+
+    // MARK: - Cohesive Deck Palette & Cross-Spread Seamless Bleed Builders
+
+    private static func deriveCohesiveDeckPagePalette(
+        basePalette: DerivedPaletteSpec,
+        deckFrames: [SemanticFrame],
+        deckHero: SemanticFrame,
+        toneVariant: Int,
+        pageLayout: RealPhotoArtboardLayoutKind
+    ) -> DerivedPaletteSpec {
+        // Cinema Sequence uses matte cinema charcoal; Color Field uses the deck's anchored pigment;
+        // All light pages share the exact same deck base paper tone so flipping pages feels like one book!
+        if pageLayout == .cinemaSequence {
+            return derivePalette(from: deckFrames, heroFrame: deckHero, toneVariantIndex: 2, layoutKind: .cinemaSequence)
+        }
+        if pageLayout == .colorField {
+            return derivePalette(from: deckFrames, heroFrame: deckHero, toneVariantIndex: toneVariant == 2 ? 2 : 0, layoutKind: .colorField)
+        }
+        return basePalette
+    }
+
+    /// Computes exact symmetric geometry for a 50/50 seamless cross-spread bleed across Page k (right edge) & Page k+1 (left edge):
+    /// `2 * halfW / spreadH == sourceAspectRatio`, guaranteeing `computeCropRect` slices exact `[0, 0, W/2, H]` & `[W/2, 0, W/2, H]`.
+    private static func computeCrossSpreadGeometry(
+        frame: SemanticFrame,
+        asset: ArtboardAssetMeta?
+    ) -> (leftRect: CGRect, rightRect: CGRect) {
+        let srcW = Double(asset?.cgOriginalPixelSize.width ?? 1600)
+        let srcH = Double(asset?.cgOriginalPixelSize.height ?? 1000)
+        let ar = max(1.45, srcW / max(1.0, srcH))
+
+        // Clamp half-width within 1.24x of half source width so R1 upscale guard never shrinks the seam!
+        let maxSafeHalfW = floor((srcW * 0.5) * 1.24)
+        var halfW = min(880.0, max(560.0, min(860.0, maxSafeHalfW)))
+        var spreadH = ((2.0 * halfW) / ar).rounded()
+
+        if spreadH > 1160.0 {
+            spreadH = 1160.0
+            halfW = ((spreadH * ar) * 0.5).rounded()
+        } else if spreadH < 640.0 {
+            halfW = min(maxSafeHalfW, 920.0).rounded()
+            spreadH = max(560.0, ((2.0 * halfW) / ar).rounded())
+        }
+
+        let spreadY = ((canvasHeight - spreadH) * 0.46).rounded()
+        let leftRect = CGRect(x: canvasWidth - halfW, y: spreadY, width: halfW, height: spreadH)
+        let rightRect = CGRect(x: 0, y: spreadY, width: halfW, height: spreadH)
+        return (leftRect, rightRect)
+    }
+
+    /// Cross-Spread Left Page: pure gallery air on the left + wide photo bleeding seamlessly off the right edge (`x -> 1200`).
+    private static func buildCrossSpreadLeftNodes(
+        ctx: LayoutBuildContext,
+        spreadRect: CGRect,
+        pageNumber: Int,
+        totalPages: Int
+    ) -> BuiltLayout {
+        var nodes: [ArtboardNode] = []
+        var photoMap: [String: String] = [:]
+        var textMap: [String: ArtboardEditableTextTarget] = [:]
+
+        let frame = ctx.heroFrame
+        let pid = "photo::\(frame.assetToken)"
+        photoMap[pid] = frame.assetToken
+
+        // Exact left-half crop [0, 0, W/2, H] flush to canvas right edge (x = 1200)
+        nodes.append(.photo(ArtboardPhotoNode(
+            id: pid,
+            role: .hero,
+            x: spreadRect.minX,
+            y: spreadRect.minY,
+            w: spreadRect.width,
+            h: spreadRect.height,
+            asset: frame.assetToken,
+            mask: ArtboardPhotoMask(shape: .rect),
+            cropIntent: .fill,
+            focus: ArtboardFocusPoint(x: 0.25, y: 0.50),
+            zoom: 1.0,
+            grade: ctx.grade(for: frame.assetToken)
+        )))
+
+        // Restrained architectural hairline & micro date on left quiet margin
+        let leftPocketW = max(160.0, spreadRect.minX - 92.0)
+        if let date = ctx.authenticDate, leftPocketW >= 180.0 {
+            nodes.append(.text(ArtboardTextNode(
+                id: "spread_left::date",
+                role: .label,
+                x: 56,
+                y: spreadRect.maxY - 28,
+                w: leftPocketW,
+                h: 26,
+                text: formatAuthenticDate(date),
+                style: "micro11",
+                align: .start,
+                vAlign: .bottom,
+                maxLines: 1
+            )))
+        }
+        if let note = ctx.notesByToken[frame.assetToken], leftPocketW >= 200.0 {
+            let nid = "note::\(frame.assetToken)"
+            nodes.append(.text(ArtboardTextNode(
+                id: nid,
+                role: .caption,
+                x: 56,
+                y: spreadRect.minY,
+                w: leftPocketW,
+                h: 96,
+                text: note,
+                style: "note",
+                align: .start,
+                vAlign: .top,
+                maxLines: 3,
+                minScale: 0.72
+            )))
+            textMap[nid] = .photoNote(assetToken: frame.assetToken)
+        }
+
+        // Subtle magazine folio index at bottom-left
+        nodes.append(.text(ArtboardTextNode(
+            id: "spread_left::folio",
+            role: .label,
+            x: 56,
+            y: 1520,
+            w: 160,
+            h: 24,
+            text: String(format: "%02d / %02d", pageNumber, totalPages),
+            style: "micro11",
+            align: .start,
+            maxLines: 1
+        )))
+
+        return BuiltLayout(nodes: nodes, photoMap: photoMap, textMap: textMap)
+    }
+
+    /// Cross-Spread Right Page: seamless continuation of the wide photo from `x = 0` + contrasting Color Field / quiet wing on the right.
+    private static func buildCrossSpreadRightNodes(
+        ctx: LayoutBuildContext,
+        spreadRect: CGRect,
+        useColorFieldWing: Bool,
+        pageNumber: Int,
+        totalPages: Int
+    ) -> BuiltLayout {
+        var nodes: [ArtboardNode] = []
+        var photoMap: [String: String] = [:]
+        var textMap: [String: ArtboardEditableTextTarget] = [:]
+
+        let frame = ctx.heroFrame
+        let rightWingX = spreadRect.maxX
+        let rightWingW = max(0.0, canvasWidth - rightWingX)
+
+        if useColorFieldWing && rightWingW >= 260.0 {
+            nodes.append(.rect(ArtboardRectNode(
+                id: "colorfield::wing",
+                role: .decor,
+                x: rightWingX,
+                y: 0,
+                w: rightWingW,
+                h: canvasHeight,
+                r: 0,
+                fill: "colorField"
+            )))
+        }
+
+        let pid = "photo::\(frame.assetToken)"
+        photoMap[pid] = frame.assetToken
+
+        // Exact right-half crop [W/2, 0, W/2, H] seamlessly docked at canvas left edge (x = 0)
+        nodes.append(.photo(ArtboardPhotoNode(
+            id: pid,
+            role: .hero,
+            x: 0,
+            y: spreadRect.minY,
+            w: spreadRect.width,
+            h: spreadRect.height,
+            asset: frame.assetToken,
+            mask: ArtboardPhotoMask(shape: .rect),
+            cropIntent: .fill,
+            focus: ArtboardFocusPoint(x: 0.75, y: 0.50),
+            zoom: 1.0,
+            grade: ctx.grade(for: frame.assetToken)
+        )))
+
+        let textFill = useColorFieldWing && rightWingW >= 260.0 ? "colorFieldInk" : "ink"
+        let mutedFill = useColorFieldWing && rightWingW >= 260.0 ? "colorFieldMuted" : "muted"
+
+        if let title = ctx.activeTitle, rightWingW >= 220.0 {
+            let tid = "poster::title"
+            let compactCJK = title.replacingOccurrences(of: " ", with: "")
+            let isPureShortCJK = compactCJK.range(of: #"^[\u4e00-\u9fff。·日]{2,6}$"#, options: .regularExpression) != nil
+                && compactCJK.range(of: #"[\u4e00-\u9fff]"#, options: .regularExpression) != nil
+            if isPureShortCJK {
+                let vSize: Double = compactCJK.count <= 2 ? 124 : (compactCJK.count <= 4 ? 98 : 82)
+                nodes.append(.text(ArtboardTextNode(
+                    id: tid,
+                    role: .headline,
+                    x: rightWingX + 36,
+                    y: spreadRect.minY,
+                    w: rightWingW - 72,
+                    h: spreadRect.height,
+                    text: compactCJK,
+                    style: "giant",
+                    fill: textFill,
+                    size: vSize,
+                    letterSpacing: 8.0,
+                    lineHeight: 1.15,
+                    align: .center,
+                    vAlign: .top,
+                    writingMode: .verticalRL,
+                    minScale: 0.56
+                )))
+            } else {
+                nodes.append(.text(ArtboardTextNode(
+                    id: tid,
+                    role: .headline,
+                    x: rightWingX + 28,
+                    y: spreadRect.minY,
+                    w: rightWingW - 56,
+                    h: 120,
+                    text: title,
+                    style: "title",
+                    fill: textFill,
+                    size: 52,
+                    align: .start,
+                    vAlign: .top,
+                    maxLines: 2,
+                    minScale: 0.56
+                )))
+            }
+            textMap[tid] = .posterTitle
+        }
+
+        nodes.append(.text(ArtboardTextNode(
+            id: "spread_right::folio",
+            role: .label,
+            x: canvasWidth - 216,
+            y: 1520,
+            w: 160,
+            h: 24,
+            text: String(format: "%02d / %02d", pageNumber, totalPages),
+            style: "micro11",
+            fill: mutedFill,
+            align: .end,
+            maxLines: 1
+        )))
+
+        return BuiltLayout(nodes: nodes, photoMap: photoMap, textMap: textMap)
+    }
+
+    /// Finale Closing Page: Minimalist Gallery Silence white wall with one centered small plate (32%–42% area)
+    /// and restrained authentic capture date/time-of-day sign-off (zero fabricated metadata).
+    private static func buildDeckFinaleNodes(
+        ctx: LayoutBuildContext,
+        deckDate: Date?
+    ) -> BuiltLayout {
+        var nodes: [ArtboardNode] = []
+        var photoMap: [String: String] = [:]
+        var textMap: [String: ArtboardEditableTextTarget] = [:]
+
+        let frame = ctx.heroFrame
+        let pid = "photo::\(frame.assetToken)"
+        photoMap[pid] = frame.assetToken
+
+        // Deliberate minimalist museum small print (~34–40% canvas area, centered above midline)
+        let ar = max(0.62, min(1.78, frame.aspectRatio))
+        let plateW: Double = ar >= 1.15 ? 800.0 : (ar <= 0.85 ? 620.0 : 720.0)
+        let plateH = min(840.0, max(440.0, (plateW / ar).rounded()))
+        let plateX = ((canvasWidth - plateW) * 0.5).rounded()
+        let plateY = max(240.0, ((canvasHeight - plateH) * 0.42).rounded())
+        let plateRect = CGRect(x: plateX, y: plateY, width: plateW, height: plateH)
+
+        let galleryShadow = ArtboardShadow(
+            dx: 0,
+            dy: 8,
+            blur: 24,
+            color: "#000000",
+            opacity: ctx.paletteSpec.isDark ? 0.34 : 0.07
+        )
+        nodes.append(.photo(makePrintPhotoNode(
+            frame: frame,
+            id: pid,
+            rect: plateRect,
+            isHero: true,
+            ctx: ctx,
+            shadow: galleryShadow
+        )))
+
+        if let note = ctx.notesByToken[frame.assetToken] {
+            let nid = "note::\(frame.assetToken)"
+            nodes.append(.text(ArtboardTextNode(
+                id: nid,
+                role: .caption,
+                x: plateRect.minX,
+                y: plateRect.maxY + 26,
+                w: plateRect.width,
+                h: 36,
+                text: note,
+                style: "caption",
+                size: 18,
+                align: .center,
+                vAlign: .top,
+                maxLines: 1,
+                minScale: 0.72
+            )))
+            textMap[nid] = .photoNote(assetToken: frame.assetToken)
+        }
+
+        // Authentic capture date & period sign-off (e.g. "2024.05.13 · 傍晚") — NEVER fabricated when EXIF absent!
+        let signOffText: String? = {
+            if let foot = ctx.userFootNote, !foot.isEmpty { return foot }
+            guard let date = ctx.authenticDate ?? deckDate else { return nil }
+            let cal = Calendar(identifier: .gregorian)
+            let h = cal.component(.hour, from: date)
+            let period: String = switch h {
+            case 5..<9: "清晨"
+            case 9..<12: "上午"
+            case 12..<14: "午间"
+            case 14..<17: "午后"
+            case 17..<20: "傍晚"
+            case 20..<24: "夜里"
+            default: "深夜"
+            }
+            return "\(formatAuthenticDate(date)) · \(period)"
+        }()
+
+        if let signOff = signOffText {
+            let fid = ctx.userFootNote != nil ? "poster::footnote" : "finale::date_signoff"
+            nodes.append(.text(ArtboardTextNode(
+                id: fid,
+                role: .label,
+                x: 160,
+                y: min(1468.0, plateRect.maxY + (ctx.notesByToken[frame.assetToken] != nil ? 96.0 : 68.0)),
+                w: canvasWidth - 320,
+                h: 28,
+                text: signOff,
+                style: "micro11",
+                size: 12,
+                letterSpacing: 2.6,
+                align: .center,
+                vAlign: .middle,
+                maxLines: 1
+            )))
+            if ctx.userFootNote != nil {
+                textMap[fid] = .footNote
+            }
+        }
+
+        return BuiltLayout(nodes: nodes, photoMap: photoMap, textMap: textMap)
+    }
+
+    private static func buildOfflineDeckPost(title: String, pageCount: Int, date: Date?) -> ArtboardDeckPost {
+        let dateSuffix = date.map { " · \(formatAuthenticDate($0))" } ?? ""
+        return ArtboardDeckPost(
+            title: title,
+            caption: "\(title)\(dateSuffix)｜\(pageCount) 页离线原生画刊。",
+            hashtags: ["#零印", "#FolioZero"]
+        )
+    }
+}

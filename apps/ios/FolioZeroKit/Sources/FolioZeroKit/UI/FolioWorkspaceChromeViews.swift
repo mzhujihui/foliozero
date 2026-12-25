@@ -725,6 +725,12 @@ extension FolioZeroRootView {
             let count = currentMomentsCells.count
             return alreadySaved ? "已存 \(count) 张 · 查看与分享" : "保存 \(count) 张 · 发朋友圈"
         case .xiaohongshuCarousel:
+            if let deck = store.snapshot.curatedArtboardDeck, !deck.pages.isEmpty {
+                return alreadySaved ? "已存 \(deck.pages.count) 页画刊 · 查看与分享" : "保存 \(deck.pages.count) 页画刊"
+            }
+            if RealPhotoArtboardEngine.shouldUseOfflineNativeDeck(for: store.snapshot) {
+                return alreadySaved ? "已存多页画刊 · 查看与分享" : "保存高清多页画刊"
+            }
             let slides = currentCarouselSlides
             if slides.count == 1, let first = slides.first, first.kind == .triptychPlate {
                 let plateName = first.frames.count == 2 ? "双联展板" : "三联展板"

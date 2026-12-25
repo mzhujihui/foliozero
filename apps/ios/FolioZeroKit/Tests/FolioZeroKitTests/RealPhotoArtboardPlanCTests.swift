@@ -1089,16 +1089,22 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
                 textures: []
             ),
             nodes: [
-                .photo(ArtboardPhotoNode(
-                    id: "group_hero",
-                    role: .hero,
-                    x: 150,
-                    y: 1350,
-                    w: 900,
-                    h: 200,
-                    asset: token,
-                    mask: ArtboardPhotoMask(shape: .rect),
-                    cropIntent: .keepAllFaces
+                .group(ArtboardGroupNode(
+                    id: "tight_clip_group",
+                    clip: "M 150 1350 L 1050 1350 L 1050 1460 L 150 1460 Z",
+                    children: [
+                        .photo(ArtboardPhotoNode(
+                            id: "group_hero",
+                            role: .hero,
+                            x: 150,
+                            y: 1350,
+                            w: 900,
+                            h: 200,
+                            asset: token,
+                            mask: ArtboardPhotoMask(shape: .rect),
+                            cropIntent: .keepAllFaces
+                        )),
+                    ]
                 )),
             ]
         )
@@ -1510,8 +1516,8 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
                 }.first
                 let block = try XCTUnwrap(cfRect, "Color Field must emit solid colorfield::block")
                 let share = (block.w * block.h) / (1200.0 * 1600.0)
-                XCTAssertGreaterThanOrEqual(share, 0.40, "Color Field block must cover >=40% of canvas")
-                XCTAssertLessThanOrEqual(share, 0.54, "Color Field block must cover <=54% of canvas")
+                XCTAssertGreaterThanOrEqual(share, 0.33, "Color Field block must cover >=33% of canvas")
+                XCTAssertLessThanOrEqual(share, 0.42, "Color Field block must stay tightened within <=42% of canvas")
             }
 
             if kind == .typologyGrid {
@@ -1553,5 +1559,287 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
         )
         let guarded = RealPhotoArtboardEngine.computeSmartTightCrop(frame: cluttered, asset: edgeFaceAsset, slotRect: slot, edgeClutterScore: 0.16)
         XCTAssertNil(guarded.zoom, "Smart Tight-Crop must refuse to zoom if doing so would clip faces near edges")
+    }
+
+    // MARK: - Wave 2B Regression Tests (Color Field Polish, Pure CN Date, Offline 5–18 Multi-Page Deck, Cross-Spread Bleed, UI Hooks)
+
+    func testWave2BColorFieldPolishAndPureChineseDateFormat() throws {
+        // 1. Pure Chinese date formatting (NEVER mixes Chinese month + Arabic digits like "五月2日"!)
+        var comps = DateComponents()
+        comps.calendar = Calendar(identifier: .gregorian)
+        comps.year = 2026
+        comps.month = 5
+        comps.day = 2
+        comps.hour = 16
+        comps.minute = 20
+        let maySecond = try XCTUnwrap(comps.date)
+
+        let landCG = try makeSyntheticCGImage(width: 1600, height: 1066, r: 0.14, g: 0.40, b: 0.78)
+        let hero = makeRealFrame(token: "asset://w2b/cf_hero", aspectRatio: 1.50, palette: ["#1B4E9A", "#E2ECF6"])
+        let candidates = RealPhotoArtboardEngine.generateFactualTitleCandidates(
+            frames: [hero],
+            heroFrame: hero,
+            localMetadata: [:],
+            authenticDate: maySecond,
+            detectedScene: RealPhotoSceneDetection(kind: .general, recommendedLayout: .magazinePage, badgeText: nil)
+        )
+        for t in candidates {
+            XCTAssertNil(
+                t.range(of: #"月[0-9]+日"#, options: .regularExpression),
+                "Chinese month must NEVER mix with Arabic day digits (got '\(t)')"
+            )
+        }
+        // Explicitly verify day helper outputs pure Chinese numerals
+        XCTAssertEqual(RealPhotoArtboardEngine.chineseDayLabel(for: 2), "二")
+        XCTAssertEqual(RealPhotoArtboardEngine.chineseDayLabel(for: 13), "十三")
+        XCTAssertEqual(RealPhotoArtboardEngine.chineseDayLabel(for: 20), "二十")
+        XCTAssertEqual(RealPhotoArtboardEngine.chineseDayLabel(for: 28), "二十八")
+        XCTAssertEqual(RealPhotoArtboardEngine.chineseDayLabel(for: 31), "三十一")
+
+        // 2. Color Field top block tightened to 34%–38% & short titles scaled to 120–156pt
+        let snap = FolioSnapshot(
+            tripId: "w2b_colorfield_polish",
+            publishMode: .artboardPoster,
+            frames: [hero],
+            frameLocalMetadata: [:]
+        )
+        let out = try XCTUnwrap(
+            RealPhotoArtboardEngine.buildArtboard(from: snap, layoutOverride: .colorField, imageProvider: { _ in landCG })
+        )
+        let block = try XCTUnwrap(out.document.nodes.compactMap { node -> ArtboardRectNode? in
+            if case .rect(let r) = node, r.id == "colorfield::block" { return r }
+            return nil
+        }.first)
+        let share = (block.w * block.h) / (1200.0 * 1600.0)
+        XCTAssertGreaterThanOrEqual(share, 0.34, "Horizontal Color Field top band should be >=34%")
+        XCTAssertLessThanOrEqual(share, 0.38, "Horizontal Color Field top band should be tightened <=38%")
+
+        let titleNode = try XCTUnwrap(out.document.nodes.compactMap { node -> ArtboardTextNode? in
+            if case .text(let t) = node, t.id == "poster::title" { return t }
+            return nil
+        }.first)
+        let titleSize = try XCTUnwrap(titleNode.size)
+        XCTAssertGreaterThanOrEqual(titleSize, 120.0, "Short Color Field mark '\(titleNode.text)' must be >=120pt")
+        XCTAssertLessThanOrEqual(titleSize, 156.0, "Short Color Field mark '\(titleNode.text)' must be <=156pt")
+    }
+
+    func testWave2BOfflineNativeDeckZeroDropsRhythmAndUnifiedLUTAcross5To18Photos() throws {
+        let landCG = try makeSyntheticCGImage(width: 1600, height: 1000, r: 0.22, g: 0.48, b: 0.72)
+        let portCG = try makeSyntheticCGImage(width: 1080, height: 1440, r: 0.78, g: 0.42, b: 0.28)
+        let sqCG = try makeSyntheticCGImage(width: 1200, height: 1200, r: 0.35, g: 0.58, b: 0.42)
+
+        for totalCount in [5, 6, 8, 15, 18] {
+            var frames: [SemanticFrame] = []
+            var imgMap: [String: CGImage] = [:]
+            var metaMap: [String: FrameLocalMetadata] = [:]
+
+            for idx in 0..<totalCount {
+                let tok = "asset://w2b/deck_\(totalCount)_\(idx)"
+                let isWide = (idx % 3 == 0)
+                let isPort = (idx % 3 == 1)
+                let ar = isWide ? 1.60 : (isPort ? 0.75 : 1.0)
+                var f = makeRealFrame(
+                    token: tok,
+                    aspectRatio: ar,
+                    palette: isWide ? ["#235688", "#DCE6F0"] : (isPort ? ["#9C4A2C", "#EFE4DA"] : ["#2D5842", "#E4ECE6"])
+                )
+                f.aestheticsScore = 0.78 - Double(idx % 5) * 0.04
+                f.sharpnessScore = 0.80
+                frames.append(f)
+                imgMap[tok] = isWide ? landCG : (isPort ? portCG : sqCG)
+                metaMap[tok] = FrameLocalMetadata(
+                    capturedTimestamp: 1_715_594_400 + Double(idx) * 900,
+                    hasReliableCaptureTime: true
+                )
+            }
+
+            let snap = FolioSnapshot(
+                tripId: "w2b_deck_\(totalCount)",
+                publishMode: .xiaohongshuCarousel,
+                frames: frames,
+                frameLocalMetadata: metaMap
+            )
+
+            XCTAssertTrue(RealPhotoArtboardEngine.shouldUseOfflineNativeDeck(for: snap))
+            let activeTokens = RealPhotoArtboardEngine.activeCarouselTokens(for: snap)
+            XCTAssertEqual(activeTokens.count, totalCount)
+
+            let deckResult = try XCTUnwrap(
+                RealPhotoArtboardEngine.buildOfflineNativeDeck(from: snap, imageProvider: { imgMap[$0] })
+            )
+            XCTAssertGreaterThanOrEqual(deckResult.pageOutputs.count, 3, "\(totalCount) photos must yield >=3 pages")
+            XCTAssertLessThanOrEqual(deckResult.pageOutputs.count, 9, "\(totalCount) photos must yield <=9 pages")
+            XCTAssertEqual(deckResult.droppedPhotoCount, 0, "\(totalCount) photos must have ZERO dropped photos")
+            XCTAssertEqual(deckResult.renderedPhotoCount, totalCount, "All \(totalCount) eligible photos must appear in deck")
+            XCTAssertEqual(deckResult.adjacentRepeatCount, 0, "Adjacent pages must NEVER repeat layout paradigm (\(deckResult.pageLayouts))")
+
+            // Cover & Finale structural contracts
+            XCTAssertTrue(
+                deckResult.pageLayouts.first == .coverBleed || deckResult.pageLayouts.first == .colorField,
+                "P1 Cover must be Cover Kill or Color Field"
+            )
+            XCTAssertEqual(deckResult.pageLayouts.last, .magazinePage, "Finale page must be minimalist Gallery Silence white wall")
+
+            // Verify unified film LUT across EVERY photo node in the entire deck & strict R1–R4 zero violations!
+            var luts = Set<ArtboardFilmLUT>()
+            for pageOut in deckResult.pageOutputs {
+                let (cgOpt, report) = RealPhotoArtboardEngine.render(output: pageOut, scale: 0.5, strict: true, imageProvider: { imgMap[$0] })
+                XCTAssertNotNil(cgOpt, "Every page in \(totalCount)-photo deck must render strictly")
+                XCTAssertTrue(report.unresolvedViolations.isEmpty, "Zero R1–R4 violations required on \(pageOut.document.id): \(report.unresolvedViolations)")
+                for node in report.document.nodes {
+                    if case .photo(let p) = node, let lut = p.grade?.lut {
+                        luts.insert(lut)
+                    }
+                }
+            }
+            XCTAssertEqual(luts.count, 1, "Entire multi-page deck must lock ONE unified film LUT (got \(luts))")
+            XCTAssertEqual(luts.first, deckResult.unifiedFilmLUT)
+        }
+
+        // Verify strict 1200x1600 Display P3 multi-page JPEG export works offline without curatedArtboardDeck
+        let fiveFrames = (0..<5).map { idx in
+            makeRealFrame(token: "asset://w2b/exp_\(idx)", aspectRatio: idx == 2 ? 1.60 : 0.75, palette: ["#1B4E8A", "#F0EAE0"])
+        }
+        let expSnap = FolioSnapshot(
+            tripId: "w2b_deck_export",
+            publishMode: .xiaohongshuCarousel,
+            frames: fiveFrames,
+            frameLocalMetadata: [:]
+        )
+        let exported = try XCTUnwrap(
+            RealPhotoArtboardEngine.exportStrictDeck1200x1600JPEGs(from: expSnap, imageProvider: { tok in
+                tok.hasSuffix("_2") ? landCG : portCG
+            })
+        )
+        XCTAssertGreaterThanOrEqual(exported.fileURLs.count, 3)
+        XCTAssertEqual(exported.fileURLs.count, exported.datas.count)
+        for (url, rep) in zip(exported.fileURLs, exported.reports) {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+            XCTAssertTrue(rep.unresolvedViolations.isEmpty)
+        }
+    }
+
+    func testWave2BCrossSpreadSeamlessBleedAndFaceSeamProtection() throws {
+        let wideCG = try makeSyntheticCGImage(width: 1800, height: 1125, r: 0.25, g: 0.52, b: 0.74)
+        let portCG = try makeSyntheticCGImage(width: 1080, height: 1440, r: 0.74, g: 0.44, b: 0.32)
+
+        // Case 1: Clean wide photo (aspect 1.60, NO face on center seam) -> triggers seamless cross-spread bleed!
+        var cleanWide = makeRealFrame(token: "asset://w2b/wide_clean", aspectRatio: 1.60, palette: ["#2A5882", "#ECE8E0"])
+        cleanWide.aestheticsScore = 0.85
+        cleanWide.sharpnessScore = 0.88
+        let cleanWideAsset = ArtboardAssetMeta(file: cleanWide.assetToken, pixelSize: [1800, 1125], originalPixelSize: [1800, 1125], faces: [])
+        XCTAssertTrue(RealPhotoArtboardEngine.isCrossSpreadSafe(frame: cleanWide, asset: cleanWideAsset))
+
+        let others = (0..<5).map { idx in
+            var f = makeRealFrame(token: "asset://w2b/port_\(idx)", aspectRatio: 0.75, palette: ["#82442A", "#EFE9DF"])
+            f.aestheticsScore = idx == 0 ? 0.92 : 0.70
+            return f
+        }
+        let cleanSnap = FolioSnapshot(
+            tripId: "w2b_cross_ok",
+            publishMode: .xiaohongshuCarousel,
+            frames: [others[0], others[1], cleanWide, others[2], others[3], others[4]],
+            userLockedCoverToken: others[0].assetToken,
+            frameLocalMetadata: [:]
+        )
+        let cleanDeck = try XCTUnwrap(
+            RealPhotoArtboardEngine.buildOfflineNativeDeck(from: cleanSnap, imageProvider: { tok in
+                tok == cleanWide.assetToken ? wideCG : portCG
+            })
+        )
+        XCTAssertEqual(cleanDeck.crossSpreadPlacements.count, 1, "Face-safe wide landscape photo must trigger 1 seamless cross-spread pair")
+        let placement = try XCTUnwrap(cleanDeck.crossSpreadPlacements.first)
+        XCTAssertEqual(placement.assetToken, cleanWide.assetToken)
+        XCTAssertEqual(placement.rightPageIndex, placement.leftPageIndex + 1)
+        XCTAssertEqual(placement.spreadRectLeft.maxX, 1200.0, accuracy: 0.5, "Left cross-spread half must bleed flush to right edge x=1200")
+        XCTAssertEqual(placement.spreadRectRight.minX, 0.0, accuracy: 0.5, "Right cross-spread half must dock seamlessly at left edge x=0")
+        XCTAssertEqual(placement.spreadRectLeft.minY, placement.spreadRectRight.minY, accuracy: 0.5)
+        XCTAssertEqual(placement.spreadRectLeft.height, placement.spreadRectRight.height, accuracy: 0.5)
+
+        // Case 2: Wide photo with human/pet face crossing the center seam (x=0.50) -> MUST refuse cross-spread bleed!
+        let seamFace = ArtboardFaceBox(box: [0.42, 0.25, 0.16, 0.22], kind: .human)
+        let blockedAsset = ArtboardAssetMeta(file: cleanWide.assetToken, pixelSize: [1800, 1125], originalPixelSize: [1800, 1125], faces: [seamFace])
+        XCTAssertFalse(
+            RealPhotoArtboardEngine.isCrossSpreadSafe(frame: cleanWide, asset: blockedAsset),
+            "Wide photo with face across x=0.50 seam MUST NEVER be split across pages"
+        )
+        let blockedSnap = FolioSnapshot(
+            tripId: "w2b_cross_blocked",
+            publishMode: .xiaohongshuCarousel,
+            frames: [others[0], others[1], cleanWide, others[2], others[3], others[4]],
+            userLockedCoverToken: others[0].assetToken,
+            frameLocalMetadata: [
+                cleanWide.assetToken: FrameLocalMetadata(detectedFaceCount: 1, detectedFaceBoxes: [seamFace]),
+            ]
+        )
+        let blockedDeck = try XCTUnwrap(
+            RealPhotoArtboardEngine.buildOfflineNativeDeck(from: blockedSnap, imageProvider: { tok in
+                tok == cleanWide.assetToken ? wideCG : portCG
+            })
+        )
+        XCTAssertTrue(blockedDeck.crossSpreadPlacements.isEmpty, "Center-seam face must block cross-spread split and degrade safely")
+        XCTAssertEqual(blockedDeck.droppedPhotoCount, 0, "Degraded wide photo must still appear safely in the deck with 0 drops")
+    }
+
+    @MainActor
+    func testWave2BOfflineDeckDirectorZeroWireBytesAndEdgeFaceClamping() async throws {
+        // 1. OfflineSceneBriefArtboardDeckDirector reuses native 5–18 deck engine with 0 wire bytes & 0 drops
+        let dir = makeTempDir("Wave2BOfflineDeckDirector")
+        let assetStore = LocalAssetStore(baseDirectory: dir.appendingPathComponent("assets"))
+        var tokens: [String] = []
+        for idx in 0..<6 {
+            let w = (idx == 2) ? 1600 : 960
+            let h = (idx == 2) ? 1000 : 1280
+            let jpeg = try makeSyntheticJPEG(width: w, height: h, r: 0.25 + CGFloat(idx) * 0.1, g: 0.45, b: 0.68, pattern: idx)
+            let tok = try assetStore.registerImportedImageData(jpeg, tripId: "w2b_director")
+            tokens.append(tok)
+        }
+        let frames = tokens.enumerated().map { idx, tok in
+            makeRealFrame(token: tok, aspectRatio: idx == 2 ? 1.60 : 0.75, palette: ["#2B527A", "#ECE8E0"])
+        }
+        let snap = FolioSnapshot(
+            tripId: "w2b_director",
+            publishMode: .xiaohongshuCarousel,
+            frames: frames,
+            frameLocalMetadata: [:]
+        )
+        let store = SurfaceStore(
+            storageURL: dir.appendingPathComponent("folio.json"),
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false,
+            startWithEmptyLandingWhenNoUserProject: false
+        )
+        store.snapshot = snap
+
+        let director = OfflineSceneBriefArtboardDeckDirector(assetStore: assetStore)
+        let runResult = try await store.runArtboardDeckDirector(director, prompt: nil)
+        XCTAssertTrue(runResult.committed)
+        let committedDeck = try XCTUnwrap(store.snapshot.curatedArtboardDeck)
+        XCTAssertGreaterThanOrEqual(committedDeck.pages.count, 3)
+        XCTAssertLessThanOrEqual(committedDeck.pages.count, 9)
+        let includedAssets = RealPhotoArtboardEngine.activeCarouselTokens(for: store.snapshot)
+        XCTAssertEqual(includedAssets.count, 6, "Offline director must include all 6 photos with 0 drops")
+
+        // 2. Edge-extrapolated Vision face box (x=0.90, w=0.14 -> maxX=1.04) must clamp cleanly inside [0,1] with 0 R1 violations
+        let edgeFaceCG = try makeSyntheticCGImage(width: 1080, height: 1440, r: 0.65, g: 0.55, b: 0.48)
+        let edgeFrame = makeRealFrame(token: "asset://w2b/edge_face", aspectRatio: 0.75, palette: ["#9A7B64", "#28221D"])
+        let edgeFaces = [
+            ArtboardFaceBox(box: [0.02, 0.42, 0.14, 0.16], kind: .human),
+            ArtboardFaceBox(box: [0.90, 0.40, 0.14, 0.18], kind: .human), // maxX = 1.04 (Vision edge extrapolation!)
+        ]
+        let edgeSnap = FolioSnapshot(
+            tripId: "w2b_edge_face_clamp",
+            publishMode: .artboardPoster,
+            frames: [edgeFrame],
+            frameLocalMetadata: [
+                edgeFrame.assetToken: FrameLocalMetadata(detectedFaceCount: 2, detectedFaceBoxes: edgeFaces),
+            ]
+        )
+        let edgeOut = try XCTUnwrap(
+            RealPhotoArtboardEngine.buildArtboard(from: edgeSnap, layoutOverride: .typologyGrid, imageProvider: { _ in edgeFaceCG })
+        )
+        let (cgOpt, report) = RealPhotoArtboardEngine.render(output: edgeOut, scale: 1.0, strict: true, imageProvider: { _ in edgeFaceCG })
+        XCTAssertNotNil(cgOpt)
+        XCTAssertTrue(report.unresolvedViolations.isEmpty, "Edge-extrapolated face box must clamp cleanly with 0 R1 violations: \(report.unresolvedViolations)")
     }
 }

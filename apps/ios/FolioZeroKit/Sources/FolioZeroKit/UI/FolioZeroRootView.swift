@@ -242,6 +242,18 @@ public struct FolioZeroRootView: View {
             {
                 return deckCopy
             }
+            if RealPhotoArtboardEngine.shouldUseOfflineNativeDeck(for: store.snapshot) {
+                let capped = Array(store.snapshot.eligibleFrames.prefix(RealPhotoArtboardEngine.offlineDeckMaxPhotoCount))
+                return SocialCopyGenerator.xiaohongshuCopy(
+                    narrativeAnchor: store.snapshot.narrativeAnchor,
+                    title: store.snapshot.title,
+                    frames: capped,
+                    slideCount: max(3, min(9, (capped.count + 1) / 2)),
+                    totalInputCount: store.snapshot.frames.count,
+                    localMetadata: store.snapshot.frameLocalMetadata,
+                    isBuiltInDemo: store.snapshot.isBuiltInDemo
+                ).fullCopyText
+            }
             return SocialCopyGenerator.xiaohongshuCopy(
                 narrativeAnchor: store.snapshot.narrativeAnchor,
                 title: store.snapshot.title,

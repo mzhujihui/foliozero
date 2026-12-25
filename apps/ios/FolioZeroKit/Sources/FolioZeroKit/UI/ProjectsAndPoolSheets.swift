@@ -36,7 +36,7 @@ public struct UnselectedPoolSheetView: View {
         case .momentsGrid:
             return Set(store.snapshot.plannedMomentsCells().map(\.frame.assetToken))
         case .xiaohongshuCarousel:
-            return Set(store.snapshot.plannedCarouselSlides().flatMap { $0.frames.map(\.assetToken) })
+            return RealPhotoArtboardEngine.activeCarouselTokens(for: store.snapshot)
         case .longFormZine:
             return Set(store.snapshot.eligibleFrames.map(\.assetToken))
         }

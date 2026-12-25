@@ -110,10 +110,15 @@ extension FolioZeroRootView {
             }
 
         case .xiaohongshuCarousel:
-            if let curatedDeck = snap.curatedArtboardDeck, !curatedDeck.pages.isEmpty {
-                exportProgressMessage = "正在核验并生成 \(curatedDeck.pages.count) 页自由画刊…"
+            let hasNativeDeck = (snap.curatedArtboardDeck != nil && !(snap.curatedArtboardDeck?.pages.isEmpty ?? true))
+                || RealPhotoArtboardEngine.shouldUseOfflineNativeDeck(for: snap)
+            if hasNativeDeck {
+                let isCurated = snap.curatedArtboardDeck != nil && !(snap.curatedArtboardDeck?.pages.isEmpty ?? true)
+                exportProgressMessage = isCurated
+                    ? "正在核验并生成 \(snap.curatedArtboardDeck!.pages.count) 页自由画刊…"
+                    : "正在核验并生成离线原生多页画刊…"
                 Task.detached(priority: .userInitiated) {
-                    if let exported = RealPhotoArtboardEngine.exportStrictCuratedDeck1200x1600JPEGs(from: snap) {
+                    if let exported = RealPhotoArtboardEngine.exportStrictDeck1200x1600JPEGs(from: snap) {
                         let bundle = RenderedExportBundle(
                             id: taskID,
                             binding: binding,
