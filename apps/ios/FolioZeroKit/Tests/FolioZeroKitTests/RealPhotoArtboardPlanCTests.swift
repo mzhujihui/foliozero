@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreImage
 import Foundation
 import ImageIO
 import XCTest
@@ -2182,5 +2183,215 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
                 )
             }
         }
+    }
+
+    @MainActor
+    func testPhase2ASubjectRelightGateHighHaloFallbackQuartzEXIFStrictnessAndDarkroomOpticsR1R4() throws {
+        // 1. Subject Relight strict mask gate: balanced coverage (8%-78%) & haloRisk <= 0.45
+        let cleanQ = ArtboardNativeRenderer.ForegroundMaskQuality(
+            haloRisk: 0.24, coverage: 0.34, featherRatio: 0.12, upperBandCoverage: 0.22, lowerBandCoverage: 0.40
+        )
+        let highHaloQ = ArtboardNativeRenderer.ForegroundMaskQuality(
+            haloRisk: 0.52, coverage: 0.34, featherRatio: 0.48, upperBandCoverage: 0.22, lowerBandCoverage: 0.40
+        )
+        let tinySubjectQ = ArtboardNativeRenderer.ForegroundMaskQuality(
+            haloRisk: 0.18, coverage: 0.04, featherRatio: 0.08, upperBandCoverage: 0.05, lowerBandCoverage: 0.02
+        )
+        let fullFrameQ = ArtboardNativeRenderer.ForegroundMaskQuality(
+            haloRisk: 0.18, coverage: 0.86, featherRatio: 0.08, upperBandCoverage: 0.80, lowerBandCoverage: 0.90
+        )
+        XCTAssertTrue(cleanQ.isEligibleForSubjectRelight)
+        XCTAssertFalse(highHaloQ.isEligibleForSubjectRelight, "High haloRisk (> 0.45) must block subject relight")
+        XCTAssertFalse(tinySubjectQ.isEligibleForSubjectRelight, "Tiny subject (< 8%) must skip subject relight")
+        XCTAssertFalse(fullFrameQ.isEligibleForSubjectRelight, "Over-filled subject (> 78%) must skip subject relight")
+
+        // Wide feather radius invariant: max(10, extent.width * 0.015)
+        XCTAssertEqual(ArtboardNativeRenderer.subjectRelightFeatherRadius(forExtentWidth: 400), 10.0, accuracy: 0.001)
+        XCTAssertEqual(ArtboardNativeRenderer.subjectRelightFeatherRadius(forExtentWidth: 1200), 18.0, accuracy: 0.001)
+
+        // 2. Verify actual Core Image pixel relight effect (subject lifted, background dimmed, high haloRisk safely falls back)
+        let midGrayCG = try makeSyntheticCGImage(width: 240, height: 240, r: 0.46, g: 0.46, b: 0.46)
+        let maskW = 240, maskH = 240
+        var maskPixels = [UInt8](repeating: 0, count: maskW * maskH)
+        for y in 72..<168 {
+            for x in 72..<168 {
+                maskPixels[y * maskW + x] = 255
+            }
+        }
+        let grayCS = CGColorSpaceCreateDeviceGray()
+        let maskCtx = try XCTUnwrap(CGContext(
+            data: &maskPixels, width: maskW, height: maskH,
+            bitsPerComponent: 8, bytesPerRow: maskW, space: grayCS,
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ))
+        let syntheticMask = try XCTUnwrap(maskCtx.makeImage())
+        let ciSrc = CIImage(cgImage: midGrayCG)
+
+        let rejected = ArtboardNativeRenderer.applySubjectRelightToCIImage(
+            ciSrc, mask: syntheticMask, quality: highHaloQ, amount: 1.0
+        )
+        XCTAssertFalse(rejected.applied, "High haloRisk mask must safely fall back without mutating image")
+
+        let accepted = ArtboardNativeRenderer.applySubjectRelightToCIImage(
+            ciSrc, mask: syntheticMask, quality: cleanQ, amount: 1.0
+        )
+        XCTAssertTrue(accepted.applied)
+        let ciCtx = CIContext(options: nil)
+        let relitCG = try XCTUnwrap(ciCtx.createCGImage(accepted.image, from: ciSrc.extent))
+        let centerRGB = samplePixelRGB(in: relitCG, x: 120, y: 120)
+        let cornerRGB = samplePixelRGB(in: relitCG, x: 12, y: 12)
+        XCTAssertGreaterThan(centerRGB.r, cornerRGB.r + 0.04, "Subject center must be noticeably brighter than dimmed background")
+
+        // 3. Face-safe optical corners (light leak avoids face quadrants; quartz date avoids faces or skips)
+        let faceInBottomRight = ArtboardFaceBox(box: [0.68, 0.72, 0.24, 0.24], kind: .human)
+        let safeRes1 = ArtboardNativeRenderer.resolveSafeOpticalCorners(
+            faces: [faceInBottomRight],
+            sourcePixelSize: CGSize(width: 1200, height: 1600),
+            cropRect: CGRect(x: 0, y: 0, width: 1200, height: 1600),
+            seed: 42
+        )
+        XCTAssertNotEqual(safeRes1.lightLeakCorner, .bottomRight, "Corner light leak must avoid face-occupied quadrant")
+        XCTAssertEqual(safeRes1.quartzDateCorner, .bottomLeft, "Quartz date must shift to bottom-left when bottom-right contains a face")
+
+        let faceInBottomLeft = ArtboardFaceBox(box: [0.06, 0.72, 0.24, 0.24], kind: .human)
+        let safeRes2 = ArtboardNativeRenderer.resolveSafeOpticalCorners(
+            faces: [faceInBottomRight, faceInBottomLeft],
+            sourcePixelSize: CGSize(width: 1200, height: 1600),
+            cropRect: CGRect(x: 0, y: 0, width: 1200, height: 1600),
+            seed: 42
+        )
+        XCTAssertNil(safeRes2.quartzDateCorner, "Quartz date must skip rendering if both bottom corners overlap faces")
+
+        // 4. Authentic EXIF-only Quartz Date Imprint + Darkroom Isolation + User Toggle + R1-R4 Zero Violations
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone.current
+        let verifiedDate = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 5, day: 14, hour: 19, minute: 30)))
+        XCTAssertEqual(RealPhotoArtboardEngine.formatQuartzDateImprint(verifiedDate), "’26  5 14")
+
+        let heroCG = try makeSyntheticCGImage(width: 1400, height: 1050, r: 0.22, g: 0.36, b: 0.44)
+        let subCG = try makeSyntheticCGImage(width: 1400, height: 1050, r: 0.48, g: 0.34, b: 0.26)
+        let fWithEXIF = makeRealFrame(token: "asset://p2a/with_exif", aspectRatio: 1.33, palette: ["#385C70", "#C88A55"])
+        let fNoEXIF = makeRealFrame(token: "asset://p2a/no_exif", aspectRatio: 1.33, palette: ["#7A5642", "#283640"])
+        let meta: [String: FrameLocalMetadata] = [
+            fWithEXIF.assetToken: FrameLocalMetadata(capturedTimestamp: verifiedDate.timeIntervalSince1970, hasReliableCaptureTime: true),
+            fNoEXIF.assetToken: FrameLocalMetadata(capturedTimestamp: nil, hasReliableCaptureTime: false),
+        ]
+        let provider: (String) -> CGImage? = { tok in
+            tok == fWithEXIF.assetToken ? heroCG : subCG
+        }
+
+        // 4a. Darkroom pack (wongKarWaiDarkroom): authentic EXIF photo gets quartz date; NO-EXIF photo NEVER fabricates one!
+        let darkroomSnap = FolioSnapshot(
+            tripId: "p2a_darkroom",
+            publishMode: .artboardPoster,
+            frames: [fWithEXIF, fNoEXIF],
+            frameLocalMetadata: meta,
+            artboardDraft: RealPhotoArtboardDraft(
+                layoutKind: .cinemaSequence,
+                stylePack: .wongKarWaiDarkroom,
+                enableQuartzDateImprint: true
+            )
+        )
+        let darkroomOut = try XCTUnwrap(
+            RealPhotoArtboardEngine.buildArtboard(from: darkroomSnap, stylePackOverride: .wongKarWaiDarkroom, imageProvider: provider)
+        )
+        let darkroomGrades = Dictionary(uniqueKeysWithValues: darkroomOut.document.nodes.compactMap { node -> (String, ArtboardPhotoGrade)? in
+            if case .photo(let p) = node, let g = p.grade { return (p.asset, g) }
+            return nil
+        })
+        XCTAssertEqual(darkroomGrades[fWithEXIF.assetToken]?.quartzDateText, "’26  5 14")
+        XCTAssertNil(darkroomGrades[fNoEXIF.assetToken]?.quartzDateText, "Photo without reliable EXIF must NEVER fabricate a quartz date")
+        XCTAssertGreaterThan(darkroomGrades[fWithEXIF.assetToken]?.filmGate ?? 0, 0.5)
+        XCTAssertGreaterThan(darkroomGrades[fWithEXIF.assetToken]?.cornerLightLeak ?? 0, 0.1)
+
+        // Render full 1200x1600 Display P3 + fast 0.34x analysis-tier developing first frame -> zero R1-R4 violations!
+        let (darkroomCG, darkroomReport) = RealPhotoArtboardEngine.render(
+            output: darkroomOut, scale: 1.0, strict: true, imageProvider: provider
+        )
+        XCTAssertNotNil(darkroomCG)
+        XCTAssertTrue(darkroomReport.unresolvedViolations.isEmpty, "Darkroom optical package must pass R1-R4 cleanly")
+
+        let (fastFirstFrameCG, _) = RealPhotoArtboardEngine.render(
+            output: darkroomOut, scale: 0.34, strict: false, preferAnalysisTier: true, imageProvider: provider
+        )
+        XCTAssertNotNil(fastFirstFrameCG, "0.5s low-res analysis-tier developing first frame must render cleanly")
+
+        // 4b. User toggle off disables quartz date imprint even when reliable EXIF exists
+        var toggleOffSnap = darkroomSnap
+        toggleOffSnap.artboardDraft?.enableQuartzDateImprint = false
+        let toggleOffOut = try XCTUnwrap(
+            RealPhotoArtboardEngine.buildArtboard(from: toggleOffSnap, stylePackOverride: .wongKarWaiDarkroom, imageProvider: provider)
+        )
+        let toggleOffQuartz = toggleOffOut.document.nodes.compactMap { node -> String? in
+            if case .photo(let p) = node { return p.grade?.quartzDateText }
+            return nil
+        }
+        XCTAssertTrue(toggleOffQuartz.isEmpty, "Disabling quartz date toggle must suppress all quartz date imprints")
+
+        // 4c. Minimalist gallery white wall / Kinfolk cotton book must NEVER be polluted by film gate / light leak / quartz date
+        let cottonOut = try XCTUnwrap(
+            RealPhotoArtboardEngine.buildArtboard(from: darkroomSnap, stylePackOverride: .kinfolkCottonBook, imageProvider: provider)
+        )
+        for node in cottonOut.document.nodes {
+            if case .photo(let p) = node {
+                XCTAssertNil(p.grade?.filmGate, "Minimalist Kinfolk cotton book must not receive 35mm film gate")
+                XCTAssertNil(p.grade?.cornerLightLeak, "Minimalist Kinfolk cotton book must not receive corner light leak")
+                XCTAssertNil(p.grade?.quartzDateText, "Minimalist Kinfolk cotton book must not receive quartz date imprint")
+            }
+        }
+
+        // 4d. SurfaceStore toggle persistence + StreamingImportPreviewState firstAvailablePreviewImage
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZero-P2A-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let assetStore = LocalAssetStore(baseDirectory: dir.appendingPathComponent("Assets", isDirectory: true))
+        let store = SurfaceStore(
+            storageURL: dir.appendingPathComponent("folio.json"),
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: true,
+            startWithEmptyLandingWhenNoUserProject: false
+        )
+        XCTAssertTrue(store.snapshot.resolvedArtboardDraft().isQuartzDateImprintEnabled)
+        store.setQuartzDateImprintEnabled(false)
+        XCTAssertFalse(store.snapshot.resolvedArtboardDraft().isQuartzDateImprintEnabled)
+        store.setQuartzDateImprintEnabled(true)
+        XCTAssertTrue(store.snapshot.resolvedArtboardDraft().isQuartzDateImprintEnabled)
+
+        let streamState = StreamingImportPreviewState(
+            epoch: 1,
+            totalCount: 2,
+            targetTripId: "t1",
+            isCreatingNewProject: true,
+            firstArrivedIndex: 1,
+            slots: [
+                StreamingPreviewSlot(index: 0, previewImage: nil),
+                StreamingPreviewSlot(index: 1, previewImage: heroCG),
+            ]
+        )
+        XCTAssertNotNil(streamState.firstAvailablePreviewImage)
+        XCTAssertEqual(streamState.availablePreviewImages.count, 1)
+    }
+
+    private func samplePixelRGB(in image: CGImage, x: Int, y: Int) -> (r: Double, g: Double, b: Double) {
+        let w = image.width
+        let h = image.height
+        let cx = max(0, min(w - 1, x))
+        let cy = max(0, min(h - 1, y))
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        let cs = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return (0, 0, 0)
+        }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let idx = (cy * w + cx) * 4
+        return (Double(pixels[idx]) / 255.0, Double(pixels[idx + 1]) / 255.0, Double(pixels[idx + 2]) / 255.0)
     }
 }

@@ -46,6 +46,8 @@ public struct RealPhotoArtboardStageView: View {
     // Flagship 5-pack swipe carousel cache & state
     @State private var scrolledPack: FolioStylePack?
     @State private var renderedByPack: [FolioStylePack: UIImage] = [:]
+    @State private var lowResByPack: [FolioStylePack: UIImage] = [:]
+    @State private var previousRenderedByPack: [FolioStylePack: UIImage] = [:]
     @State private var outputByPack: [FolioStylePack: RealPhotoArtboardOutput] = [:]
     @State private var reportByPack: [FolioStylePack: ArtboardSolverResult] = [:]
     @State private var packCacheSignature: String?
@@ -53,12 +55,18 @@ public struct RealPhotoArtboardStageView: View {
 
     // Non-flagship (long-tail or curated AI) single-canvas cache
     @State private var singleRenderedImage: UIImage?
+    @State private var lowResSingleImage: UIImage?
+    @State private var previousSingleImage: UIImage?
     @State private var singleOutput: RealPhotoArtboardOutput?
     @State private var singleReport: ArtboardSolverResult?
     @State private var singleRenderedKey: String?
     @State private var isRenderingSingle: Bool = false
     @State private var renderFailedMessage: String?
     @State private var singleRenderTask: Task<Void, Never>?
+
+    // Phase 2A: 0.5s low-res darkroom developing first-frame (350ms desaturated -> full color; 0.15s fade under Reduce Motion)
+    @State private var developingFirstFrameRevealed: Bool = true
+    @State private var lastDevelopedStageSeedKey: String?
 
     // Micro-interactions: Long-press original X-Ray, face-avoidance halo, hero pin pulse
     @State private var isPeekingOriginal: Bool = false
@@ -129,6 +137,7 @@ public struct RealPhotoArtboardStageView: View {
         let notesPart = draft.notesByAssetToken.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ";")
         let lutPart = draft.filmLUTOverride?.rawValue ?? ""
         let strengthPart = draft.filmIntensityScale.map { String(format: "%.2f", $0) } ?? ""
+        let quartzPart = draft.isQuartzDateImprintEnabled ? "Q1" : "Q0"
         return [
             store.snapshot.tripId,
             store.snapshot.userLockedCoverToken ?? "",
@@ -140,6 +149,7 @@ public struct RealPhotoArtboardStageView: View {
             "\(draft.toneVariantIndex)",
             lutPart,
             strengthPart,
+            quartzPart,
             framesPart,
         ].joined(separator: "|")
     }
@@ -190,7 +200,19 @@ public struct RealPhotoArtboardStageView: View {
             .allowsHitTesting(false)
             .animation(reduceMotion ? .none : .easeInOut(duration: 0.45), value: activeStylePack)
 
-            if store.snapshot.eligibleFrames.isEmpty {
+            if let streamingPreview = store.streamingImportPreview {
+                VStack(spacing: 10) {
+                    Spacer(minLength: 0)
+                    streamingDevelopingStageCard(preview: streamingPreview, cardSize: stageCardSize)
+                    Text("暗房显影中")
+                        .font(FolioType.micro)
+                        .tracking(FolioType.microTracking)
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(height: 18)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if store.snapshot.eligibleFrames.isEmpty {
                 emptyPosterState
             } else {
                 VStack(spacing: 10) {
@@ -206,6 +228,8 @@ public struct RealPhotoArtboardStageView: View {
                     } else {
                         singleArtboardCanvas(
                             image: singleRenderedImage,
+                            lowResImage: lowResSingleImage,
+                            fallbackPreviousImage: previousSingleImage ?? store.latestImportedPreviewSeed.map(UIImage.init(cgImage:)),
                             output: singleOutput,
                             report: singleReport,
                             cardSize: stageCardSize
@@ -285,6 +309,9 @@ public struct RealPhotoArtboardStageView: View {
                 ForEach(FolioStylePack.allCases) { pack in
                     singleArtboardCanvas(
                         image: renderedByPack[pack],
+                        lowResImage: lowResByPack[pack],
+                        fallbackPreviousImage: previousRenderedByPack[pack]
+                            ?? (pack == activeStylePack ? store.latestImportedPreviewSeed.map(UIImage.init(cgImage:)) : nil),
                         output: outputByPack[pack],
                         report: reportByPack[pack],
                         cardSize: cardSize
@@ -346,10 +373,97 @@ public struct RealPhotoArtboardStageView: View {
         .accessibilityIdentifier("stage_style_indicator")
     }
 
+    // MARK: - Phase 2A: In-Stage 0.5s Darkroom Developing First-Frame (No Blocking Import Cover)
+
+    private func streamingDevelopingStageCard(
+        preview: StreamingImportPreviewState,
+        cardSize: CGSize
+    ) -> some View {
+        let cardW = cardSize.width
+        let cardH = cardSize.height
+        let firstCG = preview.firstAvailablePreviewImage
+        let arrivedThumbs = preview.availablePreviewImages
+        let seedKey = "stream|\(preview.epoch)|\(preview.firstArrivedIndex ?? -1)"
+
+        return ZStack(alignment: .bottomLeading) {
+            Rectangle().fill(palette.surface)
+
+            if let cg = firstCG {
+                Image(uiImage: UIImage(cgImage: cg))
+                    .resizable()
+                    .interpolation(.medium)
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: cardW, height: cardH)
+                    .clipped()
+                    .saturation(reduceMotion ? 1.0 : (developingFirstFrameRevealed ? 1.0 : 0.08))
+                    .brightness(reduceMotion ? 0.0 : (developingFirstFrameRevealed ? 0.0 : -0.08))
+                    .opacity(developingFirstFrameRevealed ? 1.0 : 0.35)
+                    .onAppear {
+                        triggerDarkroomDevelopingReveal(seedKey: seedKey)
+                    }
+                    .onChange(of: seedKey) { _, newKey in
+                        triggerDarkroomDevelopingReveal(seedKey: newKey)
+                    }
+
+                // Subtle arrived frame contact strip tucked cleanly at bottom-left while remaining frames stream in
+                if arrivedThumbs.count > 1 {
+                    HStack(spacing: 5) {
+                        ForEach(Array(arrivedThumbs.enumerated()), id: \.offset) { _, thumbCG in
+                            Image(uiImage: UIImage(cgImage: thumbCG))
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 28, height: 36)
+                                .clipped()
+                                .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                        .stroke(palette.studioPrimaryInk.opacity(0.65), lineWidth: 0.75)
+                                )
+                        }
+                    }
+                    .padding(12)
+                    .transition(.opacity)
+                }
+            } else {
+                VStack(spacing: 10) {
+                    ProgressView()
+                        .tint(palette.copperAccent)
+                    Text("准备显影首帧…")
+                        .font(FolioType.micro)
+                        .foregroundStyle(palette.secondaryText)
+                }
+                .frame(width: cardW, height: cardH)
+            }
+        }
+        .frame(width: cardW, height: cardH)
+        .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+        .shadow(
+            color: Color.black.opacity(palette.isDark ? 0.56 : 0.22),
+            radius: 28,
+            x: 0,
+            y: 16
+        )
+        .accessibilityIdentifier("stage_streaming_developing_card")
+    }
+
+    private func triggerDarkroomDevelopingReveal(seedKey: String) {
+        guard lastDevelopedStageSeedKey != seedKey else { return }
+        lastDevelopedStageSeedKey = seedKey
+        developingFirstFrameRevealed = false
+        let duration: Double = reduceMotion ? 0.15 : 0.35
+        DispatchQueue.main.async {
+            withAnimation(.easeOut(duration: duration)) {
+                developingFirstFrameRevealed = true
+            }
+        }
+    }
+
     // MARK: - Liberated 3:4 Artboard Canvas (Crisp 2pt Print Corners, Wall Shadow, Direct Gestures)
 
     private func singleArtboardCanvas(
         image: UIImage?,
+        lowResImage: UIImage? = nil,
+        fallbackPreviousImage: UIImage? = nil,
         output: RealPhotoArtboardOutput?,
         report: ArtboardSolverResult?,
         cardSize: CGSize
@@ -365,20 +479,34 @@ public struct RealPhotoArtboardStageView: View {
             guard let output, let doc = solvedDoc else { return [:] }
             return RealPhotoArtboardEngine.photoRectsByToken(in: doc, tokenMap: output.photoNodeTokenMap)
         }()
+        let basePreviewImage = lowResImage ?? fallbackPreviousImage
+        let crossfadeDuration: Double = reduceMotion ? 0.15 : 0.22
 
         return ZStack(alignment: .topLeading) {
-            // 1. Rendered Display P3 Print (fades to 12% during long-press original X-Ray peek)
-            Group {
-                if let uiImg = image {
-                    Image(uiImage: uiImg)
+            // 1. Two-stage flicker-free print layer:
+            //    Bottom: 0.5s developing low-res first frame (or previous HD frame during edits)
+            //    Top: crisp 0.85x HD Display P3 print cross-dissolving smoothly with zero blank flash
+            ZStack {
+                if let baseImg = basePreviewImage {
+                    Image(uiImage: baseImg)
                         .resizable()
-                        .interpolation(.high)
+                        .interpolation(lowResImage != nil ? .medium : .high)
                         .aspectRatio(contentMode: .fill)
                         .frame(width: cardW, height: cardH)
                         .clipped()
-                        .opacity(isXRayActive ? 0.12 : 1.0)
+                        .saturation(
+                            (lowResImage != nil && image == nil && !reduceMotion)
+                                ? (developingFirstFrameRevealed ? 1.0 : 0.08)
+                                : 1.0
+                        )
+                        .brightness(
+                            (lowResImage != nil && image == nil && !reduceMotion)
+                                ? (developingFirstFrameRevealed ? 0.0 : -0.07)
+                                : 0.0
+                        )
+                        .opacity(isXRayActive ? 0.12 : ((lowResImage != nil && image == nil && !developingFirstFrameRevealed) ? 0.38 : 1.0))
                         .animation(reduceMotion ? .none : .easeOut(duration: 0.18), value: isXRayActive)
-                } else {
+                } else if image == nil {
                     ZStack {
                         Rectangle().fill(palette.surface)
                         if let failMsg = renderFailedMessage, !isRenderingSingle {
@@ -411,7 +539,20 @@ public struct RealPhotoArtboardStageView: View {
                     }
                     .frame(width: cardW, height: cardH)
                 }
+
+                if let uiImg = image {
+                    Image(uiImage: uiImg)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: cardW, height: cardH)
+                        .clipped()
+                        .opacity(isXRayActive ? 0.12 : 1.0)
+                        .transition(.opacity.animation(.easeInOut(duration: crossfadeDuration)))
+                        .animation(reduceMotion ? .none : .easeOut(duration: 0.18), value: isXRayActive)
+                }
             }
+            .animation(.easeInOut(duration: crossfadeDuration), value: image != nil)
 
             // 2. Long-press anywhere -> live un-graded original X-Ray overlay
             if isXRayActive, let output {
@@ -719,8 +860,13 @@ public struct RealPhotoArtboardStageView: View {
     private func scheduleFlagshipPackRenders(priorityPack: FolioStylePack) {
         let baseSig = sharedPackInputSignature
         if packCacheSignature != baseSig {
+            // Retain prior rendered prints as flicker-free backdrop while new HD renders complete
+            if !renderedByPack.isEmpty {
+                previousRenderedByPack = renderedByPack
+            }
             packCacheSignature = baseSig
             renderedByPack = [:]
+            lowResByPack = [:]
             outputByPack = [:]
             reportByPack = [:]
         }
@@ -741,6 +887,7 @@ public struct RealPhotoArtboardStageView: View {
             return
         }
 
+        let needsFirstFrameDeveloping = (previousRenderedByPack[priorityPack] == nil && lowResByPack[priorityPack] == nil)
         let baseSnapshot = store.snapshot
         packRenderTask?.cancel()
         packRenderTask = Task.detached(priority: .userInitiated) {
@@ -758,6 +905,29 @@ public struct RealPhotoArtboardStageView: View {
                 packSnap.curatedArtboardDocument = nil
 
                 guard let output = RealPhotoArtboardEngine.buildArtboard(from: packSnap) else { continue }
+
+                // Stage 1 (Active pack cold start): ultra-fast 0.34x analysis-tier developing first frame (<=0.5s)
+                if pack == priorityPack && needsFirstFrameDeveloping {
+                    let (fastCG, fastReport) = RealPhotoArtboardEngine.render(
+                        output: output,
+                        scale: 0.34,
+                        strict: false,
+                        preferAnalysisTier: true
+                    )
+                    if let fastCG, !Task.isCancelled {
+                        let fastUI = UIImage(cgImage: fastCG)
+                        await MainActor.run {
+                            guard self.packCacheSignature == baseSig else { return }
+                            self.lowResByPack[pack] = fastUI
+                            self.outputByPack[pack] = output
+                            self.reportByPack[pack] = fastReport
+                            self.syncCallbacks(for: pack)
+                            self.triggerDarkroomDevelopingReveal(seedKey: "low|\(baseSig)|\(pack.rawValue)")
+                        }
+                    }
+                }
+
+                // Stage 2: crisp 0.85x Display P3 HD print cross-dissolves seamlessly over low-res / previous frame
                 var (cgOpt, report) = RealPhotoArtboardEngine.render(
                     output: output,
                     scale: 0.85,
@@ -773,12 +943,18 @@ public struct RealPhotoArtboardStageView: View {
 
                 await MainActor.run {
                     guard self.packCacheSignature == baseSig else { return }
-                    self.renderedByPack[pack] = uiImg
+                    let fadeDur: Double = self.reduceMotion ? 0.15 : 0.22
+                    withAnimation(.easeInOut(duration: fadeDur)) {
+                        self.renderedByPack[pack] = uiImg
+                    }
+                    self.lowResByPack[pack] = nil
+                    self.previousRenderedByPack[pack] = nil
                     self.outputByPack[pack] = output
                     self.reportByPack[pack] = report
                     self.onUpdatePackThumbnails(self.renderedByPack)
 
                     if pack == (self.scrolledPack ?? self.activeStylePack) {
+                        self.store.clearImportedPreviewSeed()
                         self.syncCallbacks(for: pack)
                         if report.protectedFaceCount > 0 && self.lastFaceHaloSignature != "\(baseSig)|\(pack.rawValue)" {
                             self.lastFaceHaloSignature = "\(baseSig)|\(pack.rawValue)"
@@ -795,6 +971,11 @@ public struct RealPhotoArtboardStageView: View {
         let sig = fullSingleSignature
         guard sig != singleRenderedKey || singleRenderedImage == nil else { return }
 
+        if let prev = singleRenderedImage {
+            previousSingleImage = prev
+        }
+        let needsFirstFrameDeveloping = (previousSingleImage == nil && lowResSingleImage == nil)
+
         singleRenderTask?.cancel()
         isRenderingSingle = true
         renderFailedMessage = nil
@@ -808,6 +989,27 @@ public struct RealPhotoArtboardStageView: View {
                 }
                 return
             }
+
+            if needsFirstFrameDeveloping {
+                let (fastCG, fastReport) = RealPhotoArtboardEngine.render(
+                    output: output,
+                    scale: 0.34,
+                    strict: false,
+                    preferAnalysisTier: true
+                )
+                if let fastCG, !Task.isCancelled {
+                    let fastUI = UIImage(cgImage: fastCG)
+                    await MainActor.run {
+                        self.lowResSingleImage = fastUI
+                        self.singleOutput = output
+                        self.singleReport = fastReport
+                        self.onUpdateSuggestedTitles(output.suggestedTitles)
+                        self.onUpdateIncludedTokens(output.includedTokens)
+                        self.triggerDarkroomDevelopingReveal(seedKey: "single|\(sig)")
+                    }
+                }
+            }
+
             var (cgOpt, report) = RealPhotoArtboardEngine.render(output: output, scale: 0.85, strict: true)
             if cgOpt == nil {
                 let fallback = RealPhotoArtboardEngine.render(output: output, scale: 0.85, strict: false)
@@ -824,8 +1026,14 @@ public struct RealPhotoArtboardStageView: View {
                 self.onUpdateSuggestedTitles(output.suggestedTitles)
                 self.onUpdateIncludedTokens(output.includedTokens)
                 if let uiImg {
-                    self.singleRenderedImage = uiImg
+                    let fadeDur: Double = self.reduceMotion ? 0.15 : 0.22
+                    withAnimation(.easeInOut(duration: fadeDur)) {
+                        self.singleRenderedImage = uiImg
+                    }
+                    self.lowResSingleImage = nil
+                    self.previousSingleImage = nil
                     self.renderFailedMessage = nil
+                    self.store.clearImportedPreviewSeed()
                 } else if self.singleRenderedImage == nil {
                     self.renderFailedMessage = "预览读取失败，点下方重试"
                 }

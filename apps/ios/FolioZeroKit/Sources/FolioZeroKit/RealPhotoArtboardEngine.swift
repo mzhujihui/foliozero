@@ -1316,6 +1316,71 @@ public enum RealPhotoArtboardEngine {
         return (stock.lut, stock.intensity, stock.agxRollOff)
     }
 
+    /// Phase 2A: Darkroom optical details policy — strictly isolated to darkroom/film packs so
+    /// minimalist gallery white wall (`magazinePage` / `kinfolkCottonBook`) & clean editorial packs remain 100% pure.
+    public struct DarkroomOpticsSpec: Sendable, Equatable {
+        public let filmGate: Double?
+        public let cornerLightLeak: Double?
+        public let allowQuartzDate: Bool
+
+        public static let none = DarkroomOpticsSpec(filmGate: nil, cornerLightLeak: nil, allowQuartzDate: false)
+    }
+
+    public static func darkroomOpticsSpec(
+        for layoutKind: RealPhotoArtboardLayoutKind,
+        stylePack: FolioStylePack?
+    ) -> DarkroomOpticsSpec {
+        if stylePack == .wongKarWaiDarkroom || layoutKind == .cinemaSequence || layoutKind == .contactSheet {
+            return DarkroomOpticsSpec(filmGate: 0.88, cornerLightLeak: 0.22, allowQuartzDate: true)
+        }
+        if layoutKind == .polaroidNote {
+            return DarkroomOpticsSpec(filmGate: nil, cornerLightLeak: 0.14, allowQuartzDate: true)
+        }
+        return .none
+    }
+
+    /// Formats a verified EXIF capture date into authentic 90s quartz camera back imprint format (e.g. `’26  5 14`).
+    public static func formatQuartzDateImprint(_ date: Date) -> String {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone.current
+        let comps = cal.dateComponents([.year, .month, .day], from: date)
+        let yy = (comps.year ?? 2000) % 100
+        let m = comps.month ?? 1
+        let d = comps.day ?? 1
+        return String(format: "’%02d %2d %2d", yy, m, d)
+    }
+
+    /// Returns a quartz date imprint string ONLY when `enabled == true` AND this specific photo has a verified reliable EXIF capture date.
+    /// Zero hallucination invariant: returns `nil` whenever reliable EXIF is missing.
+    public static func authenticQuartzDateImprint(
+        for frame: SemanticFrame,
+        localMetadata: [String: FrameLocalMetadata],
+        assetStore: LocalAssetStore,
+        enabled: Bool
+    ) -> String? {
+        guard enabled else { return nil }
+        let token = frame.assetToken
+        if let meta = localMetadata[token] {
+            guard meta.hasReliableCaptureTime, let ts = meta.capturedTimestamp else {
+                return nil
+            }
+            return formatQuartzDateImprint(Date(timeIntervalSince1970: ts))
+        }
+        if let authentic = assetStore.authenticCaptureDate(for: token) {
+            return formatQuartzDateImprint(authentic)
+        }
+        return nil
+    }
+
+    private static func deterministicOpticalSeed(for token: String) -> Int {
+        var h: UInt64 = 14695981039346656037
+        for b in token.utf8 {
+            h ^= UInt64(b)
+            h = h &* 1099511628211
+        }
+        return Int(h & 0x7FFF_FFFF)
+    }
+
     /// Computes unified-LUT + Pre-LUT rescue + Hero-anchor harmonized grades AND outer-edge clutter scores.
     static func computeGroupPhotoGrades(
         frames: [SemanticFrame],
@@ -1334,6 +1399,8 @@ public enum RealPhotoArtboardEngine {
         let activePack = stylePack ?? draft.stylePack
         let activeLUTOverride = lutOverride ?? draft.filmLUTOverride
         let activeStrengthScale = max(0.0, min(1.0, filmIntensityScale ?? draft.filmIntensityScale ?? 1.0))
+        let opticsSpec = darkroomOpticsSpec(for: layoutKind, stylePack: activePack)
+        let quartzEnabled = opticsSpec.allowQuartzDate && draft.isQuartzDateImprintEnabled
         let stock = forcedFilmStock ?? recommendedGroupFilmStock(
             frames: frames,
             heroFrame: heroFrame,
@@ -1470,7 +1537,7 @@ public enum RealPhotoArtboardEngine {
             }
         }
 
-        // Step 3: Materialize final ArtboardPhotoGrade per frame with unified group LUT + halation + vignette + grain
+        // Step 3: Materialize final ArtboardPhotoGrade per frame with unified group LUT + Subject Relight + Darkroom Optics + halation + vignette + grain
         var result: [String: ArtboardPhotoGrade] = [:]
         for frame in frames {
             let tok = frame.assetToken
@@ -1484,6 +1551,29 @@ public enum RealPhotoArtboardEngine {
                 continue
             }
             let d = drafts[tok]!
+            // Phase 2A Subject Relight eligibility signal: portraits, pets, or clear matte-capable focal subjects
+            let hasRelightSubjectSignal = (frame.containsPortrait == true)
+                || (frame.supportsPersonMatte == true)
+                || (frame.containsPet == true)
+                || (tok == heroFrame.assetToken && frame.sharpnessScore >= 0.34 && frame.saliencyBox.width * frame.saliencyBox.height >= 0.08 && frame.saliencyBox.width * frame.saliencyBox.height <= 0.72)
+            let relightAmount: Double? = (hasRelightSubjectSignal && activeStrengthScale > 0.05)
+                ? min(1.0, max(0.75, activeStrengthScale))
+                : nil
+            let relightMode: ArtboardMatteMode? = relightAmount != nil
+                ? ((frame.containsPortrait == true) ? .person : .subject)
+                : nil
+
+            // Phase 2A Authentic 35mm Film Gate + Organic Corner Light Leak + Authentic EXIF-only Quartz Date Imprint
+            let opticalSeed = deterministicOpticalSeed(for: tok)
+            let filmGateVal = opticsSpec.filmGate
+            let cornerLeakVal = opticsSpec.cornerLightLeak.map { $0 * max(0.35, activeStrengthScale) }
+            let quartzText = authenticQuartzDateImprint(
+                for: frame,
+                localMetadata: snapshot.frameLocalMetadata,
+                assetStore: assetStore,
+                enabled: quartzEnabled
+            )
+
             if isMono {
                 let g = frame.manualGrade
                 result[tok] = ArtboardPhotoGrade(
@@ -1503,7 +1593,13 @@ public enum RealPhotoArtboardEngine {
                     halation: nil,
                     halationThreshold: nil,
                     vignette: max(0.10, stock.vignette),
-                    grain: max(0.26, stock.grain)
+                    grain: max(0.26, stock.grain),
+                    subjectRelight: relightAmount,
+                    subjectRelightMode: relightMode,
+                    filmGate: filmGateVal,
+                    cornerLightLeak: nil,
+                    cornerLightLeakSeed: opticalSeed,
+                    quartzDateText: quartzText
                 )
                 continue
             }
@@ -1526,7 +1622,13 @@ public enum RealPhotoArtboardEngine {
                     halation: stock.halation * activeStrengthScale,
                     halationThreshold: stock.halationThreshold,
                     vignette: stock.vignette,
-                    grain: max(stock.grain, g.grain)
+                    grain: max(stock.grain, g.grain),
+                    subjectRelight: relightAmount,
+                    subjectRelightMode: relightMode,
+                    filmGate: filmGateVal,
+                    cornerLightLeak: cornerLeakVal,
+                    cornerLightLeakSeed: opticalSeed,
+                    quartzDateText: quartzText
                 )
             } else {
                 result[tok] = ArtboardPhotoGrade(
@@ -1546,7 +1648,13 @@ public enum RealPhotoArtboardEngine {
                     halation: stock.halation * activeStrengthScale,
                     halationThreshold: stock.halationThreshold,
                     vignette: stock.vignette,
-                    grain: stock.grain
+                    grain: stock.grain,
+                    subjectRelight: relightAmount,
+                    subjectRelightMode: relightMode,
+                    filmGate: filmGateVal,
+                    cornerLightLeak: cornerLeakVal,
+                    cornerLightLeakSeed: opticalSeed,
+                    quartzDateText: quartzText
                 )
             }
         }
@@ -2391,10 +2499,14 @@ public enum RealPhotoArtboardEngine {
         output: RealPhotoArtboardOutput,
         scale: Double = 0.85,
         strict: Bool = true,
+        preferAnalysisTier: Bool = false,
         assetStore: LocalAssetStore = .shared,
         imageProvider: ((String) -> CGImage?)? = nil
     ) -> (image: CGImage?, report: ArtboardSolverResult) {
-        let tier: AssetRenderTier = scale >= 0.95 ? .export : .display
+        let tier: AssetRenderTier = {
+            if preferAnalysisTier || scale <= 0.45 { return .analysis }
+            return scale >= 0.95 ? .export : .display
+        }()
         let provider: (String) -> CGImage? = { fileKey in
             if let custom = imageProvider {
                 return custom(fileKey)

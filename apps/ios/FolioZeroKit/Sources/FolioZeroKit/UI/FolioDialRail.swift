@@ -256,6 +256,22 @@ public struct FolioDialRail: View {
         return String(format: "%@ · %02d", activeFilmLUT.dialShortCode, pct)
     }
 
+    /// Shows the quartz date toggle ONLY in darkroom/film packs when at least one eligible photo has a verified reliable EXIF date.
+    private var shouldShowQuartzDateToggle: Bool {
+        let optics = RealPhotoArtboardEngine.darkroomOpticsSpec(for: draft.layoutKind, stylePack: draft.stylePack)
+        guard optics.allowQuartzDate else { return false }
+        let eligible = store.snapshot.eligibleFrames
+        return eligible.contains { frame in
+            if let meta = store.snapshot.frameLocalMetadata[frame.assetToken],
+               meta.hasReliableCaptureTime,
+               meta.capturedTimestamp != nil
+            {
+                return true
+            }
+            return LocalAssetStore.shared.authenticCaptureDate(for: frame.assetToken) != nil
+        }
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             if let textSlot = inlineTextSlot {
@@ -556,6 +572,33 @@ public struct FolioDialRail: View {
                     .foregroundStyle(palette.secondaryText)
 
                 Spacer(minLength: 4)
+
+                // Phase 2A: Authentic EXIF quartz date imprint toggle (ONLY shown in darkroom/film packs when real EXIF exists!)
+                if shouldShowQuartzDateToggle {
+                    let isDateOn = draft.isQuartzDateImprintEnabled
+                    Button {
+                        FolioHaptics.trigger(.detent)
+                        store.setQuartzDateImprintEnabled(!isDateOn)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: isDateOn ? "calendar.badge.checkmark" : "calendar")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("石英日期")
+                                .font(FolioType.micro)
+                        }
+                        .foregroundStyle(isDateOn ? palette.copperAccent : palette.secondaryText)
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 28)
+                        .background(isDateOn ? palette.copperFill : palette.surface.opacity(0.65))
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule().stroke(isDateOn ? palette.copperAccent.opacity(0.65) : palette.border, lineWidth: hairline)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("dial_film_quartz_date_toggle")
+                    .accessibilityValue(isDateOn ? "已开启" : "已关闭")
+                }
 
                 Button {
                     if let target = heroReferenceToken {

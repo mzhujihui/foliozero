@@ -99,6 +99,22 @@ public struct StreamingImportPreviewState: Sendable {
     public var hasAnyPreviewImage: Bool {
         slots.contains { $0.previewImage != nil }
     }
+
+    /// Fastest arrived 384px first-frame preview image for immediate <=0.5s darkroom developing on stage.
+    public var firstAvailablePreviewImage: CGImage? {
+        if let first = firstArrivedIndex,
+           let slot = slots.first(where: { $0.index == first }),
+           let img = slot.previewImage
+        {
+            return img
+        }
+        return slots.first(where: { $0.previewImage != nil })?.previewImage
+    }
+
+    /// Up to 4 currently available 384px streaming preview images in original picker order.
+    public var availablePreviewImages: [CGImage] {
+        Array(slots.compactMap(\.previewImage).prefix(4))
+    }
 }
 
 /// Asynchronous photo item source passed to `SurfaceStore.startStreamingImport`.
@@ -181,6 +197,7 @@ extension SurfaceStore {
         activeImportTask?.cancel()
         activeImportTask = nil
         streamingImportPreview = nil
+        latestImportedPreviewSeed = nil
         isBusy = false
         busyMessage = nil
         statusBanner = "已取消导入，当前作品保持原样"
@@ -793,10 +810,19 @@ extension SurfaceStore {
 
     func finishImportSessionIfCurrent(epoch: UInt64) {
         guard epoch == importEpoch else { return }
+        // Carry the arrived 384px first-frame seed across the handoff so the stage transitions seamlessly with zero blank flash.
+        if let seed = streamingImportPreview?.firstAvailablePreviewImage {
+            latestImportedPreviewSeed = seed
+        }
         activeImportTask = nil
         streamingImportPreview = nil
         isBusy = false
         busyMessage = nil
+    }
+
+    /// Clears the transient imported first-frame seed once the stage finishes its HD cross-dissolve.
+    public func clearImportedPreviewSeed() {
+        latestImportedPreviewSeed = nil
     }
 
 }

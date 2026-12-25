@@ -76,8 +76,7 @@ extension FolioZeroRootView {
 
             // Full-bleed Gallery Stage (Poster & Multi-Page Zine occupy exact remaining stage height with zero scroll clipping)
             Group {
-                switch store.snapshot.publishMode {
-                case .artboardPoster:
+                if store.streamingImportPreview != nil || store.snapshot.publishMode == .artboardPoster {
                     GeometryReader { stageGeo in
                         RealPhotoArtboardStageView(
                             store: store,
@@ -107,6 +106,10 @@ extension FolioZeroRootView {
                             }
                         )
                     }
+                } else {
+                switch store.snapshot.publishMode {
+                case .artboardPoster:
+                    EmptyView()
 
                 case .xiaohongshuCarousel:
                     GeometryReader { stageGeo in
@@ -196,6 +199,7 @@ extension FolioZeroRootView {
                         }
                         .coordinateSpace(name: "folio_scroll")
                     }
+                }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

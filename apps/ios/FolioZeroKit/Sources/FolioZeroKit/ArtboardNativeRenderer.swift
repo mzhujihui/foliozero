@@ -48,6 +48,8 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
     private let cacheLock = NSLock()
     private var gradedImageCache: [String: CGImage] = [:]
     private var matteMaskCache: [String: CGImage] = [:]
+    private var matteQualityCache: [String: ForegroundMaskQuality] = [:]
+    private var matteNegativeCache: Set<String> = []
     private var textureTileCache: [String: CGImage] = [:]
 
     public init() {
@@ -83,6 +85,8 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         cacheLock.lock()
         gradedImageCache.removeAll()
         matteMaskCache.removeAll()
+        matteQualityCache.removeAll()
+        matteNegativeCache.removeAll()
         textureTileCache.removeAll()
         cacheLock.unlock()
     }
@@ -1132,7 +1136,66 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
                 width: PW * s,
                 height: PH * s
             )
-            drawImageFlipped(graded, in: drawRect, context: ctx)
+
+            // Phase 2A: Darkroom Optical Package (Face-safe Corner Light Leak via CIScreenBlendMode + 35mm Film Gate + Authentic EXIF Quartz Date)
+            let filmGateStrength = max(0.0, min(1.0, node.grade?.filmGate ?? 0.0))
+            let cornerLeakStrength = max(0.0, min(1.0, node.grade?.cornerLightLeak ?? 0.0))
+            let quartzTextTrimmed = node.grade?.quartzDateText?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasQuartzDate = (quartzTextTrimmed?.isEmpty == false)
+            let opticalSeed = node.grade?.cornerLightLeakSeed ?? Self.deterministicSeed(from: "\(asset.file)|\(contentFP)")
+
+            let needsCornerAnalysis = (cornerLeakStrength > 1e-4) || hasQuartzDate
+            let safeCorners = needsCornerAnalysis
+                ? Self.resolveSafeOpticalCorners(
+                    faces: asset.faces,
+                    sourcePixelSize: asset.cgPixelSize,
+                    cropRect: crop,
+                    seed: opticalSeed
+                )
+                : nil
+
+            if cornerLeakStrength > 1e-4, let safeCorners {
+                let effectiveLeak = cornerLeakStrength * safeCorners.lightLeakAttenuation
+                if effectiveLeak > 1e-4,
+                   let croppedVisible = cropCGImage(graded, toPixelRect: crop, assetPixelSize: asset.cgPixelSize),
+                   let leaked = applyCornerLightLeak(
+                       to: croppedVisible,
+                       corner: safeCorners.lightLeakCorner,
+                       intensity: effectiveLeak,
+                       seed: opticalSeed,
+                       cacheKey: "\(cachePrefix)|leak|\(safeCorners.lightLeakCorner.rawValue)|\(String(format: "%.2f", effectiveLeak))|\(opticalSeed)"
+                   )
+                {
+                    drawImageFlipped(leaked, in: win, context: ctx)
+                } else {
+                    drawImageFlipped(graded, in: drawRect, context: ctx)
+                }
+            } else {
+                drawImageFlipped(graded, in: drawRect, context: ctx)
+            }
+
+            var gateInset: CGFloat = 0
+            if filmGateStrength > 1e-4 {
+                let frameOrdinal = (path.last ?? 0) + 1
+                gateInset = drawFilmGateOverlay(
+                    in: ctx,
+                    windowRect: win,
+                    intensity: filmGateStrength,
+                    seed: opticalSeed,
+                    frameOrdinal: frameOrdinal
+                )
+            }
+
+            if hasQuartzDate, let quartzText = quartzTextTrimmed, let qCorner = safeCorners?.quartzDateCorner {
+                drawQuartzDateImprint(
+                    text: quartzText,
+                    in: ctx,
+                    windowRect: win,
+                    corner: qCorner,
+                    gateInset: gateInset,
+                    scale: state.scale
+                )
+            }
         } else if !state.allowPlaceholderFallback {
             state.tracker.missingAssetEncountered = true
             ctx.restoreGState()
@@ -1175,9 +1238,570 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         public let upperBandCoverage: Double
         public let lowerBandCoverage: Double
 
+        public init(
+            haloRisk: Double,
+            coverage: Double,
+            featherRatio: Double,
+            upperBandCoverage: Double,
+            lowerBandCoverage: Double
+        ) {
+            self.haloRisk = haloRisk
+            self.coverage = coverage
+            self.featherRatio = featherRatio
+            self.upperBandCoverage = upperBandCoverage
+            self.lowerBandCoverage = lowerBandCoverage
+        }
+
         public var isCleanForCutout: Bool {
             coverage >= 0.045 && coverage <= 0.88 && haloRisk <= 0.45
         }
+
+        /// Phase 2A strict gate for On-Device Subject Relight:
+        /// balanced subject proportion (`8%–78%`) and `haloRisk <= 0.45` so relight never creates sticker halos
+        /// or darkens an already full-frame close-up.
+        public var isEligibleForSubjectRelight: Bool {
+            coverage >= 0.08 && coverage <= 0.78 && haloRisk <= 0.45
+        }
+    }
+
+    /// Corner identifier in Artboard top-left coordinates for face-safe optical light leaks & quartz dates.
+    public enum OpticalCorner: String, Sendable, Equatable, CaseIterable {
+        case topLeft
+        case topRight
+        case bottomLeft
+        case bottomRight
+    }
+
+    public struct SafeOpticalCornerResolution: Sendable, Equatable {
+        public let lightLeakCorner: OpticalCorner
+        public let lightLeakAttenuation: Double
+        public let quartzDateCorner: OpticalCorner?
+        public let faceOccupiedCorners: Set<OpticalCorner>
+
+        public init(
+            lightLeakCorner: OpticalCorner,
+            lightLeakAttenuation: Double,
+            quartzDateCorner: OpticalCorner?,
+            faceOccupiedCorners: Set<OpticalCorner>
+        ) {
+            self.lightLeakCorner = lightLeakCorner
+            self.lightLeakAttenuation = lightLeakAttenuation
+            self.quartzDateCorner = quartzDateCorner
+            self.faceOccupiedCorners = faceOccupiedCorners
+        }
+    }
+
+    /// Computes wide feather radius (`max(10, extent.width * 0.015)`) for subject relight alpha mask to guarantee zero hard sticker edges.
+    public static func subjectRelightFeatherRadius(forExtentWidth width: CGFloat) -> CGFloat {
+        max(10.0, width * 0.015)
+    }
+
+    /// Applies On-Device Subject Relight (+0.12 EV highlight-safe subject lift; -0.14 EV & -10% background desaturation)
+    /// using a wide-feathered Vision mask, strictly gated by `quality.isEligibleForSubjectRelight`.
+    public static func applySubjectRelightToCIImage(
+        _ ci: CIImage,
+        mask: CGImage,
+        quality: ForegroundMaskQuality,
+        amount: Double
+    ) -> (image: CIImage, applied: Bool) {
+        let clampedAmount = max(0.0, min(1.0, amount))
+        guard clampedAmount > 1e-4, quality.isEligibleForSubjectRelight else {
+            return (ci, false)
+        }
+
+        let extent = ci.extent
+        guard extent.width >= 4, extent.height >= 4 else { return (ci, false) }
+
+        // 1. Scale & wide-feather the alpha mask (radius = max(10, extent.width * 0.015)) to eliminate any hard edges
+        var ciMask = CIImage(cgImage: mask)
+        let sx = extent.width / max(1, ciMask.extent.width)
+        let sy = extent.height / max(1, ciMask.extent.height)
+        ciMask = ciMask.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+        let featherRadius = subjectRelightFeatherRadius(forExtentWidth: extent.width)
+        if let blur = CIFilter(name: "CIGaussianBlur") {
+            blur.setValue(ciMask.clampedToExtent(), forKey: kCIInputImageKey)
+            blur.setValue(featherRadius, forKey: kCIInputRadiusKey)
+            if let feathered = blur.outputImage?.cropped(to: extent) {
+                ciMask = feathered
+            }
+        }
+
+        // 2. Subject branch: gentle +0.12 EV lift with strict highlight shoulder clamp (never blows out highlights/skin)
+        var subjectCI = ci
+        if let expFilter = CIFilter(name: "CIExposureAdjust") {
+            expFilter.setValue(subjectCI, forKey: kCIInputImageKey)
+            expFilter.setValue(0.12 * clampedAmount, forKey: kCIInputEVKey)
+            if let out = expFilter.outputImage { subjectCI = out }
+        }
+        if let highlightClamp = CIFilter(name: "CIToneCurve") {
+            highlightClamp.setValue(subjectCI, forKey: kCIInputImageKey)
+            highlightClamp.setValue(CIVector(x: 0.0, y: 0.0), forKey: "inputPoint0")
+            highlightClamp.setValue(CIVector(x: 0.25, y: 0.25), forKey: "inputPoint1")
+            highlightClamp.setValue(CIVector(x: 0.50, y: 0.50), forKey: "inputPoint2")
+            highlightClamp.setValue(CIVector(x: 0.78, y: 0.79), forKey: "inputPoint3")
+            highlightClamp.setValue(CIVector(x: 1.0, y: 0.985), forKey: "inputPoint4")
+            if let out = highlightClamp.outputImage { subjectCI = out }
+        }
+
+        // 3. Background branch: subtle -0.14 EV dimming & -10% clutter desaturation so the subject pops naturally
+        var backgroundCI = ci
+        if let bgExp = CIFilter(name: "CIExposureAdjust") {
+            bgExp.setValue(backgroundCI, forKey: kCIInputImageKey)
+            bgExp.setValue(-0.14 * clampedAmount, forKey: kCIInputEVKey)
+            if let out = bgExp.outputImage { backgroundCI = out }
+        }
+        if let bgSat = CIFilter(name: "CIColorControls") {
+            bgSat.setValue(backgroundCI, forKey: kCIInputImageKey)
+            bgSat.setValue(1.0 - 0.10 * clampedAmount, forKey: kCIInputSaturationKey)
+            bgSat.setValue(1.0, forKey: kCIInputContrastKey)
+            if let out = bgSat.outputImage { backgroundCI = out }
+        }
+
+        guard let blend = CIFilter(name: "CIBlendWithMask") else {
+            return (ci, false)
+        }
+        blend.setValue(subjectCI, forKey: kCIInputImageKey)
+        blend.setValue(backgroundCI, forKey: kCIInputBackgroundImageKey)
+        blend.setValue(ciMask, forKey: kCIInputMaskImageKey)
+        guard let blended = blend.outputImage?.cropped(to: extent) else {
+            return (ci, false)
+        }
+        return (blended, true)
+    }
+
+    /// Resolves face-safe corners for procedural corner light leak (deterministic by photo hash seed)
+    /// and quartz date imprint (defaults to bottom-right, falls back to bottom-left, or skips if both overlap faces).
+    public static func resolveSafeOpticalCorners(
+        faces: [ArtboardFaceBox],
+        sourcePixelSize: CGSize,
+        cropRect: CGRect,
+        seed: Int
+    ) -> SafeOpticalCornerResolution {
+        let srcW = max(1.0, Double(sourcePixelSize.width))
+        let srcH = max(1.0, Double(sourcePixelSize.height))
+        let cropW = max(1.0, Double(cropRect.width))
+        let cropH = max(1.0, Double(cropRect.height))
+
+        // Project every face box into visible cropped window normalized space [0, 1] x [0, 1] (top-left origin)
+        var visibleFaces: [CGRect] = []
+        for f in faces {
+            let r = f.normalizedRect
+            let fx0 = Double(r.minX) * srcW
+            let fy0 = Double(r.minY) * srcH
+            let fx1 = Double(r.maxX) * srcW
+            let fy1 = Double(r.maxY) * srcH
+
+            let nx0 = (fx0 - Double(cropRect.minX)) / cropW
+            let ny0 = (fy0 - Double(cropRect.minY)) / cropH
+            let nx1 = (fx1 - Double(cropRect.minX)) / cropW
+            let ny1 = (fy1 - Double(cropRect.minY)) / cropH
+
+            let clipped = CGRect(x: nx0, y: ny0, width: max(0, nx1 - nx0), height: max(0, ny1 - ny0))
+                .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+            if !clipped.isNull, clipped.width > 0.01, clipped.height > 0.01 {
+                visibleFaces.append(clipped.insetBy(dx: -0.05, dy: -0.05))
+            }
+        }
+
+        let cornerZones: [(OpticalCorner, CGRect, CGPoint)] = [
+            (.topLeft, CGRect(x: 0.0, y: 0.0, width: 0.48, height: 0.48), CGPoint(x: 0.0, y: 0.0)),
+            (.topRight, CGRect(x: 0.52, y: 0.0, width: 0.48, height: 0.48), CGPoint(x: 1.0, y: 0.0)),
+            (.bottomLeft, CGRect(x: 0.0, y: 0.52, width: 0.48, height: 0.48), CGPoint(x: 0.0, y: 1.0)),
+            (.bottomRight, CGRect(x: 0.52, y: 0.52, width: 0.48, height: 0.48), CGPoint(x: 1.0, y: 1.0)),
+        ]
+
+        var occupied = Set<OpticalCorner>()
+        for (corner, zone, _) in cornerZones {
+            if visibleFaces.contains(where: { $0.intersects(zone) }) {
+                occupied.insert(corner)
+            }
+        }
+
+        let safeLeakCorners = OpticalCorner.allCases.filter { !occupied.contains($0) }
+        let chosenLeakCorner: OpticalCorner
+        let leakAttenuation: Double
+        if !safeLeakCorners.isEmpty {
+            let idx = abs(seed) % safeLeakCorners.count
+            chosenLeakCorner = safeLeakCorners[idx]
+            leakAttenuation = 1.0
+        } else {
+            // All 4 quadrants contain faces (tight group close-up): pick corner furthest from nearest face and attenuate strongly
+            var bestCorner: OpticalCorner = .bottomLeft
+            var bestDist: Double = -1
+            for (corner, _, pt) in cornerZones {
+                let minD = visibleFaces.map { f in
+                    hypot(Double(f.midX - pt.x), Double(f.midY - pt.y))
+                }.min() ?? 0
+                if minD > bestDist {
+                    bestDist = minD
+                    bestCorner = corner
+                }
+            }
+            chosenLeakCorner = bestCorner
+            leakAttenuation = 0.30
+        }
+
+        // Quartz date imprint prefers bottom-right safe strip, falls back to bottom-left, or skips if both touch faces
+        let bottomRightStrip = CGRect(x: 0.62, y: 0.80, width: 0.38, height: 0.20)
+        let bottomLeftStrip = CGRect(x: 0.0, y: 0.80, width: 0.38, height: 0.20)
+        let quartzCorner: OpticalCorner?
+        if !visibleFaces.contains(where: { $0.intersects(bottomRightStrip) }) {
+            quartzCorner = .bottomRight
+        } else if !visibleFaces.contains(where: { $0.intersects(bottomLeftStrip) }) {
+            quartzCorner = .bottomLeft
+        } else {
+            quartzCorner = nil
+        }
+
+        return SafeOpticalCornerResolution(
+            lightLeakCorner: chosenLeakCorner,
+            lightLeakAttenuation: leakAttenuation,
+            quartzDateCorner: quartzCorner,
+            faceOccupiedCorners: occupied
+        )
+    }
+
+    private static func deterministicSeed(from text: String) -> Int {
+        var h: UInt64 = 14695981039346656037
+        for b in text.utf8 {
+            h ^= UInt64(b)
+            h = h &* 1099511628211
+        }
+        return Int(h & 0x7FFF_FFFF)
+    }
+
+    private func cropCGImage(_ image: CGImage, toPixelRect crop: CGRect, assetPixelSize: CGSize) -> CGImage? {
+        guard image.width > 0, image.height > 0, assetPixelSize.width > 0, assetPixelSize.height > 0 else {
+            return nil
+        }
+        let sx = CGFloat(image.width) / assetPixelSize.width
+        let sy = CGFloat(image.height) / assetPixelSize.height
+        let pxRect = CGRect(
+            x: max(0, min(CGFloat(image.width - 1), (crop.minX * sx).rounded(.down))),
+            y: max(0, min(CGFloat(image.height - 1), (crop.minY * sy).rounded(.down))),
+            width: max(1, (crop.width * sx).rounded()),
+            height: max(1, (crop.height * sy).rounded())
+        ).intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard !pxRect.isNull, pxRect.width >= 2, pxRect.height >= 2 else { return nil }
+        return image.cropping(to: pxRect)
+    }
+
+    /// Generates an organic large-feather warm-amber corner light burn and composites it via `CIScreenBlendMode`.
+    private func applyCornerLightLeak(
+        to image: CGImage,
+        corner: OpticalCorner,
+        intensity: Double,
+        seed: Int,
+        cacheKey: String
+    ) -> CGImage? {
+        cacheLock.lock()
+        if let cached = gradedImageCache[cacheKey] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
+        let clampedIntensity = max(0.0, min(0.32, intensity))
+        guard clampedIntensity > 1e-4 else { return image }
+
+        let ci = CIImage(cgImage: image)
+        let extent = ci.extent
+        let minSide = min(extent.width, extent.height)
+        guard minSide >= 16 else { return image }
+
+        // Deterministic slight organic offset near the chosen corner (mapped from Artboard top-left -> CI bottom-left)
+        let jitterA = CGFloat((abs(seed) % 100)) / 100.0
+        let jitterB = CGFloat((abs(seed / 97) % 100)) / 100.0
+        let insetX = extent.width * (0.02 + 0.05 * jitterA)
+        let insetY = extent.height * (0.02 + 0.05 * jitterB)
+
+        let center: CGPoint
+        switch corner {
+        case .topLeft:
+            center = CGPoint(x: extent.minX + insetX, y: extent.maxY - insetY)
+        case .topRight:
+            center = CGPoint(x: extent.maxX - insetX, y: extent.maxY - insetY)
+        case .bottomLeft:
+            center = CGPoint(x: extent.minX + insetX, y: extent.minY + insetY)
+        case .bottomRight:
+            center = CGPoint(x: extent.maxX - insetX, y: extent.minY + insetY)
+        }
+
+        // Dual-layer soft warm-amber light burn (outer deep emulsion amber + inner subtle warm gold)
+        let outerRadius = minSide * (0.46 + 0.10 * jitterA)
+        let innerRadius = minSide * (0.20 + 0.05 * jitterB)
+
+        guard let outerGrad = CIFilter(name: "CIRadialGradient"),
+              let innerGrad = CIFilter(name: "CIRadialGradient"),
+              let addLeaks = CIFilter(name: "CIAdditionCompositing"),
+              let screen = CIFilter(name: "CIScreenBlendMode")
+        else {
+            return image
+        }
+
+        let outerAlpha = CGFloat(clampedIntensity * 0.85)
+        outerGrad.setValue(CIVector(x: center.x, y: center.y), forKey: "inputCenter")
+        outerGrad.setValue(0.0, forKey: "inputRadius0")
+        outerGrad.setValue(outerRadius, forKey: "inputRadius1")
+        outerGrad.setValue(CIColor(red: 0.96, green: 0.34, blue: 0.06, alpha: outerAlpha), forKey: "inputColor0")
+        outerGrad.setValue(CIColor(red: 0.96, green: 0.34, blue: 0.06, alpha: 0.0), forKey: "inputColor1")
+
+        let innerShiftX = (corner == .topLeft || corner == .bottomLeft) ? minSide * 0.04 : -minSide * 0.04
+        let innerShiftY = (corner == .topLeft || corner == .topRight) ? -minSide * 0.03 : minSide * 0.03
+        let innerAlpha = CGFloat(clampedIntensity * 0.58)
+        innerGrad.setValue(CIVector(x: center.x + innerShiftX, y: center.y + innerShiftY), forKey: "inputCenter")
+        innerGrad.setValue(0.0, forKey: "inputRadius0")
+        innerGrad.setValue(innerRadius, forKey: "inputRadius1")
+        innerGrad.setValue(CIColor(red: 1.0, green: 0.64, blue: 0.22, alpha: innerAlpha), forKey: "inputColor0")
+        innerGrad.setValue(CIColor(red: 1.0, green: 0.64, blue: 0.22, alpha: 0.0), forKey: "inputColor1")
+
+        guard let gOuter = outerGrad.outputImage?.cropped(to: extent),
+              let gInner = innerGrad.outputImage?.cropped(to: extent)
+        else {
+            return image
+        }
+
+        addLeaks.setValue(gInner, forKey: kCIInputImageKey)
+        addLeaks.setValue(gOuter, forKey: kCIInputBackgroundImageKey)
+        guard var combinedLeak = addLeaks.outputImage?.cropped(to: extent) else {
+            return image
+        }
+
+        // Wide feather polish so the light burn feels purely optical and never bands
+        if let blur = CIFilter(name: "CIGaussianBlur") {
+            let blurR = max(12.0, minSide * 0.06)
+            blur.setValue(combinedLeak.clampedToExtent(), forKey: kCIInputImageKey)
+            blur.setValue(blurR, forKey: kCIInputRadiusKey)
+            if let blurred = blur.outputImage?.cropped(to: extent) {
+                combinedLeak = blurred
+            }
+        }
+
+        screen.setValue(combinedLeak, forKey: kCIInputImageKey)
+        screen.setValue(ci, forKey: kCIInputBackgroundImageKey)
+        guard let blended = screen.outputImage?.cropped(to: extent),
+              let outCG = makeCGImage(blended, from: extent, format: .RGBA8, colorSpace: p3ColorSpace)
+        else {
+            return image
+        }
+
+        cacheLock.lock()
+        if gradedImageCache.count >= 64 { gradedImageCache.removeAll() }
+        gradedImageCache[cacheKey] = outCG
+        cacheLock.unlock()
+        return outCG
+    }
+
+    /// Draws an authentic 35mm overscan film gate black border with subtle organic filed edges,
+    /// soft optical inner corner radii, and restrained amber darkroom edge marking.
+    /// Returns the effective inner gate inset so quartz date imprints sit cleanly inside the aperture.
+    @discardableResult
+    private func drawFilmGateOverlay(
+        in ctx: CGContext,
+        windowRect win: CGRect,
+        intensity: Double,
+        seed: Int,
+        frameOrdinal: Int
+    ) -> CGFloat {
+        let minSide = min(win.width, win.height)
+        guard minSide >= 64 else { return 0 }
+
+        let baseBorder = max(5.0, min(11.0, minSide * 0.0155)) * CGFloat(max(0.5, min(1.0, intensity)))
+        let innerRect = win.insetBy(dx: baseBorder, dy: baseBorder)
+        guard innerRect.width > 24, innerRect.height > 24 else { return 0 }
+
+        let cornerR = max(4.0, min(12.0, baseBorder * 0.96))
+        var rng = ArtboardMaskGeometry.XorShift32(seed: seed &+ 3535)
+        let jitterAmp = min(1.15, baseBorder * 0.13)
+
+        // Construct organic hand-filed 35mm aperture cutout path (outer rect minus slightly irregular rounded aperture)
+        let aperture = CGMutablePath()
+        let x0 = innerRect.minX
+        let x1 = innerRect.maxX
+        let y0 = innerRect.minY
+        let y1 = innerRect.maxY
+        let stepsH = max(6, Int((innerRect.width / 110.0).rounded()))
+        let stepsV = max(6, Int((innerRect.height / 110.0).rounded()))
+
+        func jitter() -> CGFloat {
+            CGFloat((rng.nextUnit() - 0.5) * 2.0) * jitterAmp
+        }
+
+        aperture.move(to: CGPoint(x: x0 + cornerR, y: y0))
+        // Top edge (left -> right)
+        for i in 1..<stepsH {
+            let t = CGFloat(i) / CGFloat(stepsH)
+            let px = x0 + cornerR + (innerRect.width - cornerR * 2) * t
+            aperture.addLine(to: CGPoint(x: px, y: y0 + jitter()))
+        }
+        aperture.addLine(to: CGPoint(x: x1 - cornerR, y: y0))
+        aperture.addQuadCurve(to: CGPoint(x: x1, y: y0 + cornerR), control: CGPoint(x: x1, y: y0))
+        // Right edge (top -> bottom)
+        for i in 1..<stepsV {
+            let t = CGFloat(i) / CGFloat(stepsV)
+            let py = y0 + cornerR + (innerRect.height - cornerR * 2) * t
+            aperture.addLine(to: CGPoint(x: x1 + jitter(), y: py))
+        }
+        aperture.addLine(to: CGPoint(x: x1, y: y1 - cornerR))
+        aperture.addQuadCurve(to: CGPoint(x: x1 - cornerR, y: y1), control: CGPoint(x: x1, y: y1))
+        // Bottom edge (right -> left)
+        for i in 1..<stepsH {
+            let t = CGFloat(i) / CGFloat(stepsH)
+            let px = x1 - cornerR - (innerRect.width - cornerR * 2) * t
+            aperture.addLine(to: CGPoint(x: px, y: y1 + jitter()))
+        }
+        aperture.addLine(to: CGPoint(x: x0 + cornerR, y: y1))
+        aperture.addQuadCurve(to: CGPoint(x: x0, y: y1 - cornerR), control: CGPoint(x: x0, y: y1))
+        // Left edge (bottom -> top)
+        for i in 1..<stepsV {
+            let t = CGFloat(i) / CGFloat(stepsV)
+            let py = y1 - cornerR - (innerRect.height - cornerR * 2) * t
+            aperture.addLine(to: CGPoint(x: x0 + jitter(), y: py))
+        }
+        aperture.addLine(to: CGPoint(x: x0, y: y0 + cornerR))
+        aperture.addQuadCurve(to: CGPoint(x: x0 + cornerR, y: y0), control: CGPoint(x: x0, y: y0))
+        aperture.closeSubpath()
+
+        let gateMask = CGMutablePath()
+        gateMask.addRect(win.insetBy(dx: -1, dy: -1))
+        gateMask.addPath(aperture)
+
+        ctx.saveGState()
+        // Pure matte darkroom black frame outside the 35mm gate aperture
+        let gateColor = ArtboardColor(space: .displayP3, r: 0.032, g: 0.030, b: 0.032, a: 0.96).cgColor
+        ctx.setFillColor(gateColor)
+        ctx.addPath(gateMask)
+        ctx.fillPath(using: .evenOdd)
+
+        // Optical soft inner lip shadow (1.4px) so the metal gate edge breathes organically into the emulsion
+        ctx.setStrokeColor(ArtboardColor(space: .displayP3, r: 0.02, g: 0.02, b: 0.02, a: 0.42).cgColor)
+        ctx.setLineWidth(1.5)
+        ctx.addPath(aperture)
+        ctx.strokePath()
+
+        // Ultra-restrained 0.8px warm darkroom rebate hairline along outer gate boundary so the 35mm gate separates cleanly on charcoal backdrops
+        ctx.setStrokeColor(ArtboardColor(space: .displayP3, r: 0.94, g: 0.86, b: 0.74, a: 0.14).cgColor)
+        ctx.setLineWidth(0.9)
+        ctx.stroke(win.insetBy(dx: 0.5, dy: 0.5))
+
+        // Restrained amber edge code tucked inside the top black rebate on larger plates (zero fake sprockets!)
+        if minSide >= 220 && baseBorder >= 6.5 {
+            let codeNum = 11 + (abs(seed) % 24) + frameOrdinal
+            let edgeMark = String(format: "2383   %02dA", codeNum)
+            let fontSize = max(5.8, min(7.6, baseBorder * 0.70))
+            let style = ArtboardResolvedTextStyle(
+                family: .JetBrainsMono,
+                weight: .medium,
+                italic: false,
+                size: Double(fontSize),
+                letterSpacing: 1.4,
+                lineHeight: 1.0,
+                fill: "#D97A2B"
+            )
+            var fb = false
+            let font = ArtboardFontRegistry.makeCTFont(style: style, didFallback: &fb)
+            let amberColor = ArtboardColor(space: .displayP3, r: 0.86, g: 0.48, b: 0.16, a: 0.46).cgColor
+            let attrs: [NSAttributedString.Key: Any] = [
+                NSAttributedString.Key(kCTFontAttributeName as String): font,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): amberColor,
+                NSAttributedString.Key(kCTKernAttributeName as String): CGFloat(1.3),
+            ]
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: edgeMark, attributes: attrs))
+            let ascent = CTFontGetAscent(font)
+            let descent = CTFontGetDescent(font)
+            let baselineY = win.minY + (baseBorder + ascent - descent) * 0.5
+            let markX = win.minX + baseBorder + cornerR + 8.0
+            drawCTLineFlipped(line, at: CGPoint(x: markX, y: baselineY), in: ctx)
+        }
+        ctx.restoreGState()
+
+        return baseBorder
+    }
+
+    /// Renders a restrained classic 90s glowing warm-amber quartz date imprint (e.g. `’26  5 14`)
+    /// strictly bound to authentic EXIF capture dates, placed inside a verified face-safe bottom corner.
+    private func drawQuartzDateImprint(
+        text: String,
+        in ctx: CGContext,
+        windowRect win: CGRect,
+        corner: OpticalCorner,
+        gateInset: CGFloat,
+        scale: CGFloat
+    ) {
+        let minSide = min(win.width, win.height)
+        guard minSide >= 160 else { return }
+
+        let fontSize = max(13.0, min(22.0, minSide * 0.031))
+        let style = ArtboardResolvedTextStyle(
+            family: .JetBrainsMono,
+            weight: .bold,
+            italic: false,
+            size: Double(fontSize),
+            letterSpacing: 1.1,
+            lineHeight: 1.0,
+            fill: "#FF8424"
+        )
+        var fb = false
+        let font = ArtboardFontRegistry.makeCTFont(style: style, didFallback: &fb)
+
+        let cushionColor = ArtboardColor(space: .displayP3, r: 0.16, g: 0.03, b: 0.0, a: 0.50).cgColor
+        let haloColor = ArtboardColor(space: .displayP3, r: 1.0, g: 0.24, b: 0.04, a: 0.80).cgColor
+        let coreColor = ArtboardColor(space: .displayP3, r: 1.0, g: 0.58, b: 0.20, a: 0.96).cgColor
+
+        let cushionAttrs: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): cushionColor,
+            NSAttributedString.Key(kCTKernAttributeName as String): CGFloat(1.1),
+        ]
+        let haloAttrs: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): haloColor,
+            NSAttributedString.Key(kCTKernAttributeName as String): CGFloat(1.1),
+        ]
+        let coreAttrs: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): coreColor,
+            NSAttributedString.Key(kCTKernAttributeName as String): CGFloat(1.1),
+        ]
+        let cushionLine = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: cushionAttrs))
+        let haloLine = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: haloAttrs))
+        let coreLine = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: coreAttrs))
+
+        let lineW = CGFloat(CTLineGetTypographicBounds(coreLine, nil, nil, nil))
+        let descent = CTFontGetDescent(font)
+        let padX = gateInset + max(24.0, win.width * 0.052)
+        let padY = gateInset + max(18.0, win.height * 0.048)
+
+        let drawX: CGFloat = (corner == .bottomLeft || corner == .topLeft)
+            ? (win.minX + padX)
+            : (win.maxX - padX - lineW)
+        let baselineY = win.maxY - padY - descent
+
+        ctx.saveGState()
+        // Pass 1: Subtle warm-umber optical legibility cushion so digits remain crisp even over bright sunlit surfaces
+        ctx.setShadow(
+            offset: .zero,
+            blur: 3.5 * scale,
+            color: ArtboardColor(space: .displayP3, r: 0.14, g: 0.02, b: 0.0, a: 0.58).cgColor
+        )
+        drawCTLineFlipped(cushionLine, at: CGPoint(x: drawX, y: baselineY), in: ctx)
+
+        // Pass 2: Classic 90s red-orange emulsion halation bleed around LED quartz segments
+        ctx.setShadow(
+            offset: .zero,
+            blur: 6.5 * scale,
+            color: ArtboardColor(space: .displayP3, r: 1.0, g: 0.24, b: 0.04, a: 0.78).cgColor
+        )
+        drawCTLineFlipped(haloLine, at: CGPoint(x: drawX, y: baselineY), in: ctx)
+
+        // Pass 3: Crisp glowing amber-orange quartz digits
+        ctx.setShadow(
+            offset: .zero,
+            blur: 1.8 * scale,
+            color: ArtboardColor(space: .displayP3, r: 1.0, g: 0.48, b: 0.12, a: 0.68).cgColor
+        )
+        drawCTLineFlipped(coreLine, at: CGPoint(x: drawX, y: baselineY), in: ctx)
+        ctx.restoreGState()
     }
 
     /// Evaluates alpha-transition feathering, upper/lower-band presence, and boundary background contrast to block ugly sticker halos.
@@ -1506,13 +2130,33 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
     ) -> (mask: CGImage, resolvedMode: ArtboardMatteMode, quality: ForegroundMaskQuality)? {
         cacheLock.lock()
         if let cached = matteMaskCache[key] {
+            let cachedQuality = matteQualityCache[key]
             cacheLock.unlock()
-            let q = Self.evaluateMaskHaloRisk(mask: cached, source: image)
+            let q = cachedQuality ?? Self.evaluateMaskHaloRisk(mask: cached, source: image)
+            if cachedQuality == nil {
+                cacheLock.lock()
+                matteQualityCache[key] = q
+                cacheLock.unlock()
+            }
             return (cached, mode, q)
+        }
+        if matteNegativeCache.contains(key) {
+            cacheLock.unlock()
+            return nil
         }
         cacheLock.unlock()
 
-        let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
+        // Downsample large working images to <= 512px max side before Vision segmentation:
+        // person/subject masks are natively low-res alpha fields, cutting Vision latency by 2-3x with zero quality loss.
+        let visionInput: CGImage = {
+            let maxSide = max(image.width, image.height)
+            guard maxSide > 576 else { return image }
+            let scale = 512.0 / CGFloat(maxSide)
+            let ci = CIImage(cgImage: image).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            return makeCGImage(ci, from: ci.extent, format: .RGBA8, colorSpace: p3ColorSpace) ?? image
+        }()
+
+        let handler = VNImageRequestHandler(cgImage: visionInput, orientation: .up, options: [:])
         var candidateMask: CGImage?
         var resolvedMode = mode
         var resolvedQuality: ForegroundMaskQuality?
@@ -1527,7 +2171,7 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
             {
                 let ciMask = CIImage(cvPixelBuffer: pixelBuffer)
                 if let cg = makeCGImage(ciMask, from: ciMask.extent) {
-                    let q = Self.evaluateMaskHaloRisk(mask: cg, source: image)
+                    let q = Self.evaluateMaskHaloRisk(mask: cg, source: visionInput)
                     if q.isCleanForCutout {
                         candidateMask = cg
                         resolvedMode = .person
@@ -1547,7 +2191,7 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
             {
                 let ciMask = CIImage(cvPixelBuffer: pixelBuffer)
                 if let cg = makeCGImage(ciMask, from: ciMask.extent) {
-                    let q = Self.evaluateMaskHaloRisk(mask: cg, source: image)
+                    let q = Self.evaluateMaskHaloRisk(mask: cg, source: visionInput)
                     if q.isCleanForCutout {
                         candidateMask = cg
                         resolvedMode = .subject
@@ -1557,13 +2201,24 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
             }
         }
 
-        guard let validMask = candidateMask, let quality = resolvedQuality else { return nil }
+        guard let validMask = candidateMask, let quality = resolvedQuality else {
+            cacheLock.lock()
+            if matteNegativeCache.count >= 64 { matteNegativeCache.removeAll() }
+            matteNegativeCache.insert(key)
+            cacheLock.unlock()
+            return nil
+        }
         cacheLock.lock()
-        if matteMaskCache.count >= 32 { matteMaskCache.removeAll() }
+        if matteMaskCache.count >= 32 {
+            matteMaskCache.removeAll()
+            matteQualityCache.removeAll()
+        }
         matteMaskCache[key] = validMask
+        matteQualityCache[key] = quality
         if resolvedMode != mode {
             let altKey = "\(Self.imageContentFingerprint(for: image))|\(resolvedMode.rawValue)"
             matteMaskCache[altKey] = validMask
+            matteQualityCache[altKey] = quality
         }
         cacheLock.unlock()
         return (validMask, resolvedMode, quality)
@@ -1607,18 +2262,22 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         let vignette = max(0.0, min(0.30, g.vignette ?? 0.0))
         let grain = max(0.0, min(1.0, g.grain ?? 0.0))
         let blurRadius = max(0.0, min(140.0, g.atmosphericBlurRadius ?? 0.0))
+        let relightAmount = max(0.0, min(1.0, g.subjectRelight ?? 0.0))
+        let relightMode = g.subjectRelightMode ?? .subject
 
         if abs(exp) < 1e-4 && abs(temp) < 1 && abs(tint) < 0.1 &&
             abs(sat - 1) < 1e-4 && abs(con - 1) < 1e-4 && abs(fade) < 1e-4 &&
             (lut == nil || lutMix < 1e-4) && proMistBloom < 1e-4 && agx < 1e-4 &&
             shadowLift < 1e-4 && highlightProtect < 1e-4 &&
-            halation < 1e-4 && vignette < 1e-4 && grain < 1e-4 && blurRadius < 1e-4
+            halation < 1e-4 && vignette < 1e-4 && grain < 1e-4 && blurRadius < 1e-4 &&
+            relightAmount < 1e-4
         {
             return image
         }
 
         let lutTag = lut?.resolvedCubeFileName ?? "none"
-        let key = "\(cacheKeyPrefix)|\(String(format: "%.2f", exp))|\(Int(temp.rounded()))|\(String(format: "%.1f", tint))|\(String(format: "%.2f", sat))|\(String(format: "%.2f", con))|\(String(format: "%.2f", fade))|\(lutTag)|\(String(format: "%.2f", lutMix))|\(String(format: "%.2f", proMistBloom))|\(String(format: "%.2f", agx))|\(String(format: "%.2f", shadowLift))|\(String(format: "%.2f", highlightProtect))|\(String(format: "%.2f", halation))|\(String(format: "%.2f", halationThreshold))|\(String(format: "%.2f", vignette))|\(String(format: "%.2f", grain))|\(Int(blurRadius.rounded()))"
+        let relightTag = relightAmount > 1e-4 ? "\(relightMode.rawValue):\(String(format: "%.2f", relightAmount))" : "off"
+        let key = "\(cacheKeyPrefix)|\(String(format: "%.2f", exp))|\(Int(temp.rounded()))|\(String(format: "%.1f", tint))|\(String(format: "%.2f", sat))|\(String(format: "%.2f", con))|\(String(format: "%.2f", fade))|\(lutTag)|\(String(format: "%.2f", lutMix))|\(String(format: "%.2f", proMistBloom))|\(String(format: "%.2f", agx))|\(String(format: "%.2f", shadowLift))|\(String(format: "%.2f", highlightProtect))|\(String(format: "%.2f", halation))|\(String(format: "%.2f", halationThreshold))|\(String(format: "%.2f", vignette))|\(String(format: "%.2f", grain))|\(Int(blurRadius.rounded()))|\(relightTag)"
         cacheLock.lock()
         if let cached = gradedImageCache[key] {
             cacheLock.unlock()
@@ -1713,6 +2372,23 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
             f.setValue(sat, forKey: kCIInputSaturationKey)
             f.setValue(con, forKey: kCIInputContrastKey)
             if let out = f.outputImage { ci = out }
+        }
+
+        // 0.35. Phase 2A On-Device Vision Subject Relight (reuses cached person/foreground mask, wide-feathered + haloRisk <= 0.45)
+        if relightAmount > 1e-4 {
+            let contentFP = Self.imageContentFingerprint(for: image)
+            let matteKey = "\(contentFP)|\(relightMode.rawValue)"
+            if let maskInfo = computeOrFetchForegroundMask(for: image, mode: relightMode, key: matteKey) {
+                let relit = Self.applySubjectRelightToCIImage(
+                    ci,
+                    mask: maskInfo.mask,
+                    quality: maskInfo.quality,
+                    amount: relightAmount
+                )
+                if relit.applied {
+                    ci = relit.image
+                }
+            }
         }
 
         // 0.5. Pre-LUT Optical Pro-Mist Bloom (dual-scale soft highlight mist washes away harsh smartphone digital sharpening)

@@ -302,7 +302,7 @@ public struct FolioZeroRootView: View {
 
                 if let corruptMsg = store.corruptedArchiveError {
                     corruptedArchiveRecoveryView(message: corruptMsg, metrics: metrics)
-                } else if store.isViewingEmptyLanding {
+                } else if store.isViewingEmptyLanding && store.streamingImportPreview == nil {
                     emptyLandingView(metrics: metrics, viewportHeight: rootGeo.size.height)
                 } else {
                     mainWorkspaceView(metrics: metrics, viewportHeight: rootGeo.size.height)
@@ -325,21 +325,44 @@ public struct FolioZeroRootView: View {
                         }
                     )
                 } else if let streamingPreview = store.streamingImportPreview, !isSavingExport {
-                    StreamingImportPreviewOverlay(
-                        preview: streamingPreview,
-                        palette: palette,
-                        onRequestEvictedImage: { idx in
-                            Task {
-                                _ = await store.loadOnDemandPreviewImage(forSlotIndex: idx)
-                            }
-                        },
-                        onCancel: {
-                            FolioHaptics.selection()
+                    // Phase 2A: Non-blocking stage developing status pill (replaces heavy full-screen import cover).
+                    // The 384px first frame develops directly inside the 3:4 gallery stage behind this quiet floating capsule.
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(palette.studioCopperInk)
+                        Text(streamingPreview.progressCounterText)
+                            .font(FolioType.label)
+                            .monospacedDigit()
+                            .foregroundStyle(palette.studioPrimaryInk)
+                            .lineLimit(1)
+                        Spacer(minLength: 6)
+                        Button("取消") {
+                            FolioHaptics.trigger(.detent)
                             photoLoadTask?.cancel()
                             photoLoadTask = nil
                             store.cancelOngoingImport()
                         }
+                        .font(FolioType.labelSemibold)
+                        .foregroundStyle(palette.studioCopperInk)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 30)
+                        .background(palette.copperFill)
+                        .clipShape(Capsule())
+                        .accessibilityLabel("取消导入")
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(palette.studioOverlaySurface.opacity(0.94))
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(palette.dialHairline, lineWidth: 0.75)
                     )
+                    .padding(.horizontal, metrics.horizontalMargin)
+                    .padding(.bottom, 92)
+                    .transition(.opacity)
+                    .accessibilityIdentifier("streaming_developing_status_pill")
                 } else if store.isBusy || isSavingExport {
                     busyOverlay
                 } else if isRelayoutRunning {

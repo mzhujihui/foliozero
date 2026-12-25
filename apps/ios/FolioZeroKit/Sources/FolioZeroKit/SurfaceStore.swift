@@ -58,6 +58,9 @@ public final class SurfaceStore: ObservableObject {
     @Published public internal(set) var isBusy: Bool = false
     @Published public internal(set) var busyMessage: String?
     @Published public internal(set) var streamingImportPreview: StreamingImportPreviewState?
+    /// Transient 384px first-frame preview carried across the instant streaming import finishes,
+    /// enabling a seamless 0.5s developing first-frame -> HD cross-dissolve on the stage without blank flashes.
+    @Published public internal(set) var latestImportedPreviewSeed: CGImage?
     @Published public internal(set) var statusBanner: String?
     @Published public internal(set) var serverConnected: Bool = false
     @Published public internal(set) var outboundState: OutboundTransmissionState = .localPreflight
@@ -897,6 +900,19 @@ public final class SurfaceStore: ObservableObject {
         var draft = snapshot.resolvedArtboardDraft()
         if let prev = draft.filmIntensityScale, abs(prev - clamped) < 0.005 { return }
         draft.filmIntensityScale = clamped
+        snapshot.artboardDraft = draft
+        snapshot.projectRevision &+= 1
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        persistToDisk()
+    }
+
+    /// Toggles authentic EXIF quartz date back-imprint for darkroom/film style packs (never fabricates dates when EXIF is absent).
+    public func setQuartzDateImprintEnabled(_ enabled: Bool) {
+        var draft = snapshot.resolvedArtboardDraft()
+        guard draft.isQuartzDateImprintEnabled != enabled else { return }
+        pushUndoSnapshot(kind: .groupGrade, label: enabled ? "撤回开启日期背印" : "撤回关闭日期背印")
+        draft.enableQuartzDateImprint = enabled
         snapshot.artboardDraft = draft
         snapshot.projectRevision &+= 1
         mutationGeneration += 1

@@ -1116,6 +1116,20 @@ public struct ArtboardPhotoGrade: Codable, Sendable, Equatable {
     public let grain: Double?
     /// Optional atmospheric full-bleed blur plate radius (e.g. 68px) for diffused color-bleed backdrops.
     public let atmosphericBlurRadius: Double?
+    /// Phase 2A: On-device Vision subject local relight strength (0...1).
+    /// Applies +0.12 EV highlight-safe lift to subject and -0.14 EV / -10% desaturation to background via wide-feathered mask,
+    /// strictly gated by balanced subject coverage & `haloRisk <= 0.45`.
+    public let subjectRelight: Double?
+    /// Preferred foreground segmentation mode for subject relight (`.person` or `.subject`).
+    public let subjectRelightMode: ArtboardMatteMode?
+    /// Phase 2A: Authentic 35mm overscan film gate black border & subtle amber edge mark intensity (0...1; darkroom packs only).
+    public let filmGate: Double?
+    /// Phase 2A: Organic procedural corner warm-amber light leak intensity (0...1; CIScreenBlendMode, avoids face quadrants).
+    public let cornerLightLeak: Double?
+    /// Deterministic photo-hash seed choosing a face-safe corner for `cornerLightLeak` & `filmGate` organic edges.
+    public let cornerLightLeakSeed: Int?
+    /// Phase 2A: Authentic EXIF-only quartz date imprint (e.g. `’26  5 14`). MUST be `nil` when photo has no reliable EXIF date or user turns it off.
+    public let quartzDateText: String?
 
     public init(
         exposure: Double? = nil,
@@ -1135,7 +1149,13 @@ public struct ArtboardPhotoGrade: Codable, Sendable, Equatable {
         halationThreshold: Double? = nil,
         vignette: Double? = nil,
         grain: Double? = nil,
-        atmosphericBlurRadius: Double? = nil
+        atmosphericBlurRadius: Double? = nil,
+        subjectRelight: Double? = nil,
+        subjectRelightMode: ArtboardMatteMode? = nil,
+        filmGate: Double? = nil,
+        cornerLightLeak: Double? = nil,
+        cornerLightLeakSeed: Int? = nil,
+        quartzDateText: String? = nil
     ) {
         self.exposure = exposure
         self.temperature = temperature
@@ -1155,6 +1175,12 @@ public struct ArtboardPhotoGrade: Codable, Sendable, Equatable {
         self.vignette = vignette
         self.grain = grain
         self.atmosphericBlurRadius = atmosphericBlurRadius
+        self.subjectRelight = subjectRelight
+        self.subjectRelightMode = subjectRelightMode
+        self.filmGate = filmGate
+        self.cornerLightLeak = cornerLightLeak
+        self.cornerLightLeakSeed = cornerLightLeakSeed
+        self.quartzDateText = quartzDateText
     }
 }
 

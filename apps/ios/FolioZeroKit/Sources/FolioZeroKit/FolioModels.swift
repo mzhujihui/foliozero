@@ -349,6 +349,12 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
     public var filmLUTOverride: ArtboardFilmLUT?
     /// Optional external film intensity multiplier (0.0...1.0, default 1.0) wired for darkroom dial tuning.
     public var filmIntensityScale: Double?
+    /// Phase 2A: User toggle for authentic EXIF quartz date imprint in darkroom/film packs (nil defaults to true when real EXIF exists; never fabricates dates).
+    public var enableQuartzDateImprint: Bool?
+
+    public var isQuartzDateImprintEnabled: Bool {
+        enableQuartzDateImprint ?? true
+    }
 
     public init(
         layoutKind: RealPhotoArtboardLayoutKind = .thisMoment,
@@ -361,7 +367,8 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
         toneVariantIndex: Int = 0,
         stylePack: FolioStylePack? = nil,
         filmLUTOverride: ArtboardFilmLUT? = nil,
-        filmIntensityScale: Double? = nil
+        filmIntensityScale: Double? = nil,
+        enableQuartzDateImprint: Bool? = nil
     ) {
         self.layoutKind = layoutKind
         self.selectedTokens = selectedTokens
@@ -374,10 +381,11 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
         self.stylePack = stylePack
         self.filmLUTOverride = filmLUTOverride
         self.filmIntensityScale = filmIntensityScale
+        self.enableQuartzDateImprint = enableQuartzDateImprint
     }
 
     private enum CodingKeys: String, CodingKey {
-        case layoutKind, selectedTokens, notesByAssetToken, customTitle, hideAutoTitle, customFootNote, useAsCarouselCover, toneVariantIndex, stylePack, filmLUTOverride, filmIntensityScale
+        case layoutKind, selectedTokens, notesByAssetToken, customTitle, hideAutoTitle, customFootNote, useAsCarouselCover, toneVariantIndex, stylePack, filmLUTOverride, filmIntensityScale, enableQuartzDateImprint
     }
 
     public init(from decoder: Decoder) throws {
@@ -393,6 +401,7 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
         stylePack = try c.decodeIfPresent(FolioStylePack.self, forKey: .stylePack)
         filmLUTOverride = try c.decodeIfPresent(ArtboardFilmLUT.self, forKey: .filmLUTOverride)
         filmIntensityScale = try c.decodeIfPresent(Double.self, forKey: .filmIntensityScale)
+        enableQuartzDateImprint = try c.decodeIfPresent(Bool.self, forKey: .enableQuartzDateImprint)
     }
 
     /// Deterministic compact signature for cache isolation & export identity verification.
@@ -402,6 +411,7 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
             .map { "\($0.key)=\($0.value)" }
             .joined(separator: ";")
         let strengthStr = filmIntensityScale.map { String(format: "%.2f", $0) } ?? ""
+        let quartzStr = isQuartzDateImprintEnabled ? "Q1" : "Q0"
         return [
             layoutKind.rawValue,
             selectedTokens.joined(separator: ","),
@@ -414,6 +424,7 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
             stylePack?.rawValue ?? "",
             filmLUTOverride?.rawValue ?? "",
             strengthStr,
+            quartzStr,
         ].joined(separator: "|")
     }
 }
