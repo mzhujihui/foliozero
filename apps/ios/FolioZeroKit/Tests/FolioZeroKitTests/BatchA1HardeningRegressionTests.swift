@@ -349,6 +349,104 @@ final class BatchA1HardeningRegressionTests: XCTestCase {
         XCTAssertLessThan(outSat, 0.72, "D05 atmospheric backdrop must damp vivid neon yellow into calm gallery saturation (got \(outSat))")
     }
 
+    func testD14AtmosphericPlateKeepsSubtitleAndMicroTextHighContrastLightOnDarkDiffusedBackdrop() throws {
+        // Reproduces D14 scene geometry: bright overcast sky on top 40% + dark green hill on bottom 60%.
+        // Under atmospheric Gaussian blur (radius 68) + brightness damping + topScrim, the top masthead sits
+        // on a dark charcoal diffused backdrop; R4 must NEVER reverse-darken light subtitle/micro text into muddy grey.
+        let width = 680
+        let height = 510
+        var bytes = [UInt8](repeating: 255, count: width * height * 4)
+        for y in 0..<height {
+            let isSky = y < Int(Double(height) * 0.42)
+            let r: UInt8 = isSky ? 205 : 42
+            let g: UInt8 = isSky ? 212 : 64
+            let b: UInt8 = isSky ? 218 : 38
+            for x in 0..<width {
+                let idx = (y * width + x) * 4
+                bytes[idx] = r
+                bytes[idx + 1] = g
+                bytes[idx + 2] = b
+                bytes[idx + 3] = 255
+            }
+        }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let ctx = try XCTUnwrap(CGContext(
+            data: &bytes,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let skyHillCG = try XCTUnwrap(ctx.makeImage())
+
+        let token = "asset://d14_a2/sky_hill"
+        let frame = SemanticFrame(
+            assetToken: token,
+            aspectRatio: Double(width) / Double(height),
+            orientation: .landscape,
+            aestheticsScore: 0.80,
+            sharpnessScore: 0.74,
+            sceneCategory: .daylight,
+            semanticTags: ["landscape", "hill"],
+            dominantPalette: ["#2A4026", "#CDD4DA"],
+            saliencyBox: SaliencyBox(x: 0.25, y: 0.25, width: 0.50, height: 0.50),
+            clusterId: "c1",
+            isCulled: false,
+            relativeStopLabel: "Stop 01",
+            capturedTimeBucket: "16:00-16:30",
+            locked: false,
+            containsPortrait: false,
+            localCaption: nil
+        )
+        var draft = RealPhotoArtboardDraft(layoutKind: .atmosphericPlate, stylePack: .atmosphericPlate)
+        draft.customTitle = "同行。"
+        let snap = FolioSnapshot(
+            tripId: "d14_a2_blur",
+            publishMode: .artboardPoster,
+            frames: [frame],
+            frameLocalMetadata: [token: FrameLocalMetadata()],
+            artboardDraft: draft
+        )
+
+        let output = try XCTUnwrap(
+            RealPhotoArtboardEngine.buildArtboard(from: snap, imageProvider: { _ in skyHillCG })
+        )
+        let (renderedCG, report) = RealPhotoArtboardEngine.render(
+            output: output,
+            scale: 1.0,
+            strict: true,
+            imageProvider: { _ in skyHillCG }
+        )
+        XCTAssertNotNil(renderedCG)
+        XCTAssertTrue(report.unresolvedViolations.isEmpty)
+
+        var checkedMastheadIds = Set<String>()
+        for node in report.document.nodes {
+            guard case .text(let t) = node else { continue }
+            XCTAssertNil(t.badge, "Atmospheric plate text must never attach rounded autoBadge")
+            guard let id = t.id,
+                  id == "atmo_lockup::macro" || id == "poster::title" || id == "atmo_lockup::micro"
+            else { continue }
+            checkedMastheadIds.insert(id)
+            let resolvedStyle = report.document.resolveTextStyle(for: t)
+            let color = report.document.designSystem.resolveSolidColor(resolvedStyle.fill, currentColor: nil)
+            XCTAssertGreaterThanOrEqual(
+                color.relativeLuminance,
+                0.75,
+                "D14 atmospheric masthead '\(id)' ('\(t.text)') must stay bright off-white on dark diffused backdrop (got \(resolvedStyle.fill), lum=\(color.relativeLuminance))"
+            )
+            // Against dark diffused top backdrop (~0.12 luminance), contrast must comfortably pass WCAG AA (>= 4.5:1)
+            XCTAssertGreaterThanOrEqual(
+                ArtboardColor.contrastRatio(color.relativeLuminance, 0.12),
+                4.5,
+                "D14 atmospheric masthead '\(id)' must guarantee high WCAG contrast on dark diffused backdrop"
+            )
+        }
+        XCTAssertEqual(checkedMastheadIds, Set(["atmo_lockup::macro", "poster::title", "atmo_lockup::micro"]))
+    }
+
     // MARK: 4. Human-Sounding Social Copy (Zero Software-Manual Wording + 3 Distinct Tones)
 
     func testHumanSocialCopyEliminatesSoftwareManualPhrasesAcrossAllTones() {

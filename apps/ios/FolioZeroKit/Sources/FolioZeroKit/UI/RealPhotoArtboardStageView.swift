@@ -34,6 +34,7 @@ public struct RealPhotoArtboardStageView: View {
     public let highlightedTextTarget: ArtboardEditableTextTarget?
     public let isComparingOriginal: Bool
     public let shutterBounce: Bool
+    public let hideFooterIndicator: Bool
     public let onTapEditableText: (ArtboardEditableTextTarget, String) -> Void
     public let onTapEmptyWall: () -> Void
     public let onOpenUnselectedPool: () -> Void
@@ -86,6 +87,7 @@ public struct RealPhotoArtboardStageView: View {
         highlightedTextTarget: ArtboardEditableTextTarget? = nil,
         isComparingOriginal: Bool = false,
         shutterBounce: Bool = false,
+        hideFooterIndicator: Bool = false,
         onTapEditableText: @escaping (ArtboardEditableTextTarget, String) -> Void,
         onTapEmptyWall: @escaping () -> Void,
         onOpenUnselectedPool: @escaping () -> Void,
@@ -100,6 +102,7 @@ public struct RealPhotoArtboardStageView: View {
         self.highlightedTextTarget = highlightedTextTarget
         self.isComparingOriginal = isComparingOriginal
         self.shutterBounce = shutterBounce
+        self.hideFooterIndicator = hideFooterIndicator
         self.onTapEditableText = onTapEditableText
         self.onTapEmptyWall = onTapEmptyWall
         self.onOpenUnselectedPool = onOpenUnselectedPool
@@ -176,12 +179,13 @@ public struct RealPhotoArtboardStageView: View {
 
     private var stageCardSize: CGSize {
         let wallHorizontalPadding: CGFloat = 32 // 16pt breathing wall on left and right
-        let indicatorAndBreathingHeight: CGFloat = 34
-        let maxW = max(220, availableSize.width - wallHorizontalPadding)
-        let maxH = max(260, availableSize.height - indicatorAndBreathingHeight)
+        // Reserve full vertical budget for carousel padding (12pt) + spacing (10pt) + indicator (18pt) + breathing (8pt)
+        let indicatorAndBreathingHeight: CGFloat = hideFooterIndicator ? 20 : 48
+        let maxW = max(120, availableSize.width - wallHorizontalPadding)
+        let maxH = max(120, availableSize.height - indicatorAndBreathingHeight)
         let cardW = min(maxW, (maxH * 0.75).rounded(.down))
         let cardH = (cardW * (4.0 / 3.0)).rounded(.down)
-        return CGSize(width: max(200, cardW), height: max(266, cardH))
+        return CGSize(width: max(120, cardW), height: max(160, cardH))
     }
 
     public var body: some View {
@@ -241,11 +245,15 @@ public struct RealPhotoArtboardStageView: View {
                         )
                     }
 
-                    minimalStageIndicatorRow
+                    if !hideFooterIndicator {
+                        minimalStageIndicatorRow
+                            .transition(.opacity)
+                    }
 
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
                 .contentShape(Rectangle())
                 .onTapGesture {
                     onTapEmptyWall()

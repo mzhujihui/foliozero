@@ -86,6 +86,7 @@ extension FolioZeroRootView {
                             highlightedTextTarget: highlightedTextTarget,
                             isComparingOriginal: isComparingOriginal,
                             shutterBounce: exportShutterBounce,
+                            hideFooterIndicator: activeDialTab == .export,
                             onTapEditableText: { target, currentText in
                                 handleStageTextTap(target: target, currentText: currentText)
                             },
@@ -122,6 +123,7 @@ extension FolioZeroRootView {
                             showContactSheet: $isShowingContactSheet,
                             isComparingOriginal: isComparingOriginal,
                             shutterBounce: exportShutterBounce,
+                            hideFooterIndicator: activeDialTab == .export,
                             onOpenFineTune: { token in
                                 fineTuneTarget = FineTuneTargetItem(id: token, applyToGroupByDefault: true)
                             },

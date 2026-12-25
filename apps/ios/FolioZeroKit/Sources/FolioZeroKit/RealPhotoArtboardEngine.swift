@@ -5383,7 +5383,7 @@ public enum RealPhotoArtboardEngine {
             x: 0,
             y: 0,
             w: canvasWidth,
-            h: 420,
+            h: 460,
             fill: "topScrim"
         )))
         nodes.append(.rect(ArtboardRectNode(

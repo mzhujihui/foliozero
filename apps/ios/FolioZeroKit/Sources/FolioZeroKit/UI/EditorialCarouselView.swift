@@ -221,6 +221,7 @@ public struct EditorialCarouselView: View {
     @Binding public var showContactSheet: Bool
     public let isComparingOriginal: Bool
     public let shutterBounce: Bool
+    public let hideFooterIndicator: Bool
     public let onOpenFineTune: (String) -> Void
     public let onOpenUnselectedPool: () -> Void
     public let onTapEmptyWall: () -> Void
@@ -255,6 +256,7 @@ public struct EditorialCarouselView: View {
         showContactSheet: Binding<Bool> = .constant(false),
         isComparingOriginal: Bool = false,
         shutterBounce: Bool = false,
+        hideFooterIndicator: Bool = false,
         onOpenFineTune: @escaping (String) -> Void,
         onOpenUnselectedPool: @escaping () -> Void,
         onTapEmptyWall: @escaping () -> Void = {},
@@ -272,6 +274,7 @@ public struct EditorialCarouselView: View {
         _showContactSheet = showContactSheet
         self.isComparingOriginal = isComparingOriginal
         self.shutterBounce = shutterBounce
+        self.hideFooterIndicator = hideFooterIndicator
         self.onOpenFineTune = onOpenFineTune
         self.onOpenUnselectedPool = onOpenUnselectedPool
         self.onTapEmptyWall = onTapEmptyWall
@@ -538,11 +541,15 @@ public struct EditorialCarouselView: View {
                             value: shutterBounce
                         )
 
-                    minimalUnifiedFooterRow
+                    if !hideFooterIndicator {
+                        minimalUnifiedFooterRow
+                            .transition(.opacity)
+                    }
 
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
                 .contentShape(Rectangle())
                 .onTapGesture {
                     onTapEmptyWall()
@@ -782,9 +789,10 @@ public struct EditorialCarouselView: View {
     // MARK: - Vertical Page-by-Page Stage (Swipe Vertically to Flip Pages, Swipe Horizontally to Switch 5 Style Packs)
 
     private var verticalPagingDeckStage: some View {
-        let footerAllowance: CGFloat = 38
-        let maxH = max(260, availableSize.height - footerAllowance)
-        let maxW = max(220, availableSize.width - 32)
+        // Reserve full vertical budget for viewport padding (12pt) + spacing (10pt) + footer (22pt) + breathing margin (8pt)
+        let footerAllowance: CGFloat = hideFooterIndicator ? 20 : 52
+        let maxH = max(120, availableSize.height - footerAllowance)
+        let maxW = max(120, availableSize.width - 32)
         let cardWidth = min(maxW, (maxH * 0.75).rounded(.down))
         let cardH = (cardWidth * (4.0 / 3.0)).rounded(.down)
         let viewportH = cardH + 12

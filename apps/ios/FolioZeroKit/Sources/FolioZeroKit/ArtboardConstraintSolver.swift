@@ -2224,7 +2224,21 @@ public enum ArtboardConstraintSolver {
             let sortedLums = sampleLums.sorted()
             let medianBgLum = sortedLums[sortedLums.count / 2]
             let p75BgLum = sortedLums[min(sortedLums.count - 1, (sortedLums.count * 3) / 4)]
-            let isDarkBackground = (medianBgLum < 0.24) || (canvasBgLum < 0.14 && medianBgLum < 0.32)
+            let textCenterCanvas = CGPoint(x: tNode.x + tNode.w * 0.5, y: tNode.y + tNode.h * 0.5).applying(item.transform)
+            let sitsOverDarkScrimOrAtmosphericBackdrop = flat.prefix(item.z).contains { prev in
+                switch prev.node {
+                case .photo(let p) where p.role == .decor && (p.grade?.atmosphericBlurRadius ?? 0) > 1.0:
+                    return true
+                case .rect(let r) where r.fill == "topScrim" || r.fill == "bottomScrim":
+                    let localPt = textCenterCanvas.applying(prev.transform.inverted())
+                    return CGRect(x: r.x, y: r.y, width: r.w, height: r.h).contains(localPt)
+                default:
+                    return false
+                }
+            }
+            let isDarkBackground = (medianBgLum < 0.24)
+                || (canvasBgLum < 0.14 && medianBgLum < 0.32)
+                || (sitsOverDarkScrimOrAtmosphericBackdrop && fgLum >= 0.45 && medianBgLum < 0.44)
             let isLightHeadline = isLarge && fgLum >= 0.45
 
             if isDarkBackground {
@@ -2472,6 +2486,7 @@ public enum ArtboardConstraintSolver {
 
         let fade = grade?.fade ?? 0
         let exposureMul = pow(2.0, grade?.exposure ?? 0)
+        let isAtmosphericBlur = (grade?.atmosphericBlurRadius ?? 0) > 1.0
         var lums: [Double] = []
         lums.reserveCapacity(sw * sh)
         for i in stride(from: 0, to: pixels.count, by: 4) {
@@ -2482,9 +2497,45 @@ public enum ArtboardConstraintSolver {
             L = L * (1.0 - fade) + fade * 0.9
             lums.append(L)
         }
-        let mean = lums.reduce(0, +) / Double(max(1, lums.count))
-        let variance = lums.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(max(1, lums.count))
-        return (mean, sqrt(variance))
+        var mean = lums.reduce(0, +) / Double(max(1, lums.count))
+        var stdDev = sqrt(lums.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(max(1, lums.count)))
+
+        if isAtmosphericBlur {
+            // Atmospheric Gaussian backdrop (`radius ~68` + chroma damping + dark gallery veil) blends broad image luminance
+            // and shifts brightness downward (-0.06..-0.10). Blend with full-frame average so bright top skies don't fool R4
+            // into treating a diffused charcoal top band as bright white paper.
+            var fullPixels = [UInt8](repeating: 0, count: sw * sh * 4)
+            if let fullCtx = CGContext(
+                data: &fullPixels,
+                width: sw,
+                height: sh,
+                bitsPerComponent: 8,
+                bytesPerRow: sw * 4,
+                space: srgb,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) {
+                fullCtx.interpolationQuality = .low
+                fullCtx.draw(cgImage, in: CGRect(x: 0, y: 0, width: sw, height: sh))
+                var fullSum = 0.0
+                for i in stride(from: 0, to: fullPixels.count, by: 4) {
+                    let fr = Double(fullPixels[i]) / 255.0
+                    let fg = Double(fullPixels[i + 1]) / 255.0
+                    let fb = Double(fullPixels[i + 2]) / 255.0
+                    fullSum += ArtboardColor(space: .srgb, r: fr, g: fg, b: fb).relativeLuminance
+                }
+                let fullMean = fullSum / Double(sw * sh)
+                mean = mean * 0.45 + fullMean * 0.55
+            }
+            // Mirror ArtboardNativeRenderer atmospheric brightness damping (-0.06..-0.10) & subtle dark veil
+            let brightnessShift = mean > 0.62 ? 0.14 : 0.09
+            mean = max(0.02, mean - brightnessShift)
+            if mean <= 0.50 {
+                mean = mean * 0.88 + 0.018 * 0.12
+            }
+            stdDev *= 0.35
+        }
+
+        return (mean, stdDev)
     }
 
     // MARK: - Polygon / SAT Geometry Primitives
