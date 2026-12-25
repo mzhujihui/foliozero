@@ -1043,9 +1043,49 @@ public struct ArtboardFocusPoint: Codable, Sendable, Equatable {
 }
 
 public enum ArtboardFilmLUT: String, Codable, Sendable, CaseIterable {
+    case fujiClassicNeg = "fuji_classic_neg"
+    case kodakPortra400 = "kodak_portra_400"
+    case cinema2383TealAmber = "cinema_2383_teal_amber"
+    case kinfolkAiryMist = "kinfolk_airy_mist"
+    case ilfordHP5Darkroom = "ilford_hp5_darkroom"
+    // Legacy aliases preserved for 100% backward compatibility with persisted drafts & protocol specs
     case portraWarm = "portra_warm"
     case fujiClean = "fuji_clean"
     case kodakCinema = "kodak_cinema"
+
+    /// Canonical 5 flagship film stocks exposed in modern UI & Style Packs.
+    public static let flagshipStocks: [ArtboardFilmLUT] = [
+        .fujiClassicNeg,
+        .kodakPortra400,
+        .cinema2383TealAmber,
+        .kinfolkAiryMist,
+        .ilfordHP5Darkroom,
+    ]
+
+    /// Maps legacy enum aliases smoothly onto the newly baked high-character 33^3 Display P3 LUT files.
+    public var resolvedCubeFileName: String {
+        switch self {
+        case .fujiClassicNeg, .fujiClean: return "fuji_classic_neg"
+        case .kodakPortra400, .portraWarm: return "kodak_portra_400"
+        case .cinema2383TealAmber, .kodakCinema: return "cinema_2383_teal_amber"
+        case .kinfolkAiryMist: return "kinfolk_airy_mist"
+        case .ilfordHP5Darkroom: return "ilford_hp5_darkroom"
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .fujiClassicNeg, .fujiClean: return "富士负片"
+        case .kodakPortra400, .portraWarm: return "柯达暖阳"
+        case .cinema2383TealAmber, .kodakCinema: return "电影2383"
+        case .kinfolkAiryMist: return "日系清透"
+        case .ilfordHP5Darkroom: return "暗房银盐"
+        }
+    }
+
+    public var isMonochromeFilm: Bool {
+        self == .ilfordHP5Darkroom
+    }
 }
 
 public struct ArtboardPhotoGrade: Codable, Sendable, Equatable {
@@ -1057,6 +1097,10 @@ public struct ArtboardPhotoGrade: Codable, Sendable, Equatable {
     public let fade: Double?
     public let lut: ArtboardFilmLUT?
     public let lutIntensity: Double?
+    /// External film strength multiplier (0.0...1.0, default 1.0) wired for darkroom dial tuning.
+    public let lutStrengthScale: Double?
+    /// Pre-LUT optical Pro-Mist highlight bloom (0...1) that washes out harsh smartphone digital sharpening.
+    public let proMistBloom: Double?
     public let agxRollOff: Double?
     /// Pre-LUT dynamic shadow recovery (0...1) for backlit faces & crushed night shadows.
     public let shadowLift: Double?
@@ -1064,10 +1108,14 @@ public struct ArtboardPhotoGrade: Codable, Sendable, Equatable {
     public let highlightProtect: Double?
     /// Post-LUT film halation warm red-orange highlight bloom (0...1).
     public let halation: Double?
+    /// Highlight extraction threshold for halation (default 0.78; lowered to 0.72 for cinema darkroom packs).
+    public let halationThreshold: Double?
     /// Post-LUT restrained optical lens vignette (0...1, typical 0.08...0.12).
     public let vignette: Double?
     /// Post-LUT luminance-weighted silver halide film grain applied to photo pixels (0...1).
     public let grain: Double?
+    /// Optional atmospheric full-bleed blur plate radius (e.g. 68px) for diffused color-bleed backdrops.
+    public let atmosphericBlurRadius: Double?
 
     public init(
         exposure: Double? = nil,
@@ -1078,12 +1126,16 @@ public struct ArtboardPhotoGrade: Codable, Sendable, Equatable {
         fade: Double? = nil,
         lut: ArtboardFilmLUT? = nil,
         lutIntensity: Double? = nil,
+        lutStrengthScale: Double? = nil,
+        proMistBloom: Double? = nil,
         agxRollOff: Double? = nil,
         shadowLift: Double? = nil,
         highlightProtect: Double? = nil,
         halation: Double? = nil,
+        halationThreshold: Double? = nil,
         vignette: Double? = nil,
-        grain: Double? = nil
+        grain: Double? = nil,
+        atmosphericBlurRadius: Double? = nil
     ) {
         self.exposure = exposure
         self.temperature = temperature
@@ -1093,12 +1145,16 @@ public struct ArtboardPhotoGrade: Codable, Sendable, Equatable {
         self.fade = fade
         self.lut = lut
         self.lutIntensity = lutIntensity
+        self.lutStrengthScale = lutStrengthScale
+        self.proMistBloom = proMistBloom
         self.agxRollOff = agxRollOff
         self.shadowLift = shadowLift
         self.highlightProtect = highlightProtect
         self.halation = halation
+        self.halationThreshold = halationThreshold
         self.vignette = vignette
         self.grain = grain
+        self.atmosphericBlurRadius = atmosphericBlurRadius
     }
 }
 
@@ -1825,8 +1881,8 @@ public enum ArtboardFontRegistry {
             weights: [
                 .light: "STSongti-SC-Light",
                 .regular: "STSongti-SC-Regular",
-                .bold: "STSongti-SC-Bold",
-                .black: "STSongti-SC-Black",
+                .bold: "SourceHanSerifSC-Heavy",
+                .black: "SourceHanSerifSC-Heavy",
             ],
             italicWeights: [:]
         ),
@@ -2038,25 +2094,58 @@ public enum ArtboardFontRegistry {
         ),
     ]
 
-    private static let bundledFontFileBaseNames: [String] = [
-        "SmileySans-Oblique",
-        "InstrumentSerif-Regular",
-        "InstrumentSerif-Italic",
-        "JetBrainsMono-Regular",
-        "JetBrainsMono-Medium",
-        "JetBrainsMono-Bold",
+    public static let bundledChineseHeavySerifPostScriptName = "SourceHanSerifSC-Heavy"
+
+    private static let bundledFontFiles: [(baseName: String, ext: String)] = [
+        ("SourceHanSerifSC-Heavy-Subset", "otf"),
+        ("SmileySans-Oblique", "ttf"),
+        ("InstrumentSerif-Regular", "ttf"),
+        ("InstrumentSerif-Italic", "ttf"),
+        ("JetBrainsMono-Regular", "ttf"),
+        ("JetBrainsMono-Medium", "ttf"),
+        ("JetBrainsMono-Bold", "ttf"),
     ]
+
+    private static let fontGenLock = NSLock()
+    private static var _fontGeneration: Int = 0
+    public static var fontGeneration: Int {
+        fontGenLock.lock()
+        defer { fontGenLock.unlock() }
+        return _fontGeneration
+    }
 
     private static let bundledFontsRegistrationOnce: Int = {
         var registeredCount = 0
         let candidateBundles: [Bundle] = [Bundle.module, Bundle.main]
         var registeredPaths = Set<String>()
-        for name in bundledFontFileBaseNames {
+        for entry in bundledFontFiles {
             for bundle in candidateBundles {
-                let url = bundle.url(forResource: name, withExtension: "ttf", subdirectory: "Fonts")
-                    ?? bundle.url(forResource: name, withExtension: "ttf")
+                let url = bundle.url(forResource: entry.baseName, withExtension: entry.ext, subdirectory: "Fonts")
+                    ?? bundle.url(forResource: entry.baseName, withExtension: entry.ext)
                 if let url, registeredPaths.insert(url.path).inserted {
-                    if CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil) {
+                    var ok = false
+                    if let provider = CGDataProvider(url: url as CFURL),
+                       let cgFont = CGFont(provider)
+                    {
+                        var cfErr: Unmanaged<CFError>?
+                        if CTFontManagerRegisterGraphicsFont(cgFont, &cfErr) {
+                            ok = true
+                        } else if let err = cfErr?.takeRetainedValue() {
+                            // kCTFontManagerErrorAlreadyRegistered (105) counts as registered
+                            if CFErrorGetCode(err) == 105 {
+                                ok = true
+                            }
+                        }
+                    }
+                    if !ok {
+                        var urlErr: Unmanaged<CFError>?
+                        if CTFontManagerRegisterFontsForURL(url as CFURL, .process, &urlErr) {
+                            ok = true
+                        } else if let err = urlErr?.takeRetainedValue(), CFErrorGetCode(err) == 105 {
+                            ok = true
+                        }
+                    }
+                    if ok {
                         registeredCount += 1
                     }
                 }
@@ -2065,8 +2154,9 @@ public enum ArtboardFontRegistry {
         return registeredCount
     }()
 
-    /// Idempotently registers bundled SIL OFL-1.1 editorial fonts (`SmileySans`, `InstrumentSerif`, `JetBrainsMono`)
-    /// in-process via CoreText so both SwiftPM and iOS app targets render with zero fallback drift.
+    /// Idempotently registers bundled SIL OFL-1.1 editorial fonts (`SourceHanSerifSC-Heavy`, `SmileySans`,
+    /// `InstrumentSerif`, `JetBrainsMono`) in-process via CoreText so both headless SwiftPM and offline iOS devices
+    /// render crisp heavy Chinese serif headlines with zero PingFang fallback drift.
     @discardableResult
     public static func ensureBundledFontsRegistered() -> Int {
         bundledFontsRegistrationOnce
@@ -2076,7 +2166,8 @@ public enum ArtboardFontRegistry {
         specs[family]?.weights[weight] != nil
     }
 
-    /// Registers bundled OFL editorial fonts and triggers silent on-demand Core Text download of SongtiSC & KaitiSC.
+    /// Registers bundled OFL editorial fonts immediately and triggers silent on-demand Core Text download
+    /// of lighter SongtiSC & KaitiSC weights, posting `.folioZeroArtboardFontsDidUpdate` when ready so live canvases refresh.
     public static func prefetchOnDemandChineseFonts() {
         _ = ensureBundledFontsRegistered()
         let names = [
@@ -2090,7 +2181,20 @@ public enum ArtboardFontRegistry {
         let descriptors = names.map {
             CTFontDescriptorCreateWithNameAndSize($0 as CFString, 0)
         } as CFArray
-        CTFontDescriptorMatchFontDescriptorsWithProgressHandler(descriptors, nil) { _, _ in
+        CTFontDescriptorMatchFontDescriptorsWithProgressHandler(descriptors, nil) { state, _ in
+            if state == .didFinish {
+                fontGenLock.lock()
+                _fontGeneration &+= 1
+                let nextGen = _fontGeneration
+                fontGenLock.unlock()
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(
+                        name: .folioZeroArtboardFontsDidUpdate,
+                        object: nil,
+                        userInfo: ["generation": nextGen]
+                    )
+                }
+            }
             return true
         }
     }
@@ -2122,11 +2226,11 @@ public enum ArtboardFontRegistry {
         switch family {
         case .SongtiSC:
             switch weight {
-            case .light: return ["STSongti-SC-Light", "SongtiSC-Light", "STSong", "PingFangSC-Light"]
-            case .regular: return ["STSongti-SC-Regular", "SongtiSC-Regular", "STSong", "PingFangSC-Regular"]
-            case .bold: return ["STSongti-SC-Bold", "SongtiSC-Bold", "STSong", "PingFangSC-Semibold"]
-            case .black: return ["STSongti-SC-Black", "SongtiSC-Black", "STSongti-SC-Bold", "PingFangSC-Semibold"]
-            default: return ["STSongti-SC-Regular", "PingFangSC-Regular"]
+            case .light: return ["STSongti-SC-Light", "SongtiSC-Light", "STSong", bundledChineseHeavySerifPostScriptName, "PingFangSC-Light"]
+            case .regular: return ["STSongti-SC-Regular", "SongtiSC-Regular", "STSong", bundledChineseHeavySerifPostScriptName, "PingFangSC-Regular"]
+            case .bold: return [bundledChineseHeavySerifPostScriptName, "STSongti-SC-Bold", "SongtiSC-Bold", "STSong", "PingFangSC-Semibold"]
+            case .black: return [bundledChineseHeavySerifPostScriptName, "STSongti-SC-Black", "SongtiSC-Black", "STSongti-SC-Bold", "PingFangSC-Semibold"]
+            default: return ["STSongti-SC-Regular", bundledChineseHeavySerifPostScriptName, "PingFangSC-Regular"]
             }
         case .KaitiSC:
             switch weight {
@@ -2212,6 +2316,11 @@ public enum ArtboardFontRegistry {
         }
         return true
     }
+}
+
+public extension Notification.Name {
+    /// Posted on main thread whenever on-demand Chinese system fonts finish downloading so live canvases re-render.
+    static let folioZeroArtboardFontsDidUpdate = Notification.Name("com.foliozero.artboardFontsDidUpdate")
 }
 
 // MARK: - Complete SVG Path `d` Parser (M/m/L/l/H/h/V/v/Q/q/C/c/S/s/T/t/A/a/Z/z)

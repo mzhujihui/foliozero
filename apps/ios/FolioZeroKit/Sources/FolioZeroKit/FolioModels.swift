@@ -106,10 +106,11 @@ public enum PublishMode: String, Codable, Sendable, CaseIterable, Identifiable {
     }
 }
 
-/// Thirteen structurally distinct offline editorial & flagship美学 skeletons for the real-photo artboard.
+/// Fourteen structurally distinct offline editorial & flagship美学 skeletons for the real-photo artboard.
 public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable, Identifiable {
     case thisMoment = "this_moment"
     case coverBleed = "cover_bleed"
+    case atmosphericPlate = "atmospheric_plate"
     case colorField = "color_field"
     case typologyGrid = "typology_grid"
     case cinemaSequence = "cinema_sequence"
@@ -128,6 +129,7 @@ public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable
         switch self {
         case .thisMoment: return "这一刻"
         case .coverBleed: return "满版封面"
+        case .atmosphericPlate: return "弥散光影"
         case .colorField: return "色场对撞"
         case .typologyGrid: return "标本陈列"
         case .cinemaSequence: return "电影分镜"
@@ -145,10 +147,11 @@ public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable
     public var subtitle: String {
         switch self {
         case .thisMoment: return "主角大画面 · 比例适配随拍 · 克制留白"
-        case .coverBleed: return "满幅出血主视觉 · 极端字阶巨字 · 头顶景深穿字"
-        case .colorField: return "主图取色半幅色场 · 直角出血对撞 · 巨幅高反差排印"
+        case .coverBleed: return "100% 满幅出血 · 浮动画中画贴片 · 三层中西刊头"
+        case .atmosphericPlate: return "主图高斯弥散光晕底 · 悬浮厚白边冲印相纸"
+        case .colorField: return "主图取色撞色场 · 跨缝破格咬合 · 纸纤维肌理"
         case .typologyGrid: return "等大画廊标本方阵 · 居中紧裁 · 纯净白纸留白"
-        case .cinemaSequence: return "2.39:1 宽银幕叠帧 · 胶片光晕颗粒 · 电影微字幕"
+        case .cinemaSequence: return "2.39:1 宽银幕叠帧 · 朱红电影光晕 · 电影微字幕"
         case .polaroidNote: return "洁净白边冲印相纸 · 微倾错落 · 楷体边注"
         case .editorialDiptych: return "非对称画册对页 · 大小尺度反差 · 呼吸负空间"
         case .contactSheet: return "暗房深炭印样 · 比例底片条带 · 真实银盐颗粒"
@@ -156,7 +159,7 @@ public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable
         case .petJournal: return "高占比毛孩子主角 · 洁净暖白纸 · 护脸防裁"
         case .outingTicket: return "纪行单页排布 · 真实时间脉络 · 零废话注脚"
         case .fromStart: return "按先后顺序展开 · 主角格放大停顿"
-        case .magazinePage: return "纯净美术馆白墙 · 对称大呼吸留白 · 极细说明"
+        case .magazinePage: return "日系暖棉纸肌理 · 呼吸留白 · 三层中西刊头"
         }
     }
 
@@ -164,7 +167,7 @@ public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable
         switch self {
         case .diningReceipt, .petJournal, .outingTicket:
             return true
-        case .thisMoment, .coverBleed, .colorField, .typologyGrid, .cinemaSequence, .polaroidNote, .editorialDiptych, .contactSheet, .fromStart, .magazinePage:
+        case .thisMoment, .coverBleed, .atmosphericPlate, .colorField, .typologyGrid, .cinemaSequence, .polaroidNote, .editorialDiptych, .contactSheet, .fromStart, .magazinePage:
             return false
         }
     }
@@ -173,6 +176,103 @@ public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable
         let all = Self.allCases
         guard let idx = all.firstIndex(of: self) else { return .thisMoment }
         return all[(idx + 1) % all.count]
+    }
+}
+
+/// Five flagship all-in-one visual style packs combining Film LUT + Layout Architecture + Tactile Paper/Darkroom Material + Typography.
+/// Drives both single-page poster switching and whole-book multi-page zine restyling in one tap.
+public enum FolioStylePack: String, Codable, Sendable, CaseIterable, Identifiable {
+    case fujiCover = "fuji_cover"
+    case atmosphericPlate = "atmospheric_plate"
+    case colorFieldZine = "color_field_zine"
+    case wongKarWaiDarkroom = "wong_kar_wai_darkroom"
+    case kinfolkCottonBook = "kinfolk_cotton_book"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .fujiCover: return "富士封面刊"
+        case .atmosphericPlate: return "弥散光影集"
+        case .colorFieldZine: return "撞色独立志"
+        case .wongKarWaiDarkroom: return "王家卫暗房"
+        case .kinfolkCottonBook: return "日系棉纸册"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .fujiCover: return "富士负片 · 满幅画中画 · 三层刊头"
+        case .atmosphericPlate: return "柯达暖阳 · 弥散光晕底 · 悬浮相纸"
+        case .colorFieldZine: return "富士负片 · 跨界撞色场 · 棉纸纤维"
+        case .wongKarWaiDarkroom: return "电影2383 · 宽银幕叠帧 · 朱红光晕"
+        case .kinfolkCottonBook: return "日系清透 · 暖棉纸压纹 · 呼吸留白"
+        }
+    }
+
+    public var primaryLayout: RealPhotoArtboardLayoutKind {
+        switch self {
+        case .fujiCover: return .coverBleed
+        case .atmosphericPlate: return .atmosphericPlate
+        case .colorFieldZine: return .colorField
+        case .wongKarWaiDarkroom: return .cinemaSequence
+        case .kinfolkCottonBook: return .magazinePage
+        }
+    }
+
+    public var filmLUT: ArtboardFilmLUT {
+        switch self {
+        case .fujiCover: return .fujiClassicNeg
+        case .atmosphericPlate: return .kodakPortra400
+        case .colorFieldZine: return .fujiClassicNeg
+        case .wongKarWaiDarkroom: return .cinema2383TealAmber
+        case .kinfolkCottonBook: return .kinfolkAiryMist
+        }
+    }
+
+    public var defaultLutIntensity: Double {
+        switch self {
+        case .fujiCover: return 0.88
+        case .atmosphericPlate: return 0.88
+        case .colorFieldZine: return 0.88
+        case .wongKarWaiDarkroom: return 0.92
+        case .kinfolkCottonBook: return 0.86
+        }
+    }
+
+    public var defaultToneVariant: Int {
+        switch self {
+        case .fujiCover: return 0
+        case .atmosphericPlate: return 0
+        case .colorFieldZine: return 0
+        case .wongKarWaiDarkroom: return 2
+        case .kinfolkCottonBook: return 0
+        }
+    }
+
+    public var isDarkBackdrop: Bool {
+        self == .wongKarWaiDarkroom
+    }
+
+    public var next: FolioStylePack {
+        let all = Self.allCases
+        guard let idx = all.firstIndex(of: self) else { return .fujiCover }
+        return all[(idx + 1) % all.count]
+    }
+
+    public static func inferred(from layout: RealPhotoArtboardLayoutKind) -> FolioStylePack {
+        switch layout {
+        case .coverBleed, .thisMoment, .outingTicket, .fromStart:
+            return .fujiCover
+        case .atmosphericPlate, .polaroidNote, .petJournal, .diningReceipt:
+            return .atmosphericPlate
+        case .colorField:
+            return .colorFieldZine
+        case .cinemaSequence, .contactSheet:
+            return .wongKarWaiDarkroom
+        case .magazinePage, .typologyGrid, .editorialDiptych:
+            return .kinfolkCottonBook
+        }
     }
 }
 
@@ -243,6 +343,12 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
     public var useAsCarouselCover: Bool
     /// Subtle paper/ink tone variant index (0, 1, 2).
     public var toneVariantIndex: Int
+    /// Selected flagship all-in-one Style Pack (controls Film LUT + Layout + Tactile Material + Typography for single & multi-page).
+    public var stylePack: FolioStylePack?
+    /// Optional explicit film stock override (for darkroom dial / 1-tap film strip).
+    public var filmLUTOverride: ArtboardFilmLUT?
+    /// Optional external film intensity multiplier (0.0...1.0, default 1.0) wired for darkroom dial tuning.
+    public var filmIntensityScale: Double?
 
     public init(
         layoutKind: RealPhotoArtboardLayoutKind = .thisMoment,
@@ -252,7 +358,10 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
         hideAutoTitle: Bool = false,
         customFootNote: String? = nil,
         useAsCarouselCover: Bool = true,
-        toneVariantIndex: Int = 0
+        toneVariantIndex: Int = 0,
+        stylePack: FolioStylePack? = nil,
+        filmLUTOverride: ArtboardFilmLUT? = nil,
+        filmIntensityScale: Double? = nil
     ) {
         self.layoutKind = layoutKind
         self.selectedTokens = selectedTokens
@@ -262,10 +371,13 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
         self.customFootNote = customFootNote
         self.useAsCarouselCover = useAsCarouselCover
         self.toneVariantIndex = toneVariantIndex
+        self.stylePack = stylePack
+        self.filmLUTOverride = filmLUTOverride
+        self.filmIntensityScale = filmIntensityScale
     }
 
     private enum CodingKeys: String, CodingKey {
-        case layoutKind, selectedTokens, notesByAssetToken, customTitle, hideAutoTitle, customFootNote, useAsCarouselCover, toneVariantIndex
+        case layoutKind, selectedTokens, notesByAssetToken, customTitle, hideAutoTitle, customFootNote, useAsCarouselCover, toneVariantIndex, stylePack, filmLUTOverride, filmIntensityScale
     }
 
     public init(from decoder: Decoder) throws {
@@ -278,6 +390,9 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
         customFootNote = try c.decodeIfPresent(String.self, forKey: .customFootNote)
         useAsCarouselCover = try c.decodeIfPresent(Bool.self, forKey: .useAsCarouselCover) ?? true
         toneVariantIndex = try c.decodeIfPresent(Int.self, forKey: .toneVariantIndex) ?? 0
+        stylePack = try c.decodeIfPresent(FolioStylePack.self, forKey: .stylePack)
+        filmLUTOverride = try c.decodeIfPresent(ArtboardFilmLUT.self, forKey: .filmLUTOverride)
+        filmIntensityScale = try c.decodeIfPresent(Double.self, forKey: .filmIntensityScale)
     }
 
     /// Deterministic compact signature for cache isolation & export identity verification.
@@ -286,6 +401,7 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
             .sorted { $0.key < $1.key }
             .map { "\($0.key)=\($0.value)" }
             .joined(separator: ";")
+        let strengthStr = filmIntensityScale.map { String(format: "%.2f", $0) } ?? ""
         return [
             layoutKind.rawValue,
             selectedTokens.joined(separator: ","),
@@ -295,6 +411,9 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
             customFootNote ?? "",
             useAsCarouselCover ? "1" : "0",
             "\(toneVariantIndex)",
+            stylePack?.rawValue ?? "",
+            filmLUTOverride?.rawValue ?? "",
+            strengthStr,
         ].joined(separator: "|")
     }
 }

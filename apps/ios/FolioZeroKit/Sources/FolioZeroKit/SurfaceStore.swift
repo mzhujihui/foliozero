@@ -290,15 +290,15 @@ public final class SurfaceStore: ObservableObject {
     }
 
     /// One-tap whole-group style capsule from the main canvas (`原图 / 清透 / 暖阳 / 柔雾 / 黑白`).
-    /// Applies cleanly to the current active selection with automatic portrait/night protection,
-    /// pushes ONE unified undo entry (reverting reference + all targets + monochrome state together),
-    /// and remembers the preferred style locally by dominant scene category.
+    /// Covers ALL active photos across 1–18 frames (both Moments 9-grid and Multi-Page Deck!)
+    /// using skin-tone & night-glow damping instead of skipping non-hero portraits or night frames,
+    /// pushes ONE unified undo entry, and remembers the preferred style locally by dominant scene category.
     @discardableResult
     public func applyOneTapStylePreset(_ preset: DarkroomPreset) -> Int {
-        let activeCells = snapshot.plannedMomentsCells()
-        guard !activeCells.isEmpty else { return 0 }
-        let activeTokens = Set(activeCells.map(\.frame.assetToken))
-        let refToken = snapshot.coverAssetToken ?? activeCells.first!.frame.assetToken
+        let activeFrames = Array(snapshot.eligibleFrames.prefix(RealPhotoArtboardEngine.offlineDeckMaxPhotoCount))
+        guard !activeFrames.isEmpty else { return 0 }
+        let activeTokens = Set(activeFrames.map(\.assetToken))
+        let refToken = snapshot.coverAssetToken ?? activeFrames[0].assetToken
 
         pushUndoSnapshot(kind: .groupGrade, label: "撤销整组效果")
         gradeUndoStack.removeAll()
@@ -318,6 +318,10 @@ public final class SurfaceStore: ObservableObject {
                 }
                 if hadGrade { clearedCount += 1 }
             }
+            var draft = working.resolvedArtboardDraft()
+            draft.filmLUTOverride = nil
+            draft.filmIntensityScale = nil
+            working.artboardDraft = draft
             working.gradeStrategy = nil
             working.dataModel = working.dataModel.setting(value: nil, atPointer: "/gradeStrategy")
             working.projectRevision &+= 1
@@ -333,36 +337,27 @@ public final class SurfaceStore: ObservableObject {
         let targetGrade = preset.baseGrade
         let isMono = preset.isMonochrome
         var appliedCount = 0
-        var protectedPortraitCount = 0
-        var protectedNightCount = 0
+        var skinProtectedCount = 0
 
+        let refScene = working.frames.first(where: { $0.assetToken == refToken })?.sceneCategory
         for idx in working.frames.indices where activeTokens.contains(working.frames[idx].assetToken) {
             let frame = working.frames[idx]
             let token = frame.assetToken
             let isRef = (token == refToken)
 
-            // Automatically protect portrait skin tones & night warm glow (unless user selected monochrome or it's the reference itself)
+            // Apply unified film look to ALL 1–18 frames; protect portrait skin tones & night highlights via gentle damping
+            // rather than skipping frames completely!
             let isPortrait = frame.sceneCategory == .portrait || frame.containsPortrait == true
             let isNight = frame.sceneCategory == .nightScene
+            let sceneDamping: Double = (isRef || frame.sceneCategory == refScene) ? 1.0 : 0.85
+            let tempDamping: Double = (!isMono && isPortrait) ? (sceneDamping * 0.62) : sceneDamping
+            let contrastDamping: Double = (!isMono && isNight) ? (sceneDamping * 0.72) : sceneDamping
+            if !isMono && isPortrait { skinProtectedCount += 1 }
 
-            if !isRef && !isMono {
-                if isPortrait {
-                    protectedPortraitCount += 1
-                    continue
-                }
-                if isNight {
-                    protectedNightCount += 1
-                    continue
-                }
-            }
-
-            // Cross-lighting gentle damping (0.85x) for golden hour/indoor vs reference
-            let refScene = working.frames.first(where: { $0.assetToken == refToken })?.sceneCategory
-            let damping: Double = (isRef || frame.sceneCategory == refScene) ? 1.0 : 0.85
             let adjusted = GradingEngine.clampGrade(ManualGrade(
-                tempDeltaK: Int((Double(targetGrade.tempDeltaK) * damping).rounded()),
-                contrast: GradingEngine.roundTo(targetGrade.contrast * damping, decimals: 2),
-                fade: GradingEngine.roundTo(targetGrade.fade * damping, decimals: 2),
+                tempDeltaK: Int((Double(targetGrade.tempDeltaK) * tempDamping).rounded()),
+                contrast: GradingEngine.roundTo(targetGrade.contrast * contrastDamping, decimals: 2),
+                fade: GradingEngine.roundTo(targetGrade.fade * sceneDamping, decimals: 2),
                 grain: targetGrade.grain,
                 exposureEv: frame.manualGrade?.exposureEv
             ))
@@ -385,17 +380,14 @@ public final class SurfaceStore: ObservableObject {
         mutationGeneration += 1
         invalidateSessionConsent()
         recomputeGradeStrategy(referenceToken: refToken, overrideGrade: targetGrade)
-        recordPreferredStyle(preset, for: activeCells.map(\.frame))
+        recordPreferredStyle(preset, for: activeFrames)
         refreshAuditReport()
         persistToDisk()
 
-        var protectedNotes: [String] = []
-        if protectedPortraitCount > 0 { protectedNotes.append("人像保持自然肤色") }
-        if protectedNightCount > 0 { protectedNotes.append("夜景保留原本暖光") }
-        if protectedNotes.isEmpty {
-            statusBanner = "换成了「\(preset.displayName)」"
+        if skinProtectedCount > 0 {
+            statusBanner = "整组 \(appliedCount) 张换成了「\(preset.displayName)」· 肤色柔和保护"
         } else {
-            statusBanner = "换成了「\(preset.displayName)」· \(protectedNotes.joined(separator: "、"))"
+            statusBanner = "整组 \(appliedCount) 张换成了「\(preset.displayName)」"
         }
         return appliedCount
     }
@@ -843,14 +835,80 @@ public final class SurfaceStore: ObservableObject {
 
     public func setArtboardLayoutKind(_ kind: RealPhotoArtboardLayoutKind) {
         var draft = snapshot.resolvedArtboardDraft()
-        guard draft.layoutKind != kind || snapshot.curatedArtboardDocument != nil else { return }
+        guard draft.layoutKind != kind || draft.stylePack != nil || snapshot.curatedArtboardDocument != nil else { return }
         pushUndoSnapshot(kind: .relayout, label: "撤回换讲法")
         draft.layoutKind = kind
+        draft.stylePack = nil
         snapshot.artboardDraft = draft
         snapshot.curatedArtboardDocument = nil
         snapshot.projectRevision &+= 1
         mutationGeneration += 1
         invalidateTransientExportState()
+        persistToDisk()
+    }
+
+    /// Applies one of the 5 flagship all-in-one Style Packs (synchronizing Film LUT + Layout + Tactile Material + Typography)
+    /// across both single-page poster and whole-book multi-page deck.
+    public func setStylePack(_ pack: FolioStylePack) {
+        var draft = snapshot.resolvedArtboardDraft()
+        guard draft.stylePack != pack || draft.layoutKind != pack.primaryLayout || snapshot.curatedArtboardDocument != nil || snapshot.curatedArtboardDeck != nil else {
+            return
+        }
+        pushUndoSnapshot(kind: .relayout, label: "撤回切换流派")
+        draft.stylePack = pack
+        draft.layoutKind = pack.primaryLayout
+        draft.toneVariantIndex = pack.defaultToneVariant
+        draft.filmLUTOverride = nil
+        snapshot.artboardDraft = draft
+        snapshot.curatedArtboardDocument = nil
+        snapshot.curatedArtboardDeck = nil
+        snapshot.projectRevision &+= 1
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        persistToDisk()
+    }
+
+    /// Cycles through the 5 flagship Style Packs in-place (drives "换个感觉 ↻" for both single-page posters & multi-page decks).
+    @discardableResult
+    public func cycleStylePack() -> FolioStylePack {
+        let draft = snapshot.resolvedArtboardDraft()
+        let current = draft.stylePack ?? FolioStylePack.inferred(from: draft.layoutKind)
+        let nextPack = current.next
+        setStylePack(nextPack)
+        return nextPack
+    }
+
+    /// Sets or clears an explicit film stock LUT override (ready for Phase 1B darkroom film dial).
+    public func setFilmLUTOverride(_ lut: ArtboardFilmLUT?) {
+        var draft = snapshot.resolvedArtboardDraft()
+        guard draft.filmLUTOverride != lut else { return }
+        pushUndoSnapshot(kind: .groupGrade, label: "撤回换胶片")
+        draft.filmLUTOverride = lut
+        snapshot.artboardDraft = draft
+        snapshot.projectRevision &+= 1
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        persistToDisk()
+    }
+
+    /// Adjusts global film LUT strength multiplier (`0.0...1.0`, ready for Phase 1B darkroom concentration dial).
+    public func setFilmIntensityScale(_ scale: Double) {
+        let clamped = max(0.0, min(1.0, scale))
+        var draft = snapshot.resolvedArtboardDraft()
+        if let prev = draft.filmIntensityScale, abs(prev - clamped) < 0.005 { return }
+        draft.filmIntensityScale = clamped
+        snapshot.artboardDraft = draft
+        snapshot.projectRevision &+= 1
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        persistToDisk()
+    }
+
+    /// Updates ONLY the archive project list title without hijacking `narrativeAnchor` or the 3 factual artboard title candidates.
+    public func setProjectTitle(_ rawTitle: String) {
+        let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, snapshot.title != trimmed else { return }
+        snapshot.title = String(trimmed.prefix(48))
         persistToDisk()
     }
 

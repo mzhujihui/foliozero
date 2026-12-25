@@ -584,6 +584,9 @@ extension SurfaceStore {
                     localMetadata: analysis.localMetadataByToken
                 )
                 importedSceneDetection = sceneDetection
+                let initialPublishMode: PublishMode = eligibleCount >= RealPhotoArtboardEngine.offlineDeckMinPhotoCount
+                    ? .xiaohongshuCarousel
+                    : .artboardPoster
                 let newSnap = FolioSnapshot(
                     tripId: targetTripId,
                     threadId: "thread_\(targetTripId)",
@@ -591,7 +594,7 @@ extension SurfaceStore {
                     title: "这组照片",
                     narrativeAnchor: nil,
                     narrativeStyle: .editorialClassic,
-                    publishMode: .artboardPoster,
+                    publishMode: initialPublishMode,
                     frames: analysis.frames,
                     palette: initialPalette,
                     themePreference: self.snapshot.themePreference,
@@ -601,7 +604,8 @@ extension SurfaceStore {
                     projectRevision: 1,
                     artboardDraft: RealPhotoArtboardDraft(
                         layoutKind: sceneDetection.recommendedLayout,
-                        useAsCarouselCover: eligibleCount > 4
+                        useAsCarouselCover: eligibleCount > 4,
+                        stylePack: FolioStylePack.inferred(from: sceneDetection.recommendedLayout)
                     )
                 )
                 self.snapshot = newSnap

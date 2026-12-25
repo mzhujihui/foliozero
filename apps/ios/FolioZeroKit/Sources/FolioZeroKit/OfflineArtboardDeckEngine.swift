@@ -200,6 +200,7 @@ extension RealPhotoArtboardEngine {
         minimumPhotoCount: Int = offlineDeckMinPhotoCount,
         toneVariantOverride: Int? = nil,
         coverLayoutOverride: RealPhotoArtboardLayoutKind? = nil,
+        stylePackOverride: FolioStylePack? = nil,
         assetStore: LocalAssetStore = .shared,
         imageProvider: ((String) -> CGImage?)? = nil
     ) -> OfflineArtboardDeckResult? {
@@ -301,12 +302,16 @@ extension RealPhotoArtboardEngine {
             return base
         }()
 
-        // 3. Decide P1 Cover paradigm: Cover Kill (.coverBleed) or Color Field (.colorField)
+        // 3. Resolve active Style Pack & P1 Cover paradigm (wires "换个感觉 ↻" & 5 flagship Packs into whole-book restyling!)
+        let activeStylePack: FolioStylePack? = stylePackOverride ?? draft.stylePack
         let fingerprint = computeVisualStyleFingerprint(frames: deckFrames, hero: heroFrame)
         let heroChroma = dominantChromaScore(from: heroFrame.dominantPalette)
         let coverLayout: RealPhotoArtboardLayoutKind = {
-            if let explicit = coverLayoutOverride, (explicit == .coverBleed || explicit == .colorField) {
+            if let explicit = coverLayoutOverride {
                 return explicit
+            }
+            if let pack = activeStylePack {
+                return pack.primaryLayout
             }
             if draft.layoutKind == .colorField && heroChroma >= 0.16 {
                 return .colorField
@@ -321,7 +326,9 @@ extension RealPhotoArtboardEngine {
         let unifiedFilmStock = recommendedGroupFilmStock(
             frames: deckFrames,
             heroFrame: heroFrame,
-            layoutKind: detectedScene.recommendedLayout == .cinemaSequence ? .cinemaSequence : coverLayout
+            layoutKind: detectedScene.recommendedLayout == .cinemaSequence ? .cinemaSequence : coverLayout,
+            stylePack: activeStylePack,
+            lutOverride: draft.filmLUTOverride
         )
         let (allGrades, allEdgeClutters) = computeGroupPhotoGrades(
             frames: deckFrames,
@@ -331,7 +338,10 @@ extension RealPhotoArtboardEngine {
             snapshot: snapshot,
             assetStore: assetStore,
             imageProvider: imageProvider,
-            forcedFilmStock: unifiedFilmStock
+            forcedFilmStock: unifiedFilmStock,
+            stylePack: activeStylePack,
+            lutOverride: draft.filmLUTOverride,
+            filmIntensityScale: draft.filmIntensityScale
         )
 
         // 5. Authentic EXIF date & factual 3-candidate editorial titles (user title always wins)
@@ -458,13 +468,21 @@ extension RealPhotoArtboardEngine {
             : VerifiedHeroMatte(isAvailable: false, mode: .none, upperBandCoverage: 0, lowerBandCoverage: 0, mask: nil)
         let emptyMatte = VerifiedHeroMatte(isAvailable: false, mode: .none, upperBandCoverage: 0, lowerBandCoverage: 0, mask: nil)
 
-        // Derive unified base palette anchored to the entire deck's hero & toneVariant
-        let toneVariant = toneVariantOverride ?? draft.toneVariantIndex
+        // Derive unified base palette anchored to the entire deck's hero, Style Pack & toneVariant
+        let toneVariant: Int = {
+            if let explicit = toneVariantOverride { return explicit }
+            if let pack = activeStylePack, pack.isDarkBackdrop { return 2 }
+            return draft.toneVariantIndex
+        }()
+        let baseLayoutForPalette: RealPhotoArtboardLayoutKind = {
+            if let pack = activeStylePack { return pack.primaryLayout }
+            return .magazinePage
+        }()
         let unifiedBasePalette = derivePalette(
             from: deckFrames,
             heroFrame: heroFrame,
             toneVariantIndex: toneVariant,
-            layoutKind: .magazinePage
+            layoutKind: baseLayoutForPalette
         )
 
         // Decide which single middle page carries the secondary chapter title (max 2 big titles across entire deck!)
@@ -544,33 +562,82 @@ extension RealPhotoArtboardEngine {
 
             switch plan.kind {
             case .cover:
-                if plan.layout == .colorField {
+                switch plan.layout {
+                case .colorField:
                     built = buildColorFieldNodes(ctx)
                     direction = ArtboardDirection(
-                        title: "封面 · 色场对撞",
-                        concept: "多页画刊首封：主图提炼纯色场与直角出血主视觉",
+                        title: "封面 · 撞色独立志",
+                        concept: "多页画刊首封：主图提炼纯色场与跨缝破格主视觉",
                         voice: "独立潮刊",
-                        why: "以高反差纯色场与大字定下整本画刊主基调",
+                        why: "以高反差纯色场与三层刊头定下整本画刊主基调",
                         axes: ArtboardDirectionAxes(
                             layout: plan.layout.rawValue,
                             palette: pagePalette.name,
-                            type: "120–156pt 粗宋巨字",
+                            type: "InstrumentSerif 斜体锚 + 思源粗宋",
                             material: pagePalette.materialLabel,
                             density: .balanced,
                             voice: "画刊首封"
                         )
                     )
-                } else {
+                case .atmosphericPlate:
+                    built = buildAtmosphericPlateNodes(ctx)
+                    direction = ArtboardDirection(
+                        title: "封面 · 弥散光影集",
+                        concept: "多页画刊首封：主图高斯弥散光晕底与悬浮厚白边相纸",
+                        voice: "光影画册",
+                        why: "用弥散色彩光晕托起暖白相纸，瞬间定下温柔电影氛围",
+                        axes: ArtboardDirectionAxes(
+                            layout: plan.layout.rawValue,
+                            palette: pagePalette.name,
+                            type: "InstrumentSerif 斜体锚 + 思源粗宋",
+                            material: "弥散光晕底 × 暖白冲印相纸",
+                            density: .balanced,
+                            voice: "画刊首封"
+                        )
+                    )
+                case .cinemaSequence:
+                    built = buildCinemaSequenceNodes(ctx)
+                    direction = ArtboardDirection(
+                        title: "封面 · 王家卫暗房",
+                        concept: "多页画刊首封：深炭影院底 2.39:1 宽银幕与朱红胶片光晕",
+                        voice: "暗房电影",
+                        why: "以青绿暗部暖金高光和宽银幕叠帧定下浓郁电影基调",
+                        axes: ArtboardDirectionAxes(
+                            layout: plan.layout.rawValue,
+                            palette: pagePalette.name,
+                            type: "影院反白粗宋 + 电影微字幕",
+                            material: pagePalette.materialLabel,
+                            density: .balanced,
+                            voice: "画刊首封"
+                        )
+                    )
+                case .magazinePage:
+                    built = buildMagazinePageNodes(ctx)
+                    direction = ArtboardDirection(
+                        title: "封面 · 日系棉纸册",
+                        concept: "多页画刊首封：暖棉纸压纹肌理与非对称呼吸留白",
+                        voice: "棉纸画册",
+                        why: "以清透空气感胶片与棉纸质感开启轻盈翻页节奏",
+                        axes: ArtboardDirectionAxes(
+                            layout: plan.layout.rawValue,
+                            palette: pagePalette.name,
+                            type: "InstrumentSerif 斜体锚 + 思源粗宋",
+                            material: pagePalette.materialLabel,
+                            density: .airy,
+                            voice: "画刊首封"
+                        )
+                    )
+                default:
                     built = buildCoverBleedNodes(ctx)
                     direction = ArtboardDirection(
-                        title: "封面 · 封面一击",
-                        concept: "多页画刊首封：100% 满幅出血主视觉与巨幅标题",
+                        title: "封面 · 富士封面刊",
+                        concept: "多页画刊首封：100% 满幅出血主视觉与三层中西刊头",
                         voice: "先锋刊物",
                         why: "最强主图满幅出血建立首图统治力，开启整本翻页节奏",
                         axes: ArtboardDirectionAxes(
                             layout: plan.layout.rawValue,
                             palette: pagePalette.name,
-                            type: "120–168pt 粗宋巨字",
+                            type: "InstrumentSerif 斜体锚 + 思源粗宋",
                             material: pagePalette.materialLabel,
                             density: .balanced,
                             voice: "画刊首封"
@@ -652,6 +719,8 @@ extension RealPhotoArtboardEngine {
                 switch plan.layout {
                 case .magazinePage:
                     built = buildMagazinePageNodes(ctx)
+                case .atmosphericPlate:
+                    built = buildAtmosphericPlateNodes(ctx)
                 case .typologyGrid:
                     built = buildTypologyGridNodes(ctx)
                 case .cinemaSequence:
@@ -685,7 +754,8 @@ extension RealPhotoArtboardEngine {
             }
 
             let designSystem = buildDesignSystem(for: pagePalette, layoutKind: plan.layout)
-            let docId = "deck_\(snapshot.tripId)_p\(pageIdx + 1)_\(plan.layout.rawValue)_r\(snapshot.projectRevision)_t\(toneVariant)"
+            let packTag = activeStylePack?.rawValue ?? "auto"
+            let docId = "deck_\(snapshot.tripId)_\(packTag)_p\(pageIdx + 1)_\(plan.layout.rawValue)_r\(snapshot.projectRevision)_t\(toneVariant)"
             let doc = ArtboardDocument(
                 id: docId,
                 direction: direction,
@@ -1099,8 +1169,11 @@ extension RealPhotoArtboardEngine {
         if pageLayout == .cinemaSequence {
             return derivePalette(from: deckFrames, heroFrame: deckHero, toneVariantIndex: 2, layoutKind: .cinemaSequence)
         }
+        if pageLayout == .atmosphericPlate {
+            return derivePalette(from: deckFrames, heroFrame: deckHero, toneVariantIndex: toneVariant, layoutKind: .atmosphericPlate)
+        }
         if pageLayout == .colorField {
-            return derivePalette(from: deckFrames, heroFrame: deckHero, toneVariantIndex: toneVariant == 2 ? 2 : 0, layoutKind: .colorField)
+            return derivePalette(from: deckFrames, heroFrame: deckHero, toneVariantIndex: toneVariant, layoutKind: .colorField)
         }
         return basePalette
     }

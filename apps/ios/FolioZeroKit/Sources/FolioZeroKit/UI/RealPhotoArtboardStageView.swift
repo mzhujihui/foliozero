@@ -212,6 +212,11 @@ public struct RealPhotoArtboardStageView: View {
                 showSwapTray = false
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .folioZeroArtboardFontsDidUpdate)) { _ in
+            ArtboardNativeRenderer.shared.clearCaches()
+            lastRenderedKey = nil
+            scheduleRender(triggerHeroGuardFeedback: false)
+        }
         .sheet(item: $editingTextSession) { session in
             inlineTextEditorSheet(session: session)
                 .preferredColorScheme(palette.isDark ? .dark : .light)

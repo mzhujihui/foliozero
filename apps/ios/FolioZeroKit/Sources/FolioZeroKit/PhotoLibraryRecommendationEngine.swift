@@ -1746,8 +1746,9 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
         }
 
         if !store.isViewingEmptyLanding && !store.isReadOnlyDemoSession && store.snapshot.tripId != prevProjectId {
-            // Apply the honest date title from the recommended cluster if user hasn't set an anchor
-            _ = store.setNarrativeAnchor(card.title)
+            // Write recommended cluster name ONLY to project list title (`snapshot.title`),
+            // never hijacking `narrativeAnchor` so the 3 factual artboard title candidates (OCR / color mark / EXIF) remain intact!
+            store.setProjectTitle(card.title)
             prefStore.recordImportedProject(clusterId: card.id, projectId: store.snapshot.tripId)
             if card.totalClusterPhotoCount > targetIds.count {
                 store.setStatusBanner("已从 \(card.totalClusterPhotoCount) 张中精选 \(loadedItems.count) 张排好")

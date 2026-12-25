@@ -85,6 +85,10 @@ public struct FolioZeroRootView: View {
         store: SurfaceStore? = nil,
         recommendationController: PhotoLibraryRecommendationController? = nil
     ) {
+        // Register bundled SIL OFL heavy Chinese serif & editorial fonts on cold-launch frame 0
+        _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
+        ArtboardFontRegistry.prefetchOnDemandChineseFonts()
+
         _store = StateObject(wrappedValue: store ?? SurfaceStore.forAppLaunch())
         if let recommendationController {
             _recommendationController = StateObject(wrappedValue: recommendationController)

@@ -596,6 +596,14 @@ public enum ArtboardConstraintSolver {
 
             var (crop, facesOverflowed) = computeCropRect(photo: photo, asset: asset)
 
+            // Full-bleed diffused atmospheric backdrop (`role == .decor` + `atmosphericBlurRadius > 1`):
+            // verified decodable above, intentionally soft-blurred edge-to-edge without upscale shrink or face protection zones.
+            if photo.role == .decor && (photo.grade?.atmosphericBlurRadius ?? 0) > 1.0 {
+                crops[pathKey(item.path)] = crop
+                if let pid = photo.id { crops[pid] = crop }
+                continue
+            }
+
             // If zoom prevented holding all faces, drop zoom to 1.0 first
             if facesOverflowed && (photo.zoom ?? 1.0) > 1.0 {
                 let prevZoom = photo.zoom ?? 1.0
@@ -649,7 +657,8 @@ public enum ArtboardConstraintSolver {
                     var maxNonOverlappingBottom = doc.canvas.height
                     for sibling in flat where sibling.path != item.path {
                         if case .photo(let other) = sibling.node,
-                           other.matte == nil || other.matte == ArtboardMatteMode.none
+                           other.matte == nil || other.matte == ArtboardMatteMode.none,
+                           !(other.role == .decor && (other.grade?.atmosphericBlurRadius ?? 0) > 1.0)
                         {
                             let hOverlap = min(photo.x + photo.w, other.x + other.w) - max(photo.x, other.x)
                             if hOverlap > 8.0 && other.y >= oldMaxY - 6.0 {

@@ -357,9 +357,9 @@ public struct EditorialCarouselView: View {
         let snap = store.snapshot
         Task.detached(priority: .userInitiated) {
             guard let output = RealPhotoArtboardEngine.buildArtboard(from: snap) else { return }
-            var (cg, _) = RealPhotoArtboardEngine.render(output: output, scale: 0.65, strict: true)
+            var (cg, _) = RealPhotoArtboardEngine.render(output: output, scale: 0.85, strict: true)
             if cg == nil {
-                cg = RealPhotoArtboardEngine.render(output: output, scale: 0.65, strict: false).image
+                cg = RealPhotoArtboardEngine.render(output: output, scale: 0.85, strict: false).image
             }
             let ui = cg.map { UIImage(cgImage: $0) }
             await MainActor.run {
@@ -388,9 +388,9 @@ public struct EditorialCarouselView: View {
             var rendered: [Int: UIImage] = [:]
             var failed: Set<Int> = []
             for (idx, pageOut) in outputs.enumerated() {
-                var (cg, _) = RealPhotoArtboardEngine.render(output: pageOut, scale: 0.65, strict: true)
+                var (cg, _) = RealPhotoArtboardEngine.render(output: pageOut, scale: 0.85, strict: true)
                 if cg == nil {
-                    cg = RealPhotoArtboardEngine.render(output: pageOut, scale: 0.65, strict: false).image
+                    cg = RealPhotoArtboardEngine.render(output: pageOut, scale: 0.85, strict: false).image
                 }
                 if let cg {
                     rendered[idx] = UIImage(cgImage: cg)
@@ -505,6 +505,13 @@ public struct EditorialCarouselView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear {
+            refreshArtboardCoverIfNeeded()
+            refreshCuratedDeckIfNeeded()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .folioZeroArtboardFontsDidUpdate)) { _ in
+            ArtboardNativeRenderer.shared.clearCaches()
+            artboardCoverKey = nil
+            curatedDeckRenderKey = nil
             refreshArtboardCoverIfNeeded()
             refreshCuratedDeckIfNeeded()
         }

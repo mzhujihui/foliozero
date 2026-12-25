@@ -1871,9 +1871,12 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
         )
         XCTAssertEqual(deckResult.renderedPhotoCount, 8)
         let coverOut = try XCTUnwrap(deckResult.pageOutputs.first)
-        XCTAssertTrue(coverOut.suggestedTitles.contains("八张。"), "8-photo deck cover must suggest '八张。' (got \(coverOut.suggestedTitles))")
-        XCTAssertFalse(coverOut.suggestedTitles.contains("四张。"), "8-photo deck cover must NEVER truncate fallback count to '四张。'")
-        XCTAssertEqual(deckResult.deck.title, "八张。")
+        // Phase 1A: mechanical counters ("三张。/四张。/八张。/留白。/定格。/此帧。") are banned from giant cover title candidates!
+        let bannedFillerTitles: Set<String> = ["独幅。", "双帧。", "三张。", "四张。", "八张。", "十二张。", "留白。", "定格。", "此帧。"]
+        for cand in coverOut.suggestedTitles {
+            XCTAssertFalse(bannedFillerTitles.contains(cand), "Banned filler cover title '\(cand)' leaked into suggestedTitles")
+        }
+        XCTAssertFalse(bannedFillerTitles.contains(deckResult.deck.title))
 
         let (coverCG, coverReport) = RealPhotoArtboardEngine.render(
             output: coverOut,
@@ -1883,23 +1886,210 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
         )
         XCTAssertNotNil(coverCG)
         XCTAssertTrue(coverReport.unresolvedViolations.isEmpty, "Cover must render with zero violations: \(coverReport.unresolvedViolations)")
+    }
 
-        let title12 = RealPhotoArtboardEngine.generateFactualTitleCandidates(
-            frames: (0..<12).map { makeRealFrame(token: "asset://w2b/c12_\($0)", aspectRatio: 0.75, palette: ["#7D7F80"]) },
-            heroFrame: makeRealFrame(token: "asset://w2b/c12_0", aspectRatio: 0.75, palette: ["#7D7F80"]),
-            localMetadata: [:],
-            authenticDate: nil,
-            detectedScene: .generalFallback
-        )
-        XCTAssertEqual(title12.first, "十二张。")
+    // MARK: - Phase 1A Regression Suite: Bundled Heavy Serif, 5 True Film LUTs, 5 Style Packs & 7 Real-Device Disconnection Fixes
 
-        let title32 = RealPhotoArtboardEngine.generateFactualTitleCandidates(
-            frames: (0..<32).map { makeRealFrame(token: "asset://w2b/c32_\($0)", aspectRatio: 0.75, palette: ["#7D7F80"]) },
-            heroFrame: makeRealFrame(token: "asset://w2b/c32_0", aspectRatio: 0.75, palette: ["#7D7F80"]),
-            localMetadata: [:],
-            authenticDate: nil,
-            detectedScene: .generalFallback
+    func testPhase1ABundledSourceHanSerifHeavyRegistersAndRendersChineseGlyphsWithoutPingFangFallback() throws {
+        let count = ArtboardFontRegistry.ensureBundledFontsRegistered()
+        XCTAssertGreaterThanOrEqual(count, 1)
+        XCTAssertTrue(
+            ArtboardFontRegistry.isInstalledFont(postScriptName: ArtboardFontRegistry.bundledChineseHeavySerifPostScriptName),
+            "Bundled SIL OFL SourceHanSerifSC-Heavy must register via CoreText in headless SwiftPM"
         )
-        XCTAssertEqual(title32.first, "32 张。")
+        var didFallback = false
+        let ctFont = ArtboardFontRegistry.makeCTFont(
+            style: ArtboardResolvedTextStyle(
+                family: .SongtiSC,
+                weight: .black,
+                italic: false,
+                size: 72,
+                letterSpacing: 2.0,
+                lineHeight: 1.08,
+                fill: "ink"
+            ),
+            didFallback: &didFallback
+        )
+        XCTAssertFalse(didFallback, "SongtiSC .black must resolve to bundled SourceHanSerifSC-Heavy with zero PingFang fallback")
+        let resolvedPS = CTFontCopyPostScriptName(ctFont) as String
+        XCTAssertEqual(resolvedPS, "SourceHanSerifSC-Heavy")
+
+        let sampleChinese = "星期四傍晚富士封面刊弥散光影集撞色独立志王家卫暗房日系棉纸册誠品書店蓝翠绿琥珀"
+        XCTAssertTrue(
+            ArtboardFontRegistry.hasFullGlyphCoverage(text: sampleChinese, font: ctFont),
+            "Bundled SourceHanSerifSC-Heavy subset must cover core Chinese editorial & signage glyphs"
+        )
+    }
+
+    func testPhase1AFiveTrueFilmCubeLUTsHaveRealChannelDeltaAboveThreshold() throws {
+        for lut in ArtboardFilmLUT.flagshipStocks {
+            let entry = try XCTUnwrap(
+                ArtboardNativeRenderer.loadBundledCubeLUTData(lut),
+                "Missing bundled 33^3 .cube for \(lut.rawValue)"
+            )
+            XCTAssertEqual(entry.dimension, 33)
+            let dim = entry.dimension
+            let count = dim * dim * dim
+            XCTAssertEqual(entry.data.count, count * 4 * MemoryLayout<Float>.size)
+
+            var totalDelta = 0.0
+            entry.data.withUnsafeBytes { raw in
+                let floats = raw.bindMemory(to: Float.self)
+                var idx = 0
+                for bi in 0..<dim {
+                    let b = Double(bi) / Double(dim - 1)
+                    for gi in 0..<dim {
+                        let g = Double(gi) / Double(dim - 1)
+                        for ri in 0..<dim {
+                            let r = Double(ri) / Double(dim - 1)
+                            let ro = Double(floats[idx])
+                            let go = Double(floats[idx + 1])
+                            let bo = Double(floats[idx + 2])
+                            totalDelta += (abs(ro - r) + abs(go - g) + abs(bo - b)) / 3.0
+                            idx += 4
+                        }
+                    }
+                }
+            }
+            let meanDelta = totalDelta / Double(count)
+            XCTAssertGreaterThanOrEqual(
+                meanDelta,
+                0.06,
+                "Film LUT \(lut.rawValue) mean channel delta \(meanDelta) must be >= 0.06 (no near-identity LUTs!)"
+            )
+        }
+    }
+
+    @MainActor
+    func testPhase1AFivePlusPhotosImportDefaultsToMultiPageDeckAndDeckStyleShuffleMutatesOutput() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZero-P1A-5Plus-\(UUID().uuidString)", isDirectory: true)
+        let storageURL = dir.appendingPathComponent("folio-snapshot.json")
+        let assetStore = LocalAssetStore(baseDirectory: dir.appendingPathComponent("Assets", isDirectory: true))
+        let sampleURLs = LocalAssetStore.shared.builtInCuratedSampleTokens().compactMap {
+            LocalAssetStore.shared.builtInSampleURL(for: $0)
+        }
+        let sampleDatas = try sampleURLs.map { try Data(contentsOf: $0) }
+        XCTAssertGreaterThanOrEqual(sampleDatas.count, 6)
+
+        let store = SurfaceStore(
+            storageURL: storageURL,
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false,
+            startWithEmptyLandingWhenNoUserProject: true
+        )
+
+        // Import 6 distinct photos -> eligible >= 5 -> MUST default to .xiaohongshuCarousel (multi-page deck!)
+        let batch6 = (0..<6).map { idx -> (data: Data, fileExtension: String) in
+            var copy = sampleDatas[idx % sampleDatas.count]
+            copy.append(Data("P1A-UNIQUE-\(idx)".utf8))
+            return (data: copy, fileExtension: "jpg")
+        }
+        await store.importStreamingPhotoBatch(items: batch6, createNewProject: true)
+        XCTAssertGreaterThanOrEqual(store.snapshot.eligibleFrames.count, 5)
+        XCTAssertEqual(
+            store.snapshot.publishMode,
+            .xiaohongshuCarousel,
+            "Importing >= 5 eligible photos MUST default directly to Multi-Page Deck (.xiaohongshuCarousel)"
+        )
+
+        // Cycling Style Pack on Multi-Page Deck MUST genuinely mutate deck cover layout, unified LUT, and cache signature!
+        let beforeDeck = try XCTUnwrap(
+            RealPhotoArtboardEngine.buildOfflineNativeDeck(from: store.snapshot, assetStore: assetStore)
+        )
+        let initialPack = store.snapshot.resolvedArtboardDraft().stylePack ?? .fujiCover
+        var seenPacks = Set<FolioStylePack>([initialPack])
+        var seenCoverLayouts = Set<RealPhotoArtboardLayoutKind>([beforeDeck.pageLayouts[0]])
+        var seenLUTs = Set<ArtboardFilmLUT>([beforeDeck.unifiedFilmLUT])
+        var seenDocIds = Set<String>([beforeDeck.pageOutputs[0].document.id])
+
+        for _ in 0..<4 {
+            let nextPack = store.cycleStylePack()
+            seenPacks.insert(nextPack)
+            let updatedDeck = try XCTUnwrap(
+                RealPhotoArtboardEngine.buildOfflineNativeDeck(from: store.snapshot, assetStore: assetStore)
+            )
+            seenCoverLayouts.insert(updatedDeck.pageLayouts[0])
+            seenLUTs.insert(updatedDeck.unifiedFilmLUT)
+            seenDocIds.insert(updatedDeck.pageOutputs[0].document.id)
+        }
+        XCTAssertEqual(seenPacks.count, 5, "cycleStylePack must visit all 5 flagship Style Packs")
+        XCTAssertEqual(seenCoverLayouts.count, 5, "5 Style Packs must produce 5 distinct multi-page cover layouts")
+        XCTAssertGreaterThanOrEqual(seenLUTs.count, 4, "5 Style Packs must genuinely switch film LUTs across the whole deck")
+        XCTAssertEqual(seenDocIds.count, 5, "Each pack switch must invalidate deck render cache cleanly")
+
+        // Verify One-Tap Style Preset covers ALL eligible frames (up to 18) WITHOUT skipping portraits or night scenes!
+        for idx in store.snapshot.frames.indices {
+            if idx == 1 { store.snapshot.frames[idx].sceneCategory = .portrait; store.snapshot.frames[idx].containsPortrait = true }
+            if idx == 2 { store.snapshot.frames[idx].sceneCategory = .nightScene }
+        }
+        let applied = store.applyOneTapStylePreset(.kyotoGold)
+        XCTAssertEqual(applied, store.snapshot.eligibleFrames.count, "One-tap preset must cover ALL eligible frames including portraits & night shots")
+    }
+
+    func testPhase1APaletteToneVariantsMutateAllThreeTiersAndFiveStylePacksPassR1R4Cleanly() throws {
+        let heroCG = try makeSyntheticCGImage(width: 1400, height: 1050, r: 0.24, g: 0.48, b: 0.72)
+        let sub1CG = try makeSyntheticCGImage(width: 1050, height: 1400, r: 0.72, g: 0.56, b: 0.42)
+        let sub2CG = try makeSyntheticCGImage(width: 1400, height: 1050, r: 0.34, g: 0.56, b: 0.36)
+
+        let f0 = makeRealFrame(token: "asset://p1a/f0", aspectRatio: 1.33, palette: ["#2B629C", "#D6B588"])
+        let f1 = makeRealFrame(token: "asset://p1a/f1", aspectRatio: 0.75, palette: ["#B88864", "#2B629C"])
+        let f2 = makeRealFrame(token: "asset://p1a/f2", aspectRatio: 1.33, palette: ["#4A784E", "#DFD6C5"])
+        let frames = [f0, f1, f2]
+
+        // 1. Verify toneVariantIndex 0, 1, 2 produce 3 distinct palette signatures on previously short-circuited layouts!
+        for layout in [RealPhotoArtboardLayoutKind.colorField, .typologyGrid, .magazinePage] {
+            let p0 = RealPhotoArtboardEngine.derivePalette(from: frames, heroFrame: f0, toneVariantIndex: 0, layoutKind: layout)
+            let p1 = RealPhotoArtboardEngine.derivePalette(from: frames, heroFrame: f0, toneVariantIndex: 1, layoutKind: layout)
+            let p2 = RealPhotoArtboardEngine.derivePalette(from: frames, heroFrame: f0, toneVariantIndex: 2, layoutKind: layout)
+            let sigs = Set(["\(p0.paperHex)|\(p0.colorFieldHex)|\(p0.name)", "\(p1.paperHex)|\(p1.colorFieldHex)|\(p1.name)", "\(p2.paperHex)|\(p2.colorFieldHex)|\(p2.name)"])
+            XCTAssertEqual(sigs.count, 3, "Layout \(layout.rawValue) must produce 3 distinct tone variants across 0/1/2")
+        }
+
+        // 2. Verify all 5 FolioStylePacks build, strictly render 1200x1600 Display P3 with ZERO R1-R4 violations,
+        //    synchronize badgeText dynamically, and emit zero filler count titles!
+        let exifDate = Date(timeIntervalSince1970: 1_747_219_200) // 2025-05-14
+        let meta: [String: FrameLocalMetadata] = [
+            f0.assetToken: FrameLocalMetadata(capturedTimestamp: exifDate.timeIntervalSince1970, hasReliableCaptureTime: true),
+            f1.assetToken: FrameLocalMetadata(capturedTimestamp: exifDate.timeIntervalSince1970 + 60, hasReliableCaptureTime: true),
+            f2.assetToken: FrameLocalMetadata(capturedTimestamp: exifDate.timeIntervalSince1970 + 120, hasReliableCaptureTime: true),
+        ]
+        let snap = FolioSnapshot(
+            tripId: "p1a_five_packs",
+            publishMode: .artboardPoster,
+            frames: frames,
+            frameLocalMetadata: meta
+        )
+        let provider: (String) -> CGImage? = { tok in
+            if tok == f0.assetToken { return heroCG }
+            if tok == f1.assetToken { return sub1CG }
+            return sub2CG
+        }
+
+        for pack in FolioStylePack.allCases {
+            let out = try XCTUnwrap(
+                RealPhotoArtboardEngine.buildArtboard(
+                    from: snap,
+                    stylePackOverride: pack,
+                    imageProvider: provider
+                )
+            )
+            XCTAssertEqual(out.layoutKind, pack.primaryLayout)
+            XCTAssertTrue(
+                out.detectedScene.badgeText?.contains(pack.displayName) == true,
+                "badgeText must dynamically reflect active Style Pack \(pack.displayName)"
+            )
+            let (cg, report) = RealPhotoArtboardEngine.render(
+                output: out,
+                scale: 1.0,
+                strict: true,
+                imageProvider: provider
+            )
+            XCTAssertNotNil(cg, "Style Pack \(pack.rawValue) must render strictly")
+            XCTAssertTrue(
+                report.unresolvedViolations.isEmpty,
+                "Style Pack \(pack.rawValue) had unresolved R1-R4 violations: \(report.unresolvedViolations)"
+            )
+        }
     }
 }

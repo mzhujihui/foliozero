@@ -488,16 +488,25 @@ extension FolioZeroRootView {
     func adaptiveDNAShuffleRow(chromePalette: DarkroomPalette) -> some View {
         let dna = currentDNA
         let isArtboardMode = (store.snapshot.publishMode == .artboardPoster)
+        let isOfflineNativeDeck = (store.snapshot.publishMode == .xiaohongshuCarousel)
+            && RealPhotoArtboardEngine.shouldUseOfflineNativeDeck(for: store.snapshot)
         let artboardDraft = store.snapshot.resolvedArtboardDraft()
-        let badgeText = isArtboardMode
-            ? "\(artboardDraft.layoutKind.displayTitle) · \(artboardDraft.layoutKind.subtitle)"
-            : dna.badgeTitle
+        let activePack = artboardDraft.stylePack ?? FolioStylePack.inferred(from: artboardDraft.layoutKind)
+        let badgeText: String = {
+            if isArtboardMode {
+                return "\(artboardDraft.layoutKind.displayTitle) · \(artboardDraft.layoutKind.subtitle)"
+            }
+            if isOfflineNativeDeck {
+                return "\(activePack.displayName) · \(activePack.subtitle)"
+            }
+            return dna.badgeTitle
+        }()
 
         return HStack(spacing: 8) {
             HStack(spacing: 5) {
                 Text("✦")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(isArtboardMode ? chromePalette.copperAccent : Color(hex: dna.paperTheme.accentHex))
+                    .foregroundStyle((isArtboardMode || isOfflineNativeDeck) ? chromePalette.copperAccent : Color(hex: dna.paperTheme.accentHex))
                 Text(badgeText)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(chromePalette.secondaryText)
@@ -509,10 +518,10 @@ extension FolioZeroRootView {
             Button {
                 FolioHaptics.selection()
                 withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.36)) {
-                    if isArtboardMode {
-                        let nextKind = store.cycleArtboardLayoutKind()
+                    if isArtboardMode || isOfflineNativeDeck {
+                        let nextPack = store.cycleStylePack()
                         let hasPin = store.snapshot.userLockedCoverToken != nil
-                        presentToast(hasPin ? "换成了「\(nextKind.displayTitle)」· 守住了你定的主角" : "换成了「\(nextKind.displayTitle)」")
+                        presentToast(hasPin ? "换成了「\(nextPack.displayName)」· 守住了你定的主角" : "整本换成了「\(nextPack.displayName)」· \(nextPack.filmLUT.displayName)")
                     } else {
                         let next = store.cycleAdaptiveArchetype()
                         presentToast("换了一种感觉 · \(next.archetype.displayName)")

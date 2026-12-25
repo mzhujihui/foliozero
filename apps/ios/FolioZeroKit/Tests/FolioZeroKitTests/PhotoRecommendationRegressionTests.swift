@@ -455,6 +455,8 @@ final class PhotoRecommendationRegressionTests: XCTestCase {
         let imported = await controller.openOrImportRecommendation(card, into: store)
         XCTAssertTrue(imported)
         XCTAssertEqual(store.projectSummaries.count, 1)
+        XCTAssertEqual(store.snapshot.title, card.title, "Recommendation card title should write to snapshot.title")
+        XCTAssertNil(store.snapshot.narrativeAnchor, "Recommendation card MUST NOT overwrite narrativeAnchor or hijack 3 factual title candidates")
         XCTAssertEqual(store.snapshot.frames.count, 3)
         XCTAssertGreaterThanOrEqual(store.snapshot.eligibleFrames.count, 2)
 
