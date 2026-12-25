@@ -918,8 +918,50 @@ public struct XiaohongshuPostCopy: Sendable, Equatable {
 }
 
 public enum SocialCopyGenerator {
-    /// Generates truthful, restrained Moments copy strictly from the FROZEN selected grid frames.
-    /// Never references scenes outside the selected frames and never injects Kyoto / 35mm / guessed time into user photos.
+    private static func authenticDayAndPeriod(
+        frames: [SemanticFrame],
+        localMetadata: [String: FrameLocalMetadata],
+        calendar: Calendar = .current
+    ) -> (weekday: String, period: String, monthDay: String)? {
+        let dates: [Date] = frames.compactMap { frame in
+            guard let meta = localMetadata[frame.assetToken],
+                  meta.hasReliableCaptureTime,
+                  let ts = meta.capturedTimestamp
+            else {
+                return nil
+            }
+            return Date(timeIntervalSince1970: ts)
+        }.sorted()
+        guard let earliest = dates.first else { return nil }
+        let weekdays = ["", "周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+        let wd = weekdays[max(1, min(7, calendar.component(.weekday, from: earliest)))]
+        let hour = calendar.component(.hour, from: earliest)
+        let period: String = {
+            switch hour {
+            case 5..<9: return "清晨"
+            case 9..<12: return "上午"
+            case 12..<14: return "午间"
+            case 14..<17: return "午后"
+            case 17..<20: return "傍晚"
+            case 20..<24: return "夜里"
+            default: return "深夜"
+            }
+        }()
+        let m = calendar.component(.month, from: earliest)
+        let d = calendar.component(.day, from: earliest)
+        return (wd, period, "\(m)月\(d)日")
+    }
+
+    private static func sceneMoodHint(hasPortrait: Bool, hasNight: Bool, hasGolden: Bool) -> String? {
+        if hasPortrait && hasNight { return "灯亮起来的时候，刚好留了几张合影。" }
+        if hasNight { return "入夜后的灯光，比白天更耐看。" }
+        if hasGolden { return "傍晚的斜阳落下来，一切都慢了半拍。" }
+        if hasPortrait { return "有人在画面里，这趟才算完整。" }
+        return nil
+    }
+
+    /// Generates natural, lived-in Chinese short captions strictly from the FROZEN selected frames.
+    /// Zero tool-manual wording, zero hallucinated places/dates/stores.
     public static func momentsCaption(
         style: MomentsCopyStyle,
         narrativeAnchor: String?,
@@ -940,90 +982,83 @@ public enum SocialCopyGenerator {
         let hasNight = selected.contains { $0.sceneCategory == .nightScene }
         let hasPortrait = selected.contains { $0.sceneCategory == .portrait || $0.containsPortrait == true }
         let hasGolden = selected.contains { $0.sceneCategory == .goldenHour }
+        let authentic = isDemo ? nil : authenticDayAndPeriod(frames: selected, localMetadata: localMetadata)
         let chapters = isDemo ? [] : OnDevicePhotoAnalyzer.buildRealTimeChapters(frames: selected, metadataByToken: localMetadata)
-        let timeSpanText: String? = {
+        let timeText: String? = {
             guard !isDemo else { return nil }
+            if let authentic {
+                return "\(authentic.weekday)\(authentic.period)"
+            }
             if chapters.count >= 2, let first = chapters.first?.title, let last = chapters.last?.title, first != last {
                 return "从\(first)到\(last)"
             }
             return chapters.first?.title
         }()
 
-        // Built-in demo retains its authentic Kyoto sample context without forbidden jargon
+        // Built-in demo retains its authentic sample context without tool-manual phrasing
         if isDemo {
             let demoAnchor = anchor ?? BuiltInFixtures.defaultDemoTitle
             switch style {
             case .minimal:
                 if hasNight && hasGolden {
-                    return "\(demoAnchor)，从清晨走到夜色，挑出 \(count) 张留存。"
+                    return "\(demoAnchor)，从斜阳一直走到入夜，留了 \(count) 张喜欢的瞬间。"
                 }
-                return "\(demoAnchor)，挑出 \(count) 张慢下来的光影记录。"
+                return "\(demoAnchor)，慢慢走完一程，留下这 \(count) 张。"
             case .atmosphere:
-                var parts: [String] = ["沿着「\(demoAnchor)」挑出 \(count) 张。"]
-                if hasPortrait && hasNight {
-                    parts.append("日景走清透冷调，人像保持自然肤色，夜景保留原本暖灯。")
-                } else if hasNight {
-                    parts.append("白日线条干净利落，入夜后把暖光留给画面自己说话。")
-                } else if hasGolden {
-                    parts.append("在正午明影与黄昏斜阳之间，把安静的质感排成一组。")
-                } else {
-                    parts.append("只留下光线刚好落在心里的几张。")
-                }
-                return parts.joined()
+                return count == 9 ? "\(demoAnchor)。九张刚好，剩下的留在记忆里。" : "\(demoAnchor)。光线刚好，不多说。"
             case .whitespace:
-                return count == 9 ? "把这一程的光线，折成九格安静。" : "留白多一点，\(demoAnchor)就更像记忆本身。"
+                return "今日份「\(demoAnchor)」已存好，\(count) 张都舍不得删。"
             }
         }
 
-        // User-imported photos: 100% factual (only count, true EXIF time if present, actual scenes, user anchor)
+        // User-imported photos: 100% factual (only authentic EXIF weekday/period, frame count, real mood, user title)
+        let mood = sceneMoodHint(hasPortrait: hasPortrait, hasNight: hasNight, hasGolden: hasGolden)
         switch style {
-        case .minimal:
+        case .minimal: // 自然
+            if let anchor, let timeText {
+                return "\(timeText)的\(anchor)，留下这 \(count) 张。"
+            }
             if let anchor {
-                if let timeSpanText {
-                    return "\(anchor)，\(timeSpanText)，挑出 \(count) 张留下来。"
-                }
-                return "\(anchor)，挑出 \(count) 张留下来。"
+                if let mood { return "\(anchor)。\(mood)" }
+                return "\(anchor)，随手留下的 \(count) 个瞬间。"
             }
-            if let timeSpanText {
-                return "\(timeSpanText)，挑出 \(count) 张留下来。"
+            if let timeText {
+                if let mood { return "\(timeText)随手拍的 \(count) 张。\(mood)" }
+                return "\(timeText)，顺手留下这 \(count) 张。"
             }
-            return "这一组里，挑出 \(count) 张留下来。"
+            if let mood {
+                return "随手留下的 \(count) 张。\(mood)"
+            }
+            return "最近存下来的 \(count) 个瞬间，翻出来再看一眼。"
 
-        case .atmosphere:
-            var parts: [String] = []
+        case .atmosphere: // 克制
+            if let anchor, let timeText {
+                return "\(anchor) · \(timeText)。"
+            }
             if let anchor {
-                parts.append("「\(anchor)」挑出 \(count) 张。")
-            } else if let timeSpanText {
-                parts.append("\(timeSpanText)拍的一组照片，挑出 \(count) 张。")
-            } else {
-                parts.append("这一组挑出 \(count) 张。")
+                return count == 9 ? "\(anchor)，九格记下。" : "\(anchor)，留此 \(count) 帧。"
             }
-
-            if hasPortrait && hasNight {
-                parts.append("日景统一了色调，人像保留自然肤色，夜景也留着原本的灯光。")
-            } else if hasPortrait {
-                parts.append("整体统一了色调，有人像的几张保持自然肤色。")
-            } else if hasNight {
-                parts.append("白天画面调得清透，夜景保留原本的灯光氛围。")
-            } else if hasGolden {
-                parts.append("光线柔和，整组统一了干净的暖冷节奏。")
-            } else {
-                parts.append("去掉了重复和拍糊的，留下最清楚的几张。")
+            if let timeText {
+                return count == 9 ? "\(timeText)，九张刚好。" : "\(timeText)，留此 \(count) 帧。"
             }
-            return parts.joined()
+            return count == 9 ? "九格记下，刚好够看。" : "留这 \(count) 张，安静放好。"
 
-        case .whitespace:
+        case .whitespace: // 轻快
+            if let anchor, let timeText {
+                return "\(timeText)的小记｜\(anchor)，\(count) 张都好喜欢。"
+            }
             if let anchor {
-                return count == 9 ? "\(anchor)，九格刚好。" : "\(anchor)，\(count) 张刚好。"
+                return "\(anchor)，攒够 \(count) 张发个小记。"
             }
-            if let timeSpanText {
-                return count == 9 ? "\(timeSpanText)的九格记录。" : "\(timeSpanText)，留下这 \(count) 张。"
+            if let timeText {
+                return "\(timeText)的碎片凑齐 \(count) 张，存个档。"
             }
-            return count == 9 ? "挑出 9 张，刚好够看。" : "留下这 \(count) 张，刚好。"
+            return "翻相册攒出这 \(count) 张，今天份小记录。"
         }
     }
 
     public static func xiaohongshuCopy(
+        style: MomentsCopyStyle = .minimal,
         narrativeAnchor: String?,
         title: String,
         frames: [SemanticFrame],
@@ -1032,61 +1067,117 @@ public enum SocialCopyGenerator {
         localMetadata: [String: FrameLocalMetadata] = [:],
         isBuiltInDemo: Bool? = nil
     ) -> XiaohongshuPostCopy {
+        _ = totalInputCount
         let eligible = frames.filter { !$0.isCulled }
-        let totalCount = totalInputCount ?? frames.count
-        let culledCount = max(0, totalCount - eligible.count)
+        let count = max(1, eligible.count)
         let nightCount = eligible.filter { $0.sceneCategory == .nightScene }.count
         let portraitCount = eligible.filter { $0.sceneCategory == .portrait || $0.containsPortrait == true }.count
+        let goldenCount = eligible.filter { $0.sceneCategory == .goldenHour }.count
         let isDemo = isBuiltInDemo ?? (!eligible.isEmpty && eligible.allSatisfy { $0.assetToken.hasPrefix("asset://\(BuiltInFixtures.tripId)/") })
 
         let anchor = normalizedAnchor(narrativeAnchor: narrativeAnchor, fallbackTitle: title, isDemo: isDemo)
-        let chapters = isDemo ? [] : OnDevicePhotoAnalyzer.buildRealTimeChapters(frames: eligible, metadataByToken: localMetadata)
-        let timeTitle = chapters.first?.title
+        let authentic = isDemo ? nil : authenticDayAndPeriod(frames: eligible, localMetadata: localMetadata)
+        let timeLabel: String? = authentic.map { "\($0.weekday)\($0.period)" }
 
         let postTitle: String
+        let body: String
+
         if isDemo {
             let demoAnchor = anchor ?? "午后杉木与斜阳"
-            postTitle = "\(demoAnchor)｜\(slideCount) 页 3:4 精选图集"
-        } else if let anchor {
-            postTitle = "\(anchor)｜挑出 \(eligible.count) 张排成 \(slideCount) 页"
-        } else if let timeTitle {
-            postTitle = "\(timeTitle)记录｜挑出 \(eligible.count) 张排成 \(slideCount) 页"
+            switch style {
+            case .minimal:
+                postTitle = "\(demoAnchor)｜把这一程翻成 \(slideCount) 页"
+                body = "沿着老街慢慢走完的一天，从午后的木檐光影走到入夜的灯笼。\n翻着这 \(count) 张照片，好像风又吹过一遍。"
+            case .atmosphere:
+                postTitle = "\(demoAnchor) · \(slideCount) 页小记"
+                body = "留白多一点，光影就慢下来了。\n这 \(count) 张，够记住这一天。"
+            case .whitespace:
+                postTitle = "攒了 \(count) 张「\(demoAnchor)」发个存档"
+                body = "从白天逛到天黑，每张都舍不得删，干脆整理成 \(slideCount) 页慢慢翻。"
+            }
         } else {
-            postTitle = "挑出 \(eligible.count) 张照片，排成 \(slideCount) 页 3:4 图集"
-        }
+            let mood = sceneMoodHint(
+                hasPortrait: portraitCount > 0,
+                hasNight: nightCount > 0,
+                hasGolden: goldenCount > 0
+            )
+            switch style {
+            case .minimal: // 自然
+                if let anchor, let timeLabel {
+                    postTitle = "\(timeLabel)的\(anchor)"
+                } else if let anchor {
+                    postTitle = "\(anchor)｜这 \(count) 个瞬间"
+                } else if let timeLabel {
+                    postTitle = "\(timeLabel)随手记"
+                } else {
+                    postTitle = "最近喜欢的 \(count) 张照片"
+                }
+                var lines: [String] = []
+                if let timeLabel {
+                    lines.append("\(timeLabel)拍的一组照片，整理出这 \(count) 张，翻成 \(slideCount) 页留个档。")
+                } else {
+                    lines.append("翻了翻相册，把这 \(count) 张喜欢的瞬间收成 \(slideCount) 页。")
+                }
+                if let mood {
+                    lines.append(mood)
+                }
+                body = lines.joined(separator: "\n")
 
-        var lines: [String] = []
-        if culledCount > 0 {
-            lines.append("从 \(totalCount) 张里挑出 \(eligible.count) 张最清楚的，其余 \(culledCount) 张暂未选中，按节奏排成 \(slideCount) 页 3:4 卡片。")
-        } else {
-            lines.append("把这组 \(eligible.count) 张照片排成 \(slideCount) 页 3:4 留白卡片。")
-        }
+            case .atmosphere: // 克制
+                if let anchor {
+                    postTitle = "\(anchor) · \(slideCount) 页"
+                } else if let timeLabel {
+                    postTitle = "\(timeLabel) · 留此 \(count) 帧"
+                } else {
+                    postTitle = "留此 \(count) 帧"
+                }
+                var lines: [String] = []
+                if let authentic {
+                    lines.append("\(authentic.monthDay)，\(authentic.weekday)\(authentic.period)。")
+                }
+                lines.append(mood ?? "安静放好这 \(count) 张，不多解释。")
+                body = lines.joined(separator: "\n")
 
-        if portraitCount > 0 && nightCount > 0 {
-            lines.append("日景统一了色调，\(portraitCount) 张人像保留自然肤色，\(nightCount) 张夜景也保留原本灯光，整组翻下来很顺眼。")
-        } else if portraitCount > 0 {
-            lines.append("整体统一了色调，\(portraitCount) 张人像保持自然肤色，不偏色。")
-        } else if nightCount > 0 {
-            lines.append("日景统一了色调，\(nightCount) 张夜景单独保留原本灯光。")
-        } else {
-            lines.append("整组统一了色调，每页留了干净的白边和配色条。")
+            case .whitespace: // 轻快
+                if let anchor {
+                    postTitle = "存个档｜\(anchor)的 \(count) 张碎片"
+                } else if let timeLabel {
+                    postTitle = "\(timeLabel)的生活碎片（\(count)P）"
+                } else {
+                    postTitle = "今日份相册存档（\(count) 张）"
+                }
+                var lines: [String] = []
+                if let timeLabel {
+                    lines.append("\(timeLabel)攒下来的 \(count) 张，每张都挺喜欢，凑成 \(slideCount) 页刚好够翻。")
+                } else {
+                    lines.append("挑了 \(count) 张舍不得沉底的照片，拼成 \(slideCount) 页发出来透透气。")
+                }
+                if let mood {
+                    lines.append(mood)
+                }
+                body = lines.joined(separator: "\n")
+            }
         }
 
         var tags: [String]
         if isDemo {
-            tags = ["#照片排版", "#调色记录", "#京都漫步", "#极简留白"]
+            tags = ["#日常记录", "#摄影日记", "#京都漫步", "#生活碎片"]
         } else {
-            tags = ["#照片排版", "#调色记录", "#日常记录", "#极简留白"]
+            tags = ["#日常记录", "#生活碎片", "#摄影日记"]
         }
         if portraitCount > 0 {
-            tags.append("#人像摄影")
+            tags.append("#人像记录")
         } else if nightCount > 0 {
-            tags.append("#夜景记录")
+            tags.append("#夜色记录")
+        } else if goldenCount > 0 {
+            tags.append("#日落时分")
+        } else {
+            tags.append("#随手拍")
         }
 
         return XiaohongshuPostCopy(
             title: postTitle,
-            body: lines.joined(separator: "\n"),
+            body: body,
             hashtags: Array(tags.prefix(5))
         )
     }

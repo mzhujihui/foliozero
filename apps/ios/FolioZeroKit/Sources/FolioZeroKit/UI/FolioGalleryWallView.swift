@@ -279,7 +279,7 @@ public struct FolioGalleryWallView: View {
                     .tracking(FolioType.microTracking)
                     .foregroundStyle(palette.secondaryText)
                 Spacer()
-                Text(String(format: "%02d ROLLS", projects.count))
+                Text("\(projects.count) 组作品")
                     .font(FolioType.mono)
                     .monospacedDigit()
                     .foregroundStyle(palette.secondaryText)
@@ -289,14 +289,16 @@ public struct FolioGalleryWallView: View {
             HStack(alignment: .top, spacing: wallColumnSpacing) {
                 VStack(spacing: 18) {
                     ForEach(leftItems) { project in
-                        savedProjectWallCard(project: project, width: wallColumnWidth)
+                        let slotIdx = projects.firstIndex(where: { $0.projectId == project.projectId }) ?? 0
+                        savedProjectWallCard(project: project, projectIndex: slotIdx, width: wallColumnWidth)
                     }
                 }
                 .frame(maxWidth: .infinity)
 
                 VStack(spacing: 18) {
                     ForEach(rightItems) { project in
-                        savedProjectWallCard(project: project, width: wallColumnWidth)
+                        let slotIdx = projects.firstIndex(where: { $0.projectId == project.projectId }) ?? 0
+                        savedProjectWallCard(project: project, projectIndex: slotIdx, width: wallColumnWidth)
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -307,19 +309,19 @@ public struct FolioGalleryWallView: View {
         .accessibilityIdentifier("gallery_wall_saved_works")
     }
 
-    private func savedProjectWallCard(project: FolioProjectSummary, width: CGFloat) -> some View {
+    private func savedProjectWallCard(project: FolioProjectSummary, projectIndex: Int, width: CGFloat) -> some View {
         let cardH = (width * (4.0 / 3.0)).rounded()
         let countTag = project.selectedPhotoCount >= RealPhotoArtboardEngine.offlineDeckMinPhotoCount
-            ? String(format: "%02d 张 · 画刊", project.selectedPhotoCount)
-            : String(format: "%02d 张", max(1, project.selectedPhotoCount))
+            ? "\(project.selectedPhotoCount) 张 · 画刊"
+            : "\(max(1, project.selectedPhotoCount)) 张"
         let dateStr = Self.shortDateFormatter.string(from: project.updatedAt)
 
-        return Button {
-            FolioHaptics.trigger(.detent)
-            onOpenProject(project.projectId)
-        } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                ZStack(alignment: .topTrailing) {
+        return VStack(alignment: .leading, spacing: 8) {
+            ZStack {
+                Button {
+                    FolioHaptics.trigger(.detent)
+                    onOpenProject(project.projectId)
+                } label: {
                     Group {
                         if let rendered = renderedWallThumbnails[project.projectId] {
                             Image(uiImage: rendered)
@@ -353,20 +355,63 @@ public struct FolioGalleryWallView: View {
                         x: 0,
                         y: 10
                     )
+                }
+                .buttonStyle(FolioPhotoPressStyle())
 
-                    if project.selectedPhotoCount >= RealPhotoArtboardEngine.offlineDeckMinPhotoCount {
-                        Text(String(format: "%02dP", max(3, min(9, (project.selectedPhotoCount + 1) / 2))))
-                            .font(FolioType.monoSemibold)
-                            .monospacedDigit()
-                            .foregroundStyle(palette.studioPrimaryInk)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(Color.black.opacity(0.62))
-                            .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-                            .padding(8)
+                // Top-right page count badge for multi-page decks (plain Chinese: `3 页`)
+                if project.selectedPhotoCount >= RealPhotoArtboardEngine.offlineDeckMinPhotoCount {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            Text("\(max(3, min(9, (project.selectedPhotoCount + 1) / 2))) 页")
+                                .font(FolioType.monoSemibold)
+                                .monospacedDigit()
+                                .foregroundStyle(palette.studioPrimaryInk)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.black.opacity(0.62))
+                                .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                                .padding(8)
+                        }
+                        Spacer()
                     }
+                    .allowsHitTesting(false)
                 }
 
+                // Bottom-right direct share button (subtle frosted circle, zero guesswork)
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        Button {
+                            FolioHaptics.trigger(.detent)
+                            onShareProject(project.projectId)
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(palette.studioPrimaryInk)
+                                .frame(width: 28, height: 28)
+                                .background(Color.black.opacity(0.56))
+                                .clipShape(Circle())
+                                .overlay(
+                                    Circle()
+                                        .stroke(Color.white.opacity(0.24), lineWidth: 0.5)
+                                )
+                                .padding(8)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("分享「\(project.title)」")
+                        .accessibilityIdentifier("gallery_wall_share_\(project.projectId)")
+                    }
+                }
+            }
+            .frame(width: width, height: cardH)
+
+            Button {
+                FolioHaptics.trigger(.detent)
+                onOpenProject(project.projectId)
+            } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(project.title)
                         .font(FolioType.labelSemibold)
@@ -386,10 +431,10 @@ public struct FolioGalleryWallView: View {
                     }
                 }
                 .padding(.horizontal, 2)
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
         }
-        .buttonStyle(FolioPhotoPressStyle())
         .contextMenu {
             Button {
                 onOpenProject(project.projectId)
@@ -411,24 +456,58 @@ public struct FolioGalleryWallView: View {
                 Label("删除作品", systemImage: "trash")
             }
         }
-        .task(id: "\(project.projectId)|\(project.updatedAt.timeIntervalSince1970)") {
-            await renderProjectWallThumbnailIfNeeded(projectId: project.projectId)
+        .task(id: "\(project.projectId)|\(project.updatedAt.timeIntervalSince1970)|\(projectIndex)") {
+            await renderProjectWallThumbnailIfNeeded(projectId: project.projectId, projectIndex: projectIndex)
         }
         .accessibilityLabel("\(project.title)，\(countTag)")
         .accessibilityIdentifier("gallery_wall_project_\(project.projectId)")
     }
 
-    private func renderProjectWallThumbnailIfNeeded(projectId: String) async {
+    private func renderProjectWallThumbnailIfNeeded(projectId: String, projectIndex: Int) async {
         guard renderedWallThumbnails[projectId] == nil, !renderingProjectIds.contains(projectId) else { return }
-        guard let snap = store.loadPersistedSnapshot(projectId: projectId),
+        guard var snap = store.loadPersistedSnapshot(projectId: projectId),
               !snap.eligibleFrames.isEmpty
         else { return }
+
+        // Avoid identical-looking adjacent wall covers when multiple saved rolls share the same default cover photo & pack.
+        let projects = store.projectSummaries
+        if projectIndex > 0, let myCover = snap.coverAssetToken ?? snap.eligibleFrames.first?.assetToken {
+            let myHash = LocalAssetStore.shared.contentHash(for: myCover) ?? myCover
+            let curDraft = snap.resolvedArtboardDraft()
+            let myPack = curDraft.stylePack ?? FolioStylePack.inferred(from: curDraft.layoutKind)
+            var earlierMatches = 0
+            for prevIdx in 0..<projectIndex {
+                let prevSummary = projects[prevIdx]
+                let prevHash = prevSummary.coverAssetToken.flatMap { LocalAssetStore.shared.contentHash(for: $0) } ?? prevSummary.coverAssetToken
+                if prevHash == myHash {
+                    earlierMatches += 1
+                }
+            }
+            if earlierMatches > 0 {
+                // First try alternating to another distinct eligible frame inside this roll if user hasn't locked the cover
+                let eligible = snap.eligibleFrames
+                if snap.userLockedCoverToken == nil, eligible.count > 1 {
+                    let altFrame = eligible[earlierMatches % eligible.count]
+                    snap.userLockedCoverToken = altFrame.assetToken
+                }
+                // Also diversify visual style pack on display card if default pack collided
+                let allPacks = FolioStylePack.allCases
+                if let curIdx = allPacks.firstIndex(of: myPack) {
+                    var draft = snap.resolvedArtboardDraft()
+                    let nextPack = allPacks[(curIdx + earlierMatches) % allPacks.count]
+                    draft.stylePack = nextPack
+                    draft.layoutKind = nextPack.primaryLayout
+                    snap.artboardDraft = draft
+                }
+            }
+        }
 
         renderingProjectIds.insert(projectId)
         defer { renderingProjectIds.remove(projectId) }
 
+        let snapshotForRender = snap
         let uiImg: UIImage? = await Task.detached(priority: .utility) { () -> UIImage? in
-            guard let output = RealPhotoArtboardEngine.buildArtboard(from: snap) else { return nil }
+            guard let output = RealPhotoArtboardEngine.buildArtboard(from: snapshotForRender) else { return nil }
             let (cg, _) = RealPhotoArtboardEngine.render(
                 output: output,
                 scale: 0.36,
@@ -513,7 +592,7 @@ public struct FolioGalleryWallView: View {
             onSelectRecommendation(card)
         } label: {
             HStack(spacing: 0) {
-                // Left darkroom 35mm canister cap with sprocket markers
+                // Left darkroom film canister cap (clean sprocket markers without cryptic `R01` jargon)
                 VStack(spacing: 4) {
                     ForEach(0..<3, id: \.self) { _ in
                         RoundedRectangle(cornerRadius: 1, style: .continuous)
@@ -521,7 +600,7 @@ public struct FolioGalleryWallView: View {
                             .frame(width: 6, height: 4)
                     }
                     Spacer(minLength: 2)
-                    Text(String(format: "R%02d", rollNumber))
+                    Text(String(format: "%02d", rollNumber))
                         .font(FolioType.monoSemibold)
                         .monospacedDigit()
                         .foregroundStyle(palette.studioCopperInk)
@@ -615,7 +694,7 @@ public struct FolioGalleryWallView: View {
                     .tracking(FolioType.microTracking)
                     .foregroundStyle(palette.secondaryText)
                 Spacer()
-                Text("03 SAMPLES")
+                Text("3 组样片")
                     .font(FolioType.mono)
                     .monospacedDigit()
                     .foregroundStyle(palette.secondaryText)

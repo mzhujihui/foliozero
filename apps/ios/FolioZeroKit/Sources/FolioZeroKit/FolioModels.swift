@@ -429,7 +429,7 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
     }
 }
 
-/// Three restrained caption tones for WeChat Moments 9-grid publishing.
+/// Three natural, life-grounded caption tones for Xiaohongshu & WeChat Moments publishing.
 public enum MomentsCopyStyle: String, Codable, Sendable, CaseIterable, Identifiable {
     case minimal = "minimal"
     case atmosphere = "atmosphere"
@@ -439,9 +439,9 @@ public enum MomentsCopyStyle: String, Codable, Sendable, CaseIterable, Identifia
 
     public var label: String {
         switch self {
-        case .minimal: return "简短一句"
-        case .atmosphere: return "氛围记录"
-        case .whitespace: return "留白一句"
+        case .minimal: return "自然"
+        case .atmosphere: return "克制"
+        case .whitespace: return "轻快"
         }
     }
 }

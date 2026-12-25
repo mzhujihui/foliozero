@@ -236,12 +236,12 @@ public struct RecommendedAlbumCard: Identifiable, Sendable, Equatable {
         self.sampleCount = sampleCount
     }
 
-    /// Compact single-line 35mm film canister readout (e.g. `06 EXP · 17:20`) free of duplicate photo-count wording.
+    /// Compact single-line plain-Chinese film canister readout (e.g. `6 张 · 17:20`).
     public func compactFilmCanisterMeta(calendar: Calendar = .current) -> String {
         let comps = calendar.dateComponents([.hour, .minute], from: earliestCreationDate)
         let hh = comps.hour ?? 0
         let mm = comps.minute ?? 0
-        return String(format: "%02d EXP · %02d:%02d", totalClusterPhotoCount, hh, mm)
+        return String(format: "%d 张 · %02d:%02d", totalClusterPhotoCount, hh, mm)
     }
 }
 
@@ -490,6 +490,13 @@ public final class RecommendationLocalPreferenceStore: @unchecked Sendable {
 
 // MARK: - Provider Protocol (Cross-Platform Abstraction for macOS SwiftPM Tests & iOS PhotoKit)
 
+public enum PhotoOriginalAvailability: Sendable, Equatable {
+    case locallyAvailable
+    case cloudOnly
+    case unavailable
+    case cancelled
+}
+
 public protocol PhotoLibraryRecommendationProvider: AnyObject, Sendable {
     func currentAuthorizationStatus() -> PhotoRecommendationAccessStatus
     func requestReadWriteAuthorization() async -> PhotoRecommendationAccessStatus
@@ -500,6 +507,8 @@ public protocol PhotoLibraryRecommendationProvider: AnyObject, Sendable {
         for candidate: PhotoCandidateAsset,
         targetPixelSize: Int
     ) async -> PhotoThumbnailFetchResult
+    /// Lightweight availability check (zero full-image buffer retention) to separate local originals vs iCloud-only assets.
+    func checkOriginalAvailability(localIdentifier: String) async -> PhotoOriginalAvailability
     /// Fetches original image bytes for Stage 3 import. `allowNetwork` is false during fast local pre-check.
     func fetchOriginalImageData(
         localIdentifier: String,
@@ -508,6 +517,16 @@ public protocol PhotoLibraryRecommendationProvider: AnyObject, Sendable {
     func startObservingLibraryChanges(_ handler: @escaping @Sendable () -> Void)
     func stopObservingLibraryChanges()
     func presentLimitedLibraryPicker()
+}
+
+public extension PhotoLibraryRecommendationProvider {
+    func checkOriginalAvailability(localIdentifier: String) async -> PhotoOriginalAvailability {
+        let res = await fetchOriginalImageData(localIdentifier: localIdentifier, allowNetwork: false)
+        if res.cancelled { return .cancelled }
+        if let data = res.imageData, !data.isEmpty { return .locallyAvailable }
+        if res.isInCloudOnly { return .cloudOnly }
+        return .unavailable
+    }
 }
 
 // MARK: - Stage 1 & Stage 2 Pure-Swift Clustering, Anti-Spam & DNA Prediction Engine
@@ -1619,10 +1638,11 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
             }
         }
 
-        // Phase 3A: Fast local-only pass (0 network) to separate local originals vs iCloud-only assets
-        var loadedItems: [(data: Data, fileExtension: String)] = []
+        // Phase 3A: Zero-buffer availability pass (0 network, 0 retained raw image bytes)
+        // to separate local originals vs iCloud-only assets without hoarding up to 18 full originals in RAM.
+        var localReadyIds: [String] = []
         var cloudOnlyIds: [String] = []
-        var failedCount = 0
+        var unavailableCount = 0
 
         for (idx, assetId) in targetIds.enumerated() {
             guard !Task.isCancelled,
@@ -1638,19 +1658,21 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
                 cardTitle: card.title,
                 currentIndex: idx + 1,
                 totalCount: targetIds.count,
-                message: "正在读取本机照片 \(idx + 1)/\(targetIds.count)…",
-                localReadyCount: loadedItems.count,
+                message: "正在检查本机原图 \(idx + 1)/\(targetIds.count)…",
+                localReadyCount: localReadyIds.count,
                 pendingCloudCount: cloudOnlyIds.count
             )
 
-            let res = await provider.fetchOriginalImageData(localIdentifier: assetId, allowNetwork: false)
-            if res.cancelled { return false }
-            if let data = res.imageData, !data.isEmpty {
-                loadedItems.append((data: data, fileExtension: res.fileExtension))
-            } else if res.isInCloudOnly {
+            let availability = await provider.checkOriginalAvailability(localIdentifier: assetId)
+            switch availability {
+            case .cancelled:
+                return false
+            case .locallyAvailable:
+                localReadyIds.append(assetId)
+            case .cloudOnly:
                 cloudOnlyIds.append(assetId)
-            } else {
-                failedCount += 1
+            case .unavailable:
+                unavailableCount += 1
             }
         }
 
@@ -1663,16 +1685,17 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
         }
 
         // Phase 3B: If some originals are only in iCloud, ask the user explicitly before touching network
+        var allowCloudDownload = false
         if !cloudOnlyIds.isEmpty {
             activeImportProgress = RecommendationImportProgress(
                 cardId: card.id,
                 cardTitle: card.title,
-                currentIndex: loadedItems.count,
+                currentIndex: localReadyIds.count,
                 totalCount: targetIds.count,
-                message: loadedItems.isEmpty
+                message: localReadyIds.isEmpty
                     ? "这组 \(cloudOnlyIds.count) 张照片的原图还在 iCloud 云端，需要下载后排版"
-                    : "本机已有 \(loadedItems.count) 张，另有 \(cloudOnlyIds.count) 张原图在 iCloud 云端",
-                localReadyCount: loadedItems.count,
+                    : "本机已有 \(localReadyIds.count) 张，另有 \(cloudOnlyIds.count) 张原图在 iCloud 云端",
+                localReadyCount: localReadyIds.count,
                 pendingCloudCount: cloudOnlyIds.count,
                 isAwaitingCloudChoice: true
             )
@@ -1693,34 +1716,9 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
             case .cancel:
                 return false
             case .localOnly:
-                break
+                allowCloudDownload = false
             case .downloadFromCloud:
-                for (cIdx, cloudId) in cloudOnlyIds.enumerated() {
-                    guard !Task.isCancelled,
-                          myImportGen == importGeneration,
-                          myPermGen == permissionGeneration,
-                          provider.currentAuthorizationStatus().canReadLibrary
-                    else {
-                        return false
-                    }
-                    activeImportProgress = RecommendationImportProgress(
-                        cardId: card.id,
-                        cardTitle: card.title,
-                        currentIndex: loadedItems.count + 1,
-                        totalCount: targetIds.count,
-                        message: "正在从 iCloud 下载原图 \(cIdx + 1)/\(cloudOnlyIds.count)…",
-                        localReadyCount: loadedItems.count,
-                        pendingCloudCount: cloudOnlyIds.count - cIdx,
-                        isAwaitingCloudChoice: false
-                    )
-                    let res = await provider.fetchOriginalImageData(localIdentifier: cloudId, allowNetwork: true)
-                    if res.cancelled { return false }
-                    if let data = res.imageData, !data.isEmpty {
-                        loadedItems.append((data: data, fileExtension: res.fileExtension))
-                    } else {
-                        failedCount += 1
-                    }
-                }
+                allowCloudDownload = true
             }
         }
 
@@ -1732,19 +1730,73 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
             return false
         }
 
-        guard !loadedItems.isEmpty else {
+        // Preserve original card photo order while tagging each item with whether network fetch is allowed
+        let localReadySet = Set(localReadyIds)
+        let cloudOnlySet = Set(cloudOnlyIds)
+        var scheduledTargets: [(localIdentifier: String, allowNetwork: Bool)] = []
+        scheduledTargets.reserveCapacity(localReadyIds.count + (allowCloudDownload ? cloudOnlyIds.count : 0))
+        for assetId in targetIds {
+            if localReadySet.contains(assetId) {
+                scheduledTargets.append((assetId, false))
+            } else if allowCloudDownload && cloudOnlySet.contains(assetId) {
+                scheduledTargets.append((assetId, true))
+            }
+        }
+
+        guard !scheduledTargets.isEmpty else {
             store.setStatusBanner("这组照片暂时无法读取，原作品保持不变")
             return false
         }
 
-        // Hand off to SurfaceStore's streaming pipeline (creates isolated project with Display P3 2048px working copies).
-        // If cancelled or all frames fail to decode, SurfaceStore leaves prior project 100% untouched and removes temp copies.
+        // Dismiss modal progress overlay so SurfaceStore's streaming first-frame developing stage is visible immediately.
+        if myImportGen == importGeneration {
+            activeImportProgress = nil
+        }
+
+        // Phase 3C: True bounded-concurrency streaming import (<= 2 concurrent originals in flight).
+        // Each photo is fetched on demand, downsampled to a <=2048px Display P3 working copy, written to disk,
+        // and its raw buffer released immediately — NEVER hoarding all 18 originals in memory!
+        let providerRef = self.provider
+        let streamingSources: [StreamingImportItemSource] = scheduledTargets.enumerated().map { idx, target in
+            let cachedThumb = self.cachedThumbnail(for: target.localIdentifier)
+            let fastPreview: (@Sendable () async -> CGImage?)? = cachedThumb.map { thumb in
+                { @Sendable in thumb }
+            }
+            return StreamingImportItemSource(
+                originalIndex: idx,
+                fileExtension: "jpg",
+                loadItem: {
+                    guard !Task.isCancelled,
+                          providerRef.currentAuthorizationStatus().canReadLibrary
+                    else {
+                        return .failed
+                    }
+                    let res = await providerRef.fetchOriginalImageData(
+                        localIdentifier: target.localIdentifier,
+                        allowNetwork: target.allowNetwork
+                    )
+                    if res.cancelled {
+                        return .failed
+                    }
+                    if let data = res.imageData, !data.isEmpty {
+                        return .data(data)
+                    }
+                    if res.isInCloudOnly {
+                        return .cloudUnavailable
+                    }
+                    return .failed
+                },
+                loadFastLocalPreview: fastPreview
+            )
+        }
+
         let prevProjectId = store.snapshot.tripId
-        await store.importStreamingPhotoBatch(
-            items: loadedItems,
+        let importTask = store.startStreamingImport(
+            sources: streamingSources,
             createNewProject: true,
-            externalFailedCount: failedCount
+            externalFailedCount: unavailableCount
         )
+        await importTask.value
 
         guard !Task.isCancelled,
               myImportGen == importGeneration,
@@ -1759,7 +1811,7 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
             store.setProjectTitle(card.title)
             prefStore.recordImportedProject(clusterId: card.id, projectId: store.snapshot.tripId)
             if card.totalClusterPhotoCount > targetIds.count {
-                store.setStatusBanner("已从 \(card.totalClusterPhotoCount) 张中精选 \(loadedItems.count) 张排好")
+                store.setStatusBanner("已从 \(card.totalClusterPhotoCount) 张中精选 \(store.snapshot.frames.count) 张排好")
             }
             return true
         }
@@ -1982,6 +2034,32 @@ public final class SystemPhotoLibraryRecommendationProvider: NSObject, PhotoLibr
             isDepthEffect: candidate.isDepthEffect
         )
         return PhotoThumbnailFetchResult(probe: probe, thumbnailImage: cgImage)
+    }
+
+    public func checkOriginalAvailability(localIdentifier: String) async -> PhotoOriginalAvailability {
+        guard currentAuthorizationStatus().canReadLibrary else {
+            return .cancelled
+        }
+        let assets = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
+        guard let asset = assets.firstObject else {
+            return .unavailable
+        }
+        // Zero-byte metadata probe via PHAssetResource so checking 18 items never allocates raw image buffers.
+        let resources = PHAssetResource.assetResources(for: asset)
+        let primaryResource = resources.first(where: { $0.type == .fullSizePhoto })
+            ?? resources.first(where: { $0.type == .photo })
+            ?? resources.first
+        if let primaryResource,
+           let locallyAvailable = primaryResource.value(forKey: "locallyAvailable") as? Bool
+        {
+            return locallyAvailable ? .locallyAvailable : .cloudOnly
+        }
+        // Fallback when OS omits KVC flag: lightweight local-only check without retaining bytes
+        let probe = await fetchOriginalImageData(localIdentifier: localIdentifier, allowNetwork: false)
+        if probe.cancelled { return .cancelled }
+        if let data = probe.imageData, !data.isEmpty { return .locallyAvailable }
+        if probe.isInCloudOnly { return .cloudOnly }
+        return .unavailable
     }
 
     public func fetchOriginalImageData(

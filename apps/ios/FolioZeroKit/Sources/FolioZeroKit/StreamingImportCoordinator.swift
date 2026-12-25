@@ -117,12 +117,21 @@ public struct StreamingImportPreviewState: Sendable {
     }
 }
 
+/// Result of loading a single photo item from PhotosPicker or PhotoLibrary without retaining full-res buffers unnecessarily.
+public enum StreamingImportLoadOutcome: Sendable {
+    case data(Data)
+    case file(URL, removeAfterUse: Bool)
+    case cloudUnavailable
+    case timedOut
+    case failed
+}
+
 /// Asynchronous photo item source passed to `SurfaceStore.startStreamingImport`.
 /// Decouples PhotosPickerItem (UIKit) from testable core streaming logic while preserving original array index.
 public struct StreamingImportItemSource: Sendable {
     public let originalIndex: Int
     public let fileExtension: String
-    public let loadData: @Sendable () async -> Data?
+    public let loadItem: @Sendable () async -> StreamingImportLoadOutcome
     public let loadFastLocalPreview: (@Sendable () async -> CGImage?)?
 
     public init(
@@ -133,7 +142,24 @@ public struct StreamingImportItemSource: Sendable {
     ) {
         self.originalIndex = originalIndex
         self.fileExtension = fileExtension
-        self.loadData = loadData
+        self.loadItem = {
+            if let data = await loadData(), !data.isEmpty {
+                return .data(data)
+            }
+            return .failed
+        }
+        self.loadFastLocalPreview = loadFastLocalPreview
+    }
+
+    public init(
+        originalIndex: Int,
+        fileExtension: String = "jpg",
+        loadItem: @escaping @Sendable () async -> StreamingImportLoadOutcome,
+        loadFastLocalPreview: (@Sendable () async -> CGImage?)? = nil
+    ) {
+        self.originalIndex = originalIndex
+        self.fileExtension = fileExtension
+        self.loadItem = loadItem
         self.loadFastLocalPreview = loadFastLocalPreview
     }
 }
@@ -154,6 +180,22 @@ actor StreamingRegistrationWriter {
     ) throws -> StreamingRegistrationResult {
         try assetStore.registerStreamingImageData(
             data,
+            tripId: tripId,
+            deduplicateByContentHash: true,
+            commitRegistryImmediately: false,
+            previewMaxPixelSize: previewMaxPixelSize,
+            onPreviewReady: onPreviewReady
+        )
+    }
+
+    func registerFile(
+        at url: URL,
+        tripId: String,
+        previewMaxPixelSize: Int,
+        onPreviewReady: (@Sendable (CGImage) -> Void)?
+    ) throws -> StreamingRegistrationResult {
+        try assetStore.registerStreamingImageFile(
+            at: url,
             tripId: tripId,
             deduplicateByContentHash: true,
             commitRegistryImmediately: false,
@@ -349,6 +391,7 @@ extension SurfaceStore {
                 let originalIndex: Int
                 let result: StreamingRegistrationResult?
                 let failed: Bool
+                let cloudUnavailable: Bool
             }
 
             var outcomesByIndex: [Int: SlotOutcome] = [:]
@@ -356,9 +399,10 @@ extension SurfaceStore {
             var newlyCreatedSet = Set<String>()
             var loadedSoFar = 0
             var failedCount = externalFailedCount
+            var cloudUnavailableCount = 0
 
-            // Sliding window of AT MOST 2 in-flight items (data transfer + serial background registration).
-            // Large Data buffers are released immediately as each item finishes registering.
+            // Sliding window of AT MOST 2 in-flight items (file/data transfer + serial background registration).
+            // Temporary files and Data buffers are released immediately as each item finishes registering.
             await withTaskGroup(of: SlotOutcome.self) { group in
                 var nextSourcePos = 0
 
@@ -368,7 +412,7 @@ extension SurfaceStore {
                     nextSourcePos += 1
                     group.addTask {
                         if Task.isCancelled {
-                            return SlotOutcome(originalIndex: source.originalIndex, result: nil, failed: false)
+                            return SlotOutcome(originalIndex: source.originalIndex, result: nil, failed: false, cloudUnavailable: false)
                         }
 
                         // Optional zero-prompt fast local 384px thumbnail race (only when existing permission + itemIdentifier)
@@ -390,33 +434,74 @@ extension SurfaceStore {
                             }
                         }
 
-                        guard let data = await source.loadData(), !data.isEmpty, !Task.isCancelled else {
+                        let loadOutcome = await source.loadItem()
+                        if Task.isCancelled {
+                            if case .file(let tempURL, let shouldRemove) = loadOutcome, shouldRemove {
+                                try? FileManager.default.removeItem(at: tempURL)
+                            }
                             fastPreviewTask?.cancel()
-                            return SlotOutcome(originalIndex: source.originalIndex, result: nil, failed: !Task.isCancelled)
+                            return SlotOutcome(originalIndex: source.originalIndex, result: nil, failed: false, cloudUnavailable: false)
                         }
 
-                        do {
-                            let reg = try await writer.register(
-                                data: data,
-                                tripId: targetTripId,
-                                previewMaxPixelSize: 384,
-                                onPreviewReady: { [weak self] previewCG in
-                                    onPreviewEmitted?(source.originalIndex, previewCG)
-                                    Task { @MainActor [weak self] in
-                                        self?.applyPreviewImage(
-                                            previewCG,
-                                            at: source.originalIndex,
-                                            epoch: myEpoch,
-                                            isFastLocalThumbnail: false
-                                        )
-                                    }
+                        let previewCallback: @Sendable (CGImage) -> Void = { [weak self] previewCG in
+                            onPreviewEmitted?(source.originalIndex, previewCG)
+                            Task { @MainActor [weak self] in
+                                self?.applyPreviewImage(
+                                    previewCG,
+                                    at: source.originalIndex,
+                                    epoch: myEpoch,
+                                    isFastLocalThumbnail: false
+                                )
+                            }
+                        }
+
+                        switch loadOutcome {
+                        case .data(let data):
+                            guard !data.isEmpty else {
+                                fastPreviewTask?.cancel()
+                                return SlotOutcome(originalIndex: source.originalIndex, result: nil, failed: true, cloudUnavailable: false)
+                            }
+                            do {
+                                let reg = try await writer.register(
+                                    data: data,
+                                    tripId: targetTripId,
+                                    previewMaxPixelSize: 384,
+                                    onPreviewReady: previewCallback
+                                )
+                                fastPreviewTask?.cancel()
+                                return SlotOutcome(originalIndex: source.originalIndex, result: reg, failed: false, cloudUnavailable: false)
+                            } catch {
+                                fastPreviewTask?.cancel()
+                                return SlotOutcome(originalIndex: source.originalIndex, result: nil, failed: true, cloudUnavailable: false)
+                            }
+
+                        case .file(let fileURL, let removeAfterUse):
+                            defer {
+                                if removeAfterUse {
+                                    try? FileManager.default.removeItem(at: fileURL)
                                 }
-                            )
+                            }
+                            do {
+                                let reg = try await writer.registerFile(
+                                    at: fileURL,
+                                    tripId: targetTripId,
+                                    previewMaxPixelSize: 384,
+                                    onPreviewReady: previewCallback
+                                )
+                                fastPreviewTask?.cancel()
+                                return SlotOutcome(originalIndex: source.originalIndex, result: reg, failed: false, cloudUnavailable: false)
+                            } catch {
+                                fastPreviewTask?.cancel()
+                                return SlotOutcome(originalIndex: source.originalIndex, result: nil, failed: true, cloudUnavailable: false)
+                            }
+
+                        case .cloudUnavailable, .timedOut:
                             fastPreviewTask?.cancel()
-                            return SlotOutcome(originalIndex: source.originalIndex, result: reg, failed: false)
-                        } catch {
+                            return SlotOutcome(originalIndex: source.originalIndex, result: nil, failed: true, cloudUnavailable: true)
+
+                        case .failed:
                             fastPreviewTask?.cancel()
-                            return SlotOutcome(originalIndex: source.originalIndex, result: nil, failed: true)
+                            return SlotOutcome(originalIndex: source.originalIndex, result: nil, failed: true, cloudUnavailable: false)
                         }
                     }
                 }
@@ -444,6 +529,9 @@ extension SurfaceStore {
                     outcomesByIndex[outcome.originalIndex] = outcome
                     if outcome.failed {
                         failedCount += 1
+                        if outcome.cloudUnavailable {
+                            cloudUnavailableCount += 1
+                        }
                     } else if let reg = outcome.result {
                         loadedSoFar += 1
                         self.activeImportReferencedTokensByEpoch[myEpoch, default: []].insert(reg.token)
@@ -509,6 +597,8 @@ extension SurfaceStore {
                 if self.importEpoch == myEpoch {
                     if deduplicatedCount > 0 && failedCount == 0 {
                         self.statusBanner = "这 \(deduplicatedCount) 张照片已经在这组里了"
+                    } else if cloudUnavailableCount > 0 {
+                        self.statusBanner = "有 \(cloudUnavailableCount) 张原图还在 iCloud 云端，连上网络再试就能读进来"
                     } else {
                         self.statusBanner = "所选的 \(cappedSources.count + externalFailedCount) 张照片都无法读取，原作品保持不变"
                     }
@@ -604,6 +694,26 @@ extension SurfaceStore {
                 let initialPublishMode: PublishMode = eligibleCount >= RealPhotoArtboardEngine.offlineDeckMinPhotoCount
                     ? .xiaohongshuCarousel
                     : .artboardPoster
+                // Avoid consecutive gallery wall cards sharing the exact same default style pack + cover photo.
+                var initialStylePack = FolioStylePack.inferred(from: sceneDetection.recommendedLayout)
+                var initialLayoutKind = sceneDetection.recommendedLayout
+                if let latestSummary = self.projectSummaries.first,
+                   let latestSnap = self.loadPersistedSnapshot(projectId: latestSummary.projectId)
+                {
+                    let prevDraft = latestSnap.resolvedArtboardDraft()
+                    let prevPack = prevDraft.stylePack ?? FolioStylePack.inferred(from: prevDraft.layoutKind)
+                    let prevCoverHash = latestSummary.coverAssetToken.flatMap { self.assetStore.contentHash(for: $0) }
+                    let newCoverHash = eligibleImported.first.flatMap { self.assetStore.contentHash(for: $0.assetToken) }
+                    let sameCoverPhoto = (prevCoverHash != nil && prevCoverHash == newCoverHash)
+                    if prevPack == initialStylePack && (sameCoverPhoto || self.projectSummaries.count >= 1) {
+                        let allPacks = FolioStylePack.allCases
+                        if let idx = allPacks.firstIndex(of: initialStylePack) {
+                            let nextPack = allPacks[(idx + 1) % allPacks.count]
+                            initialStylePack = nextPack
+                            initialLayoutKind = nextPack.primaryLayout
+                        }
+                    }
+                }
                 let newSnap = FolioSnapshot(
                     tripId: targetTripId,
                     threadId: "thread_\(targetTripId)",
@@ -620,9 +730,9 @@ extension SurfaceStore {
                     frameLocalMetadata: analysis.localMetadataByToken,
                     projectRevision: 1,
                     artboardDraft: RealPhotoArtboardDraft(
-                        layoutKind: sceneDetection.recommendedLayout,
+                        layoutKind: initialLayoutKind,
                         useAsCarouselCover: eligibleCount > 4,
-                        stylePack: FolioStylePack.inferred(from: sceneDetection.recommendedLayout)
+                        stylePack: initialStylePack
                     )
                 )
                 self.snapshot = newSnap
@@ -652,11 +762,15 @@ extension SurfaceStore {
 
             let decodedCount = analysis.frames.count
             let folded = analysis.duplicateCount + analysis.blurryCount + analysis.utilityCount
+            let otherFailedCount = max(0, failedCount - cloudUnavailableCount)
             var parts: [String] = ["已读好 \(decodedCount) 张"]
             if folded > 0 { parts.append("\(folded) 张收进备选") }
             if deduplicatedCount > 0 { parts.append("\(deduplicatedCount) 张已在组里") }
-            if failedCount > 0 { parts.append("\(failedCount) 张无法读取") }
-            if let sceneBadge = importedSceneDetection?.badgeText {
+            if cloudUnavailableCount > 0 {
+                parts.append("另有 \(cloudUnavailableCount) 张原图还在 iCloud 云端，连上网络再试就能读进来")
+            }
+            if otherFailedCount > 0 { parts.append("\(otherFailedCount) 张无法读取") }
+            if let sceneBadge = importedSceneDetection?.badgeText, cloudUnavailableCount == 0 {
                 parts.append(sceneBadge)
             } else if folded == 0 && deduplicatedCount == 0 && failedCount == 0 {
                 parts.append("挑好啦，看看顺不顺眼")

@@ -1,9 +1,33 @@
 import SwiftUI
 
 #if canImport(UIKit)
+import CoreTransferable
 import Photos
 import PhotosUI
 import UIKit
+import UniformTypeIdentifiers
+
+/// File-backed `Transferable` wrapper for `PhotosPickerItem` so 48MP HEIC/ProRAW originals copy to a short-lived
+/// temp file and stream straight into `CGImageSourceCreateWithURL` without ever loading raw multi-MB bytes into heap.
+private struct ImportedPickerPhotoFile: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { received in
+            let tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("FolioZeroImportStaging", isDirectory: true)
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            let ext = received.file.pathExtension.isEmpty ? "img" : received.file.pathExtension
+            let dest = tempDir.appendingPathComponent("\(UUID().uuidString).\(ext)")
+            try FileManager.default.copyItem(at: received.file, to: dest)
+            return Self(url: dest)
+        }
+    }
+}
+
+private enum PickerLoadError: Error {
+    case timedOut
+}
 
 extension FolioZeroRootView {
     // MARK: - Actions: Direct Save Pipeline (Task-Bound, Paper-DNA-Decoupled, Zero Cross-Contamination)
@@ -346,8 +370,8 @@ extension FolioZeroRootView {
             return StreamingImportItemSource(
                 originalIndex: idx,
                 fileExtension: ext,
-                loadData: {
-                    (try? await item.loadTransferable(type: Data.self))
+                loadItem: {
+                    await Self.loadPickerItemSafely(item, timeoutSeconds: 15.0)
                 },
                 loadFastLocalPreview: fastPreview
             )
@@ -372,6 +396,73 @@ extension FolioZeroRootView {
                 selectedAssetToken = nil
             }
         }
+    }
+
+    /// Loads a `PhotosPickerItem` via file-backed streaming (`FileRepresentation`) with a strict timeout
+    /// and honest iCloud / network failure classification so 48MP photos never spike heap and offline cloud photos never hang.
+    static func loadPickerItemSafely(
+        _ item: PhotosPickerItem,
+        timeoutSeconds: TimeInterval = 15.0
+    ) async -> StreamingImportLoadOutcome {
+        do {
+            return try await withThrowingTaskGroup(of: StreamingImportLoadOutcome.self) { group in
+                group.addTask {
+                    do {
+                        if let importedFile = try await item.loadTransferable(type: ImportedPickerPhotoFile.self) {
+                            return .file(importedFile.url, removeAfterUse: true)
+                        }
+                    } catch {
+                        if Self.isCloudOrNetworkPhotoError(error) {
+                            return .cloudUnavailable
+                        }
+                        // Fall through to Data representation only for non-cloud representation mismatches
+                    }
+
+                    do {
+                        if let data = try await item.loadTransferable(type: Data.self), !data.isEmpty {
+                            return .data(data)
+                        }
+                        return .failed
+                    } catch {
+                        return Self.isCloudOrNetworkPhotoError(error) ? .cloudUnavailable : .failed
+                    }
+                }
+                group.addTask {
+                    try await Task.sleep(nanoseconds: UInt64(max(1.0, timeoutSeconds) * 1_000_000_000))
+                    throw PickerLoadError.timedOut
+                }
+
+                guard let first = try await group.next() else {
+                    return .failed
+                }
+                group.cancelAll()
+                return first
+            }
+        } catch PickerLoadError.timedOut {
+            return .timedOut
+        } catch {
+            return Self.isCloudOrNetworkPhotoError(error) ? .cloudUnavailable : .failed
+        }
+    }
+
+    private static func isCloudOrNetworkPhotoError(_ error: Error) -> Bool {
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain { return true }
+        let domainLower = ns.domain.lowercased()
+        if domainLower.contains("cloud") || domainLower.contains("photolibrary") || domainLower.contains("phphotos") {
+            // PHPhotosError.networkAccessRequired (3164) / cloud-shared download failures
+            if ns.code == 3164 || ns.code == 3303 || ns.code == -1009 || ns.code == -1001 {
+                return true
+            }
+        }
+        let desc = "\(ns.localizedDescription) \(String(describing: ns.userInfo))".lowercased()
+        if desc.contains("icloud") || desc.contains("network") || desc.contains("offline") || desc.contains("cloud") || desc.contains("3164") {
+            return true
+        }
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isCloudOrNetworkPhotoError(underlying)
+        }
+        return false
     }
 
     /// Passive fast-path 384px local thumbnail fetch using existing read permission only (no iCloud network, no prompt).

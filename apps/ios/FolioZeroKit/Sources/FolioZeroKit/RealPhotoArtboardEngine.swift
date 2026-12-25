@@ -2527,6 +2527,7 @@ public enum RealPhotoArtboardEngine {
             bindContext: output.bindContext,
             scale: scale,
             allowPlaceholderFallback: !strict,
+            allowAutoBadge: false,
             cacheNamespace: pageKey.namespaceString
         )
     }
@@ -3539,12 +3540,14 @@ public enum RealPhotoArtboardEngine {
     }
 
     /// Predicts whether an edge-to-edge cover photo will trigger R1 low-resolution upscale protection
-    /// (`scaleRatio > 1.35` even at `exportScale = 0.9`) and shrink away from the top/bottom canvas edges.
+    /// (`scaleRatio > 1.35` even at `exportScale = 0.9`, accounting for any `smartTightCrop` `zoom`)
+    /// and shrink away from the top/bottom canvas edges.
     /// When `shrunkRect.minY > 40`, callers avoid placing a dark `topScrim` gradient over exposed light paper
     /// and switch top masthead ink directly to high-contrast dark ink.
     static func predictedLowResProtectedCoverRect(
         desired: CGRect,
-        asset: ArtboardAssetMeta?
+        asset: ArtboardAssetMeta?,
+        zoom: Double = 1.0
     ) -> (rect: CGRect, isShrunkAwayFromTop: Bool, isShrunkAwayFromBottom: Bool) {
         guard let asset else { return (desired, false, false) }
         let origW = Double(asset.cgOriginalPixelSize.width)
@@ -3554,14 +3557,19 @@ public enum RealPhotoArtboardEngine {
         }
         let targetAR = Double(desired.width / desired.height)
         let srcAR = origW / origH
-        let cropW: Double = srcAR > targetAR ? (origH * targetAR) : origW
+        let baseCropW: Double = srcAR > targetAR ? (origH * targetAR) : origW
+        let effectiveZoom = max(1.0, zoom)
+        let cropW = max(1.0, baseCropW / effectiveZoom)
         let minExportScale = 0.9
         let maxAllowedUpscale = 1.35
-        let scaleRatioAtMinExport = (Double(desired.width) / max(1.0, cropW)) * minExportScale
+        let scaleRatioAtMinExport = (Double(desired.width) / cropW) * minExportScale
         guard scaleRatioAtMinExport > maxAllowedUpscale + 0.0001 else {
             return (desired, false, false)
         }
-        let shrink = maxAllowedUpscale / scaleRatioAtMinExport
+        // Compute shrunk geometry using zoom=1.0 base crop when disabling smartTightCrop on low-res heroes
+        let baseScaleRatioAtMinExport = (Double(desired.width) / max(1.0, baseCropW)) * minExportScale
+        let effectiveRatio = max(scaleRatioAtMinExport, baseScaleRatioAtMinExport)
+        let shrink = maxAllowedUpscale / (baseScaleRatioAtMinExport > maxAllowedUpscale + 0.0001 ? baseScaleRatioAtMinExport : effectiveRatio)
         let newW = (Double(desired.width) * shrink).rounded()
         let newH = (Double(desired.height) * shrink).rounded()
         let newX = (Double(desired.midX) - newW * 0.5).rounded()
@@ -3592,11 +3600,29 @@ public enum RealPhotoArtboardEngine {
             let desiredRect: CGRect = isLandscape
                 ? CGRect(x: 0, y: 0, width: canvasWidth, height: min(1240.0, max(960.0, (canvasWidth / max(1.15, hero.aspectRatio)) * 1.32)).rounded())
                 : CGRect(x: 0, y: 0, width: canvasWidth, height: canvasHeight)
-            let lowResCheck = predictedLowResProtectedCoverRect(desired: desiredRect, asset: ctx.assets[hero.assetToken])
+            let predictedTightZoom = computeSmartTightCrop(
+                frame: hero,
+                asset: ctx.assets[hero.assetToken],
+                slotRect: desiredRect,
+                edgeClutterScore: ctx.edgeClutter(for: hero.assetToken)
+            ).zoom ?? 1.0
+            let lowResCheck = predictedLowResProtectedCoverRect(
+                desired: desiredRect,
+                asset: ctx.assets[hero.assetToken],
+                zoom: predictedTightZoom
+            )
+            let isLowResShrunk = lowResCheck.isShrunkAwayFromTop || lowResCheck.isShrunkAwayFromBottom
             let heroRect = lowResCheck.isShrunkAwayFromTop ? lowResCheck.rect : desiredRect
             let isPaperLight = !ctx.paletteSpec.isDark
 
-            let basePhoto = makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx)
+            let basePhoto = makePrintPhotoNode(
+                frame: hero,
+                id: heroId,
+                rect: heroRect,
+                isHero: true,
+                ctx: ctx,
+                allowSmartTightCrop: !isLowResShrunk
+            )
             nodes.append(.photo(basePhoto))
 
             if let title = ctx.activeTitle {
@@ -5026,9 +5052,9 @@ public enum RealPhotoArtboardEngine {
 
     // MARK: - Editorial 3-Tier Typographic Lockup & Floating Print Plate Primitives
 
-    /// Zero-hallucination Macro typographic anchor (`140–176pt InstrumentSerif-Italic`):
+    /// Zero-hallucination Macro typographic anchor:
     /// Strictly uses authentic EXIF capture `MM.dd` (e.g. `05.14`) or `HH:mm` (`18:42`);
-    /// when EXIF is absent, uses the photo's real dominant color family in English (`COBALT` / `AMBER` / `PINE` / `MIST` / `NOIR`).
+    /// when EXIF is absent, falls back to warm, restrained Chinese light/tone words derived strictly from real dominant pixels.
     static func editorialMacroAnchor(
         authenticDate: Date?,
         heroFrame: SemanticFrame,
@@ -5045,7 +5071,7 @@ public enum RealPhotoArtboardEngine {
             let d = cal.component(.day, from: date)
             return String(format: "%02d.%02d", mo, d)
         }
-        // Strictly pixel-derived color tone anchor when no reliable EXIF timestamp exists
+        // Strictly pixel-derived warm Chinese light/tone anchor when no reliable EXIF timestamp exists
         for hex in heroFrame.dominantPalette.prefix(2) {
             guard let c = ArtboardColor.parse(hex) else { continue }
             let mx = max(c.r, c.g, c.b)
@@ -5063,17 +5089,21 @@ public enum RealPhotoArtboardEngine {
                 }
                 if hue < 0 { hue += 360.0 }
                 switch hue {
-                case 190..<252: return "01 · BLUE"
-                case 82..<165: return "01 · PINE"
-                case 18..<62: return "01 · AMBER"
-                case 252..<336: return "01 · DUSK"
-                default: return "01 · VERMILION"
+                case 190..<252: return "静蓝"
+                case 82..<165: return "松青"
+                case 18..<62: return "暖橘"
+                case 252..<336: return "暮色"
+                default: return "朱砂"
                 }
             }
-            if lum < 0.28 { return "01 · NOIR" }
-            if lum > 0.72 { return "01 · MIST" }
+            if lum < 0.28 { return "夜色" }
+            if lum > 0.72 { return "微风" }
         }
-        return "01"
+        return "静午"
+    }
+
+    private static func containsCJK(_ text: String) -> Bool {
+        text.range(of: #"[\u4e00-\u9fff]"#, options: .regularExpression) != nil
     }
 
     /// Zero-hallucination Micro editorial rule caption (`12.5pt JetBrainsMono-Medium`, wide tracking `+2.8`).
@@ -5128,37 +5158,49 @@ public enum RealPhotoArtboardEngine {
         textMap: inout [String: ArtboardEditableTextTarget]
     ) -> (nodes: [ArtboardNode], bottomY: Double) {
         var out: [ArtboardNode] = []
+        let macroIsCJK = containsCJK(macroText)
         let effectiveMacroSize: Double = {
+            if macroIsCJK {
+                let cjkCap = width / max(2.2, Double(macroText.count) * 1.12)
+                return max(72.0, min(min(macroSize * 0.72, 112.0), cjkCap)).rounded()
+            }
             if macroText.count <= 5 { return max(140.0, min(176.0, macroSize)) }
             let cap = width / max(3.6, Double(macroText.count) * 0.54)
             return max(92.0, min(macroSize, cap)).rounded()
         }()
-        let macroH = (effectiveMacroSize * 0.96).rounded()
+        let macroH = (effectiveMacroSize * (macroIsCJK ? 1.14 : 0.96)).rounded()
+        let normalizedMacro = macroText.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "。·.")))
+        let normalizedMeso = (mesoTitle ?? "").trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "。·.")))
+        let duplicatesMeso = !normalizedMeso.isEmpty && normalizedMeso == normalizedMacro
 
-        // 1. Macro anchor (InstrumentSerif-Italic)
+        // 1. Macro anchor (InstrumentSerif-Italic for numeric EXIF dates, SourceHanSerifSC-Heavy for warm Chinese light anchors)
+        let macroNodeId = duplicatesMeso ? "poster::title" : "\(idPrefix)::macro"
         out.append(.text(ArtboardTextNode(
-            id: "\(idPrefix)::macro",
-            role: .label,
+            id: macroNodeId,
+            role: duplicatesMeso ? .headline : .label,
             x: x,
             y: y,
             w: width,
             h: macroH,
             text: macroText,
-            style: "latinItalicDisplay",
+            style: macroIsCJK ? "lockupTitle" : "latinItalicDisplay",
             fill: inkFill,
             size: effectiveMacroSize,
-            letterSpacing: -2.5,
-            lineHeight: 0.96,
+            letterSpacing: macroIsCJK ? 3.0 : -2.5,
+            lineHeight: macroIsCJK ? 1.08 : 0.96,
             align: align,
             vAlign: .top,
             maxLines: 1,
             minScale: 0.58
         )))
+        if duplicatesMeso {
+            textMap[macroNodeId] = .posterTitle
+        }
 
-        var cursorY = y + macroH + 6.0
+        var cursorY = y + macroH + (macroIsCJK ? 10.0 : 6.0)
 
         // 2. Meso Chinese heavy serif title (SourceHanSerifSC-Heavy, editable)
-        if let title = mesoTitle, !title.isEmpty {
+        if let title = mesoTitle, !title.isEmpty, !duplicatesMeso {
             let tid = "poster::title"
             let titleWidthCap = width / max(2.2, Double(title.count) * 1.05)
             let finalMesoSize = max(48.0, min(74.0, min(mesoSize, titleWidthCap))).rounded()
@@ -5546,9 +5588,20 @@ public enum RealPhotoArtboardEngine {
 
         // 1. 100% Full-Bleed Edge-to-Edge Hero (or low-res protected hero rect if pixel dimensions cannot fill edge-to-edge)
         let desiredHeroRect = CGRect(x: 0, y: 0, width: canvasWidth, height: canvasHeight)
-        let lowResCheck = predictedLowResProtectedCoverRect(desired: desiredHeroRect, asset: ctx.assets[hero.assetToken])
+        let predictedTightZoom = computeSmartTightCrop(
+            frame: hero,
+            asset: ctx.assets[hero.assetToken],
+            slotRect: desiredHeroRect,
+            edgeClutterScore: ctx.edgeClutter(for: hero.assetToken)
+        ).zoom ?? 1.0
+        let lowResCheck = predictedLowResProtectedCoverRect(
+            desired: desiredHeroRect,
+            asset: ctx.assets[hero.assetToken],
+            zoom: predictedTightZoom
+        )
         let heroExposedTopPaper = lowResCheck.isShrunkAwayFromTop
         let heroExposedBottomPaper = lowResCheck.isShrunkAwayFromBottom
+        let isLowResShrunk = heroExposedTopPaper || heroExposedBottomPaper
         let isLightPaper = !ctx.paletteSpec.isDark
         let heroRect: CGRect = {
             guard heroExposedTopPaper else { return desiredHeroRect }
@@ -5563,7 +5616,14 @@ public enum RealPhotoArtboardEngine {
                 height: lowResCheck.rect.height
             )
         }()
-        let heroPhoto = makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx)
+        let heroPhoto = makePrintPhotoNode(
+            frame: hero,
+            id: heroId,
+            rect: heroRect,
+            isHero: true,
+            ctx: ctx,
+            allowSmartTightCrop: !isLowResShrunk
+        )
         nodes.append(.photo(heroPhoto))
 
         let heroFaceRects = canvasFaceRects(for: heroPhoto, asset: ctx.assets[hero.assetToken])
@@ -5730,11 +5790,12 @@ public enum RealPhotoArtboardEngine {
                 let bottomLockupW: Double = (chosenCorner == .bottomLeft)
                     ? max(320, canvasWidth - bottomLockupX - 56)
                     : (others.isEmpty ? (canvasWidth - 112) : max(360, Double(insetBoundingRect.minX) - 84))
-                let anchorH = 128.0
+                let macroIsCJK = containsCJK(macro)
+                let anchorH = macroIsCJK ? 104.0 : 128.0
                 nodes.append(.text(ArtboardTextNode(
-                    id: "cover::macro_anchor", role: .label, x: bottomLockupX, y: canvasHeight - 216,
-                    w: bottomLockupW, h: anchorH, text: macro, style: "latinItalicDisplay",
-                    fill: "#FAF8F4", size: 124, letterSpacing: -2.0, align: .start, vAlign: .bottom, maxLines: 1, minScale: 0.58
+                    id: "cover::macro_anchor", role: .label, x: bottomLockupX, y: canvasHeight - (macroIsCJK ? 196 : 216),
+                    w: bottomLockupW, h: anchorH, text: macro, style: macroIsCJK ? "lockupTitle" : "latinItalicDisplay",
+                    fill: "#FAF8F4", size: macroIsCJK ? 84 : 124, letterSpacing: macroIsCJK ? 3.0 : -2.0, align: .start, vAlign: .bottom, maxLines: 1, minScale: 0.58
                 )))
                 nodes.append(.line(ArtboardLineNode(
                     id: "cover::rule", opacity: 0.30, role: .decor,
@@ -5922,19 +5983,20 @@ public enum RealPhotoArtboardEngine {
                 fill: "colorField"
             )))
 
-            // Top Macro InstrumentSerif-Italic anchor on Left Color Field
+            // Top Macro anchor on Left Color Field
+            let macroIsCJK = containsCJK(macro)
             nodes.append(.text(ArtboardTextNode(
                 id: "colorfield::macro",
                 role: .label,
                 x: 42,
                 y: 52,
                 w: fieldW - 84,
-                h: 132,
+                h: macroIsCJK ? 102 : 132,
                 text: macro,
-                style: "latinItalicDisplay",
+                style: macroIsCJK ? "lockupTitle" : "latinItalicDisplay",
                 fill: "colorFieldInk",
-                size: macro.count <= 5 ? 124.0 : 88.0,
-                letterSpacing: -2.0,
+                size: macroIsCJK ? 74.0 : (macro.count <= 5 ? 124.0 : 88.0),
+                letterSpacing: macroIsCJK ? 2.5 : -2.0,
                 align: .start,
                 vAlign: .top,
                 maxLines: 1,
@@ -6088,23 +6150,28 @@ public enum RealPhotoArtboardEngine {
             let tid = "poster::title"
             let giantSize = colorFieldTitleFontSize(for: title, availableWidth: 680)
             let titleH = (giantSize * 1.15).rounded()
-            nodes.append(.text(ArtboardTextNode(
-                id: "cf_lockup::macro",
-                role: .label,
-                x: canvasWidth - 440,
-                y: 52,
-                w: 376,
-                h: 134,
-                text: macro,
-                style: "latinItalicDisplay",
-                fill: "colorFieldInk",
-                size: macro.count <= 5 ? 128.0 : 88.0,
-                letterSpacing: -2.0,
-                align: .end,
-                vAlign: .top,
-                maxLines: 1,
-                minScale: 0.56
-            )))
+            let macroIsCJK = containsCJK(macro)
+            let normMacro = macro.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "。·.")))
+            let normTitle = title.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "。·.")))
+            if normMacro != normTitle {
+                nodes.append(.text(ArtboardTextNode(
+                    id: "cf_lockup::macro",
+                    role: .label,
+                    x: canvasWidth - 440,
+                    y: 52,
+                    w: 376,
+                    h: macroIsCJK ? 104 : 134,
+                    text: macro,
+                    style: macroIsCJK ? "lockupTitle" : "latinItalicDisplay",
+                    fill: "colorFieldInk",
+                    size: macroIsCJK ? 74.0 : (macro.count <= 5 ? 128.0 : 88.0),
+                    letterSpacing: macroIsCJK ? 2.5 : -2.0,
+                    align: .end,
+                    vAlign: .top,
+                    maxLines: 1,
+                    minScale: 0.56
+                )))
+            }
             nodes.append(.text(ArtboardTextNode(
                 id: tid,
                 role: .headline,

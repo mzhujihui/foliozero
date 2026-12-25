@@ -146,6 +146,210 @@ public final class LocalAssetStore: @unchecked Sendable {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
+    /// Streams file contents in 256 KB chunks to compute SHA-256 without loading 48MP originals into heap memory.
+    public static func sha256Hex(ofFileAt url: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk: Data? = autoreleasepool {
+                try? handle.read(upToCount: 256 * 1024)
+            }
+            guard let chunk, !chunk.isEmpty else { break }
+            hasher.update(data: chunk)
+        }
+        let digest = hasher.finalize()
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Extracts authentic EXIF DateTimeOriginal directly from an image file URL via ImageIO without full decode.
+    private static func extractCaptureDate(fromFileAt url: URL) -> Date? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any],
+              let raw = exif[kCGImagePropertyExifDateTimeOriginal] as? String
+        else {
+            return nil
+        }
+        let offset = exif[kCGImagePropertyExifOffsetTimeOriginal] as? String
+        return parseExifDateString(raw, offset: offset)
+    }
+
+    /// Streams an imported photo file directly from disk via `CGImageSourceCreateWithURL` into a <=2048px
+    /// Display P3 JPEG working copy, avoiding full-resolution `Data` allocation for 48MP HEIC/ProRAW photos.
+    public func registerStreamingImageFile(
+        at sourceURL: URL,
+        tripId: String = "local_roll_01",
+        deduplicateByContentHash: Bool = true,
+        commitRegistryImmediately: Bool = false,
+        maxWorkingPixelSize: Int = AssetRenderTier.export.rawValue,
+        previewMaxPixelSize: Int = 384,
+        onPreviewReady: (@Sendable (CGImage) -> Void)? = nil
+    ) throws -> StreamingRegistrationResult {
+        guard FileManager.default.fileExists(atPath: sourceURL.path) else {
+            throw AssetStoreError.decodeFailed
+        }
+        let safeTrip = sanitizeIdentifier(tripId, fallback: "local_roll_01")
+        let contentHash = try Self.sha256Hex(ofFileAt: sourceURL)
+        let dedupKey = "\(safeTrip)|\(contentHash)"
+
+        if deduplicateByContentHash {
+            lock.lock()
+            let existing: (token: String, url: URL)? = {
+                if let existingToken = sha256ToToken[dedupKey],
+                   let existingURL = tokenToFileURL[existingToken],
+                   FileManager.default.fileExists(atPath: existingURL.path)
+                {
+                    return (existingToken, existingURL)
+                }
+                return nil
+            }()
+            lock.unlock()
+
+            if let existing {
+                if let onPreviewReady,
+                   let thumb = Self.downsampleImage(at: existing.url, maxPixelSize: previewMaxPixelSize)
+                {
+                    onPreviewReady(thumb)
+                }
+                return StreamingRegistrationResult(
+                    token: existing.token,
+                    deduplicated: true,
+                    contentHash: contentHash
+                )
+            }
+        }
+
+        let exifDate = Self.extractCaptureDate(fromFileAt: sourceURL)
+
+        let workingBytes: Data = try autoreleasepool {
+            guard let workingCG = Self.downsampleImage(at: sourceURL, maxPixelSize: maxWorkingPixelSize) else {
+                throw AssetStoreError.decodeFailed
+            }
+            if let onPreviewReady,
+               let previewCG = Self.scaleDownCGImage(workingCG, maxPixelSize: previewMaxPixelSize)
+            {
+                onPreviewReady(previewCG)
+            }
+            return try Self.encodeDisplayP3WorkingJPEG(from: workingCG, captureDate: exifDate)
+        }
+
+        return try finalizeWorkingCopyRegistration(
+            workingBytes: workingBytes,
+            safeTrip: safeTrip,
+            contentHash: contentHash,
+            dedupKey: dedupKey,
+            exifDate: exifDate,
+            deduplicateByContentHash: deduplicateByContentHash,
+            commitRegistryImmediately: commitRegistryImmediately
+        )
+    }
+
+    private func finalizeWorkingCopyRegistration(
+        workingBytes: Data,
+        safeTrip: String,
+        contentHash: String,
+        dedupKey: String,
+        exifDate: Date?,
+        deduplicateByContentHash: Bool,
+        commitRegistryImmediately: Bool
+    ) throws -> StreamingRegistrationResult {
+        lock.lock()
+        if deduplicateByContentHash,
+           let existingToken = sha256ToToken[dedupKey],
+           let existingURL = tokenToFileURL[existingToken],
+           FileManager.default.fileExists(atPath: existingURL.path)
+        {
+            lock.unlock()
+            return StreamingRegistrationResult(
+                token: existingToken,
+                deduplicated: true,
+                contentHash: contentHash
+            )
+        }
+        let seq = nextSequenceNumber
+        nextSequenceNumber += 1
+        let frameId = String(format: "frame_%04d", seq)
+        let token = "asset://\(safeTrip)/\(frameId)"
+        let fileURL = baseDirectory.appendingPathComponent("\(safeTrip)_\(frameId).jpg")
+        lock.unlock()
+
+        try FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+        try workingBytes.write(to: fileURL, options: [.atomic])
+
+        lock.lock()
+        if deduplicateByContentHash,
+           let existingToken = sha256ToToken[dedupKey],
+           let existingURL = tokenToFileURL[existingToken],
+           FileManager.default.fileExists(atPath: existingURL.path)
+        {
+            lock.unlock()
+            try? FileManager.default.removeItem(at: fileURL)
+            return StreamingRegistrationResult(
+                token: existingToken,
+                deduplicated: true,
+                contentHash: contentHash
+            )
+        }
+
+        tokenToFileURL[token] = fileURL
+        sha256ToToken[dedupKey] = token
+        if let exifDate {
+            captureTimestamps[token] = exifDate.timeIntervalSince1970
+        }
+        registryDirty = true
+        do {
+            if commitRegistryImmediately {
+                try saveRegistryToDiskLocked()
+            }
+            lock.unlock()
+        } catch {
+            lock.unlock()
+            throw error
+        }
+
+        return StreamingRegistrationResult(
+            token: token,
+            deduplicated: false,
+            contentHash: contentHash
+        )
+    }
+
+    /// Removes temporary export folders/files older than `olderThan` (default 24h) under `tmp/FolioZeroExports`
+    /// while leaving freshly created active exports untouched. Returns the number of removed items.
+    @discardableResult
+    public static func cleanupStaleExportTempDirectories(
+        olderThan age: TimeInterval = 24 * 3600,
+        baseDirectory: URL? = nil,
+        now: Date = Date()
+    ) -> Int {
+        let root = baseDirectory ?? FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZeroExports", isDirectory: true)
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.contentModificationDateKey, .creationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 0
+        }
+        let cutoff = now.addingTimeInterval(-max(0, age))
+        var removedCount = 0
+        for itemURL in entries {
+            let values = try? itemURL.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey])
+            let stamp = values?.contentModificationDate ?? values?.creationDate ?? .distantFuture
+            if stamp < cutoff {
+                do {
+                    try fm.removeItem(at: itemURL)
+                    removedCount += 1
+                } catch {
+                    // Best-effort cleanup
+                }
+            }
+        }
+        return removedCount
+    }
+
     /// Streams a single imported photo to disk as a <=2048px Display P3 JPEG working copy,
     /// deduplicating by SHA-256 content hash within the target project scope.
     /// Set `commitRegistryImmediately = false` during batch imports and call `commitRegistry()` once at the end.

@@ -113,6 +113,7 @@ public struct FolioDialRail: View {
     public let packThumbnails: [FolioStylePack: UIImage]
     public let replacementCandidates: [SemanticFrame]
     public let currentCaption: String
+    public let activeCopyStyle: MomentsCopyStyle
     public let isSavingExport: Bool
     public let exportProgressMessage: String
     public let hasSavedCurrentExport: Bool
@@ -128,7 +129,7 @@ public struct FolioDialRail: View {
     public let onTriggerRepeatSave: () -> Void
     public let onOpenShareSheet: () -> Void
     public let onCopyCaption: () -> Void
-    public let onCycleCaptionStyle: () -> Void
+    public let onSelectCopyStyle: (MomentsCopyStyle) -> Void
     public let onOpenPrivacy: () -> Void
     public let onOpenSystemSettings: () -> Void
     public let onOpenUnselectedPool: () -> Void
@@ -156,6 +157,7 @@ public struct FolioDialRail: View {
         packThumbnails: [FolioStylePack: UIImage],
         replacementCandidates: [SemanticFrame],
         currentCaption: String,
+        activeCopyStyle: MomentsCopyStyle = .minimal,
         isSavingExport: Bool,
         exportProgressMessage: String,
         hasSavedCurrentExport: Bool,
@@ -170,7 +172,7 @@ public struct FolioDialRail: View {
         onTriggerRepeatSave: @escaping () -> Void,
         onOpenShareSheet: @escaping () -> Void,
         onCopyCaption: @escaping () -> Void,
-        onCycleCaptionStyle: @escaping () -> Void,
+        onSelectCopyStyle: @escaping (MomentsCopyStyle) -> Void,
         onOpenPrivacy: @escaping () -> Void,
         onOpenSystemSettings: @escaping () -> Void,
         onOpenUnselectedPool: @escaping () -> Void,
@@ -186,6 +188,7 @@ public struct FolioDialRail: View {
         self.packThumbnails = packThumbnails
         self.replacementCandidates = replacementCandidates
         self.currentCaption = currentCaption
+        self.activeCopyStyle = activeCopyStyle
         self.isSavingExport = isSavingExport
         self.exportProgressMessage = exportProgressMessage
         self.hasSavedCurrentExport = hasSavedCurrentExport
@@ -200,7 +203,7 @@ public struct FolioDialRail: View {
         self.onTriggerRepeatSave = onTriggerRepeatSave
         self.onOpenShareSheet = onOpenShareSheet
         self.onCopyCaption = onCopyCaption
-        self.onCycleCaptionStyle = onCycleCaptionStyle
+        self.onSelectCopyStyle = onSelectCopyStyle
         self.onOpenPrivacy = onOpenPrivacy
         self.onOpenSystemSettings = onOpenSystemSettings
         self.onOpenUnselectedPool = onOpenUnselectedPool
@@ -583,7 +586,7 @@ public struct FolioDialRail: View {
                         HStack(spacing: 3) {
                             Image(systemName: isDateOn ? "calendar.badge.checkmark" : "calendar")
                                 .font(.system(size: 10, weight: .semibold))
-                            Text("石英日期")
+                            Text("角落印日期")
                                 .font(FolioType.micro)
                         }
                         .foregroundStyle(isDateOn ? palette.copperAccent : palette.secondaryText)
@@ -608,7 +611,7 @@ public struct FolioDialRail: View {
                     HStack(spacing: 4) {
                         Image(systemName: "slider.horizontal.3")
                             .font(.system(size: 11, weight: .semibold))
-                        Text("细调 ›")
+                        Text("微调 ›")
                             .font(FolioType.label)
                     }
                     .foregroundStyle(palette.copperAccent)
@@ -1022,32 +1025,51 @@ public struct FolioDialRail: View {
                 }
             }
 
-            // Row 3: Prepared Caption preview + Offline privacy entry (zero stage clutter)
-            HStack(spacing: 8) {
-                Text("配文：「\(currentCaption)」")
+            // Row 3: Prepared Caption preview + 3 natural tone toggles (自然 / 克制 / 轻快) + Offline privacy entry
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    ForEach(MomentsCopyStyle.allCases) { tone in
+                        let isToneSelected = (tone == activeCopyStyle)
+                        Button {
+                            guard !isToneSelected else { return }
+                            FolioHaptics.trigger(.detent)
+                            onSelectCopyStyle(tone)
+                        } label: {
+                            Text(tone.label)
+                                .font(FolioType.micro)
+                                .foregroundStyle(isToneSelected ? palette.copperAccent : palette.secondaryText)
+                                .padding(.horizontal, 9)
+                                .frame(minHeight: 24)
+                                .background(isToneSelected ? palette.copperFill : palette.surface.opacity(0.55))
+                                .clipShape(Capsule())
+                                .overlay(
+                                    Capsule()
+                                        .stroke(isToneSelected ? palette.copperAccent.opacity(0.65) : palette.border, lineWidth: hairline)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("export_caption_tone_\(tone.rawValue)")
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Button {
+                        onOpenPrivacy()
+                    } label: {
+                        Text("离线冲洗 · 隐私 ›")
+                            .font(FolioType.micro)
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("privacy_zero_kb_pill")
+                }
+
+                Text(currentCaption.replacingOccurrences(of: "\n\n", with: " · ").replacingOccurrences(of: "\n", with: " "))
                     .font(FolioType.micro)
                     .foregroundStyle(palette.secondaryText)
-                    .lineLimit(1)
-
-                if store.snapshot.publishMode != .xiaohongshuCarousel {
-                    Button("换一句") {
-                        onCycleCaptionStyle()
-                    }
-                    .font(FolioType.micro)
-                    .foregroundStyle(palette.copperAccent)
-                }
-
-                Spacer(minLength: 4)
-
-                Button {
-                    onOpenPrivacy()
-                } label: {
-                    Text("离线冲洗 · 隐私 ›")
-                        .font(FolioType.micro)
-                        .foregroundStyle(palette.secondaryText)
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("privacy_zero_kb_pill")
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("export_prepared_caption_preview")
             }
         }
         .padding(.horizontal, 14)
@@ -1116,7 +1138,7 @@ public struct FolioDialRail: View {
                 }
 
                 photoActionButton(
-                    title: "细调",
+                    title: "微调",
                     icon: "slider.horizontal.3",
                     highlighted: false
                 ) {

@@ -34,6 +34,8 @@ public struct PrivacyAuditSheetView: View {
     @State private var showAllSerializedFields: Bool = false
     @State private var showEligibleCullManager: Bool = false
     @State private var showDeveloperOptions: Bool = false
+    @State private var devVersionTapCount: Int = 0
+    @State private var isLanDebugUnlockedInRelease: Bool = false
     @State private var expandedTagFrames: Set<String> = []
     @State private var serverDraftURL: String = ""
     @State private var serverProbeMessage: String?
@@ -121,6 +123,7 @@ public struct PrivacyAuditSheetView: View {
                     showDeveloperOptions = true
                 }
             }
+            #if DEBUG
             if !usesLoopback && !store.serverConnected && !isProbingServer {
                 Task {
                     isProbingServer = true
@@ -132,6 +135,7 @@ public struct PrivacyAuditSheetView: View {
                     }
                 }
             }
+            #endif
         }
     }
 
@@ -245,7 +249,7 @@ public struct PrivacyAuditSheetView: View {
                             Text("进阶与安全校验")
                                 .font(FolioType.labelSemibold)
                                 .foregroundStyle(palette.secondaryText)
-                            Text("本机隐私防线自检与可选局域网服务，日常无需操心")
+                            Text(shouldExposeLanServerTools ? "本机隐私防线自检与可选局域网服务，日常无需操心" : "本机隐私防线自检，离线运行日常无需操心")
                                 .font(FolioType.micro)
                                 .foregroundStyle(palette.secondaryText.opacity(0.85))
                         }
@@ -263,8 +267,10 @@ public struct PrivacyAuditSheetView: View {
                     Rectangle().fill(palette.border).frame(height: hairline)
                     VStack(alignment: .leading, spacing: 20) {
                         isolatedChaosSelfTestSection
-                        Rectangle().fill(palette.border).frame(height: hairline)
-                        advancedServerConnectionSection
+                        if shouldExposeLanServerTools {
+                            Rectangle().fill(palette.border).frame(height: hairline)
+                            advancedServerConnectionSection
+                        }
                     }
                     .padding(16)
                 }
@@ -275,7 +281,45 @@ public struct PrivacyAuditSheetView: View {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .stroke(palette.border, lineWidth: hairline)
             )
+
+            // Quiet footer version caption — tap 5 times in Release builds to unlock developer LAN debugging.
+            HStack {
+                Spacer()
+                Text(appVersionFooterLabel)
+                    .font(FolioType.micro)
+                    .foregroundStyle(palette.secondaryText.opacity(0.72))
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        #if !DEBUG
+                        guard !isLanDebugUnlockedInRelease else { return }
+                        devVersionTapCount += 1
+                        if devVersionTapCount >= 5 {
+                            FolioHaptics.trigger(.detent)
+                            withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.20)) {
+                                isLanDebugUnlockedInRelease = true
+                                showDeveloperOptions = true
+                            }
+                        }
+                        #endif
+                    }
+                Spacer()
+            }
         }
+    }
+
+    private var shouldExposeLanServerTools: Bool {
+        #if DEBUG
+        return true
+        #else
+        return isLanDebugUnlockedInRelease
+        #endif
+    }
+
+    private var appVersionFooterLabel: String {
+        let shortVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        let buildVersion = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        return "零印 v\(shortVersion) (\(buildVersion)) · 纯本机离线暗房"
     }
 
     // MARK: - 0 Bytes Raw Image Hero Booth (Gallery-Grade Reassurance Card)

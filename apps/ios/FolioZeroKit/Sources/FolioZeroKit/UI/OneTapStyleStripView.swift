@@ -62,7 +62,7 @@ public struct OneTapStyleStripView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "slider.horizontal.3")
                             .font(.system(size: 12, weight: .semibold))
-                        Text("细调")
+                        Text("微调")
                             .font(.system(size: 13, weight: .medium))
                     }
                     .padding(.horizontal, 12)
@@ -73,7 +73,7 @@ public struct OneTapStyleStripView: View {
                     .overlay(Capsule().stroke(palette.border, lineWidth: hairline))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("细调单张或整组颜色")
+                .accessibilityLabel("微调单张或整组颜色")
             }
             .padding(.vertical, 2)
         }

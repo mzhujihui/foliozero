@@ -297,6 +297,7 @@ extension FolioZeroRootView {
                     packThumbnails: cachedPackThumbnails,
                     replacementCandidates: currentReplacementCandidates,
                     currentCaption: currentPreparedCaption,
+                    activeCopyStyle: activeCopyStyle,
                     isSavingExport: isSavingExport,
                     exportProgressMessage: exportProgressMessage,
                     hasSavedCurrentExport: !store.isReadOnlyDemoSession && store.hasAlreadySavedCurrentExport(),
@@ -340,8 +341,10 @@ extension FolioZeroRootView {
                         copiedCaptionRecently = true
                         presentToast("配文已复制")
                     },
-                    onCycleCaptionStyle: {
-                        copyStyleIndex = (copyStyleIndex + 1) % MomentsCopyStyle.allCases.count
+                    onSelectCopyStyle: { style in
+                        if let idx = MomentsCopyStyle.allCases.firstIndex(of: style) {
+                            copyStyleIndex = idx
+                        }
                         copiedCaptionRecently = false
                     },
                     onOpenPrivacy: {

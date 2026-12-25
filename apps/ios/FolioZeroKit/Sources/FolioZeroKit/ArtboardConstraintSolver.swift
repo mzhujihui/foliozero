@@ -150,7 +150,8 @@ public enum ArtboardConstraintSolver {
         imageProvider: ((String) -> CGImage?)? = nil,
         bindContext: ArtboardBindContext = .empty,
         initialExportScale: Double = 1.0,
-        allowPlaceholderFallback: Bool = true
+        allowPlaceholderFallback: Bool = true,
+        allowAutoBadge: Bool = true
     ) -> ArtboardSolverResult {
         var doc = inputDoc
         var exportScale = max(0.9, initialExportScale)
@@ -181,6 +182,9 @@ public enum ArtboardConstraintSolver {
             )
             latestPhotoCrops = r1.crops
             latestProtectedZones = r1.protectedZones
+
+            // Strip orphaned topScrim/bottomScrim over exposed light paper AFTER R1 finishes (safe against index drift)
+            stripOrphanedEdgeScrimsOnLightPaper(doc: &doc, changes: &allChanges)
 
             // Re-flatten after any R1 mutation
             let flatAfterR1 = flattenDocument(doc)
@@ -220,6 +224,7 @@ public enum ArtboardConstraintSolver {
                 assets: assets,
                 photoCrops: latestPhotoCrops,
                 imageProvider: imageProvider,
+                allowAutoBadge: allowAutoBadge,
                 changes: &allChanges,
                 violations: &unresolved
             )
@@ -769,56 +774,6 @@ public enum ArtboardConstraintSolver {
                             }
                         default:
                             break
-                        }
-                    }
-
-                    // D14 safety net: If a full-bleed cover hero shrunk away from the top/bottom paper edge (photo.y > 40),
-                    // strip orphaned topScrim/bottomScrim gradients from bare light paper and flip light ink to crisp dark ink
-                    // so R4 never falls back to a clunky white autoBadge plate.
-                    if oldY <= 40.0 && photo.y > 40.0 {
-                        let canvasBgLum: Double = {
-                            if case .solid(let bgCol) = doc.designSystem.resolvePaint(doc.canvas.background, currentColor: nil) {
-                                return bgCol.relativeLuminance
-                            }
-                            return 0.9
-                        }()
-                        if canvasBgLum > 0.45 {
-                            let bottomExposed = (photo.y + photo.h) < (doc.canvas.height - 40.0)
-                            let darkInk = doc.designSystem.palette["ink"] ?? "#1E1C1A"
-                            let darkMuted = doc.designSystem.palette["muted"] ?? "#5A534A"
-                            let darkRule = doc.designSystem.palette["rule"] ?? "#BFB6A8"
-                            doc.nodes.removeAll { node in
-                                guard case .rect(let r) = node else { return false }
-                                if r.fill == "topScrim" && r.y <= 40.0 { return true }
-                                if bottomExposed && r.fill == "bottomScrim" && (r.y + r.h) >= (doc.canvas.height - 40.0) { return true }
-                                return false
-                            }
-                            for idx in doc.nodes.indices {
-                                switch doc.nodes[idx] {
-                                case .text(var t):
-                                    let onTopBarePaper = (t.y + t.h * 0.5) < photo.y
-                                    let onBottomBarePaper = bottomExposed && (t.y + t.h * 0.5) > (photo.y + photo.h)
-                                    if onTopBarePaper || onBottomBarePaper {
-                                        let currentFill = t.fill ?? doc.designSystem.fonts[t.style]?.fill ?? "#FAF8F4"
-                                        if case .solid(let col) = doc.designSystem.resolvePaint(currentFill, currentColor: nil),
-                                           col.relativeLuminance > 0.48
-                                        {
-                                            t.fill = (t.role == .label || t.role == .caption) ? darkMuted : darkInk
-                                            t.badge = nil
-                                            doc.nodes[idx] = .text(t)
-                                        }
-                                    }
-                                case .line(var l):
-                                    let onTopBarePaper = max(l.y1, l.y2) < photo.y
-                                    let onBottomBarePaper = bottomExposed && min(l.y1, l.y2) > (photo.y + photo.h)
-                                    if onTopBarePaper || onBottomBarePaper {
-                                        l.stroke = darkRule
-                                        doc.nodes[idx] = .line(l)
-                                    }
-                                default:
-                                    break
-                                }
-                            }
                         }
                     }
 
@@ -1873,12 +1828,118 @@ public enum ArtboardConstraintSolver {
 
     // MARK: - R4 Pass: OKLCH / WCAG Contrast Floor
 
+    /// Post-R1 editorial guard: whenever the canvas has light paper and NO non-decor photo touches the top
+    /// (or bottom) canvas edge, strips any dangling `topScrim` / `bottomScrim` floating over exposed light paper
+    /// and switches exposed light masthead typography/rules to crisp dark paper ink.
+    private static func stripOrphanedEdgeScrimsOnLightPaper(
+        doc: inout ArtboardDocument,
+        changes: inout [ArtboardSolverChange]
+    ) {
+        let canvasBgLum: Double = {
+            if case .solid(let bgCol) = doc.designSystem.resolvePaint(doc.canvas.background, currentColor: nil) {
+                return bgCol.relativeLuminance
+            }
+            return 0.9
+        }()
+        guard canvasBgLum > 0.45 else { return }
+
+        // If a full-bleed diffused atmospheric backdrop covers the canvas, paper is NOT exposed.
+        let flat = flattenDocument(doc)
+        let hasFullBleedAtmosphericBackdrop = flat.contains { item in
+            guard case .photo(let p) = item.node,
+                  p.role == .decor,
+                  (p.grade?.atmosphericBlurRadius ?? 0) > 1.0
+            else { return false }
+            let r = CGRect(x: p.x, y: p.y, width: p.w, height: p.h).applying(item.transform)
+            return r.minY <= 12.0 && r.maxY >= doc.canvas.height - 12.0
+        }
+        guard !hasFullBleedAtmosphericBackdrop else { return }
+
+        var minPhotoY = Double.greatestFiniteMagnitude
+        var maxPhotoY = -Double.greatestFiniteMagnitude
+        var foundPhoto = false
+        for item in flat {
+            guard case .photo(let p) = item.node, p.role != .decor else { continue }
+            let r = CGRect(x: p.x, y: p.y, width: p.w, height: p.h).applying(item.transform)
+            minPhotoY = min(minPhotoY, Double(r.minY))
+            maxPhotoY = max(maxPhotoY, Double(r.maxY))
+            foundPhoto = true
+        }
+        guard foundPhoto else { return }
+
+        let topExposed = minPhotoY > 40.0
+        let bottomExposed = maxPhotoY < (doc.canvas.height - 40.0)
+        guard topExposed || bottomExposed else { return }
+
+        var removedScrimIds: [String] = []
+        doc.nodes.removeAll { node in
+            guard case .rect(let r) = node else { return false }
+            if topExposed && r.fill == "topScrim" && r.y <= 40.0 {
+                removedScrimIds.append(r.id ?? "topScrim")
+                return true
+            }
+            if bottomExposed && r.fill == "bottomScrim" && (r.y + r.h) >= (doc.canvas.height - 40.0) {
+                removedScrimIds.append(r.id ?? "bottomScrim")
+                return true
+            }
+            return false
+        }
+
+        let darkInk = doc.designSystem.palette["ink"] ?? "#1E1C1A"
+        let darkMuted = doc.designSystem.palette["muted"] ?? "#5A534A"
+        let darkRule = doc.designSystem.palette["rule"] ?? "#BFB6A8"
+
+        if !removedScrimIds.isEmpty {
+            for sid in removedScrimIds {
+                changes.append(ArtboardSolverChange(
+                    rule: .R1,
+                    nodeId: sid,
+                    action: "orphanedScrimRemoved",
+                    detail: "Stripped edge scrim gradient floating over exposed light paper"
+                ))
+            }
+        }
+
+        for idx in doc.nodes.indices {
+            switch doc.nodes[idx] {
+            case .text(var t):
+                let centerY = t.y + t.h * 0.5
+                let onTopBarePaper = topExposed && centerY < minPhotoY
+                let onBottomBarePaper = bottomExposed && centerY > maxPhotoY
+                if onTopBarePaper || onBottomBarePaper {
+                    let currentFill = t.fill ?? doc.designSystem.fonts[t.style]?.fill ?? "#FAF8F4"
+                    if case .solid(let col) = doc.designSystem.resolvePaint(currentFill, currentColor: nil),
+                       col.relativeLuminance > 0.48
+                    {
+                        t.fill = (t.role == .label || t.role == .caption) ? darkMuted : darkInk
+                        t.badge = nil
+                        doc.nodes[idx] = .text(t)
+                    }
+                }
+            case .line(var l):
+                let onTopBarePaper = topExposed && max(l.y1, l.y2) < minPhotoY
+                let onBottomBarePaper = bottomExposed && min(l.y1, l.y2) > maxPhotoY
+                if onTopBarePaper || onBottomBarePaper {
+                    if case .solid(let col) = doc.designSystem.resolvePaint(l.stroke, currentColor: nil),
+                       col.relativeLuminance > 0.55
+                    {
+                        l.stroke = darkRule
+                        doc.nodes[idx] = .line(l)
+                    }
+                }
+            default:
+                break
+            }
+        }
+    }
+
     private static func runR4Pass(
         doc: inout ArtboardDocument,
         flat: [FlattenedItem],
         assets: [String: ArtboardAssetMeta],
         photoCrops: [String: CGRect],
         imageProvider: ((String) -> CGImage?)?,
+        allowAutoBadge: Bool,
         changes: inout [ArtboardSolverChange],
         violations: inout [ArtboardSolverViolation]
     ) {
@@ -2224,6 +2285,29 @@ public enum ArtboardConstraintSolver {
                         fromValue: fromStr,
                         toValue: toStr
                     ))
+                } else if !allowAutoBadge {
+                    // Editorial real-photo path: NEVER attach rounded pill/capsule `autoBadge` patches!
+                    // Lift text to crisp high-contrast ivory with a subtle borderless optical shadow only when over a photo.
+                    let fromStr = style.fill
+                    tNode.fill = "#FAF7F2"
+                    tNode.badge = nil
+                    if tNode.shadow == nil {
+                        tNode.shadow = ArtboardShadow(
+                            dx: 0,
+                            dy: 1.5,
+                            blur: isLarge ? 14 : 9,
+                            color: "color(display-p3 0.04 0.04 0.05 / 0.52)"
+                        )
+                    }
+                    mutateNode(in: &doc.nodes, at: item.path) { $0 = .text(tNode) }
+                    changes.append(ArtboardSolverChange(
+                        rule: .R4,
+                        nodeId: label,
+                        action: "editorialContrastInk",
+                        detail: "Elevated ink to crisp off-white with soft optical shadow (autoBadge disabled)",
+                        fromValue: fromStr,
+                        toValue: "#FAF7F2"
+                    ))
                 } else {
                     // Background crosses bright highlights on a dark poster -> use a dark translucent scrim plate
                     // and lift text directly to crisp editorial off-white (>= 9.5:1) instead of murky dark charcoal grey.
@@ -2280,6 +2364,45 @@ public enum ArtboardConstraintSolver {
                     ))
                     continue
                 }
+            }
+
+            if !allowAutoBadge {
+                // Editorial real-photo path: NEVER attach rounded white `autoBadge` patches!
+                // Choose whichever crisp ink (deep editorial ink vs ivory) achieves higher contrast against median background,
+                // adding a soft borderless optical shadow only if sitting directly over a busy photo region.
+                let fromStr = style.fill
+                let paperInkHex = doc.designSystem.palette["ink"] ?? "#1E1C1A"
+                let darkInkLum = (ArtboardColor.parse(paperInkHex) ?? ArtboardColor(space: .displayP3, r: 0.12, g: 0.11, b: 0.10, a: 1.0)).relativeLuminance
+                let ivoryLum = (ArtboardColor.parse("#FAF7F2") ?? .white).relativeLuminance
+                let darkMedianContrast = ArtboardColor.contrastRatio(darkInkLum, medianBgLum)
+                let lightMedianContrast = ArtboardColor.contrastRatio(ivoryLum, medianBgLum)
+                // Preserve cohesive luminous white typography over mid/dark atmospheric backdrops instead of flipping to dark charcoal.
+                let preferIvoryOverMidBackdrop = (fgLum >= 0.45 && medianBgLum < 0.38 && lightMedianContrast >= 3.2)
+                let chosenFill = (preferIvoryOverMidBackdrop || lightMedianContrast > darkMedianContrast) ? "#FAF7F2" : paperInkHex
+                tNode.fill = chosenFill
+                tNode.badge = nil
+                let textCenter = CGPoint(x: tNode.x + tNode.w * 0.5, y: tNode.y + tNode.h * 0.5).applying(item.transform)
+                let sitsOverPhoto = flat.prefix(item.z).contains { prev in
+                    guard case .photo(let p) = prev.node, p.role != .decor else { return false }
+                    let localPt = textCenter.applying(prev.transform.inverted())
+                    return CGRect(x: p.x, y: p.y, width: p.w, height: p.h).contains(localPt)
+                }
+                if sitsOverPhoto && tNode.shadow == nil {
+                    let shadowColor = (chosenFill == "#FAF7F2")
+                        ? "color(display-p3 0.04 0.04 0.05 / 0.50)"
+                        : "color(display-p3 0.98 0.97 0.95 / 0.42)"
+                    tNode.shadow = ArtboardShadow(dx: 0, dy: 1.5, blur: isLarge ? 12 : 8, color: shadowColor)
+                }
+                mutateNode(in: &doc.nodes, at: item.path) { $0 = .text(tNode) }
+                changes.append(ArtboardSolverChange(
+                    rule: .R4,
+                    nodeId: label,
+                    action: "editorialContrastInk",
+                    detail: "Selected highest-contrast editorial ink without rounded badge patch",
+                    fromValue: fromStr,
+                    toValue: chosenFill
+                ))
+                continue
             }
 
             // Background too busy for pure lightness fix -> auto add translucent paper badge with crisp dark ink (>= 7.0:1)

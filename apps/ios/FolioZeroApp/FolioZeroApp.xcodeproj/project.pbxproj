@@ -11,6 +11,7 @@
 		FZ0000010000000000000002 /* FolioZeroKit in Frameworks */ = {isa = PBXBuildFile; productRef = FZ0000080000000000000001 /* FolioZeroKit */; };
 		FZ0000010000000000000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = FZ0000020000000000000004 /* Assets.xcassets */; };
 		FZ0000010000000000000004 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = FZ00000D0000000000000001 /* InfoPlist.strings */; };
+		FZ0000010000000000000005 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = FZ0000020000000000000008 /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -20,7 +21,8 @@
 		FZ0000020000000000000004 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		FZ0000020000000000000005 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		FZ0000020000000000000006 /* zh_CN */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = zh_CN; path = zh_CN.lproj/InfoPlist.strings; sourceTree = "<group>"; };
-		FZ0000020000000000000007 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		FZ0000020000000000000008 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		FZ0000020000000000000009 /* Info-Debug.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-Debug.plist"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -40,6 +42,8 @@
 			children = (
 				FZ0000020000000000000001 /* FolioZeroApp.swift */,
 				FZ0000020000000000000002 /* Info.plist */,
+				FZ0000020000000000000009 /* Info-Debug.plist */,
+				FZ0000020000000000000008 /* PrivacyInfo.xcprivacy */,
 				FZ00000D0000000000000001 /* InfoPlist.strings */,
 				FZ0000020000000000000004 /* Assets.xcassets */,
 				FZ0000040000000000000002 /* Products */,
@@ -99,7 +103,6 @@
 			knownRegions = (
 				"zh-Hans",
 				zh_CN,
-				en,
 				Base,
 			);
 			mainGroup = FZ0000040000000000000001;
@@ -122,6 +125,7 @@
 			files = (
 				FZ0000010000000000000003 /* Assets.xcassets in Resources */,
 				FZ0000010000000000000004 /* InfoPlist.strings in Resources */,
+				FZ0000010000000000000005 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -144,7 +148,6 @@
 			children = (
 				FZ0000020000000000000005 /* zh-Hans */,
 				FZ0000020000000000000006 /* zh_CN */,
-				FZ0000020000000000000007 /* en */,
 			);
 			name = InfoPlist.strings;
 			sourceTree = "<group>";
@@ -198,7 +201,7 @@
 				CODE_SIGNING_REQUIRED = NO;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = Info.plist;
+				INFOPLIST_FILE = "Info-Debug.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -216,7 +219,7 @@
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = "1";
 			};
 			name = Debug;
 		};
@@ -246,7 +249,7 @@
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = "1";
 			};
 			name = Release;
 		};

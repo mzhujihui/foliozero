@@ -46,11 +46,13 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
     private let softwareCIContext: CIContext
     private let p3ColorSpace: CGColorSpace
     private let cacheLock = NSLock()
-    private var gradedImageCache: [String: CGImage] = [:]
-    private var matteMaskCache: [String: CGImage] = [:]
+    private let gradedImageCache = NSCache<NSString, CGImage>()
+    private let matteMaskCache = NSCache<NSString, CGImage>()
     private var matteQualityCache: [String: ForegroundMaskQuality] = [:]
     private var matteNegativeCache: Set<String> = []
     private var textureTileCache: [String: CGImage] = [:]
+    private var trackedGradedKeys: Set<String> = []
+    private var memoryWarningObserver: NSObjectProtocol?
 
     public init() {
         _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
@@ -66,6 +68,49 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
             .outputColorSpace: p3,
             .useSoftwareRenderer: true,
         ])
+        // Bounded memory footprint (~80 MB graded plates, ~32 MB matte masks) with automatic OS eviction under pressure.
+        self.gradedImageCache.totalCostLimit = 80 * 1024 * 1024
+        self.gradedImageCache.countLimit = 24
+        self.matteMaskCache.totalCostLimit = 32 * 1024 * 1024
+        self.matteMaskCache.countLimit = 16
+
+        #if canImport(UIKit)
+        self.memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.handleMemoryWarning()
+        }
+        #endif
+    }
+
+    deinit {
+        if let observer = memoryWarningObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    private static func estimatedByteCost(for image: CGImage) -> Int {
+        max(1, image.bytesPerRow * image.height)
+    }
+
+    /// Evicts all volatile GPU/CPU image caches upon OS memory pressure.
+    public func handleMemoryWarning() {
+        clearCaches()
+    }
+
+    /// Inspection helper for regression tests verifying cache population and memory-warning eviction.
+    public var hasAnyCachedGradedImage: Bool {
+        cacheLock.lock()
+        let keys = trackedGradedKeys
+        cacheLock.unlock()
+        for k in keys {
+            if gradedImageCache.object(forKey: k as NSString) != nil {
+                return true
+            }
+        }
+        return false
     }
 
     private func makeCGImage(_ ciImage: CIImage, from rect: CGRect, format: CIFormat? = nil, colorSpace: CGColorSpace? = nil) -> CGImage? {
@@ -82,9 +127,10 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
     }
 
     public func clearCaches() {
+        gradedImageCache.removeAllObjects()
+        matteMaskCache.removeAllObjects()
         cacheLock.lock()
-        gradedImageCache.removeAll()
-        matteMaskCache.removeAll()
+        trackedGradedKeys.removeAll()
         matteQualityCache.removeAll()
         matteNegativeCache.removeAll()
         textureTileCache.removeAll()
@@ -103,6 +149,7 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         bindContext: ArtboardBindContext = .empty,
         scale: Double = 1.0,
         allowPlaceholderFallback: Bool = true,
+        allowAutoBadge: Bool = true,
         cacheNamespace: String? = nil
     ) -> (image: CGImage?, report: ArtboardSolverResult) {
         let report = ArtboardConstraintSolver.solve(
@@ -111,7 +158,8 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
             imageProvider: imageProvider,
             bindContext: bindContext,
             initialExportScale: max(0.9, scale),
-            allowPlaceholderFallback: allowPlaceholderFallback
+            allowPlaceholderFallback: allowPlaceholderFallback,
+            allowAutoBadge: allowAutoBadge
         )
         if !allowPlaceholderFallback && report.unresolvedViolations.contains(where: { $0.rule == .R1 }) {
             return (nil, report)
@@ -1494,12 +1542,9 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         seed: Int,
         cacheKey: String
     ) -> CGImage? {
-        cacheLock.lock()
-        if let cached = gradedImageCache[cacheKey] {
-            cacheLock.unlock()
+        if let cached = gradedImageCache.object(forKey: cacheKey as NSString) {
             return cached
         }
-        cacheLock.unlock()
 
         let clampedIntensity = max(0.0, min(0.32, intensity))
         guard clampedIntensity > 1e-4 else { return image }
@@ -1585,9 +1630,10 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
             return image
         }
 
+        gradedImageCache.setObject(outCG, forKey: cacheKey as NSString, cost: Self.estimatedByteCost(for: outCG))
         cacheLock.lock()
-        if gradedImageCache.count >= 64 { gradedImageCache.removeAll() }
-        gradedImageCache[cacheKey] = outCG
+        if trackedGradedKeys.count >= 64 { trackedGradedKeys.removeAll() }
+        trackedGradedKeys.insert(cacheKey)
         cacheLock.unlock()
         return outCG
     }
@@ -2128,8 +2174,8 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         mode: ArtboardMatteMode,
         key: String
     ) -> (mask: CGImage, resolvedMode: ArtboardMatteMode, quality: ForegroundMaskQuality)? {
-        cacheLock.lock()
-        if let cached = matteMaskCache[key] {
+        if let cached = matteMaskCache.object(forKey: key as NSString) {
+            cacheLock.lock()
             let cachedQuality = matteQualityCache[key]
             cacheLock.unlock()
             let q = cachedQuality ?? Self.evaluateMaskHaloRisk(mask: cached, source: image)
@@ -2140,6 +2186,7 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
             }
             return (cached, mode, q)
         }
+        cacheLock.lock()
         if matteNegativeCache.contains(key) {
             cacheLock.unlock()
             return nil
@@ -2208,16 +2255,14 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
             cacheLock.unlock()
             return nil
         }
+        let maskCost = Self.estimatedByteCost(for: validMask)
+        matteMaskCache.setObject(validMask, forKey: key as NSString, cost: maskCost)
         cacheLock.lock()
-        if matteMaskCache.count >= 32 {
-            matteMaskCache.removeAll()
-            matteQualityCache.removeAll()
-        }
-        matteMaskCache[key] = validMask
+        if matteQualityCache.count >= 32 { matteQualityCache.removeAll() }
         matteQualityCache[key] = quality
         if resolvedMode != mode {
             let altKey = "\(Self.imageContentFingerprint(for: image))|\(resolvedMode.rawValue)"
-            matteMaskCache[altKey] = validMask
+            matteMaskCache.setObject(validMask, forKey: altKey as NSString, cost: maskCost)
             matteQualityCache[altKey] = quality
         }
         cacheLock.unlock()
@@ -2278,19 +2323,23 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         let lutTag = lut?.resolvedCubeFileName ?? "none"
         let relightTag = relightAmount > 1e-4 ? "\(relightMode.rawValue):\(String(format: "%.2f", relightAmount))" : "off"
         let key = "\(cacheKeyPrefix)|\(String(format: "%.2f", exp))|\(Int(temp.rounded()))|\(String(format: "%.1f", tint))|\(String(format: "%.2f", sat))|\(String(format: "%.2f", con))|\(String(format: "%.2f", fade))|\(lutTag)|\(String(format: "%.2f", lutMix))|\(String(format: "%.2f", proMistBloom))|\(String(format: "%.2f", agx))|\(String(format: "%.2f", shadowLift))|\(String(format: "%.2f", highlightProtect))|\(String(format: "%.2f", halation))|\(String(format: "%.2f", halationThreshold))|\(String(format: "%.2f", vignette))|\(String(format: "%.2f", grain))|\(Int(blurRadius.rounded()))|\(relightTag)"
-        cacheLock.lock()
-        if let cached = gradedImageCache[key] {
-            cacheLock.unlock()
+        if let cached = gradedImageCache.object(forKey: key as NSString) {
             return cached
         }
-        cacheLock.unlock()
 
         var ci = CIImage(cgImage: image)
         let extent = ci.extent
 
         // Special fast path: Atmospheric Color-Bleed Gaussian Backdrop (for 「弥散光影集」悬浮相纸)
+        // Applies adaptive chroma/saturation damping so vivid warm-yellow/red scenes settle into refined
+        // gallery atmosphere instead of blowing out into neon yellow.
         if blurRadius > 1.0 {
             let scaledBlur = max(12.0, blurRadius * Double(extent.width / 1200.0))
+            let chromaStats = Self.sampleAtmosphericChromaStats(of: image)
+            let dampedSat = Self.atmosphericDampedSaturation(stats: chromaStats)
+            let dampedBrightness: Double = chromaStats.meanLuminance > 0.62 ? -0.10 : -0.06
+            let dampedContrast: Double = chromaStats.p80Saturation > 0.48 ? 1.01 : 1.05
+
             var bg = ci.clampedToExtent()
             if let blur = CIFilter(name: "CIGaussianBlur") {
                 blur.setValue(bg, forKey: kCIInputImageKey)
@@ -2300,10 +2349,23 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
             bg = bg.cropped(to: extent)
             if let cc = CIFilter(name: "CIColorControls") {
                 cc.setValue(bg, forKey: kCIInputImageKey)
-                cc.setValue(1.32, forKey: kCIInputSaturationKey)
-                cc.setValue(-0.06, forKey: kCIInputBrightnessKey)
-                cc.setValue(1.08, forKey: kCIInputContrastKey)
+                cc.setValue(dampedSat, forKey: kCIInputSaturationKey)
+                cc.setValue(dampedBrightness, forKey: kCIInputBrightnessKey)
+                cc.setValue(dampedContrast, forKey: kCIInputContrastKey)
                 if let out = cc.outputImage { bg = out }
+            }
+            // Gentle warm-neutral gallery veil clamps residual neon peaks into tactile matte paper atmosphere
+            let veilAlpha: CGFloat = chromaStats.p80Saturation > 0.45 || chromaStats.warmNeonShare > 0.25 ? 0.18 : 0.08
+            let veilColor = chromaStats.meanLuminance > 0.50
+                ? CIColor(red: 0.90, green: 0.87, blue: 0.83, alpha: veilAlpha)
+                : CIColor(red: 0.14, green: 0.13, blue: 0.12, alpha: veilAlpha)
+            if let comp = CIFilter(name: "CISourceOverCompositing") {
+                let veil = CIImage(color: veilColor).cropped(to: extent)
+                comp.setValue(veil, forKey: kCIInputImageKey)
+                comp.setValue(bg, forKey: kCIInputBackgroundImageKey)
+                if let out = comp.outputImage?.cropped(to: extent) {
+                    bg = out
+                }
             }
             // Subtle anti-banding micro grain (0.08) so smooth gradient halos never band on 8-bit displays
             if let grainTile = silverHalideSoftLightTile(intensity: 0.14, seed: 83),
@@ -2324,9 +2386,10 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
                 }
             }
             if let outCG = makeCGImage(bg, from: extent, format: .RGBA8, colorSpace: p3ColorSpace) {
+                gradedImageCache.setObject(outCG, forKey: key as NSString, cost: Self.estimatedByteCost(for: outCG))
                 cacheLock.lock()
-                if gradedImageCache.count >= 64 { gradedImageCache.removeAll() }
-                gradedImageCache[key] = outCG
+                if trackedGradedKeys.count >= 64 { trackedGradedKeys.removeAll() }
+                trackedGradedKeys.insert(key)
                 cacheLock.unlock()
                 return outCG
             }
@@ -2585,9 +2648,10 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
                 grain: grain
             )
         {
+            gradedImageCache.setObject(outCG, forKey: key as NSString, cost: Self.estimatedByteCost(for: outCG))
             cacheLock.lock()
-            if gradedImageCache.count >= 64 { gradedImageCache.removeAll() }
-            gradedImageCache[key] = outCG
+            if trackedGradedKeys.count >= 64 { trackedGradedKeys.removeAll() }
+            trackedGradedKeys.insert(key)
             cacheLock.unlock()
             return outCG
         }
@@ -2597,6 +2661,96 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
     /// Deterministic Display-P3 CPU fallback (Pre-LUT shadow/highlight rescue + trilinear 33^3 .cube LUT
     /// + post-LUT AgX shoulder roll-off + vignette + luminance-weighted grain)
     /// used in headless CI / background iOS extensions where Metal Core Image shader compilation is unavailable.
+    private struct AtmosphericChromaStats {
+        let meanSaturation: Double
+        let p80Saturation: Double
+        let meanLuminance: Double
+        let warmNeonShare: Double
+    }
+
+    private static func sampleAtmosphericChromaStats(of image: CGImage) -> AtmosphericChromaStats {
+        let side = 16
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: side,
+            height: side,
+            bitsPerComponent: 8,
+            bytesPerRow: side * 4,
+            space: srgb,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return AtmosphericChromaStats(meanSaturation: 0.35, p80Saturation: 0.45, meanLuminance: 0.50, warmNeonShare: 0.0)
+        }
+        ctx.interpolationQuality = .medium
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+
+        let total = side * side
+        var sats: [Double] = []
+        sats.reserveCapacity(total)
+        var lumSum = 0.0
+        var warmNeonCount = 0
+
+        for i in 0..<total {
+            let r = Double(pixels[i * 4]) / 255.0
+            let g = Double(pixels[i * 4 + 1]) / 255.0
+            let b = Double(pixels[i * 4 + 2]) / 255.0
+            let mx = max(r, g, b)
+            let mn = min(r, g, b)
+            let delta = mx - mn
+            let sat = mx > 1e-4 ? (delta / mx) : 0.0
+            sats.append(sat)
+            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            lumSum += lum
+
+            // Detect vivid warm yellow / amber / crimson hues prone to neon blowout under blur boost
+            if sat >= 0.42 && delta >= 0.16 && mx >= 0.35 {
+                var hue: Double = 0
+                if mx == r {
+                    hue = 60.0 * (((g - b) / delta).truncatingRemainder(dividingBy: 6.0))
+                } else if mx == g {
+                    hue = 60.0 * (((b - r) / delta) + 2.0)
+                } else {
+                    hue = 60.0 * (((r - g) / delta) + 4.0)
+                }
+                if hue < 0 { hue += 360.0 }
+                if hue <= 72.0 || hue >= 338.0 {
+                    warmNeonCount += 1
+                }
+            }
+        }
+        sats.sort()
+        let meanSat = sats.reduce(0, +) / Double(total)
+        let p80Sat = sats[min(total - 1, (total * 4) / 5)]
+        return AtmosphericChromaStats(
+            meanSaturation: meanSat,
+            p80Saturation: p80Sat,
+            meanLuminance: lumSum / Double(total),
+            warmNeonShare: Double(warmNeonCount) / Double(total)
+        )
+    }
+
+    /// Computes adaptive saturation multiplier keeping diffused backgrounds in a calm, warm gallery range.
+    private static func atmosphericDampedSaturation(stats: AtmosphericChromaStats) -> Double {
+        var target: Double
+        if stats.p80Saturation < 0.22 {
+            target = 1.08
+        } else if stats.p80Saturation < 0.38 {
+            target = 0.94
+        } else if stats.p80Saturation < 0.55 {
+            target = 0.76
+        } else {
+            target = 0.58
+        }
+        // Extra damping on intense warm yellows/reds (e.g. indoor warm tungsten restaurant scenes like D05)
+        if stats.warmNeonShare > 0.22 {
+            let penalty = min(0.20, (stats.warmNeonShare - 0.22) * 0.42)
+            target = max(0.46, target - penalty)
+        }
+        return target
+    }
+
     private func applyGradeSoftwareP3(
         image: CGImage,
         exp: Double,

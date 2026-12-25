@@ -331,7 +331,7 @@ public struct ProjectsLibrarySheetView: View {
                                 .tracking(FolioType.microTracking)
                                 .foregroundStyle(palette.secondaryText)
                             Spacer()
-                            Text(String(format: "%02d ROLLS", store.projectSummaries.count))
+                            Text("\(store.projectSummaries.count) 组作品")
                                 .font(FolioType.mono)
                                 .monospacedDigit()
                                 .foregroundStyle(palette.secondaryText)

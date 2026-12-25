@@ -133,11 +133,12 @@ extension RealPhotoArtboardEngine {
     }
 
     /// Strict Display P3 1200×1600 multi-page JPEG exporter supporting both curated and offline native decks.
+    /// Wraps each page render/encode in `autoreleasepool` and writes directly to disk without hoarding all page `Data` buffers in RAM.
     public static func exportStrictDeck1200x1600JPEGs(
         from snapshot: FolioSnapshot,
         assetStore: LocalAssetStore = .shared,
         imageProvider: ((String) -> CGImage?)? = nil
-    ) -> (fileURLs: [URL], datas: [Data], reports: [ArtboardSolverResult])? {
+    ) -> (fileURLs: [URL], reports: [ArtboardSolverResult])? {
         guard let outputs = buildDeckOutputs(
             from: snapshot,
             assetStore: assetStore,
@@ -156,36 +157,41 @@ extension RealPhotoArtboardEngine {
         }
 
         var urls: [URL] = []
-        var datas: [Data] = []
         var reports: [ArtboardSolverResult] = []
+        urls.reserveCapacity(outputs.count)
+        reports.reserveCapacity(outputs.count)
 
         for (idx, pageOut) in outputs.enumerated() {
-            let (cgOpt, report) = render(
-                output: pageOut,
-                scale: 1.0,
-                strict: true,
-                assetStore: assetStore,
-                imageProvider: imageProvider
-            )
-            guard let cg = cgOpt,
-                  report.unresolvedViolations.isEmpty,
-                  let jpegData = ArtboardNativeRenderer.shared.exportDisplayP3JPEGData(from: cg, quality: 0.93)
-            else {
+            let pageResult: (url: URL, report: ArtboardSolverResult)? = autoreleasepool {
+                let (cgOpt, report) = render(
+                    output: pageOut,
+                    scale: 1.0,
+                    strict: true,
+                    assetStore: assetStore,
+                    imageProvider: imageProvider
+                )
+                guard let cg = cgOpt,
+                      report.unresolvedViolations.isEmpty,
+                      let jpegData = ArtboardNativeRenderer.shared.exportDisplayP3JPEGData(from: cg, quality: 0.93)
+                else {
+                    return nil
+                }
+                let fileURL = exportDir.appendingPathComponent(String(format: "foliozero-deck-p%02d.jpg", idx + 1))
+                do {
+                    try jpegData.write(to: fileURL, options: [.atomic])
+                } catch {
+                    return nil
+                }
+                return (fileURL, report)
+            }
+            guard let pageResult else {
                 try? FileManager.default.removeItem(at: exportDir)
                 return nil
             }
-            let fileURL = exportDir.appendingPathComponent(String(format: "foliozero-deck-p%02d.jpg", idx + 1))
-            do {
-                try jpegData.write(to: fileURL, options: [.atomic])
-            } catch {
-                try? FileManager.default.removeItem(at: exportDir)
-                return nil
-            }
-            urls.append(fileURL)
-            datas.append(jpegData)
-            reports.append(report)
+            urls.append(pageResult.url)
+            reports.append(pageResult.report)
         }
-        return (urls, datas, reports)
+        return (urls, reports)
     }
 
     // MARK: - Core Offline Native Multi-Page Deck Synthesizer
@@ -1507,11 +1513,11 @@ extension RealPhotoArtboardEngine {
     }
 
     private static func buildOfflineDeckPost(title: String, pageCount: Int, date: Date?) -> ArtboardDeckPost {
-        let dateSuffix = date.map { " · \(formatAuthenticDate($0))" } ?? ""
+        let datePrefix = date.map { "\(formatAuthenticDate($0)) · " } ?? ""
         return ArtboardDeckPost(
             title: title,
-            caption: "\(title)\(dateSuffix)｜\(pageCount) 页离线原生画刊。",
-            hashtags: ["#零印", "#FolioZero"]
+            caption: "\(datePrefix)\(title)，翻成 \(pageCount) 页留个档。",
+            hashtags: ["#日常记录", "#生活碎片", "#零印"]
         )
     }
 }

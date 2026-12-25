@@ -1713,7 +1713,7 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
             })
         )
         XCTAssertGreaterThanOrEqual(exported.fileURLs.count, 3)
-        XCTAssertEqual(exported.fileURLs.count, exported.datas.count)
+        XCTAssertEqual(exported.fileURLs.count, exported.reports.count)
         for (url, rep) in zip(exported.fileURLs, exported.reports) {
             XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
             XCTAssertTrue(rep.unresolvedViolations.isEmpty)
@@ -2567,8 +2567,8 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
             sampleCount: 6
         )
         let compactMeta = card.compactFilmCanisterMeta(calendar: cal)
-        XCTAssertEqual(compactMeta, "06 EXP · 17:20")
-        XCTAssertFalse(compactMeta.contains("张"))
+        XCTAssertEqual(compactMeta, "6 张 · 17:20")
+        XCTAssertFalse(compactMeta.contains("EXP"))
         XCTAssertLessThanOrEqual(compactMeta.count, 16)
 
         // 2. Scan all UI Swift files to lock Phase 2C redlines:

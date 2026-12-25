@@ -259,6 +259,7 @@ public struct FolioZeroRootView: View {
             if RealPhotoArtboardEngine.shouldUseOfflineNativeDeck(for: store.snapshot) {
                 let capped = Array(store.snapshot.eligibleFrames.prefix(RealPhotoArtboardEngine.offlineDeckMaxPhotoCount))
                 return SocialCopyGenerator.xiaohongshuCopy(
+                    style: activeCopyStyle,
                     narrativeAnchor: store.snapshot.narrativeAnchor,
                     title: store.snapshot.title,
                     frames: capped,
@@ -269,6 +270,7 @@ public struct FolioZeroRootView: View {
                 ).fullCopyText
             }
             return SocialCopyGenerator.xiaohongshuCopy(
+                style: activeCopyStyle,
                 narrativeAnchor: store.snapshot.narrativeAnchor,
                 title: store.snapshot.title,
                 frames: currentCarouselSlides.flatMap(\.frames),
@@ -449,8 +451,16 @@ public struct FolioZeroRootView: View {
         .preferredColorScheme(preferredScheme)
         .onAppear {
             applyLaunchOverridesIfPresent()
+            // Clean up temporary export directories older than 24 hours in background on launch.
+            Task.detached(priority: .background) {
+                _ = LocalAssetStore.cleanupStaleExportTempDirectories(olderThan: 24 * 3600)
+                let stagingDir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("FolioZeroImportStaging", isDirectory: true)
+                _ = LocalAssetStore.cleanupStaleExportTempDirectories(olderThan: 24 * 3600, baseDirectory: stagingDir)
+            }
             // Passive status check ONLY (never triggers authorization alert on cold launch!)
             recommendationController.handleForegroundActive()
+            #if DEBUG
             let configuredURL = store.snapshot.serverBaseURL
             if !FolioSnapshot.isLoopbackServerURL(configuredURL), !store.serverConnected {
                 Task {
@@ -462,6 +472,7 @@ public struct FolioZeroRootView: View {
                     }
                 }
             }
+            #endif
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
@@ -514,6 +525,7 @@ public struct FolioZeroRootView: View {
             selection: $selectedPhotoItems,
             maxSelectionCount: SurfaceStore.maxBatchImportCount,
             matching: .all(of: [.images, .not(.screenshots)]),
+            preferredItemEncoding: .compatible,
             photoLibrary: .shared()
         )
         .onChange(of: selectedPhotoItems) { _, newItems in
