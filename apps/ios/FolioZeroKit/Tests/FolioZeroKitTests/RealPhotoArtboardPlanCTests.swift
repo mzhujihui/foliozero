@@ -1842,4 +1842,64 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
         XCTAssertNotNil(cgOpt)
         XCTAssertTrue(report.unresolvedViolations.isEmpty, "Edge-extrapolated face box must clamp cleanly with 0 R1 violations: \(report.unresolvedViolations)")
     }
+
+    func testWave2BOfflineDeckCoverCountFallbackUsesActualDeckPhotoCount() throws {
+        let neutralWideCG = try makeSyntheticCGImage(width: 1600, height: 1000, r: 0.50, g: 0.50, b: 0.50)
+        let neutralPortCG = try makeSyntheticCGImage(width: 1080, height: 1440, r: 0.46, g: 0.47, b: 0.48)
+
+        let frames8: [SemanticFrame] = (0..<8).map { idx in
+            let isWide = (idx % 3 == 0)
+            var f = makeRealFrame(
+                token: "asset://w2b/count8_\(idx)",
+                aspectRatio: isWide ? 1.60 : 0.75,
+                palette: ["#7D7F80", "#E8E8E6"]
+            )
+            f.aestheticsScore = 0.80 - Double(idx) * 0.01
+            return f
+        }
+        let snap8 = FolioSnapshot(
+            tripId: "w2b_count_fallback_8",
+            publishMode: .xiaohongshuCarousel,
+            frames: frames8,
+            frameLocalMetadata: [:]
+        )
+        let deckResult = try XCTUnwrap(
+            RealPhotoArtboardEngine.buildOfflineNativeDeck(
+                from: snap8,
+                imageProvider: { tok in tok.hasSuffix("_0") || tok.hasSuffix("_3") || tok.hasSuffix("_6") ? neutralWideCG : neutralPortCG }
+            )
+        )
+        XCTAssertEqual(deckResult.renderedPhotoCount, 8)
+        let coverOut = try XCTUnwrap(deckResult.pageOutputs.first)
+        XCTAssertTrue(coverOut.suggestedTitles.contains("八张。"), "8-photo deck cover must suggest '八张。' (got \(coverOut.suggestedTitles))")
+        XCTAssertFalse(coverOut.suggestedTitles.contains("四张。"), "8-photo deck cover must NEVER truncate fallback count to '四张。'")
+        XCTAssertEqual(deckResult.deck.title, "八张。")
+
+        let (coverCG, coverReport) = RealPhotoArtboardEngine.render(
+            output: coverOut,
+            scale: 0.5,
+            strict: true,
+            imageProvider: { tok in tok.hasSuffix("_0") || tok.hasSuffix("_3") || tok.hasSuffix("_6") ? neutralWideCG : neutralPortCG }
+        )
+        XCTAssertNotNil(coverCG)
+        XCTAssertTrue(coverReport.unresolvedViolations.isEmpty, "Cover must render with zero violations: \(coverReport.unresolvedViolations)")
+
+        let title12 = RealPhotoArtboardEngine.generateFactualTitleCandidates(
+            frames: (0..<12).map { makeRealFrame(token: "asset://w2b/c12_\($0)", aspectRatio: 0.75, palette: ["#7D7F80"]) },
+            heroFrame: makeRealFrame(token: "asset://w2b/c12_0", aspectRatio: 0.75, palette: ["#7D7F80"]),
+            localMetadata: [:],
+            authenticDate: nil,
+            detectedScene: .generalFallback
+        )
+        XCTAssertEqual(title12.first, "十二张。")
+
+        let title32 = RealPhotoArtboardEngine.generateFactualTitleCandidates(
+            frames: (0..<32).map { makeRealFrame(token: "asset://w2b/c32_\($0)", aspectRatio: 0.75, palette: ["#7D7F80"]) },
+            heroFrame: makeRealFrame(token: "asset://w2b/c32_0", aspectRatio: 0.75, palette: ["#7D7F80"]),
+            localMetadata: [:],
+            authenticDate: nil,
+            detectedScene: .generalFallback
+        )
+        XCTAssertEqual(title32.first, "32 张。")
+    }
 }

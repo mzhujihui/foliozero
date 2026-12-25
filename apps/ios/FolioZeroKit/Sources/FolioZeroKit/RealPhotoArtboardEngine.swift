@@ -921,8 +921,8 @@ public enum RealPhotoArtboardEngine {
             switch frames.count {
             case 1: return "独幅。"
             case 2: return "双帧。"
-            case 3: return "三张。"
-            default: return "四张。"
+            case 3...31: return "\(chineseDayLabel(for: frames.count))张。"
+            default: return "\(frames.count) 张。"
             }
         }()
         pool.append(countFact)
