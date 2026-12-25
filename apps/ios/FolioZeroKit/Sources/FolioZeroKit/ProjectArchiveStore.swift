@@ -429,6 +429,7 @@ extension SurfaceStore {
 
                 if projectSummaries.isEmpty {
                     isViewingEmptyLanding = true
+                    isViewingGalleryWall = true
                     isReadOnlyDemoSession = false
                     snapshot = FolioSnapshot(tripId: "empty_landing", title: "选照片开始")
                     lastAuditReport = Self.buildAuditReport(for: snapshot)
@@ -455,6 +456,8 @@ extension SurfaceStore {
                     case .loaded(let loaded):
                         snapshot = loaded
                         isViewingEmptyLanding = false
+                        // Phase 2B: Returning users cold-launch cleanly onto the Gallery Wall Home instead of being dropped into last workspace.
+                        isViewingGalleryWall = startWithEmptyLandingWhenNoUserProject
                         isReadOnlyDemoSession = loaded.isBuiltInDemo && startWithEmptyLandingWhenNoUserProject
                         lastAuditReport = Self.buildAuditReport(for: loaded)
                         return
@@ -475,6 +478,7 @@ extension SurfaceStore {
                 // All indexed project files are missing on disk; stay cleanly empty rather than resurrecting legacy files.
                 projectSummaries = []
                 isViewingEmptyLanding = true
+                isViewingGalleryWall = true
                 isReadOnlyDemoSession = false
                 snapshot = FolioSnapshot(tripId: "empty_landing", title: "选照片开始")
                 lastAuditReport = Self.buildAuditReport(for: snapshot)
@@ -504,6 +508,7 @@ extension SurfaceStore {
                 if legacy.isBuiltInDemo && startWithEmptyLandingWhenNoUserProject {
                     // Clean transition for App launch: do not confuse fresh users with legacy built-in Kyoto seed
                     isViewingEmptyLanding = true
+                    isViewingGalleryWall = true
                     isReadOnlyDemoSession = false
                     snapshot = FolioSnapshot(
                         tripId: "empty_landing",
@@ -524,6 +529,7 @@ extension SurfaceStore {
                     snapshot.frameLocalMetadata = BuiltInFixtures.kyotoLocalMetadata()
                 }
                 isViewingEmptyLanding = false
+                isViewingGalleryWall = startWithEmptyLandingWhenNoUserProject
                 isReadOnlyDemoSession = false
                 lastAuditReport = Self.buildAuditReport(for: snapshot)
                 if !snapshot.isBuiltInDemo {
@@ -549,6 +555,7 @@ extension SurfaceStore {
         // 3. Brand new launch with no disk files at all
         if startWithEmptyLandingWhenNoUserProject {
             isViewingEmptyLanding = true
+            isViewingGalleryWall = true
             isReadOnlyDemoSession = false
             snapshot = FolioSnapshot(tripId: "empty_landing", title: "选照片开始")
             lastAuditReport = Self.buildAuditReport(for: snapshot)
@@ -598,6 +605,7 @@ extension SurfaceStore {
         fallbackAlert = nil
         snapshot = fresh
         isViewingEmptyLanding = false
+        isViewingGalleryWall = false
         isReadOnlyDemoSession = readOnly
         invalidateTransientExportState()
 
@@ -817,6 +825,7 @@ extension SurfaceStore {
             snapshot = loaded
             applyBundleDefaultServerURLIfNeeded()
             isViewingEmptyLanding = false
+            isViewingGalleryWall = false
             isReadOnlyDemoSession = false
             mutationGeneration += 1
             refreshAuditReport()
@@ -836,11 +845,52 @@ extension SurfaceStore {
         }
     }
 
+    /// Returns from the full-screen stage to the Gallery Wall Home without mutating user data.
+    public func openGalleryWall() {
+        if isReadOnlyDemoSession {
+            let priorId = projectIdBeforeDemo
+            projectIdBeforeDemo = nil
+            wasEmptyLandingBeforeDemo = false
+            invalidateTransientExportState()
+            isReadOnlyDemoSession = false
+            if let priorId, projectSummaries.contains(where: { $0.projectId == priorId }),
+               let url = snapshotFileURL(forProjectId: priorId),
+               case .loaded(let loaded) = Self.loadFromDiskDetailed(url: url)
+            {
+                snapshot = loaded
+                isViewingEmptyLanding = false
+                refreshAuditReport()
+            } else if projectSummaries.isEmpty {
+                isViewingEmptyLanding = true
+                snapshot = FolioSnapshot(
+                    tripId: "empty_landing",
+                    title: "选照片开始",
+                    themePreference: snapshot.themePreference,
+                    serverBaseURL: snapshot.serverBaseURL
+                )
+                refreshAuditReport()
+            }
+        }
+        invalidateTransientExportState()
+        isViewingGalleryWall = true
+        statusBanner = nil
+    }
+
+    /// Loads a persisted user project snapshot from disk for quick gallery-wall preview or sharing.
+    public func loadPersistedSnapshot(projectId: String) -> FolioSnapshot? {
+        if !isReadOnlyDemoSession && !isViewingEmptyLanding && snapshot.tripId == projectId {
+            return snapshot
+        }
+        guard let url = snapshotFileURL(forProjectId: projectId) else { return nil }
+        return Self.loadFromDisk(url: url)
+    }
+
     /// Deletes a user project directory, cleans up orphaned working-copy assets not referenced by other projects,
     /// and updates the index (read-only demo cannot be deleted).
     @discardableResult
     public func deleteProject(projectId: String) -> Bool {
         guard !BuiltInFixtures.isBuiltInDemoTripId(projectId) else { return false }
+        let stayOnGalleryWall = isViewingGalleryWall
 
         if snapshot.tripId == projectId || streamingImportPreview?.targetTripId == projectId {
             importEpoch &+= 1
@@ -912,6 +962,7 @@ extension SurfaceStore {
             invalidateRemoteSession()
             invalidateTransientExportState()
             isViewingEmptyLanding = true
+            isViewingGalleryWall = true
             isReadOnlyDemoSession = false
             snapshot = FolioSnapshot(
                 tripId: "empty_landing",
@@ -937,6 +988,9 @@ extension SurfaceStore {
             invalidateTransientExportState()
             if let nextId = nextActiveId {
                 _ = switchToProject(projectId: nextId)
+                if stayOnGalleryWall {
+                    isViewingGalleryWall = true
+                }
                 if !isViewingEmptyLanding, !isReadOnlyDemoSession,
                    let data = try? encoder.encode(snapshot)
                 {
@@ -944,6 +998,7 @@ extension SurfaceStore {
                 }
             } else {
                 isViewingEmptyLanding = true
+                isViewingGalleryWall = true
                 isReadOnlyDemoSession = false
                 snapshot = FolioSnapshot(
                     tripId: "empty_landing",
@@ -974,6 +1029,7 @@ extension SurfaceStore {
         }
         if wasEmpty || projectSummaries.isEmpty {
             isViewingEmptyLanding = true
+            isViewingGalleryWall = true
             isReadOnlyDemoSession = false
             snapshot = FolioSnapshot(tripId: "empty_landing", title: "选照片开始", themePreference: snapshot.themePreference)
             refreshAuditReport()

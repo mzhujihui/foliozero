@@ -207,23 +207,32 @@ public struct EditorialPageSpecCardView: View {
     }
 }
 
-/// Format ②: Liberated Full-Screen Multi-Page Zine Stage (zero top clipping, unified with bottom 4-tab Dial Rail).
+/// Unified Multi-Page Zine Stage (>=5 photos or curated deck):
+/// - Vertical paging swipe (or clear page steppers) flips page-by-page across the entire zine
+/// - Horizontal swipe switches across the 5 flagship `FolioStylePack` aesthetics (re-grading the whole book)
+/// - Two-finger pinch-in (or tapping the top-bar monospaced `01 / 06` page counter) zooms out into the
+///   full-book **Contact Sheet** grid; tapping any page zooms smoothly back onto the stage
 public struct EditorialCarouselView: View {
     @ObservedObject public var store: SurfaceStore
     public let palette: DarkroomPalette
     public let metrics: FolioMetrics
     public let availableSize: CGSize
     @Binding public var selectedAssetToken: String?
+    @Binding public var showContactSheet: Bool
     public let isComparingOriginal: Bool
     public let shutterBounce: Bool
     public let onOpenFineTune: (String) -> Void
     public let onOpenUnselectedPool: () -> Void
     public let onTapEmptyWall: () -> Void
     public let onShowToast: (String) -> Void
+    public let onPageCounterChanged: ((Int, Int) -> Void)?
+    public let onUpdateSuggestedTitles: (([String]) -> Void)?
+    public let onUpdatePackThumbnails: (([FolioStylePack: UIImage]) -> Void)?
     public let onRequestArtboardDeckAIDirect: ((String?) -> Void)?
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var contactSheetNamespace
     @State private var activeSlideIndex: Int? = 0
     @State private var artboardCoverImage: UIImage?
     @State private var artboardCoverKey: String?
@@ -232,6 +241,10 @@ public struct EditorialCarouselView: View {
     @State private var curatedDeckRenderKey: String?
     @State private var failedDeckPageIndices: Set<Int> = []
     @State private var isPeekingOriginal: Bool = false
+    @State private var pinchScale: CGFloat = 1.0
+    @State private var packSwipeOffsetX: CGFloat = 0
+    @State private var packCoverThumbs: [FolioStylePack: UIImage] = [:]
+    @State private var packCoverThumbsSig: String?
 
     public init(
         store: SurfaceStore,
@@ -239,12 +252,16 @@ public struct EditorialCarouselView: View {
         metrics: FolioMetrics,
         availableSize: CGSize = CGSize(width: 400, height: 640),
         selectedAssetToken: Binding<String?>,
+        showContactSheet: Binding<Bool> = .constant(false),
         isComparingOriginal: Bool = false,
         shutterBounce: Bool = false,
         onOpenFineTune: @escaping (String) -> Void,
         onOpenUnselectedPool: @escaping () -> Void,
         onTapEmptyWall: @escaping () -> Void = {},
         onShowToast: @escaping (String) -> Void,
+        onPageCounterChanged: ((Int, Int) -> Void)? = nil,
+        onUpdateSuggestedTitles: (([String]) -> Void)? = nil,
+        onUpdatePackThumbnails: (([FolioStylePack: UIImage]) -> Void)? = nil,
         onRequestArtboardDeckAIDirect: ((String?) -> Void)? = nil
     ) {
         self.store = store
@@ -252,13 +269,21 @@ public struct EditorialCarouselView: View {
         self.metrics = metrics
         self.availableSize = availableSize
         _selectedAssetToken = selectedAssetToken
+        _showContactSheet = showContactSheet
         self.isComparingOriginal = isComparingOriginal
         self.shutterBounce = shutterBounce
         self.onOpenFineTune = onOpenFineTune
         self.onOpenUnselectedPool = onOpenUnselectedPool
         self.onTapEmptyWall = onTapEmptyWall
         self.onShowToast = onShowToast
+        self.onPageCounterChanged = onPageCounterChanged
+        self.onUpdateSuggestedTitles = onUpdateSuggestedTitles
+        self.onUpdatePackThumbnails = onUpdatePackThumbnails
         self.onRequestArtboardDeckAIDirect = onRequestArtboardDeckAIDirect
+    }
+
+    private var hairline: CGFloat {
+        1.0 / max(1.0, displayScale)
     }
 
     private var dna: CollectionStyleDNA {
@@ -294,37 +319,9 @@ public struct EditorialCarouselView: View {
         return slides.count
     }
 
-    private var extraAvailableCount: Int {
-        if usesArtboardDeckStage {
-            let activeTokens = !curatedDeckOutputs.isEmpty
-                ? Set(curatedDeckOutputs.flatMap(\.includedTokens))
-                : RealPhotoArtboardEngine.activeCarouselTokens(for: store.snapshot)
-            let overflowEligible = store.snapshot.eligibleFrames.filter { !activeTokens.contains($0.assetToken) }.count
-            return overflowEligible + store.snapshot.culledFrames.count
-        }
-        let activeTokens = Set(slides.flatMap { $0.frames.map(\.assetToken) })
-        let overflowEligible = store.snapshot.eligibleFrames.filter { !activeTokens.contains($0.assetToken) }.count
-        return overflowEligible + store.snapshot.culledFrames.count
-    }
-
     private var currentDisplayPage: Int {
         let idx = activeSlideIndex ?? 0
         return min(max(1, idx + 1), max(1, totalPageCount))
-    }
-
-    private var headerTitle: String {
-        if let deckTitle = curatedDeck?.title.trimmingCharacters(in: .whitespacesAndNewlines), !deckTitle.isEmpty {
-            return deckTitle
-        }
-        if let anchor = store.snapshot.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty {
-            return anchor
-        }
-        if usesOfflineNativeDeck, let firstTitle = curatedDeckOutputs.first?.suggestedTitles.first, !firstTitle.isEmpty {
-            return firstTitle
-        }
-        let trimmed = store.snapshot.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { return trimmed }
-        return store.snapshot.isBuiltInDemo ? BuiltInFixtures.defaultDemoTitle : "这组画刊"
     }
 
     private var usesArtboardCover: Bool {
@@ -388,24 +385,65 @@ public struct EditorialCarouselView: View {
         failedDeckPageIndices = []
         Task.detached(priority: .userInitiated) {
             guard let outputs = RealPhotoArtboardEngine.buildDeckOutputs(from: snap) else { return }
-            var rendered: [Int: UIImage] = [:]
-            var failed: Set<Int> = []
-            for (idx, pageOut) in outputs.enumerated() {
-                var (cg, _) = RealPhotoArtboardEngine.render(output: pageOut, scale: 0.85, strict: true)
-                if cg == nil {
-                    cg = RealPhotoArtboardEngine.render(output: pageOut, scale: 0.85, strict: false).image
+            await MainActor.run {
+                self.curatedDeckOutputs = outputs
+                if let titles = outputs.first?.suggestedTitles, !titles.isEmpty {
+                    self.onUpdateSuggestedTitles?(titles)
                 }
-                if let cg {
-                    rendered[idx] = UIImage(cgImage: cg)
-                } else {
-                    failed.insert(idx)
+                self.onPageCounterChanged?(self.currentDisplayPage, max(1, outputs.count))
+            }
+            // Stream each page onto the stage & Contact Sheet as soon as it renders (zero waiting for all pages!)
+            for (idx, pageOut) in outputs.enumerated() {
+                var (cg, _) = RealPhotoArtboardEngine.render(output: pageOut, scale: 0.78, strict: true)
+                if cg == nil {
+                    cg = RealPhotoArtboardEngine.render(output: pageOut, scale: 0.78, strict: false).image
+                }
+                await MainActor.run {
+                    if let cg {
+                        let pageUI = UIImage(cgImage: cg)
+                        self.curatedDeckImages[idx] = pageUI
+                        if idx == 0 {
+                            self.packCoverThumbs[self.activePack] = pageUI
+                            self.onUpdatePackThumbnails?(self.packCoverThumbs)
+                        }
+                    } else {
+                        self.failedDeckPageIndices.insert(idx)
+                    }
                 }
             }
             await MainActor.run {
-                self.curatedDeckOutputs = outputs
-                self.curatedDeckImages = rendered
-                self.failedDeckPageIndices = failed
                 self.curatedDeckRenderKey = sig
+            }
+        }
+    }
+
+    private func refreshPackCoverThumbnailsIfNeeded() {
+        let baseSig = "\(store.snapshot.tripId)|\(store.snapshot.userLockedCoverToken ?? "")|\(store.snapshot.eligibleFrames.count)"
+        guard packCoverThumbsSig != baseSig else { return }
+        packCoverThumbsSig = baseSig
+        let baseSnap = store.snapshot
+        Task.detached(priority: .utility) {
+            var thumbs: [FolioStylePack: UIImage] = [:]
+            for pack in FolioStylePack.allCases {
+                guard !Task.isCancelled else { return }
+                var s = baseSnap
+                var d = s.resolvedArtboardDraft()
+                d.stylePack = pack
+                d.layoutKind = pack.primaryLayout
+                d.toneVariantIndex = pack.defaultToneVariant
+                s.artboardDraft = d
+                s.curatedArtboardDocument = nil
+                if let out = RealPhotoArtboardEngine.buildArtboard(from: s) {
+                    let (cg, _) = RealPhotoArtboardEngine.render(output: out, scale: 0.28, strict: false, preferAnalysisTier: true)
+                    if let cg {
+                        thumbs[pack] = UIImage(cgImage: cg)
+                    }
+                }
+            }
+            await MainActor.run {
+                guard self.packCoverThumbsSig == baseSig else { return }
+                self.packCoverThumbs = thumbs
+                self.onUpdatePackThumbnails?(thumbs)
             }
         }
     }
@@ -432,6 +470,34 @@ public struct EditorialCarouselView: View {
         return palette.copperAccent
     }
 
+    private func switchStylePackByDelta(_ delta: Int) {
+        let all = FolioStylePack.allCases
+        guard let idx = all.firstIndex(of: activePack) else { return }
+        let nextIdx = (idx + delta + all.count) % all.count
+        let nextPack = all[nextIdx]
+        FolioHaptics.trigger(.detent)
+        if !reduceMotion {
+            packSwipeOffsetX = delta > 0 ? -18 : 18
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+                store.setStylePack(nextPack)
+                packSwipeOffsetX = 0
+            }
+        } else {
+            store.setStylePack(nextPack)
+        }
+    }
+
+    private func stepPage(by delta: Int) {
+        guard totalPageCount > 1 else { return }
+        let current = activeSlideIndex ?? 0
+        let next = min(max(0, current + delta), totalPageCount - 1)
+        guard next != current else { return }
+        FolioHaptics.trigger(.detent)
+        withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.32, dampingFraction: 0.86)) {
+            activeSlideIndex = next
+        }
+    }
+
     public var body: some View {
         ZStack {
             RadialGradient(
@@ -445,46 +511,75 @@ public struct EditorialCarouselView: View {
             )
             .ignoresSafeArea()
             .allowsHitTesting(false)
+            .animation(reduceMotion ? .none : .easeInOut(duration: 0.40), value: activePack)
 
-            VStack(spacing: 8) {
-                if let alert = store.fallbackAlert {
-                    FallbackErrorCardView(alert: alert, palette: palette) {
-                        store.dismissFallbackAlert()
-                    }
+            if totalPageCount == 0 {
+                emptyState
                     .padding(.horizontal, 16)
-                }
-
-                if totalPageCount == 0 {
-                    emptyState
+            } else if showContactSheet {
+                contactSheetGridView
+                    .transition(reduceMotion ? .opacity : .scale(scale: 0.94).combined(with: .opacity))
+            } else {
+                VStack(spacing: 10) {
+                    if let alert = store.fallbackAlert {
+                        FallbackErrorCardView(alert: alert, palette: palette) {
+                            store.dismissFallbackAlert()
+                        }
                         .padding(.horizontal, 16)
-                } else {
+                    }
+
                     Spacer(minLength: 0)
 
-                    carouselHeader
-                        .padding(.horizontal, 26)
-
-                    carouselDeck
-                        .offset(y: shutterBounce ? 8 : 0)
+                    verticalPagingDeckStage
+                        .scaleEffect(reduceMotion ? 1.0 : max(0.84, min(1.04, pinchScale)))
+                        .offset(x: packSwipeOffsetX, y: shutterBounce ? 8 : 0)
                         .animation(
                             reduceMotion ? .none : .spring(response: 0.28, dampingFraction: 0.65),
                             value: shutterBounce
                         )
 
-                    minimalCarouselFooterRow
+                    minimalUnifiedFooterRow
 
                     Spacer(minLength: 0)
                 }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                onTapEmptyWall()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    onTapEmptyWall()
+                }
+                .simultaneousGesture(
+                    MagnificationGesture()
+                        .onChanged { value in
+                            pinchScale = value
+                        }
+                        .onEnded { value in
+                            withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.32, dampingFraction: 0.86)) {
+                                pinchScale = 1.0
+                                if value < 0.88 && totalPageCount > 1 {
+                                    FolioHaptics.trigger(.detent)
+                                    showContactSheet = true
+                                }
+                            }
+                        }
+                )
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 32)
+                        .onEnded { value in
+                            let dx = value.translation.width
+                            let dy = value.translation.height
+                            guard abs(dx) > abs(dy) * 1.35 && abs(dx) > 48 else { return }
+                            switchStylePackByDelta(dx < 0 ? 1 : -1)
+                        }
+                )
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86), value: showContactSheet)
         .onAppear {
             refreshArtboardCoverIfNeeded()
             refreshCuratedDeckIfNeeded()
+            refreshPackCoverThumbnailsIfNeeded()
+            onPageCounterChanged?(currentDisplayPage, max(1, totalPageCount))
         }
         .onReceive(NotificationCenter.default.publisher(for: .folioZeroArtboardFontsDidUpdate)) { _ in
             ArtboardNativeRenderer.shared.clearCaches()
@@ -503,56 +598,190 @@ public struct EditorialCarouselView: View {
             if let idx = activeSlideIndex, idx >= newCount {
                 activeSlideIndex = 0
             }
+            onPageCounterChanged?(currentDisplayPage, max(1, newCount))
         }
         .onChange(of: activeSlideIndex) { oldVal, newVal in
             if oldVal != nil, newVal != nil, oldVal != newVal {
                 FolioHaptics.trigger(.detent)
             }
+            onPageCounterChanged?(currentDisplayPage, max(1, totalPageCount))
         }
     }
 
-    // MARK: - Quiet Single-Line Header (Always Fully Visible Inside Safe Area, Zero Top Clipping)
+    // MARK: - Full-Book Contact Sheet Grid (Pinch-In or Tap Top-Bar `01 / 06`)
 
-    private var carouselHeader: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(headerTitle)
-                .font(FolioType.bodySemibold)
-                .foregroundStyle(palette.primaryText)
-                .lineLimit(1)
+    private var contactSheetGridView: some View {
+        let count = max(1, totalPageCount)
+        let columnCount = count >= 5 ? 3 : 2
+        let spacing: CGFloat = 12
+        let horizontalPad: CGFloat = 18
+        let cellW = max(92, ((availableSize.width - horizontalPad * 2 - spacing * CGFloat(columnCount - 1)) / CGFloat(columnCount)).rounded(.down))
+        let cellH = (cellW * (4.0 / 3.0)).rounded(.down)
+        let columns = Array(repeating: GridItem(.fixed(cellW), spacing: spacing), count: columnCount)
+        let currentIdx = activeSlideIndex ?? 0
+        let currentDNA = dna
 
-            Spacer(minLength: 8)
+        return VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Text(String(format: "印样总览 · %02d 页", count))
+                    .font(FolioType.monoSemibold)
+                    .monospacedDigit()
+                    .foregroundStyle(palette.primaryText)
 
-            if effectiveCompareOriginal {
-                Text("原片对照")
+                Text(activePack.displayName)
                     .font(FolioType.micro)
                     .tracking(FolioType.microTracking)
+                    .foregroundStyle(palette.copperAccent)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(palette.copperFill)
-                    .foregroundStyle(palette.copperAccent)
                     .clipShape(Capsule())
-            } else {
-                Text(String(format: "%02d / %02d", currentDisplayPage, max(1, totalPageCount)))
-                    .font(FolioType.monoSemibold)
-                    .monospacedDigit()
-                    .foregroundStyle(palette.secondaryText)
+
+                Spacer(minLength: 4)
+
+                Button {
+                    FolioHaptics.trigger(.detent)
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86)) {
+                        showContactSheet = false
+                    }
+                } label: {
+                    Text("回舞台")
+                        .font(FolioType.labelSemibold)
+                        .foregroundStyle(palette.copperAccent)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 30)
+                        .background(palette.copperFill)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("contact_sheet_close_button")
+            }
+            .padding(.horizontal, horizontalPad)
+            .padding(.top, 4)
+
+            ScrollView(showsIndicators: false) {
+                LazyVGrid(columns: columns, spacing: 14) {
+                    ForEach(0..<count, id: \.self) { idx in
+                        let isCurrent = (idx == currentIdx)
+                        let roleTag: String = {
+                            if idx == 0 { return "封面" }
+                            if idx == count - 1 && count >= 3 { return "尾页" }
+                            return "内页"
+                        }()
+
+                        Button {
+                            FolioHaptics.trigger(.detent)
+                            activeSlideIndex = idx
+                            withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86)) {
+                                showContactSheet = false
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                contactSheetThumbnail(index: idx, width: cellW, height: cellH, dna: currentDNA)
+                                    .frame(width: cellW, height: cellH)
+                                    .clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                            .stroke(
+                                                isCurrent ? palette.copperAccent : palette.border,
+                                                lineWidth: isCurrent ? 2.0 : hairline
+                                            )
+                                    )
+                                    .shadow(
+                                        color: Color.black.opacity(palette.isDark ? 0.46 : 0.14),
+                                        radius: 10,
+                                        x: 0,
+                                        y: 5
+                                    )
+                                    .matchedGeometryEffect(id: "zine_page_\(idx)", in: contactSheetNamespace)
+
+                                HStack(spacing: 6) {
+                                    Text(String(format: "%02d", idx + 1))
+                                        .font(FolioType.monoSemibold)
+                                        .monospacedDigit()
+                                        .foregroundStyle(isCurrent ? palette.copperAccent : palette.secondaryText)
+                                    Text(roleTag)
+                                        .font(FolioType.micro)
+                                        .foregroundStyle(isCurrent ? palette.primaryText : palette.secondaryText)
+                                    Spacer()
+                                    if isCurrent {
+                                        Circle()
+                                            .fill(palette.copperAccent)
+                                            .frame(width: 5, height: 5)
+                                    }
+                                }
+                                .padding(.horizontal, 2)
+                            }
+                        }
+                        .buttonStyle(FolioPhotoPressStyle())
+                        .accessibilityLabel("第 \(idx + 1) 页，\(roleTag)，点此放大回到舞台")
+                        .accessibilityIdentifier("contact_sheet_page_\(idx)")
+                    }
+                }
+                .padding(.horizontal, horizontalPad)
+                .padding(.bottom, 12)
             }
         }
-        .frame(height: 24)
-        .accessibilityIdentifier("carousel_stage_header")
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .simultaneousGesture(
+            MagnificationGesture()
+                .onEnded { value in
+                    if value > 1.12 {
+                        FolioHaptics.trigger(.detent)
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86)) {
+                            showContactSheet = false
+                        }
+                    }
+                }
+        )
+        .accessibilityIdentifier("multipage_contact_sheet_grid")
     }
 
-    // MARK: - Liberated Full-Screen Paging Deck (Height-Constrained, Zero Top Clipping)
+    @ViewBuilder
+    private func contactSheetThumbnail(index idx: Int, width: CGFloat, height: CGFloat, dna: CollectionStyleDNA) -> some View {
+        if usesArtboardDeckStage {
+            if let pageUI = curatedDeckImages[idx] {
+                Image(uiImage: pageUI)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+            } else {
+                ZStack {
+                    Rectangle().fill(palette.surface)
+                    ProgressView().controlSize(.small).tint(palette.copperAccent)
+                }
+            }
+        } else if idx == 0, usesArtboardCover, let coverUI = artboardCoverImage {
+            Image(uiImage: coverUI)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFill()
+        } else if idx < slides.count {
+            let spec = EditorialPageSpec.build(for: slides[idx], dna: dna)
+            EditorialPageSpecCardView(
+                spec: spec,
+                cardWidth: width,
+                monochromeAssets: store.snapshot.monochromeAssets,
+                selectedAssetToken: nil,
+                isComparingOriginal: false,
+                tier: .analysis,
+                isInteractive: false
+            )
+        } else {
+            Rectangle().fill(palette.surface)
+        }
+    }
 
-    private var carouselDeck: some View {
-        let headerAndFooterAllowance: CGFloat = 68
-        let maxH = max(260, availableSize.height - headerAndFooterAllowance)
-        let maxW: CGFloat = totalPageCount == 1
-            ? max(220, availableSize.width - 32)
-            : max(220, availableSize.width - 52)
+    // MARK: - Vertical Page-by-Page Stage (Swipe Vertically to Flip Pages, Swipe Horizontally to Switch 5 Style Packs)
+
+    private var verticalPagingDeckStage: some View {
+        let footerAllowance: CGFloat = 38
+        let maxH = max(260, availableSize.height - footerAllowance)
+        let maxW = max(220, availableSize.width - 32)
         let cardWidth = min(maxW, (maxH * 0.75).rounded(.down))
         let cardH = (cardWidth * (4.0 / 3.0)).rounded(.down)
-        let sidePad = max(16, (availableSize.width - cardWidth) * 0.5)
+        let viewportH = cardH + 12
         let currentDNA = dna
 
         return Group {
@@ -564,233 +793,268 @@ public struct EditorialCarouselView: View {
                     return curatedDeckOutputs.map(\.document)
                 }()
                 let renderCount = max(pageDocs.count, curatedDeck == nil ? totalPageCount : 0)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 14) {
+
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVStack(spacing: 14) {
                         ForEach(0..<renderCount, id: \.self) { idx in
                             let pageTitle = idx < pageDocs.count ? pageDocs[idx].direction.title : "第 \(idx + 1) 页"
-                            Group {
-                                if let pageUI = curatedDeckImages[idx] {
-                                    ZStack {
-                                        Image(uiImage: pageUI)
+                            HStack {
+                                Spacer(minLength: 0)
+                                deckPageCard(idx: idx, pageTitle: pageTitle, cardWidth: cardWidth, cardH: cardH)
+                                    .matchedGeometryEffect(id: "zine_page_\(idx)", in: contactSheetNamespace)
+                                Spacer(minLength: 0)
+                            }
+                            .frame(height: viewportH)
+                            .scrollTransition(.interactive, axis: .vertical) { content, phase in
+                                content
+                                    .scaleEffect((reduceMotion || phase.isIdentity) ? 1.0 : 0.96)
+                                    .opacity((reduceMotion || phase.isIdentity) ? 1.0 : 0.80)
+                            }
+                            .id(idx)
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .scrollTargetBehavior(.viewAligned)
+                .scrollPosition(id: $activeSlideIndex)
+                .frame(height: viewportH)
+                .accessibilityIdentifier("multipage_vertical_deck_stage")
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVStack(spacing: 14) {
+                        ForEach(Array(slides.enumerated()), id: \.element.id) { idx, slide in
+                            HStack {
+                                Spacer(minLength: 0)
+                                Group {
+                                    if idx == 0, usesArtboardCover, let coverUI = artboardCoverImage {
+                                        Image(uiImage: coverUI)
                                             .resizable()
                                             .interpolation(.high)
                                             .scaledToFill()
                                             .frame(width: cardWidth, height: cardH)
                                             .clipped()
-                                            .opacity(effectiveCompareOriginal ? 0.14 : 1.0)
-
-                                        if effectiveCompareOriginal,
-                                           idx < curatedDeckOutputs.count,
-                                           let origImg = LocalAssetStore.shared.loadDisplayUIImage(for: curatedDeckOutputs[idx].heroToken, tier: .display)
-                                        {
-                                            Image(uiImage: origImg)
-                                                .resizable()
-                                                .scaledToFit()
-                                                .frame(width: cardWidth * 0.92, height: cardH * 0.92)
-                                        }
-                                    }
-                                    .frame(width: cardWidth, height: cardH)
-                                    .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
-                                    .shadow(
-                                        color: Color.black.opacity(palette.isDark ? 0.55 : 0.22),
-                                        radius: 26,
-                                        x: 0,
-                                        y: 14
-                                    )
-                                    .contentShape(Rectangle())
-                                    .onTapGesture { pt in
-                                        let norm = CGPoint(
-                                            x: max(0, min(1, pt.x / max(1, cardWidth))),
-                                            y: max(0, min(1, pt.y / max(1, cardH)))
-                                        )
-                                        let token: String? = {
-                                            if idx < curatedDeckOutputs.count {
-                                                let out = curatedDeckOutputs[idx]
-                                                return RealPhotoArtboardEngine.hitTestPhotoToken(
-                                                    atNormalizedPoint: norm,
-                                                    in: out.document,
-                                                    tokenMap: out.photoNodeTokenMap
-                                                ) ?? out.heroToken
-                                            }
-                                            return nil
-                                        }()
-                                        if let token {
-                                            FolioHaptics.trigger(.detent)
-                                            selectedAssetToken = (selectedAssetToken == token) ? nil : token
-                                        }
-                                    }
-                                    .onLongPressGesture(
-                                        minimumDuration: 0.22,
-                                        maximumDistance: 16,
-                                        pressing: { pressing in
-                                            if pressing != isPeekingOriginal {
-                                                if pressing { FolioHaptics.trigger(.detent) }
-                                                withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
-                                                    isPeekingOriginal = pressing
+                                            .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                                            .shadow(
+                                                color: Color.black.opacity(palette.isDark ? 0.55 : 0.22),
+                                                radius: 26,
+                                                x: 0,
+                                                y: 14
+                                            )
+                                    } else {
+                                        let spec = EditorialPageSpec.build(for: slide, dna: currentDNA)
+                                        EditorialPageSpecCardView(
+                                            spec: spec,
+                                            cardWidth: cardWidth,
+                                            monochromeAssets: store.snapshot.monochromeAssets,
+                                            selectedAssetToken: selectedAssetToken,
+                                            isComparingOriginal: effectiveCompareOriginal,
+                                            tier: .display,
+                                            isInteractive: true,
+                                            onTapFrame: { frame in
+                                                FolioHaptics.trigger(.detent)
+                                                withAnimation(.easeOut(duration: 0.2)) {
+                                                    selectedAssetToken = (selectedAssetToken == frame.assetToken) ? nil : frame.assetToken
                                                 }
                                             }
-                                        },
-                                        perform: {}
-                                    )
-                                } else if failedDeckPageIndices.contains(idx) {
-                                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                                        .fill(palette.surface)
-                                        .frame(width: cardWidth, height: cardH)
-                                        .overlay(
-                                            VStack(spacing: 8) {
-                                                Image(systemName: "photo.badge.exclamationmark")
-                                                    .font(.system(size: 20, weight: .light))
-                                                    .foregroundStyle(palette.secondaryText)
-                                                Text("第 \(idx + 1) 页预览未加载成功")
-                                                    .font(FolioType.label)
-                                                    .foregroundStyle(palette.secondaryText)
-                                                Button("重试") {
-                                                    curatedDeckRenderKey = nil
-                                                    refreshCuratedDeckIfNeeded()
-                                                }
-                                                .font(FolioType.labelSemibold)
-                                                .foregroundStyle(palette.copperAccent)
-                                            }
                                         )
-                                } else {
-                                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                                        .fill(palette.surface)
-                                        .frame(width: cardWidth, height: cardH)
-                                        .overlay(
-                                            VStack(spacing: 8) {
-                                                ProgressView().tint(palette.copperAccent)
-                                                Text(pageTitle)
-                                                    .font(FolioType.label)
-                                                    .foregroundStyle(palette.secondaryText)
-                                            }
-                                        )
+                                    }
                                 }
+                                .matchedGeometryEffect(id: "zine_page_\(idx)", in: contactSheetNamespace)
+                                Spacer(minLength: 0)
                             }
-                            .scrollTransition(.interactive, axis: .horizontal) { content, phase in
+                            .frame(height: viewportH)
+                            .scrollTransition(.interactive, axis: .vertical) { content, phase in
                                 content
-                                    .scaleEffect((reduceMotion || phase.isIdentity) ? 1.0 : 0.95)
-                                    .opacity((reduceMotion || phase.isIdentity) ? 1.0 : 0.84)
+                                    .scaleEffect((reduceMotion || phase.isIdentity) ? 1.0 : 0.96)
+                                    .opacity((reduceMotion || phase.isIdentity) ? 1.0 : 0.80)
                             }
                             .id(idx)
                         }
                     }
                     .scrollTargetLayout()
-                    .padding(.horizontal, sidePad)
-                    .padding(.vertical, 6)
                 }
                 .scrollTargetBehavior(.viewAligned)
                 .scrollPosition(id: $activeSlideIndex)
-                .frame(height: cardH + 12)
-            } else if slides.count == 1, let onlySlide = slides.first {
-                let spec = EditorialPageSpec.build(for: onlySlide, dna: currentDNA)
-                HStack {
-                    Spacer(minLength: 0)
-                    EditorialPageSpecCardView(
-                        spec: spec,
-                        cardWidth: cardWidth,
-                        monochromeAssets: store.snapshot.monochromeAssets,
-                        selectedAssetToken: selectedAssetToken,
-                        isComparingOriginal: effectiveCompareOriginal,
-                        tier: .display,
-                        isInteractive: true,
-                        onTapFrame: { frame in
-                            FolioHaptics.trigger(.detent)
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                selectedAssetToken = (selectedAssetToken == frame.assetToken) ? nil : frame.assetToken
-                            }
-                        }
-                    )
-                    .onLongPressGesture(
-                        minimumDuration: 0.22,
-                        maximumDistance: 16,
-                        pressing: { pressing in
-                            if pressing != isPeekingOriginal {
-                                if pressing { FolioHaptics.trigger(.detent) }
-                                isPeekingOriginal = pressing
-                            }
-                        },
-                        perform: {}
-                    )
-                    Spacer(minLength: 0)
-                }
-                .frame(height: cardH + 12)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 14) {
-                        ForEach(Array(slides.enumerated()), id: \.element.id) { idx, slide in
-                            Group {
-                                if idx == 0, usesArtboardCover, let coverUI = artboardCoverImage {
-                                    Image(uiImage: coverUI)
-                                        .resizable()
-                                        .interpolation(.high)
-                                        .scaledToFill()
-                                        .frame(width: cardWidth, height: cardH)
-                                        .clipped()
-                                        .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
-                                        .shadow(
-                                            color: Color.black.opacity(palette.isDark ? 0.55 : 0.22),
-                                            radius: 26,
-                                            x: 0,
-                                            y: 14
-                                        )
-                                } else {
-                                    let spec = EditorialPageSpec.build(for: slide, dna: currentDNA)
-                                    EditorialPageSpecCardView(
-                                        spec: spec,
-                                        cardWidth: cardWidth,
-                                        monochromeAssets: store.snapshot.monochromeAssets,
-                                        selectedAssetToken: selectedAssetToken,
-                                        isComparingOriginal: effectiveCompareOriginal,
-                                        tier: .display,
-                                        isInteractive: true,
-                                        onTapFrame: { frame in
-                                            FolioHaptics.trigger(.detent)
-                                            withAnimation(.easeOut(duration: 0.2)) {
-                                                selectedAssetToken = (selectedAssetToken == frame.assetToken) ? nil : frame.assetToken
-                                            }
-                                        }
-                                    )
-                                }
-                            }
-                            .scrollTransition(.interactive, axis: .horizontal) { content, phase in
-                                content
-                                    .scaleEffect((reduceMotion || phase.isIdentity) ? 1.0 : 0.95)
-                                    .opacity((reduceMotion || phase.isIdentity) ? 1.0 : 0.84)
-                            }
-                            .id(idx)
-                        }
-                    }
-                    .scrollTargetLayout()
-                    .padding(.horizontal, sidePad)
-                    .padding(.vertical, 6)
-                }
-                .scrollTargetBehavior(.viewAligned)
-                .scrollPosition(id: $activeSlideIndex)
-                .frame(height: cardH + 12)
+                .frame(height: viewportH)
+                .accessibilityIdentifier("multipage_vertical_deck_stage")
             }
         }
     }
 
-    private var minimalCarouselFooterRow: some View {
-        HStack(spacing: 10) {
-            if totalPageCount > 1 {
-                HStack(spacing: 5) {
-                    ForEach(0..<totalPageCount, id: \.self) { idx in
-                        let isCurrent = idx == (activeSlideIndex ?? 0)
-                        Capsule()
-                            .fill(isCurrent ? palette.copperAccent : palette.secondaryText.opacity(0.35))
-                            .frame(width: isCurrent ? 14 : 5, height: 5)
-                            .animation(reduceMotion ? .none : .easeOut(duration: 0.18), value: activeSlideIndex)
-                    }
+    @ViewBuilder
+    private func deckPageCard(idx: Int, pageTitle: String, cardWidth: CGFloat, cardH: CGFloat) -> some View {
+        if let pageUI = curatedDeckImages[idx] {
+            ZStack {
+                Image(uiImage: pageUI)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+                    .frame(width: cardWidth, height: cardH)
+                    .clipped()
+                    .opacity(effectiveCompareOriginal ? 0.14 : 1.0)
+
+                if effectiveCompareOriginal,
+                   idx < curatedDeckOutputs.count,
+                   let origImg = LocalAssetStore.shared.loadDisplayUIImage(for: curatedDeckOutputs[idx].heroToken, tier: .display)
+                {
+                    Image(uiImage: origImg)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: cardWidth * 0.92, height: cardH * 0.92)
                 }
             }
-
-            Text(activePack.displayName)
-                .font(FolioType.micro)
-                .tracking(FolioType.microTracking)
-                .foregroundStyle(palette.secondaryText)
+            .frame(width: cardWidth, height: cardH)
+            .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+            .shadow(
+                color: Color.black.opacity(palette.isDark ? 0.55 : 0.22),
+                radius: 26,
+                x: 0,
+                y: 14
+            )
+            .contentShape(Rectangle())
+            .onTapGesture { pt in
+                let norm = CGPoint(
+                    x: max(0, min(1, pt.x / max(1, cardWidth))),
+                    y: max(0, min(1, pt.y / max(1, cardH)))
+                )
+                let token: String? = {
+                    if idx < curatedDeckOutputs.count {
+                        let out = curatedDeckOutputs[idx]
+                        return RealPhotoArtboardEngine.hitTestPhotoToken(
+                            atNormalizedPoint: norm,
+                            in: out.document,
+                            tokenMap: out.photoNodeTokenMap
+                        ) ?? out.heroToken
+                    }
+                    return nil
+                }()
+                if let token {
+                    FolioHaptics.trigger(.detent)
+                    selectedAssetToken = (selectedAssetToken == token) ? nil : token
+                }
+            }
+            .onLongPressGesture(
+                minimumDuration: 0.22,
+                maximumDistance: 16,
+                pressing: { pressing in
+                    if pressing != isPeekingOriginal {
+                        if pressing { FolioHaptics.trigger(.detent) }
+                        withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
+                            isPeekingOriginal = pressing
+                        }
+                    }
+                },
+                perform: {}
+            )
+        } else if failedDeckPageIndices.contains(idx) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(palette.surface)
+                .frame(width: cardWidth, height: cardH)
+                .overlay(
+                    VStack(spacing: 8) {
+                        Image(systemName: "photo.badge.exclamationmark")
+                            .font(.system(size: 20, weight: .light))
+                            .foregroundStyle(palette.secondaryText)
+                        Text("第 \(idx + 1) 页预览未加载成功")
+                            .font(FolioType.label)
+                            .foregroundStyle(palette.secondaryText)
+                        Button("重试") {
+                            curatedDeckRenderKey = nil
+                            refreshCuratedDeckIfNeeded()
+                        }
+                        .font(FolioType.labelSemibold)
+                        .foregroundStyle(palette.copperAccent)
+                    }
+                )
+        } else {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(palette.surface)
+                .frame(width: cardWidth, height: cardH)
+                .overlay(
+                    VStack(spacing: 8) {
+                        ProgressView().tint(palette.copperAccent)
+                        Text(pageTitle)
+                            .font(FolioType.label)
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                )
         }
-        .frame(height: 18)
+    }
+
+    // MARK: - Minimal Unified Footer: 5 Style-Pack Dots + Page Steppers & Contact-Sheet Toggle
+
+    private var minimalUnifiedFooterRow: some View {
+        HStack(spacing: 12) {
+            // Left: 5 flagship style-pack dots + active pack name (synced across horizontal swipe)
+            HStack(spacing: 7) {
+                HStack(spacing: 4) {
+                    ForEach(FolioStylePack.allCases) { pack in
+                        let isCurrent = (pack == activePack)
+                        Capsule()
+                            .fill(isCurrent ? palette.copperAccent : palette.secondaryText.opacity(0.35))
+                            .frame(width: isCurrent ? 12 : 4, height: 4)
+                            .animation(reduceMotion ? .none : .easeOut(duration: 0.20), value: activePack)
+                    }
+                }
+                Text(activePack.displayName)
+                    .font(FolioType.micro)
+                    .tracking(FolioType.microTracking)
+                    .foregroundStyle(palette.secondaryText)
+            }
+
+            if totalPageCount > 1 {
+                HStack(spacing: 6) {
+                    Button {
+                        stepPage(by: -1)
+                    } label: {
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(currentDisplayPage > 1 ? palette.primaryText : palette.secondaryText.opacity(0.35))
+                            .frame(width: 24, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(currentDisplayPage <= 1)
+                    .accessibilityLabel("上一页")
+
+                    Button {
+                        FolioHaptics.trigger(.detent)
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86)) {
+                            showContactSheet = true
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "square.grid.2x2")
+                                .font(.system(size: 9, weight: .semibold))
+                            Text("印样")
+                                .font(FolioType.micro)
+                        }
+                        .foregroundStyle(palette.copperAccent)
+                        .padding(.horizontal, 7)
+                        .frame(minHeight: 20)
+                        .background(palette.copperFill)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("查看整本印样总览")
+
+                    Button {
+                        stepPage(by: 1)
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(currentDisplayPage < totalPageCount ? palette.primaryText : palette.secondaryText.opacity(0.35))
+                            .frame(width: 24, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(currentDisplayPage >= totalPageCount)
+                    .accessibilityLabel("下一页")
+                }
+            }
+        }
+        .frame(height: 22)
+        .accessibilityIdentifier("multipage_stage_footer_row")
     }
 
     private var emptyState: some View {

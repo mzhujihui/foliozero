@@ -71,6 +71,8 @@ public final class SurfaceStore: ObservableObject {
     // Wave 2: Multi-project, Safe Draft, Read-Only Demo, Style Memory, Anti-Duplicate Save
     @Published public internal(set) var projectSummaries: [FolioProjectSummary] = []
     @Published public internal(set) var isViewingEmptyLanding: Bool = false
+    /// Phase 2B: Both returning users (with saved works) and fresh users land on the Gallery Wall Home on cold launch.
+    @Published public internal(set) var isViewingGalleryWall: Bool = false
     @Published public internal(set) var isReadOnlyDemoSession: Bool = false
     @Published public internal(set) var activeDemoShowcaseKind: BuiltInFixtures.DemoShowcaseKind = .kyotoFullWalk
     @Published public internal(set) var corruptedArchiveError: String?

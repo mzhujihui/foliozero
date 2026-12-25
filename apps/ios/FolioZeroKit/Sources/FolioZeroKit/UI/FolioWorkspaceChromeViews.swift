@@ -119,6 +119,7 @@ extension FolioZeroRootView {
                             metrics: metrics,
                             availableSize: stageGeo.size,
                             selectedAssetToken: $selectedAssetToken,
+                            showContactSheet: $isShowingContactSheet,
                             isComparingOriginal: isComparingOriginal,
                             shutterBounce: exportShutterBounce,
                             onOpenFineTune: { token in
@@ -132,6 +133,16 @@ extension FolioZeroRootView {
                             },
                             onShowToast: { msg in
                                 presentToast(msg)
+                            },
+                            onPageCounterChanged: { page, total in
+                                activeMultiPageIndex = page
+                                activeMultiPageTotal = total
+                            },
+                            onUpdateSuggestedTitles: { titles in
+                                activeSuggestedTitles = titles
+                            },
+                            onUpdatePackThumbnails: { map in
+                                cachedPackThumbnails = map
                             },
                             onRequestArtboardDeckAIDirect: { prompt in
                                 requestArtboardDeckAIDirect(prompt: prompt)
@@ -471,63 +482,109 @@ extension FolioZeroRootView {
         triggerDirectSaveForCurrentMode(forceRepeatWrite: forceRepeatWrite)
     }
 
-    // MARK: - Minimal Transparent Top Bar (Zero Half-Circle Compare Icon, Zero Stacked Rows)
+    // MARK: - Minimal 44pt Transparent Top Bar (`‹ 画廊 | 01 / 05 | ⋯`, Zero Format Tabs!)
+
+    private var isMultiPageContactSheetCapable: Bool {
+        store.snapshot.publishMode == .xiaohongshuCarousel
+            && (activeMultiPageTotal > 1
+                || RealPhotoArtboardEngine.shouldUseOfflineNativeDeck(for: store.snapshot)
+                || (store.snapshot.curatedArtboardDeck?.pages.count ?? 0) > 1)
+    }
+
+    private var topBarCenterReadoutText: String {
+        switch store.snapshot.publishMode {
+        case .artboardPoster:
+            let draft = store.snapshot.resolvedArtboardDraft()
+            let pack = draft.stylePack ?? FolioStylePack.inferred(from: draft.layoutKind)
+            let idx = (FolioStylePack.allCases.firstIndex(of: pack) ?? 0) + 1
+            return String(format: "%02d / %02d", idx, FolioStylePack.allCases.count)
+        case .xiaohongshuCarousel:
+            let total = max(1, activeMultiPageTotal)
+            let cur = min(max(1, activeMultiPageIndex), total)
+            return String(format: "%02d / %02d", cur, total)
+        case .momentsGrid:
+            return String(format: "%02d 宫格", max(1, currentMomentsCells.count))
+        case .longFormZine:
+            return String(format: "%02d 长图", max(1, store.snapshot.eligibleFrames.count))
+        }
+    }
 
     func minimalTopBar(metrics: FolioMetrics, chromePalette: DarkroomPalette) -> some View {
         let unselectedCount = store.snapshot.culledFrames.count
         let mode = store.snapshot.publishMode
+        let canToggleContactSheet = isMultiPageContactSheetCapable
 
         return HStack(spacing: 8) {
-            if store.isReadOnlyDemoSession {
-                Button {
-                    selectedAssetToken = nil
-                    store.exitReadOnlyDemo()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text(store.projectSummaries.isEmpty ? "返回" : "作品")
-                            .font(FolioType.labelSemibold)
-                    }
-                    .foregroundStyle(chromePalette.primaryText)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+            // Left: `‹ 画廊` returns directly to Gallery Wall Home
+            Button {
+                FolioHaptics.trigger(.detent)
+                selectedAssetToken = nil
+                isShowingContactSheet = false
+                activeDialTab = nil
+                store.openGalleryWall()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("画廊")
+                        .font(FolioType.labelSemibold)
                 }
-                .buttonStyle(.plain)
-            } else {
-                Button {
-                    selectedAssetToken = nil
-                    showProjectsSheet = true
-                } label: {
-                    HStack(spacing: 5) {
-                        FolioBrandMark(size: 18, color: chromePalette.brandWord)
-                        Text("作品")
-                            .font(FolioType.labelSemibold)
-                            .foregroundStyle(chromePalette.primaryText)
-                        Image(systemName: "chevron.down")
+                .foregroundStyle(chromePalette.primaryText)
+                .frame(minWidth: 56, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("返回作品画廊墙")
+            .accessibilityIdentifier("stage_topbar_gallery_back")
+
+            Spacer(minLength: 4)
+
+            // Center: Monospaced readout (`01 / 05` style index, or `01 / 06` tappable Contact Sheet toggle in multi-page zine)
+            Button {
+                FolioHaptics.trigger(.detent)
+                if canToggleContactSheet {
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86)) {
+                        isShowingContactSheet.toggle()
+                    }
+                } else if mode == .artboardPoster {
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.32, dampingFraction: 0.86)) {
+                        activeDialTab = (activeDialTab == .style) ? nil : .style
+                    }
+                } else {
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.32, dampingFraction: 0.86)) {
+                        activeDialTab = (activeDialTab == .export) ? nil : .export
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(topBarCenterReadoutText)
+                        .font(FolioType.monoSemibold)
+                        .monospacedDigit()
+                        .foregroundStyle(isShowingContactSheet ? chromePalette.copperAccent : chromePalette.primaryText)
+
+                    if canToggleContactSheet {
+                        Image(systemName: isShowingContactSheet ? "rectangle.portrait" : "square.grid.2x2")
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(chromePalette.secondaryText)
+                            .foregroundStyle(isShowingContactSheet ? chromePalette.copperAccent : chromePalette.secondaryText)
                     }
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("切换或管理我的作品")
+                .padding(.horizontal, 12)
+                .frame(minHeight: 34)
+                .background(
+                    isShowingContactSheet
+                        ? chromePalette.copperFill
+                        : Color.clear
+                )
+                .clipShape(Capsule())
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(canToggleContactSheet ? "页码 \(topBarCenterReadoutText)，轻点切换整本印样总览" : "当前流派序位 \(topBarCenterReadoutText)")
+            .accessibilityIdentifier("stage_topbar_page_counter")
 
             Spacer(minLength: 4)
 
-            // Ultra-quiet inline stage switch (画报 / 多页刊) — replaces the heavy 4-tab segmented bar
-            HStack(spacing: 16) {
-                topBarModeLink(title: "画报", target: .artboardPoster, activeMode: mode, palette: chromePalette)
-                topBarModeLink(title: "多页刊", target: .xiaohongshuCarousel, activeMode: mode, palette: chromePalette)
-                if mode == .momentsGrid || mode == .longFormZine {
-                    topBarModeLink(title: mode.shortTitle, target: mode, activeMode: mode, palette: chromePalette)
-                }
-            }
-
-            Spacer(minLength: 4)
-
+            // Right: Sole `⋯` menu (appearance, privacy, add photos, unselected pool, demo)
             Menu {
                 Button {
                     openPhotoPicker(createNewProject: false)
@@ -552,21 +609,7 @@ extension FolioZeroRootView {
                     )
                 }
 
-                Menu("更多成片形式") {
-                    ForEach(PublishMode.allCases) { m in
-                        Button {
-                            store.setPublishMode(m)
-                        } label: {
-                            if store.snapshot.publishMode == m {
-                                Label(m.shortTitle, systemImage: "checkmark")
-                            } else {
-                                Text(m.shortTitle)
-                            }
-                        }
-                    }
-                }
-
-                if store.snapshot.publishMode == .longFormZine {
+                if mode == .longFormZine {
                     Button {
                         draftStyle = store.snapshot.narrativeStyle
                         draftAnchor = store.snapshot.narrativeAnchor ?? ""
@@ -615,7 +658,7 @@ extension FolioZeroRootView {
                     }
                 } else {
                     Button {
-                        store.exitReadOnlyDemo()
+                        store.openGalleryWall()
                     } label: {
                         Label("退出小样", systemImage: "xmark.circle")
                     }
@@ -624,41 +667,12 @@ extension FolioZeroRootView {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(chromePalette.primaryText)
-                    .frame(width: 44, height: 44, alignment: .trailing)
+                    .frame(width: 56, height: 44, alignment: .trailing)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("更多选项")
+            .accessibilityIdentifier("stage_topbar_more_menu")
         }
-    }
-
-    private func topBarModeLink(
-        title: String,
-        target: PublishMode,
-        activeMode: PublishMode,
-        palette: DarkroomPalette
-    ) -> some View {
-        let isSelected = (activeMode == target)
-        return Button {
-            guard activeMode != target else { return }
-            FolioHaptics.trigger(.detent)
-            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.30, dampingFraction: 0.86)) {
-                store.setPublishMode(target)
-            }
-        } label: {
-            VStack(spacing: 3) {
-                Text(title)
-                    .font(isSelected ? FolioType.labelSemibold : FolioType.label)
-                    .foregroundStyle(isSelected ? palette.primaryText : palette.secondaryText)
-                Rectangle()
-                    .fill(isSelected ? palette.copperAccent : Color.clear)
-                    .frame(width: 16, height: 1.8)
-            }
-            .frame(minHeight: 40)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("publish_mode_\(target.rawValue)")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     // MARK: - Quiet 3-Showcase Quick-Switch Capsules

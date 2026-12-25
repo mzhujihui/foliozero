@@ -627,6 +627,7 @@ extension SurfaceStore {
                 )
                 self.snapshot = newSnap
                 self.isViewingEmptyLanding = false
+                self.isViewingGalleryWall = false
                 self.isReadOnlyDemoSession = false
             } else {
                 // Preserve all existing user decisions: locked cover, manual grades, culled frames, Moments & Carousel orders.

@@ -772,6 +772,56 @@ public enum ArtboardConstraintSolver {
                         }
                     }
 
+                    // D14 safety net: If a full-bleed cover hero shrunk away from the top/bottom paper edge (photo.y > 40),
+                    // strip orphaned topScrim/bottomScrim gradients from bare light paper and flip light ink to crisp dark ink
+                    // so R4 never falls back to a clunky white autoBadge plate.
+                    if oldY <= 40.0 && photo.y > 40.0 {
+                        let canvasBgLum: Double = {
+                            if case .solid(let bgCol) = doc.designSystem.resolvePaint(doc.canvas.background, currentColor: nil) {
+                                return bgCol.relativeLuminance
+                            }
+                            return 0.9
+                        }()
+                        if canvasBgLum > 0.45 {
+                            let bottomExposed = (photo.y + photo.h) < (doc.canvas.height - 40.0)
+                            let darkInk = doc.designSystem.palette["ink"] ?? "#1E1C1A"
+                            let darkMuted = doc.designSystem.palette["muted"] ?? "#5A534A"
+                            let darkRule = doc.designSystem.palette["rule"] ?? "#BFB6A8"
+                            doc.nodes.removeAll { node in
+                                guard case .rect(let r) = node else { return false }
+                                if r.fill == "topScrim" && r.y <= 40.0 { return true }
+                                if bottomExposed && r.fill == "bottomScrim" && (r.y + r.h) >= (doc.canvas.height - 40.0) { return true }
+                                return false
+                            }
+                            for idx in doc.nodes.indices {
+                                switch doc.nodes[idx] {
+                                case .text(var t):
+                                    let onTopBarePaper = (t.y + t.h * 0.5) < photo.y
+                                    let onBottomBarePaper = bottomExposed && (t.y + t.h * 0.5) > (photo.y + photo.h)
+                                    if onTopBarePaper || onBottomBarePaper {
+                                        let currentFill = t.fill ?? doc.designSystem.fonts[t.style]?.fill ?? "#FAF8F4"
+                                        if case .solid(let col) = doc.designSystem.resolvePaint(currentFill, currentColor: nil),
+                                           col.relativeLuminance > 0.48
+                                        {
+                                            t.fill = (t.role == .label || t.role == .caption) ? darkMuted : darkInk
+                                            t.badge = nil
+                                            doc.nodes[idx] = .text(t)
+                                        }
+                                    }
+                                case .line(var l):
+                                    let onTopBarePaper = max(l.y1, l.y2) < photo.y
+                                    let onBottomBarePaper = bottomExposed && min(l.y1, l.y2) > (photo.y + photo.h)
+                                    if onTopBarePaper || onBottomBarePaper {
+                                        l.stroke = darkRule
+                                        doc.nodes[idx] = .line(l)
+                                    }
+                                default:
+                                    break
+                                }
+                            }
+                        }
+                    }
+
                     changes.append(ArtboardSolverChange(
                         rule: .R1,
                         nodeId: label,

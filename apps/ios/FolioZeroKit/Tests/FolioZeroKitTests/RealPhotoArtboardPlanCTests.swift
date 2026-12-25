@@ -2372,6 +2372,178 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
         XCTAssertEqual(streamState.availablePreviewImages.count, 1)
     }
 
+    @MainActor
+    func testPhase2BLowResCoverD14ScrimFixGalleryWallColdLaunchAndZeroTopFormatTabs() async throws {
+        // 1. D14 regression lock: low-res portrait hero (540x720) in coverBleed / fujiCover on light paper
+        //    must NEVER stack a dark topScrim over exposed light paper, must use crisp dark ink, and must NOT trigger autoBadge.
+        let lowResHeroCG = try makeSyntheticCGImage(width: 540, height: 720, r: 0.42, g: 0.50, b: 0.58)
+        let fLow = makeRealFrame(token: "asset://p2b/lowres_cover", aspectRatio: 0.75, palette: ["#6B8094", "#D8C8B4"])
+        let lowResSnap = FolioSnapshot(
+            tripId: "p2b_d14_lowres",
+            publishMode: .artboardPoster,
+            frames: [fLow],
+            artboardDraft: RealPhotoArtboardDraft(
+                layoutKind: .coverBleed,
+                customTitle: "京都午后",
+                toneVariantIndex: 0,
+                stylePack: .fujiCover
+            )
+        )
+        let lowResOut = try XCTUnwrap(
+            RealPhotoArtboardEngine.buildArtboard(from: lowResSnap, imageProvider: { _ in lowResHeroCG })
+        )
+        let (lowResRenderedCG, lowResReport) = RealPhotoArtboardEngine.render(
+            output: lowResOut, scale: 1.0, strict: true, imageProvider: { _ in lowResHeroCG }
+        )
+        let renderedImg = try XCTUnwrap(lowResRenderedCG, "Low-res cover must render cleanly without failing strict R1-R4")
+        XCTAssertTrue(lowResReport.unresolvedViolations.isEmpty, "Low-res cover must have zero R1-R4 violations: \(lowResReport.unresolvedViolations)")
+
+        let solvedDoc = lowResReport.document
+        let heroPhotoNode = solvedDoc.nodes.compactMap { node -> ArtboardPhotoNode? in
+            if case .photo(let p) = node, p.asset == fLow.assetToken { return p }
+            return nil
+        }.first
+        let hero = try XCTUnwrap(heroPhotoNode)
+        XCTAssertGreaterThan(hero.y, 40.0, "Low-res protected cover hero must shrink cleanly with top paper exposure (hero.y > 40)")
+
+        let hasTopScrim = solvedDoc.nodes.contains { node in
+            if case .rect(let r) = node {
+                return r.id == "cover::top_scrim" || (r.fill == "topScrim" && r.y <= 40.0)
+            }
+            return false
+        }
+        XCTAssertFalse(hasTopScrim, "D14: Exposed light paper at top edge must NEVER have a topScrim dark gradient")
+
+        let titleNode = solvedDoc.nodes.compactMap { node -> ArtboardTextNode? in
+            if case .text(let t) = node, t.role == .headline { return t }
+            return nil
+        }.first
+        let headline = try XCTUnwrap(titleNode)
+        XCTAssertNil(headline.badge, "D14: Headline on clean light paper must NOT trigger a clunky autoBadge plate")
+        let resolvedTitleFill = headline.fill ?? solvedDoc.designSystem.fonts[headline.style]?.fill ?? "#FAF8F4"
+        if case .solid(let inkCol) = solvedDoc.designSystem.resolvePaint(resolvedTitleFill, currentColor: nil) {
+            XCTAssertLessThan(inkCol.relativeLuminance, 0.16, "D14: Headline on bare light paper must use high-contrast dark ink")
+        } else {
+            XCTFail("Expected solid dark ink fill on bare light paper headline")
+        }
+
+        // Sample top-right clean paper corner pixel to ensure light paper stays bright & un-smudged by dark grey scrim
+        let topCorner = samplePixelRGB(in: renderedImg, x: renderedImg.width - 36, y: 20)
+        XCTAssertGreaterThan(topCorner.r, 0.80, "Top paper margin must stay bright warm paper without dark grey scrim smudge")
+        XCTAssertGreaterThan(topCorner.g, 0.78, "Top paper margin must stay bright warm paper without dark grey scrim smudge")
+
+        // 1b. Solver safety net: even if a freeform cover document arrives with topScrim + white headline over a 500x666 photo,
+        //     R1 slotShrunk must strip the orphaned topScrim and flip the exposed white headline to dark ink without autoBadge.
+        let rawFreeformDoc = ArtboardDocument(
+            id: "d14_solver_guard",
+            direction: ArtboardDirection(
+                title: "低清封面兜底",
+                concept: "测试",
+                voice: "editorial",
+                why: "回归测试",
+                axes: ArtboardDirectionAxes(
+                    layout: "cover",
+                    palette: "warm",
+                    type: "serif",
+                    material: "paper",
+                    density: .balanced,
+                    voice: "editorial"
+                )
+            ),
+            canvas: ArtboardCanvas(width: 1200, height: 1600, publishMode: .carousel34, background: "#F4EFE6"),
+            designSystem: ArtboardDesignSystem(
+                palette: ["paper": "#F4EFE6", "ink": "#1C1A17", "muted": "#5A534A", "rule": "#BFB6A8"],
+                gradients: [
+                    "topScrim": ArtboardGradient(
+                        x1: 0, y1: 0, x2: 0, y2: 1,
+                        stops: [ArtboardGradientStop(offset: 0, color: "#0B0B0C", opacity: 0.56), ArtboardGradientStop(offset: 1, color: "#0B0B0C", opacity: 0.0)]
+                    ),
+                ],
+                fonts: [
+                    "giant": ArtboardFontStyle(family: .SongtiSC, weight: .bold, size: 88, fill: "#FAF8F4"),
+                ]
+            ),
+            nodes: [
+                .photo(ArtboardPhotoNode(id: "photo::low", role: .hero, x: 0, y: 0, w: 1200, h: 1600, asset: "asset://p2b/low500", cropIntent: .salientCenter)),
+                .rect(ArtboardRectNode(id: "cover::top_scrim", role: .decor, x: 0, y: 0, w: 1200, h: 480, fill: "topScrim")),
+                .text(ArtboardTextNode(id: "poster::title", role: .headline, x: 64, y: 52, w: 1000, h: 108, text: "午后微风", style: "giant", fill: "#FAF8F4")),
+            ]
+        )
+        let tinyCG = try makeSyntheticCGImage(width: 500, height: 666, r: 0.35, g: 0.40, b: 0.45)
+        let tinyAssets: [String: ArtboardAssetMeta] = [
+            "asset://p2b/low500": ArtboardAssetMeta(
+                file: "asset://p2b/low500",
+                pixelSize: [500, 666],
+                originalPixelSize: [500, 666]
+            ),
+        ]
+        let solverGuardRes = ArtboardConstraintSolver.solve(
+            document: rawFreeformDoc,
+            assets: tinyAssets,
+            imageProvider: { _ in tinyCG }
+        )
+        XCTAssertFalse(
+            solverGuardRes.document.nodes.contains { if case .rect(let r) = $0 { return r.fill == "topScrim" }; return false },
+            "Solver R1 slotShrunk safety net must strip orphaned topScrim when hero shrinks away from top paper edge"
+        )
+        let guardedTitle = solverGuardRes.document.nodes.compactMap { node -> ArtboardTextNode? in
+            if case .text(let t) = node, t.id == "poster::title" { return t }
+            return nil
+        }.first
+        XCTAssertNil(guardedTitle?.badge, "Solver safety net must prevent autoBadge on bare top paper")
+        XCTAssertEqual(guardedTitle?.fill, "#1C1A17")
+
+        // 2. Phase 2B Gallery Wall cold-launch routing for returning users + return via ‹ 画廊
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZero-P2B-Wall-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let storageURL = dir.appendingPathComponent("folio-snapshot.json")
+        let assetStore = LocalAssetStore(baseDirectory: dir.appendingPathComponent("Assets", isDirectory: true))
+
+        let firstLaunchStore = SurfaceStore(
+            storageURL: storageURL,
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false,
+            startWithEmptyLandingWhenNoUserProject: true
+        )
+        XCTAssertTrue(firstLaunchStore.isViewingGalleryWall, "Fresh install must open Gallery Wall Home")
+
+        let sampleTokens = Array(LocalAssetStore.shared.builtInCuratedSampleTokens().prefix(2))
+        let sampleItems: [(data: Data, fileExtension: String)] = sampleTokens.compactMap { tok in
+            guard let url = LocalAssetStore.shared.builtInSampleURL(for: tok),
+                  let data = try? Data(contentsOf: url)
+            else { return nil }
+            return (data, "jpg")
+        }
+        await firstLaunchStore.importStreamingPhotoBatch(items: sampleItems, createNewProject: true)
+        XCTAssertFalse(firstLaunchStore.isViewingGalleryWall, "Finishing import must enter the unified full-screen stage")
+        let savedId = firstLaunchStore.snapshot.tripId
+
+        // Cold relaunch with saved user work -> MUST land back on Gallery Wall Home (NOT dropped directly into last workspace!)
+        let relaunchedStore = SurfaceStore(
+            storageURL: storageURL,
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false,
+            startWithEmptyLandingWhenNoUserProject: true
+        )
+        XCTAssertFalse(relaunchedStore.projectSummaries.isEmpty)
+        XCTAssertTrue(relaunchedStore.isViewingGalleryWall, "Returning user cold launch must land on Gallery Wall Home")
+        XCTAssertTrue(relaunchedStore.switchToProject(projectId: savedId))
+        XCTAssertFalse(relaunchedStore.isViewingGalleryWall, "Tapping a project on the wall must enter the unified stage")
+        relaunchedStore.openGalleryWall()
+        XCTAssertTrue(relaunchedStore.isViewingGalleryWall, "Tapping ‹ 画廊 must return to Gallery Wall Home")
+
+        // 3. Structural IA regression guard: zero top-bar format tabs (`topBarModeLink` / `publish_mode_`) in FolioWorkspaceChromeViews.swift
+        let chromeFile = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/FolioZeroKit/UI/FolioWorkspaceChromeViews.swift")
+        let chromeSource = try String(contentsOf: chromeFile, encoding: .utf8)
+        XCTAssertFalse(chromeSource.contains("topBarModeLink"), "Phase 2B: Top-bar format tabs must remain completely removed")
+        XCTAssertFalse(chromeSource.contains("publish_mode_"), "Phase 2B: Top-bar format tabs must not reappear in stage top bar")
+    }
+
     private func samplePixelRGB(in image: CGImage, x: Int, y: Int) -> (r: Double, g: Double, b: Double) {
         let w = image.width
         let h = image.height

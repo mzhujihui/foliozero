@@ -352,7 +352,7 @@ public struct FolioDialRail: View {
                 isInlineFieldFocused = false
             }
         }
-        .task(id: "\(activeTab?.rawValue ?? "none")|\(heroReferenceToken ?? "")") {
+        .task(id: "\(activeTab?.rawValue ?? "none")|\(store.snapshot.tripId)|\(heroReferenceToken ?? "")") {
             if activeTab == .film {
                 await loadFilmStockThumbnails()
             }

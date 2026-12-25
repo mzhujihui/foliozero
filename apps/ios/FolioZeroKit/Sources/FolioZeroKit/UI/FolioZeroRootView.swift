@@ -48,8 +48,12 @@ public struct FolioZeroRootView: View {
     @State var isComparingOriginal: Bool = false
     @State var fineTuneTarget: FineTuneTargetItem?
 
-    // Phase 1B Unified 4-Tab Darkroom Dial Rail & Stage Coordination
+    // Phase 1B/2B Unified Full-Screen Gallery Stage, Contact Sheet & Darkroom Dial Rail
     @State var activeDialTab: FolioDialTab? = nil
+    @State var isShowingContactSheet: Bool = false
+    @State var activeMultiPageIndex: Int = 1
+    @State var activeMultiPageTotal: Int = 1
+    @State var pendingShowcasePreferredPack: FolioStylePack? = nil
     @State var inlineTextSlot: FolioInlineTextSlot? = nil
     @State var inlineTextDraft: String = ""
     @State var highlightedTextTarget: ArtboardEditableTextTarget? = nil
@@ -302,8 +306,48 @@ public struct FolioZeroRootView: View {
 
                 if let corruptMsg = store.corruptedArchiveError {
                     corruptedArchiveRecoveryView(message: corruptMsg, metrics: metrics)
-                } else if store.isViewingEmptyLanding && store.streamingImportPreview == nil {
-                    emptyLandingView(metrics: metrics, viewportHeight: rootGeo.size.height)
+                } else if (store.isViewingGalleryWall || store.isViewingEmptyLanding) && store.streamingImportPreview == nil {
+                    FolioGalleryWallView(
+                        store: store,
+                        recommendationController: recommendationController,
+                        palette: palette,
+                        metrics: metrics,
+                        hairline: hairline,
+                        onOpenProject: { projectId in
+                            isShowingContactSheet = false
+                            _ = store.switchToProject(projectId: projectId)
+                        },
+                        onShareProject: { projectId in
+                            sharePersistedProjectFromWall(projectId: projectId)
+                        },
+                        onDeleteProject: { projectId in
+                            _ = store.deleteProject(projectId: projectId)
+                        },
+                        onOpenNewPhotoPicker: {
+                            pendingShowcasePreferredPack = nil
+                            openPhotoPicker(createNewProject: true)
+                        },
+                        onSelectRecommendation: { card in
+                            triggerRecommendationImport(card)
+                        },
+                        onRequestEnableRecommendation: {
+                            showRecommendationExplainerSheet = true
+                        },
+                        onInspectShowcasePack: { pack in
+                            activeArtboardPack = pack
+                        },
+                        onUseShowcaseStyleForMyPhotos: { pack in
+                            pendingShowcasePreferredPack = preferredStylePack(forShowcasePackId: pack.id)
+                            openPhotoPicker(createNewProject: true)
+                        },
+                        onOpenPrivacy: {
+                            showPrivacySheet = true
+                        },
+                        onOpenDemoShowcase: {
+                            isShowingContactSheet = false
+                            store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk)
+                        }
+                    )
                 } else {
                     mainWorkspaceView(metrics: metrics, viewportHeight: rootGeo.size.height)
                 }
@@ -444,6 +488,7 @@ public struct FolioZeroRootView: View {
             selectedAssetToken = nil
             highlightedTextTarget = nil
             inlineTextSlot = nil
+            isShowingContactSheet = false
             showCompletionCard = false
             store.invalidateTransientExportState()
         }
@@ -452,6 +497,7 @@ public struct FolioZeroRootView: View {
             highlightedTextTarget = nil
             inlineTextSlot = nil
             activeDialTab = nil
+            isShowingContactSheet = false
             cachedPackThumbnails = [:]
             showCompletionCard = false
             copiedCaptionRecently = false
@@ -673,198 +719,12 @@ public struct FolioZeroRootView: View {
         }
     }
 
-    // MARK: - State ①: Live Raw-Input → Morphing Artboard Home (Zero Duplicate Template Walls)
-
-    func emptyLandingView(metrics: FolioMetrics, viewportHeight: CGFloat) -> some View {
-        let showingRecommendations = recommendationController.accessStatus.canReadLibrary && recommendationController.isFeatureEnabled
-
-        return VStack(spacing: 0) {
-            HStack {
-                HStack(spacing: 7) {
-                    FolioBrandMark(size: 22, color: palette.brandWord)
-                    Text("零印 · FOLIOZERO")
-                        .font(.system(size: 13, weight: .semibold))
-                        .tracking(1.2)
-                        .foregroundStyle(palette.brandWord)
-                }
-                Spacer()
-                if !store.projectSummaries.isEmpty {
-                    Button {
-                        FolioHaptics.selection()
-                        showProjectsSheet = true
-                    } label: {
-                        Text("我的作品")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(palette.secondaryText)
-                            .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .frame(height: 46)
-            .padding(.horizontal, metrics.horizontalMargin)
-
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: 14) {
-                    // Surface any import notice cleanly on empty landing too
-                    if let banner = store.statusBanner {
-                        HStack(spacing: 8) {
-                            Text(banner)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(palette.primaryText)
-                                .lineLimit(2)
-                            Spacer(minLength: 4)
-                            Button {
-                                store.setStatusBanner(nil)
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(palette.secondaryText)
-                                    .frame(width: 30, height: 30)
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(palette.surface)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(palette.copperStroke, lineWidth: hairline))
-                        .padding(.horizontal, metrics.horizontalMargin)
-                    }
-
-                    // Warm & sharp single-sentence positioning
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("不套模板，把刚拍的照片丢进来")
-                            .font(FolioFonts.chapterTitle())
-                            .foregroundStyle(palette.primaryText)
-                        Text("读懂你的画面，为你现画一版 · 原图永不离开手机")
-                            .font(FolioFonts.secondary())
-                            .foregroundStyle(palette.secondaryText)
-                            .lineLimit(2)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, metrics.horizontalMargin)
-                    .padding(.top, 2)
-
-                    // Sole Centerpiece: Live Raw-Input Tray → Morphing 3:4 Artboard Stage (4 Scenes × 3 Moods)
-                    ArtboardLiveRawInputStageView(
-                        palette: palette,
-                        containerWidth: metrics.containerWidth,
-                        horizontalMargin: metrics.horizontalMargin,
-                        hairline: hairline,
-                        onInspectPack: { pack in
-                            activeArtboardPack = pack
-                        },
-                        onUseMyPhotos: {
-                            openPhotoPicker(createNewProject: true)
-                        }
-                    )
-
-                    // Optional compact recent-photos recommendation strip (secondary, never steals hero stage)
-                    if showingRecommendations {
-                        RecommendedAlbumCarouselSection(
-                            controller: recommendationController,
-                            palette: palette,
-                            containerWidth: metrics.containerWidth,
-                            horizontalMargin: metrics.horizontalMargin,
-                            hairline: hairline,
-                            compact: true,
-                            onSelectCard: { card in
-                                triggerRecommendationImport(card)
-                            },
-                            onManualPickFallback: {
-                                openInlineZeroPermissionPicker(createNewProject: true)
-                            }
-                        )
-                    } else if recommendationController.accessStatus == .notDetermined {
-                        Button {
-                            FolioHaptics.selection()
-                            showRecommendationExplainerSheet = true
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "sparkles")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(palette.copperAccent)
-                                Text("帮我从最近照片里挑一组 · 试试看")
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(palette.primaryText)
-                                Spacer(minLength: 4)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(palette.secondaryText)
-                            }
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 40)
-                            .background(palette.surface)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .stroke(palette.border, lineWidth: hairline)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, metrics.horizontalMargin)
-                    }
-                }
-                .padding(.top, 2)
-                .padding(.bottom, 14)
-            }
-
-            // Thumb-zone 52pt Primary CTA + Compact Quick Picker + Confident Offline Privacy Line
-            VStack(spacing: 8) {
-                HStack(spacing: 10) {
-                    Button {
-                        openPhotoPicker(createNewProject: true)
-                    } label: {
-                        Text("选照片，开始冲洗")
-                            .font(FolioType.bodySemibold)
-                            .frame(maxWidth: .infinity, minHeight: 52)
-                            .background(palette.primaryButtonBg)
-                            .foregroundStyle(palette.primaryButtonFg)
-                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("选照片，开始冲洗，单次最多可选 100 张")
-
-                    Button {
-                        FolioHaptics.selection()
-                        openInlineZeroPermissionPicker(createNewProject: true)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "square.grid.2x2")
-                                .font(.system(size: 13, weight: .semibold))
-                            Text("快选")
-                                .font(.system(size: 14, weight: .semibold))
-                        }
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 52)
-                        .background(palette.surface)
-                        .foregroundStyle(palette.primaryText)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .stroke(palette.border, lineWidth: hairline)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("在当前页面直接点选照片")
-                }
-
-                Button {
-                    FolioHaptics.selection()
-                    showPrivacySheet = true
-                } label: {
-                    Text("原图不出手机 · 开飞行模式也能用 ›")
-                        .font(.system(size: 13, weight: .regular))
-                        .foregroundStyle(palette.secondaryText)
-                        .frame(minHeight: 30)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, metrics.horizontalMargin)
-            .padding(.top, 8)
-            .padding(.bottom, 12)
-            .background(workspaceCanvasColor)
-            .frame(maxWidth: metrics.contentWidth + metrics.horizontalMargin * 2)
+    func preferredStylePack(forShowcasePackId packId: String) -> FolioStylePack {
+        switch packId {
+        case "dinner": return .colorFieldZine
+        case "checkin": return .fujiCover
+        case "park": return .kinfolkCottonBook
+        default: return .fujiCover
         }
     }
 

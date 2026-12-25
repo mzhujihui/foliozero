@@ -18,6 +18,34 @@ extension FolioZeroRootView {
         showInlinePickerSheet = true
     }
 
+    /// Long-press Gallery Wall card -> quick offline 1200x1600 Display P3 render + system share sheet.
+    func sharePersistedProjectFromWall(projectId: String) {
+        guard !isSavingExport, let snap = store.loadPersistedSnapshot(projectId: projectId),
+              !snap.eligibleFrames.isEmpty
+        else { return }
+        isSavingExport = true
+        exportProgressMessage = "正在准备分享成片…"
+        Task.detached(priority: .userInitiated) {
+            let urls: [URL]? = {
+                if RealPhotoArtboardEngine.shouldUseOfflineNativeDeck(for: snap) {
+                    return RealPhotoArtboardEngine.exportStrictDeck1200x1600JPEGs(from: snap)?.fileURLs
+                }
+                if let single = RealPhotoArtboardEngine.exportStrict1200x1600JPEG(from: snap) {
+                    return [single.fileURL]
+                }
+                return nil
+            }()
+            await MainActor.run {
+                self.isSavingExport = false
+                if let urls, !urls.isEmpty {
+                    self.sharePayload = SharePayloadItem(fileURLs: urls)
+                } else {
+                    self.presentToast("暂时无法导出这张作品，请点进舞台后重试")
+                }
+            }
+        }
+    }
+
     func triggerRecommendationImport(_ card: RecommendedAlbumCard) {
         recommendationImportTask?.cancel()
         recommendationImportTask = Task {
@@ -331,10 +359,15 @@ extension FolioZeroRootView {
             createNewProject: createNewProject
         )
         let startedEpoch = store.currentImportEpoch
+        let preferredPack = pendingShowcasePreferredPack
+        pendingShowcasePreferredPack = nil
         photoLoadTask = Task {
             await task.value
             await MainActor.run {
                 guard store.currentImportEpoch == startedEpoch else { return }
+                if let preferredPack, !store.isViewingGalleryWall {
+                    store.setStylePack(preferredPack)
+                }
                 importReturnGuardUntil = Date().addingTimeInterval(0.40)
                 selectedAssetToken = nil
             }
@@ -809,22 +842,85 @@ extension FolioZeroRootView {
             return nil
         }()
 
+        let explicitPackArg: FolioStylePack? = {
+            for a in args where a.hasPrefix("--folio-pack=") {
+                let raw = String(a.dropFirst("--folio-pack=".count))
+                if let matched = FolioStylePack(rawValue: raw) {
+                    return matched
+                }
+                switch raw {
+                case "wongKarWaiDarkroom", "darkroom": return .wongKarWaiDarkroom
+                case "fujiCover": return .fujiCover
+                case "atmosphericPlate": return .atmosphericPlate
+                case "colorFieldZine": return .colorFieldZine
+                case "kinfolkCottonBook": return .kinfolkCottonBook
+                default: break
+                }
+            }
+            return nil
+        }()
+
+        let wantsContactSheet = args.contains("--folio-contact-sheet=1")
+        let wantsQuartzDate = args.contains("--folio-quartz-date=1")
+
         for arg in args {
             if arg == "--folio-landing=1" {
-                if store.isReadOnlyDemoSession {
-                    store.exitReadOnlyDemo()
+                store.openGalleryWall()
+            } else if arg == "--folio-seed-wall=1" {
+                // Seed 3 authentic local rolls onto the Gallery Wall for dual-mode visual QA
+                if store.projectSummaries.count < 3 {
+                    let allTokens = LocalAssetStore.shared.builtInCuratedSampleTokens()
+                    let batches: [(title: String, tokens: [String], pack: FolioStylePack)] = [
+                        ("雨夜电车", Array(allTokens.suffix(3)), .wongKarWaiDarkroom),
+                        ("京都六帧", Array(allTokens.prefix(6)), .kinfolkCottonBook),
+                        ("午后斜阳", Array(allTokens.prefix(4)), .fujiCover),
+                    ]
+                    Task {
+                        for batch in batches {
+                            let items: [(data: Data, fileExtension: String)] = batch.tokens.compactMap { tok in
+                                guard let url = LocalAssetStore.shared.builtInSampleURL(for: tok),
+                                      let data = try? Data(contentsOf: url)
+                                else { return nil }
+                                return (data, "jpg")
+                            }
+                            guard !items.isEmpty else { continue }
+                            await store.importStreamingPhotoBatch(items: items, createNewProject: true)
+                            await MainActor.run {
+                                store.setStylePack(batch.pack)
+                                _ = store.setNarrativeAnchor(batch.title)
+                                store.setStatusBanner(nil)
+                            }
+                        }
+                        await MainActor.run {
+                            store.openGalleryWall()
+                        }
+                    }
+                } else {
+                    store.openGalleryWall()
                 }
             } else if arg == "--folio-showcase=concrete" {
                 store.openReadOnlyDemoShowcase(kind: .concreteAndSun)
             } else if arg == "--folio-showcase=cinema" {
                 store.openReadOnlyDemoShowcase(kind: .rainyNightCinema)
+                if let pack = explicitPackArg {
+                    store.setStylePack(pack)
+                }
+                if wantsQuartzDate {
+                    store.setQuartzDateImprintEnabled(true)
+                }
+                if let dial = explicitDialArg {
+                    activeDialTab = dial
+                }
             } else if arg == "--folio-showcase=kyoto" {
                 store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk)
             } else if arg == "--folio-demo=1" {
                 store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk)
             } else if arg == "--folio-real-artboard=1" {
-                let targetCount = (explicitModeArg == .xiaohongshuCarousel) ? 6 : 4
-                let sampleTokens = Array(LocalAssetStore.shared.builtInCuratedSampleTokens().prefix(targetCount))
+                let targetCount = (explicitModeArg == .xiaohongshuCarousel || wantsContactSheet) ? 6 : 4
+                let allSamples = LocalAssetStore.shared.builtInCuratedSampleTokens()
+                let sampleTokens: [String] = (explicitPackArg == .wongKarWaiDarkroom && targetCount == 4)
+                    ? Array(allSamples.suffix(3))
+                    : Array(allSamples.prefix(targetCount))
                 let items: [(data: Data, fileExtension: String)] = sampleTokens.compactMap { token in
                     guard let url = LocalAssetStore.shared.builtInSampleURL(for: token),
                           let data = try? Data(contentsOf: url)
@@ -832,17 +928,32 @@ extension FolioZeroRootView {
                     return (data, "jpg")
                 }
                 if !items.isEmpty {
-                    let targetMode = explicitModeArg ?? .artboardPoster
+                    let targetMode: PublishMode = explicitModeArg ?? (targetCount >= 5 ? .xiaohongshuCarousel : .artboardPoster)
+                    let targetPack = explicitPackArg ?? .fujiCover
                     Task {
                         await store.importStreamingPhotoBatch(items: items, createNewProject: true)
                         await MainActor.run {
                             store.setPublishMode(targetMode)
-                            store.setStylePack(.fujiCover)
+                            store.setStylePack(targetPack)
+                            if wantsQuartzDate {
+                                // Ensure reliable EXIF timestamp on sample frames when testing quartz imprint
+                                let sampleDate = Calendar.current.date(from: DateComponents(year: 2026, month: 5, day: 14, hour: 21, minute: 18)) ?? Date()
+                                for f in store.snapshot.eligibleFrames {
+                                    var m = store.snapshot.frameLocalMetadata[f.assetToken] ?? FrameLocalMetadata()
+                                    m.capturedTimestamp = sampleDate.timeIntervalSince1970
+                                    m.hasReliableCaptureTime = true
+                                    store.snapshot.frameLocalMetadata[f.assetToken] = m
+                                }
+                                store.setQuartzDateImprintEnabled(true)
+                            }
                             if let first = store.snapshot.eligibleFrames.first {
                                 store.pinArtboardHero(assetToken: first.assetToken)
                                 store.setArtboardNote("午后刚下过一阵小雨", forAssetToken: first.assetToken)
                             }
                             store.setStatusBanner(nil)
+                            if wantsContactSheet {
+                                isShowingContactSheet = true
+                            }
                             if let dial = explicitDialArg {
                                 activeDialTab = dial
                             }

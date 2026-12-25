@@ -3538,6 +3538,40 @@ public enum RealPhotoArtboardEngine {
         return max(108.0, min(base, widthCap)).rounded()
     }
 
+    /// Predicts whether an edge-to-edge cover photo will trigger R1 low-resolution upscale protection
+    /// (`scaleRatio > 1.35` even at `exportScale = 0.9`) and shrink away from the top/bottom canvas edges.
+    /// When `shrunkRect.minY > 40`, callers avoid placing a dark `topScrim` gradient over exposed light paper
+    /// and switch top masthead ink directly to high-contrast dark ink.
+    static func predictedLowResProtectedCoverRect(
+        desired: CGRect,
+        asset: ArtboardAssetMeta?
+    ) -> (rect: CGRect, isShrunkAwayFromTop: Bool, isShrunkAwayFromBottom: Bool) {
+        guard let asset else { return (desired, false, false) }
+        let origW = Double(asset.cgOriginalPixelSize.width)
+        let origH = Double(asset.cgOriginalPixelSize.height)
+        guard origW > 1, origH > 1, desired.width > 1, desired.height > 1 else {
+            return (desired, false, false)
+        }
+        let targetAR = Double(desired.width / desired.height)
+        let srcAR = origW / origH
+        let cropW: Double = srcAR > targetAR ? (origH * targetAR) : origW
+        let minExportScale = 0.9
+        let maxAllowedUpscale = 1.35
+        let scaleRatioAtMinExport = (Double(desired.width) / max(1.0, cropW)) * minExportScale
+        guard scaleRatioAtMinExport > maxAllowedUpscale + 0.0001 else {
+            return (desired, false, false)
+        }
+        let shrink = maxAllowedUpscale / scaleRatioAtMinExport
+        let newW = (Double(desired.width) * shrink).rounded()
+        let newH = (Double(desired.height) * shrink).rounded()
+        let newX = (Double(desired.midX) - newW * 0.5).rounded()
+        let newY = (Double(desired.midY) - newH * 0.5).rounded()
+        let shrunk = CGRect(x: newX, y: newY, width: newW, height: newH)
+        let awayFromTop = shrunk.minY > 40.0
+        let awayFromBottom = shrunk.maxY < (canvasHeight - 40.0)
+        return (shrunk, awayFromTop, awayFromBottom)
+    }
+
     /// Helper: Paradigm A 1-photo Cover Kill (100% full-bleed + 14:1 contrast + strict upper-headroom 2.5D matte)
     /// OR Paradigm B 1-photo Gallery Silence (pure museum white wall, centered 38–52% + ultra-thin 12pt plate caption).
     static func buildSinglePhotoHeroShowcase(
@@ -3555,9 +3589,12 @@ public enum RealPhotoArtboardEngine {
 
         if !preferGalleryWall {
             // Paradigm A · Cover Kill: 100% Full-Bleed (for portrait/square/mild landscape) or Full-Width Bleed for ultra-wide
-            let heroRect: CGRect = isLandscape
+            let desiredRect: CGRect = isLandscape
                 ? CGRect(x: 0, y: 0, width: canvasWidth, height: min(1240.0, max(960.0, (canvasWidth / max(1.15, hero.aspectRatio)) * 1.32)).rounded())
                 : CGRect(x: 0, y: 0, width: canvasWidth, height: canvasHeight)
+            let lowResCheck = predictedLowResProtectedCoverRect(desired: desiredRect, asset: ctx.assets[hero.assetToken])
+            let heroRect = lowResCheck.isShrunkAwayFromTop ? lowResCheck.rect : desiredRect
+            let isPaperLight = !ctx.paletteSpec.isDark
 
             let basePhoto = makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx)
             nodes.append(.photo(basePhoto))
@@ -3569,8 +3606,8 @@ public enum RealPhotoArtboardEngine {
                 let giantSize = giantCoverFontSize(for: title, availableWidth: titleW)
                 let titleH = (giantSize * 1.16).rounded()
 
-                // Strict Deliverable 1 Depth Matte Gate (upper <= 0.42*photoH, fontSize >= 100, alpha occlusion 4%-22%)
-                let matteDecision = ctx.heroMatte.isAvailable
+                // Strict Deliverable 1 Depth Matte Gate (only when hero genuinely fills top edge)
+                let matteDecision = (!lowResCheck.isShrunkAwayFromTop && ctx.heroMatte.isAvailable)
                     ? evaluateDepthMattePlacement(
                         heroRect: heroRect,
                         titleX: titleX,
@@ -3623,7 +3660,32 @@ public enum RealPhotoArtboardEngine {
                         grade: ctx.grade(for: hero.assetToken),
                         matte: ctx.heroMatte.mode
                     )))
-                } else if heroRect.height >= 1520 {
+                } else if lowResCheck.isShrunkAwayFromTop {
+                    // D14 fix: Low-res protected hero sits cleanly on bare paper -> NO top/bottom scrim gradient,
+                    // crisp high-contrast ink directly on clean paper surface!
+                    let paperInk = isPaperLight ? "ink" : "#FAF7F2"
+                    let placeOnTopPaper = heroRect.minY >= 150
+                    let targetY: Double = placeOnTopPaper
+                        ? max(44.0, (heroRect.minY - min(titleH, 132.0)) * 0.5)
+                        : min(canvasHeight - 168.0, heroRect.maxY + 28.0)
+                    nodes.append(.text(ArtboardTextNode(
+                        id: titleId,
+                        role: .headline,
+                        x: 64,
+                        y: targetY,
+                        w: canvasWidth - 128,
+                        h: min(titleH, 132.0),
+                        text: title,
+                        style: "giant",
+                        fill: paperInk,
+                        size: min(118.0, giantSize),
+                        align: .start,
+                        vAlign: .middle,
+                        maxLines: 1,
+                        minScale: 0.56
+                    )))
+                    textMap[titleId] = .posterTitle
+                } else if heroRect.height >= 1520 && !lowResCheck.isShrunkAwayFromBottom {
                     // Foreground-safe placement on 100% full-bleed cover with natural soft gradient scrim
                     nodes.append(.rect(ArtboardRectNode(
                         id: "cover::bottom_scrim",
@@ -3669,7 +3731,7 @@ public enum RealPhotoArtboardEngine {
                 }
             }
 
-            let overPhoto = (heroRect.height >= 1520)
+            let overPhoto = (heroRect.height >= 1520 && !lowResCheck.isShrunkAwayFromTop && !lowResCheck.isShrunkAwayFromBottom)
             if let note = ctx.notesByToken[hero.assetToken] {
                 let nid = "note::\(hero.assetToken)"
                 nodes.append(.text(ArtboardTextNode(
@@ -5482,8 +5544,25 @@ public enum RealPhotoArtboardEngine {
         let heroId = "photo::\(hero.assetToken)"
         photoMap[heroId] = hero.assetToken
 
-        // 1. 100% Full-Bleed Edge-to-Edge Hero covering the entire 1200x1600 magazine cover (ZERO white chin!)
-        let heroRect = CGRect(x: 0, y: 0, width: canvasWidth, height: canvasHeight)
+        // 1. 100% Full-Bleed Edge-to-Edge Hero (or low-res protected hero rect if pixel dimensions cannot fill edge-to-edge)
+        let desiredHeroRect = CGRect(x: 0, y: 0, width: canvasWidth, height: canvasHeight)
+        let lowResCheck = predictedLowResProtectedCoverRect(desired: desiredHeroRect, asset: ctx.assets[hero.assetToken])
+        let heroExposedTopPaper = lowResCheck.isShrunkAwayFromTop
+        let heroExposedBottomPaper = lowResCheck.isShrunkAwayFromBottom
+        let isLightPaper = !ctx.paletteSpec.isDark
+        let heroRect: CGRect = {
+            guard heroExposedTopPaper else { return desiredHeroRect }
+            // Keep shrunk low-res hero positioned cleanly below the top masthead paper band when space allows
+            let topMastheadReserve = 304.0
+            let maxSafeY = max(48.0, canvasHeight - Double(lowResCheck.rect.height) - 96.0)
+            let placedY = min(maxSafeY, max(Double(lowResCheck.rect.minY), topMastheadReserve)).rounded()
+            return CGRect(
+                x: lowResCheck.rect.minX,
+                y: placedY,
+                width: lowResCheck.rect.width,
+                height: lowResCheck.rect.height
+            )
+        }()
         let heroPhoto = makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx)
         nodes.append(.photo(heroPhoto))
 
@@ -5603,9 +5682,9 @@ public enum RealPhotoArtboardEngine {
             return true
         }()
 
-        // Check strict 2.5D depth-matte ONLY for single-photo or bottom-inset covers with clear upper headroom
+        // Check strict 2.5D depth-matte ONLY for full-bleed covers that actually reach the top edge
         var didPlaceDepthMatte = false
-        if lockupAtTop, let title = ctx.activeTitle, ctx.heroMatte.isAvailable {
+        if !heroExposedTopPaper, lockupAtTop, let title = ctx.activeTitle, ctx.heroMatte.isAvailable {
             let titleW = canvasWidth - 112
             let giantSize = min(148.0, giantCoverFontSize(for: title, availableWidth: titleW))
             let titleH = (giantSize * 1.15).rounded()
@@ -5672,31 +5751,39 @@ public enum RealPhotoArtboardEngine {
 
         if !didPlaceDepthMatte {
             if lockupAtTop {
-                nodes.append(.rect(ArtboardRectNode(
-                    id: "cover::top_scrim", role: .decor, x: 0, y: 0, w: canvasWidth, h: 540, fill: "topScrim"
-                )))
+                let topHasPhotoBackdrop = !heroExposedTopPaper
+                if topHasPhotoBackdrop {
+                    nodes.append(.rect(ArtboardRectNode(
+                        id: "cover::top_scrim", role: .decor, x: 0, y: 0, w: canvasWidth, h: 540, fill: "topScrim"
+                    )))
+                }
+                let useDarkPaperInk = !topHasPhotoBackdrop && isLightPaper
                 let lockup = buildEditorialLockupNodes(
                     x: 64,
-                    y: 54,
+                    y: topHasPhotoBackdrop ? 54 : 44,
                     width: canvasWidth - 128,
                     macroText: macro,
                     mesoTitle: ctx.activeTitle,
                     microText: micro,
-                    inkFill: "#FAF8F4",
-                    mutedFill: "#EBE5DC",
-                    ruleFill: "#FAF8F4",
+                    inkFill: useDarkPaperInk ? "ink" : "#FAF8F4",
+                    mutedFill: useDarkPaperInk ? "muted" : "#EBE5DC",
+                    ruleFill: useDarkPaperInk ? "rule" : "#FAF8F4",
                     align: .start,
-                    macroSize: 162.0,
-                    mesoSize: 66.0,
+                    macroSize: topHasPhotoBackdrop ? 162.0 : 122.0,
+                    mesoSize: topHasPhotoBackdrop ? 66.0 : 54.0,
                     idPrefix: "cover_lockup",
                     textMap: &textMap
                 )
                 nodes.append(contentsOf: lockup.nodes)
             } else {
-                // Place 3-tier masthead cleanly at bottom (opposite to bottom-right/bottom-left inset if present) over soft bottom scrim
-                nodes.append(.rect(ArtboardRectNode(
-                    id: "cover::bottom_scrim", role: .decor, x: 0, y: canvasHeight - 500, w: canvasWidth, h: 500, fill: "bottomScrim"
-                )))
+                // Place 3-tier masthead cleanly at bottom (opposite to bottom-right/bottom-left inset if present)
+                let bottomHasPhotoBackdrop = !heroExposedBottomPaper && (heroRect.maxY >= canvasHeight - 40.0)
+                if bottomHasPhotoBackdrop {
+                    nodes.append(.rect(ArtboardRectNode(
+                        id: "cover::bottom_scrim", role: .decor, x: 0, y: canvasHeight - 500, w: canvasWidth, h: 500, fill: "bottomScrim"
+                    )))
+                }
+                let useDarkPaperInk = !bottomHasPhotoBackdrop && isLightPaper
                 let bottomLockupX: Double = (!others.isEmpty && chosenCorner == .bottomLeft)
                     ? (Double(insetBoundingRect.maxX) + 36.0)
                     : 64.0
@@ -5716,9 +5803,9 @@ public enum RealPhotoArtboardEngine {
                     macroText: macro,
                     mesoTitle: ctx.activeTitle,
                     microText: micro,
-                    inkFill: "#FAF8F4",
-                    mutedFill: "#EBE5DC",
-                    ruleFill: "#FAF8F4",
+                    inkFill: useDarkPaperInk ? "ink" : "#FAF8F4",
+                    mutedFill: useDarkPaperInk ? "muted" : "#EBE5DC",
+                    ruleFill: useDarkPaperInk ? "rule" : "#FAF8F4",
                     align: .start,
                     macroSize: bottomLockupW < 640 ? 142.0 : 154.0,
                     mesoSize: bottomLockupW < 640 ? 56.0 : 64.0,
@@ -5738,19 +5825,22 @@ public enum RealPhotoArtboardEngine {
         let noteW: Double = (chosenCorner == .bottomLeft)
             ? max(280, canvasWidth - noteX - 64)
             : (others.isEmpty ? 680 : max(280, Double(insetBoundingRect.minX) - 96))
+        let bottomEdgeHasPhoto = (heroRect.maxY >= canvasHeight - 40.0)
         for f in ctx.frames {
             if let note = ctx.notesByToken[f.assetToken] {
                 let nid = "note::\(f.assetToken)"
                 let baseY: Double = lockupAtTop ? (1476.0 - Double(noteSlotIdx) * 42.0) : (64.0 + Double(noteSlotIdx) * 42.0)
-                if noteSlotIdx == 0 && lockupAtTop && !didPlaceDepthMatte {
+                let noteOverPhoto = lockupAtTop ? bottomEdgeHasPhoto : !heroExposedTopPaper
+                if noteSlotIdx == 0 && lockupAtTop && !didPlaceDepthMatte && noteOverPhoto {
                     nodes.append(.rect(ArtboardRectNode(
                         id: "cover::note_scrim", role: .decor, x: 0, y: canvasHeight - 240,
                         w: canvasWidth, h: 240, fill: "bottomScrim"
                     )))
                 }
+                let noteInk = (!noteOverPhoto && isLightPaper) ? "ink" : "#FAF8F4"
                 nodes.append(.text(ArtboardTextNode(
                     id: nid, role: .caption, x: noteX, y: baseY, w: noteW, h: 36,
-                    text: note, style: "note", fill: "#FAF8F4", align: .start, maxLines: 1, minScale: 0.72
+                    text: note, style: "note", fill: noteInk, align: .start, maxLines: 1, minScale: 0.72
                 )))
                 textMap[nid] = .photoNote(assetToken: f.assetToken)
                 noteSlotIdx += 1
@@ -5764,9 +5854,10 @@ public enum RealPhotoArtboardEngine {
             let footW: Double = (chosenCorner == .bottomLeft)
                 ? max(280, canvasWidth - footX - 64)
                 : (others.isEmpty ? 680 : max(280, Double(insetBoundingRect.minX) - 96))
+            let footInk = (!bottomEdgeHasPhoto && isLightPaper) ? "muted" : "#F2ECE2"
             nodes.append(.text(ArtboardTextNode(
                 id: fid, role: .caption, x: footX, y: 1538, w: footW, h: 30,
-                text: foot, style: "caption", fill: "#F2ECE2", align: .start, maxLines: 1
+                text: foot, style: "caption", fill: footInk, align: .start, maxLines: 1
             )))
             textMap[fid] = .footNote
         }
