@@ -270,7 +270,7 @@ public struct ArtboardLiveRawInputStageView: View {
 
                                 // Discreet scene tag at bottom-right
                                 Text(ArtboardWarmCopy.sceneShortName(for: scenePack.scene))
-                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(Color.white.opacity(0.92))
                                     .padding(.horizontal, 9)
                                     .padding(.vertical, 4)
@@ -318,12 +318,12 @@ public struct ArtboardLiveRawInputStageView: View {
                         .padding(.leading, 2)
 
                         Image(systemName: "arrow.right")
-                            .font(.system(size: 11.5, weight: .bold))
+                            .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(palette.copperAccent)
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text("就这 \(max(1, rawThumbs.count)) 张随手拍")
-                                .font(.system(size: 12.5, weight: .semibold))
+                                .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(palette.primaryText)
                                 .lineLimit(1)
                             Text("原图不动，点下面变身")
@@ -340,7 +340,7 @@ public struct ArtboardLiveRawInputStageView: View {
                             onUseMyPhotos()
                         } label: {
                             Text("用我的照片做一张")
-                                .font(.system(size: 11.5, weight: .semibold))
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(palette.copperAccent)
                                 .padding(.horizontal, 10)
                                 .frame(minHeight: 30)
@@ -366,7 +366,7 @@ public struct ArtboardLiveRawInputStageView: View {
                                 triggerRawInputPulse()
                             } label: {
                                 Text(ArtboardWarmCopy.directionShortName(for: doc))
-                                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                                     .foregroundStyle(isSelected ? palette.primaryButtonFg : palette.primaryText)
                                     .frame(maxWidth: .infinity, minHeight: 34)
                                     .background(isSelected ? palette.primaryButtonBg : palette.ghostButtonBg)
@@ -536,7 +536,7 @@ public struct ArtboardHomeGallerySection: View {
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(cardTitle)
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(palette.primaryText)
                         .lineLimit(1)
                     Text("\(pack.documents.count) 种感觉 · \(moodSummary)")
@@ -614,7 +614,7 @@ public struct ArtboardShowcaseView: View {
     }
 
     private var stageBg: Color {
-        isFullScreenInspect ? Color(hex: "#0D0D0F") : palette.canvas
+        isFullScreenInspect ? palette.studioInspectBg : palette.canvas
     }
 
     public var body: some View {
@@ -738,7 +738,7 @@ public struct ArtboardShowcaseView: View {
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)
                 Text(currentDirectionTitle)
-                    .font(.system(size: 16.5, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(palette.primaryText)
                     .lineLimit(1)
             }
@@ -763,9 +763,9 @@ public struct ArtboardShowcaseView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Text("换一组")
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(.system(size: 13, weight: .medium))
                         Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                     }
                     .foregroundStyle(palette.primaryText)
                     .padding(.horizontal, 11)
@@ -842,7 +842,7 @@ public struct ArtboardShowcaseView: View {
                                 ProgressView()
                                     .tint(palette.copperAccent)
                                 Text("正在铺开画面…")
-                                    .font(.system(size: 12.5))
+                                    .font(.system(size: 13))
                                     .foregroundStyle(palette.secondaryText)
                             }
                         )
@@ -898,7 +898,7 @@ public struct ArtboardShowcaseView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Text("换个感觉")
-                            .font(.system(size: 12.5, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                         Image(systemName: "arrow.triangle.2.circlepath")
                             .font(.system(size: 11, weight: .semibold))
                     }
@@ -924,7 +924,7 @@ public struct ArtboardShowcaseView: View {
                             Image(systemName: "photo.on.rectangle.angled")
                                 .font(.system(size: 14, weight: .semibold))
                             Text("用我的照片做一张")
-                                .font(.system(size: 15.5, weight: .semibold))
+                                .font(.system(size: 15, weight: .semibold))
                         }
                         .frame(maxWidth: .infinity, minHeight: 50)
                         .background(palette.primaryButtonBg)
@@ -938,9 +938,9 @@ public struct ArtboardShowcaseView: View {
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "paperplane")
-                                .font(.system(size: 13.5, weight: .semibold))
+                                .font(.system(size: 13, weight: .semibold))
                             Text("发示例")
-                                .font(.system(size: 14.5, weight: .semibold))
+                                .font(.system(size: 15, weight: .semibold))
                         }
                         .padding(.horizontal, 16)
                         .frame(minHeight: 50)
@@ -968,7 +968,7 @@ public struct ArtboardShowcaseView: View {
                                     .font(.system(size: 14, weight: .semibold))
                             }
                             Text(isExporting ? "正在存进相册…" : "存到相册")
-                                .font(.system(size: 15.5, weight: .semibold))
+                                .font(.system(size: 15, weight: .semibold))
                         }
                         .frame(maxWidth: .infinity, minHeight: 50)
                         .background(palette.primaryButtonBg)
@@ -1015,7 +1015,7 @@ public struct ArtboardShowcaseView: View {
                         Text(currentDoc.direction.title)
                             .font(.system(size: 15, weight: .semibold))
                         Text(currentDoc.direction.why)
-                            .font(.system(size: 13.5))
+                            .font(.system(size: 13))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -1030,7 +1030,7 @@ public struct ArtboardShowcaseView: View {
                 if let post = currentDoc.post {
                     Section("顺手配一句话") {
                         Text(post.caption)
-                            .font(.system(size: 13.5))
+                            .font(.system(size: 13))
                         if let tags = post.hashtags, !tags.isEmpty {
                             Text(tags.joined(separator: " "))
                                 .font(.system(size: 12))

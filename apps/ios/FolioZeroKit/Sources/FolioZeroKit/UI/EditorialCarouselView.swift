@@ -187,12 +187,8 @@ public struct EditorialPageSpecCardView: View {
             }
         }
         .frame(width: cardWidth, height: cardHeight)
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .stroke(Color(hex: paper.borderHex), lineWidth: hairline)
-        )
-        .shadow(color: Color.black.opacity(paper.isDark ? 0.42 : 0.10), radius: 14, y: 6)
+        .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+        .shadow(color: Color.black.opacity(paper.isDark ? 0.52 : 0.18), radius: 24, x: 0, y: 14)
     }
 
     private func resolvedFont(for slot: EditorialTextSlotSpec, size: CGFloat) -> Font {
@@ -211,16 +207,18 @@ public struct EditorialPageSpecCardView: View {
     }
 }
 
-/// Format ②: Adaptive 3:4 Editorial Deck / Triptych Plate / Cinema Darkroom Studio.
-/// 100% backed by `EditorialPageSpec` and `CollectionStyleDNA.paperTheme` (decoupled from device appearance).
+/// Format ②: Liberated Full-Screen Multi-Page Zine Stage (zero top clipping, unified with bottom 4-tab Dial Rail).
 public struct EditorialCarouselView: View {
     @ObservedObject public var store: SurfaceStore
     public let palette: DarkroomPalette
     public let metrics: FolioMetrics
+    public let availableSize: CGSize
     @Binding public var selectedAssetToken: String?
     public let isComparingOriginal: Bool
+    public let shutterBounce: Bool
     public let onOpenFineTune: (String) -> Void
     public let onOpenUnselectedPool: () -> Void
+    public let onTapEmptyWall: () -> Void
     public let onShowToast: (String) -> Void
     public let onRequestArtboardDeckAIDirect: ((String?) -> Void)?
 
@@ -233,27 +231,32 @@ public struct EditorialCarouselView: View {
     @State private var curatedDeckOutputs: [RealPhotoArtboardOutput] = []
     @State private var curatedDeckRenderKey: String?
     @State private var failedDeckPageIndices: Set<Int> = []
-    @State private var showAIDeckPromptSheet: Bool = false
-    @State private var aiDeckPromptDraft: String = ""
+    @State private var isPeekingOriginal: Bool = false
 
     public init(
         store: SurfaceStore,
         palette: DarkroomPalette,
         metrics: FolioMetrics,
+        availableSize: CGSize = CGSize(width: 400, height: 640),
         selectedAssetToken: Binding<String?>,
         isComparingOriginal: Bool = false,
+        shutterBounce: Bool = false,
         onOpenFineTune: @escaping (String) -> Void,
         onOpenUnselectedPool: @escaping () -> Void,
+        onTapEmptyWall: @escaping () -> Void = {},
         onShowToast: @escaping (String) -> Void,
         onRequestArtboardDeckAIDirect: ((String?) -> Void)? = nil
     ) {
         self.store = store
         self.palette = palette
         self.metrics = metrics
+        self.availableSize = availableSize
         _selectedAssetToken = selectedAssetToken
         self.isComparingOriginal = isComparingOriginal
+        self.shutterBounce = shutterBounce
         self.onOpenFineTune = onOpenFineTune
         self.onOpenUnselectedPool = onOpenUnselectedPool
+        self.onTapEmptyWall = onTapEmptyWall
         self.onShowToast = onShowToast
         self.onRequestArtboardDeckAIDirect = onRequestArtboardDeckAIDirect
     }
@@ -407,103 +410,78 @@ public struct EditorialCarouselView: View {
         }
     }
 
+    private var effectiveCompareOriginal: Bool {
+        isComparingOriginal || isPeekingOriginal
+    }
+
+    private var activePack: FolioStylePack {
+        let draft = store.snapshot.resolvedArtboardDraft()
+        return draft.stylePack ?? FolioStylePack.inferred(from: draft.layoutKind)
+    }
+
+    private var heroAmbientColor: Color {
+        let heroToken = store.snapshot.userLockedCoverToken
+            ?? store.snapshot.coverAssetToken
+            ?? store.snapshot.eligibleFrames.first?.assetToken
+        if let token = heroToken,
+           let hex = store.snapshot.frames.first(where: { $0.assetToken == token })?.dominantPalette.first,
+           PrivacyFirewall.isValidHexColor(hex)
+        {
+            return Color(hex: hex)
+        }
+        return palette.copperAccent
+    }
+
     public var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            if let alert = store.fallbackAlert {
-                FallbackErrorCardView(alert: alert, palette: palette) {
-                    store.dismissFallbackAlert()
+        ZStack {
+            RadialGradient(
+                colors: [
+                    heroAmbientColor.opacity(palette.isDark ? 0.06 : 0.045),
+                    Color.clear,
+                ],
+                center: .center,
+                startRadius: 24,
+                endRadius: max(availableSize.width * 0.75, 280)
+            )
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+
+            VStack(spacing: 8) {
+                if let alert = store.fallbackAlert {
+                    FallbackErrorCardView(alert: alert, palette: palette) {
+                        store.dismissFallbackAlert()
+                    }
+                    .padding(.horizontal, 16)
                 }
-                .padding(.horizontal, metrics.horizontalMargin)
+
+                if totalPageCount == 0 {
+                    emptyState
+                        .padding(.horizontal, 16)
+                } else {
+                    Spacer(minLength: 0)
+
+                    carouselHeader
+                        .padding(.horizontal, 26)
+
+                    carouselDeck
+                        .offset(y: shutterBounce ? 8 : 0)
+                        .animation(
+                            reduceMotion ? .none : .spring(response: 0.28, dampingFraction: 0.65),
+                            value: shutterBounce
+                        )
+
+                    minimalCarouselFooterRow
+
+                    Spacer(minLength: 0)
+                }
             }
-
-            if totalPageCount == 0 {
-                emptyState
-                    .padding(.horizontal, metrics.horizontalMargin)
-            } else {
-                carouselHeader
-                    .padding(.horizontal, metrics.horizontalMargin)
-
-                carouselDeck
-
-                if let onRequestArtboardDeckAIDirect {
-                    aiDeckControlBar(trigger: onRequestArtboardDeckAIDirect)
-                        .padding(.horizontal, metrics.horizontalMargin)
-                }
-
-                // Quiet unified linkage toggle: reuse the current freeform artboard as Slide 1 cover when in <5 legacy slide mode
-                if !usesArtboardDeckStage && slides.count >= 2 && (activeSlideIndex ?? 0) == 0 {
-                    HStack(spacing: 8) {
-                        Image(systemName: usesArtboardCover ? "checkmark.circle.fill" : "circle")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(usesArtboardCover ? palette.copperAccent : palette.secondaryText)
-                        Text("封面复用当前「画报」")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(palette.primaryText)
-                        Spacer()
-                        Button(usesArtboardCover ? "已开启" : "开启") {
-                            FolioHaptics.selection()
-                            store.setUseArtboardAsCarouselCover(!usesArtboardCover)
-                        }
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(usesArtboardCover ? palette.copperAccent : palette.secondaryText)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(palette.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(usesArtboardCover ? palette.copperStroke : palette.border, lineWidth: 1.0 / max(1.0, displayScale))
-                    )
-                    .padding(.horizontal, metrics.horizontalMargin)
-                }
-
-                if totalPageCount > 1 {
-                    pageIndicatorRow
-                        .padding(.horizontal, metrics.horizontalMargin)
-                }
-
-                if extraAvailableCount > 0 {
-                    Button {
-                        FolioHaptics.selection()
-                        onOpenUnselectedPool()
-                    } label: {
-                        HStack(spacing: 4) {
-                            let summary = (curatedDeck == nil && slides.count == 1 && slides.first?.kind == .triptychPlate)
-                                ? "已合成 1 张展板"
-                                : "共 \(totalPageCount) 页"
-                            Text("\(summary) · 另有 \(extraAvailableCount) 张可换")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(palette.secondaryText)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(palette.secondaryText)
-                            Spacer(minLength: 0)
-                        }
-                        .frame(minHeight: 30)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, metrics.horizontalMargin)
-                }
-
-                OneTapStyleStripView(
-                    store: store,
-                    palette: palette,
-                    onOpenFineTune: {
-                        let pageIdx = min(max(0, activeSlideIndex ?? 0), max(0, totalPageCount - 1))
-                        let pageToken = (pageIdx < curatedDeckOutputs.count)
-                            ? curatedDeckOutputs[pageIdx].heroToken
-                            : (pageIdx < slides.count ? slides[pageIdx].frames.first?.assetToken : nil)
-                        let target = selectedAssetToken ?? pageToken ?? store.snapshot.coverAssetToken
-                        if let target {
-                            onOpenFineTune(target)
-                        }
-                    }
-                )
-                .padding(.horizontal, metrics.horizontalMargin)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                onTapEmptyWall()
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             refreshArtboardCoverIfNeeded()
             refreshCuratedDeckIfNeeded()
@@ -526,70 +504,55 @@ public struct EditorialCarouselView: View {
                 activeSlideIndex = 0
             }
         }
-        .sheet(isPresented: $showAIDeckPromptSheet) {
-            aiDeckPromptSheetView
-                .presentationDetents([.medium])
-                .presentationDragIndicator(.visible)
+        .onChange(of: activeSlideIndex) { oldVal, newVal in
+            if oldVal != nil, newVal != nil, oldVal != newVal {
+                FolioHaptics.trigger(.detent)
+            }
         }
     }
 
-    // MARK: - Quiet Header (Zero Technical Jargon, Single Page Readout)
+    // MARK: - Quiet Single-Line Header (Always Fully Visible Inside Safe Area, Zero Top Clipping)
 
     private var carouselHeader: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(headerTitle)
-                .font(FolioFonts.chapterTitle())
+                .font(FolioType.bodySemibold)
                 .foregroundStyle(palette.primaryText)
                 .lineLimit(1)
 
-            if curatedDeck != nil {
-                Text("· \(totalPageCount) 页自由现画")
-                    .font(FolioFonts.secondary())
-                    .foregroundStyle(palette.copperAccent)
-                    .lineLimit(1)
-            } else if usesOfflineNativeDeck {
-                Text("· \(totalPageCount) 页原生画刊")
-                    .font(FolioFonts.secondary())
-                    .foregroundStyle(palette.copperAccent)
-                    .lineLimit(1)
-            } else if slides.count == 1, let first = slides.first, first.kind == .triptychPlate {
-                Text("· \(first.frames.count) 张合图")
-                    .font(FolioFonts.secondary())
-                    .foregroundStyle(palette.secondaryText)
-                    .lineLimit(1)
-            } else {
-                Text("· \(totalPageCount) 页")
-                    .font(FolioFonts.secondary())
-                    .foregroundStyle(palette.secondaryText)
-                    .lineLimit(1)
-            }
-
             Spacer(minLength: 8)
 
-            if isComparingOriginal {
-                Text("原图")
-                    .font(.system(size: 11.5, weight: .semibold))
+            if effectiveCompareOriginal {
+                Text("原片对照")
+                    .font(FolioType.micro)
+                    .tracking(FolioType.microTracking)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(palette.copperFill)
                     .foregroundStyle(palette.copperAccent)
                     .clipShape(Capsule())
-            } else if totalPageCount > 1 {
-                Text(String(format: "%02d / %02d", currentDisplayPage, totalPageCount))
-                    .font(FolioFonts.indexMono())
+            } else {
+                Text(String(format: "%02d / %02d", currentDisplayPage, max(1, totalPageCount)))
+                    .font(FolioType.monoSemibold)
                     .monospacedDigit()
                     .foregroundStyle(palette.secondaryText)
             }
         }
+        .frame(height: 24)
+        .accessibilityIdentifier("carousel_stage_header")
     }
 
-    // MARK: - Large-Scale 84% Screen-Width Paging Deck (Same PageSpec as Export)
+    // MARK: - Liberated Full-Screen Paging Deck (Height-Constrained, Zero Top Clipping)
 
     private var carouselDeck: some View {
-        let cardWidth: CGFloat = totalPageCount == 1
-            ? min(metrics.containerWidth * 0.82, 356)
-            : min(metrics.containerWidth * 0.74, 316)
-        let sidePad = max(metrics.horizontalMargin, (metrics.containerWidth - cardWidth) * 0.5)
+        let headerAndFooterAllowance: CGFloat = 68
+        let maxH = max(260, availableSize.height - headerAndFooterAllowance)
+        let maxW: CGFloat = totalPageCount == 1
+            ? max(220, availableSize.width - 32)
+            : max(220, availableSize.width - 52)
+        let cardWidth = min(maxW, (maxH * 0.75).rounded(.down))
+        let cardH = (cardWidth * (4.0 / 3.0)).rounded(.down)
+        let sidePad = max(16, (availableSize.width - cardWidth) * 0.5)
         let currentDNA = dna
 
         return Group {
@@ -604,46 +567,73 @@ public struct EditorialCarouselView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 14) {
                         ForEach(0..<renderCount, id: \.self) { idx in
-                            let cardH = (cardWidth * (4.0 / 3.0)).rounded()
                             let pageTitle = idx < pageDocs.count ? pageDocs[idx].direction.title : "第 \(idx + 1) 页"
                             Group {
                                 if let pageUI = curatedDeckImages[idx] {
-                                    Image(uiImage: pageUI)
-                                        .resizable()
-                                        .interpolation(.high)
-                                        .scaledToFill()
-                                        .frame(width: cardWidth, height: cardH)
-                                        .clipped()
-                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .stroke(palette.copperStroke, lineWidth: 1.0 / max(1.0, displayScale))
-                                        )
-                                        .shadow(color: Color.black.opacity(currentDNA.paperTheme.isDark ? 0.42 : 0.10), radius: 14, y: 6)
-                                        .contentShape(Rectangle())
-                                        .onTapGesture { pt in
-                                            let norm = CGPoint(
-                                                x: max(0, min(1, pt.x / max(1, cardWidth))),
-                                                y: max(0, min(1, pt.y / max(1, cardH)))
-                                            )
-                                            let token: String? = {
-                                                if idx < curatedDeckOutputs.count {
-                                                    let out = curatedDeckOutputs[idx]
-                                                    return RealPhotoArtboardEngine.hitTestPhotoToken(
-                                                        atNormalizedPoint: norm,
-                                                        in: out.document,
-                                                        tokenMap: out.photoNodeTokenMap
-                                                    ) ?? out.heroToken
-                                                }
-                                                return nil
-                                            }()
-                                            if let token {
-                                                FolioHaptics.selection()
-                                                selectedAssetToken = (selectedAssetToken == token) ? nil : token
-                                            }
+                                    ZStack {
+                                        Image(uiImage: pageUI)
+                                            .resizable()
+                                            .interpolation(.high)
+                                            .scaledToFill()
+                                            .frame(width: cardWidth, height: cardH)
+                                            .clipped()
+                                            .opacity(effectiveCompareOriginal ? 0.14 : 1.0)
+
+                                        if effectiveCompareOriginal,
+                                           idx < curatedDeckOutputs.count,
+                                           let origImg = LocalAssetStore.shared.loadDisplayUIImage(for: curatedDeckOutputs[idx].heroToken, tier: .display)
+                                        {
+                                            Image(uiImage: origImg)
+                                                .resizable()
+                                                .scaledToFit()
+                                                .frame(width: cardWidth * 0.92, height: cardH * 0.92)
                                         }
+                                    }
+                                    .frame(width: cardWidth, height: cardH)
+                                    .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                                    .shadow(
+                                        color: Color.black.opacity(palette.isDark ? 0.55 : 0.22),
+                                        radius: 26,
+                                        x: 0,
+                                        y: 14
+                                    )
+                                    .contentShape(Rectangle())
+                                    .onTapGesture { pt in
+                                        let norm = CGPoint(
+                                            x: max(0, min(1, pt.x / max(1, cardWidth))),
+                                            y: max(0, min(1, pt.y / max(1, cardH)))
+                                        )
+                                        let token: String? = {
+                                            if idx < curatedDeckOutputs.count {
+                                                let out = curatedDeckOutputs[idx]
+                                                return RealPhotoArtboardEngine.hitTestPhotoToken(
+                                                    atNormalizedPoint: norm,
+                                                    in: out.document,
+                                                    tokenMap: out.photoNodeTokenMap
+                                                ) ?? out.heroToken
+                                            }
+                                            return nil
+                                        }()
+                                        if let token {
+                                            FolioHaptics.trigger(.detent)
+                                            selectedAssetToken = (selectedAssetToken == token) ? nil : token
+                                        }
+                                    }
+                                    .onLongPressGesture(
+                                        minimumDuration: 0.22,
+                                        maximumDistance: 16,
+                                        pressing: { pressing in
+                                            if pressing != isPeekingOriginal {
+                                                if pressing { FolioHaptics.trigger(.detent) }
+                                                withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
+                                                    isPeekingOriginal = pressing
+                                                }
+                                            }
+                                        },
+                                        perform: {}
+                                    )
                                 } else if failedDeckPageIndices.contains(idx) {
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    RoundedRectangle(cornerRadius: 2, style: .continuous)
                                         .fill(palette.surface)
                                         .frame(width: cardWidth, height: cardH)
                                         .overlay(
@@ -652,25 +642,25 @@ public struct EditorialCarouselView: View {
                                                     .font(.system(size: 20, weight: .light))
                                                     .foregroundStyle(palette.secondaryText)
                                                 Text("第 \(idx + 1) 页预览未加载成功")
-                                                    .font(.system(size: 12.5, weight: .medium))
+                                                    .font(FolioType.label)
                                                     .foregroundStyle(palette.secondaryText)
                                                 Button("重试") {
                                                     curatedDeckRenderKey = nil
                                                     refreshCuratedDeckIfNeeded()
                                                 }
-                                                .font(.system(size: 12, weight: .semibold))
+                                                .font(FolioType.labelSemibold)
                                                 .foregroundStyle(palette.copperAccent)
                                             }
                                         )
                                 } else {
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    RoundedRectangle(cornerRadius: 2, style: .continuous)
                                         .fill(palette.surface)
                                         .frame(width: cardWidth, height: cardH)
                                         .overlay(
                                             VStack(spacing: 8) {
-                                                ProgressView()
+                                                ProgressView().tint(palette.copperAccent)
                                                 Text(pageTitle)
-                                                    .font(.system(size: 12.5, weight: .medium))
+                                                    .font(FolioType.label)
                                                     .foregroundStyle(palette.secondaryText)
                                             }
                                         )
@@ -678,8 +668,8 @@ public struct EditorialCarouselView: View {
                             }
                             .scrollTransition(.interactive, axis: .horizontal) { content, phase in
                                 content
-                                    .scaleEffect((reduceMotion || phase.isIdentity) ? 1.0 : 0.94)
-                                    .opacity((reduceMotion || phase.isIdentity) ? 1.0 : 0.86)
+                                    .scaleEffect((reduceMotion || phase.isIdentity) ? 1.0 : 0.95)
+                                    .opacity((reduceMotion || phase.isIdentity) ? 1.0 : 0.84)
                             }
                             .id(idx)
                         }
@@ -690,6 +680,7 @@ public struct EditorialCarouselView: View {
                 }
                 .scrollTargetBehavior(.viewAligned)
                 .scrollPosition(id: $activeSlideIndex)
+                .frame(height: cardH + 12)
             } else if slides.count == 1, let onlySlide = slides.first {
                 let spec = EditorialPageSpec.build(for: onlySlide, dna: currentDNA)
                 HStack {
@@ -699,38 +690,49 @@ public struct EditorialCarouselView: View {
                         cardWidth: cardWidth,
                         monochromeAssets: store.snapshot.monochromeAssets,
                         selectedAssetToken: selectedAssetToken,
-                        isComparingOriginal: isComparingOriginal,
+                        isComparingOriginal: effectiveCompareOriginal,
                         tier: .display,
                         isInteractive: true,
                         onTapFrame: { frame in
-                            FolioHaptics.selection()
+                            FolioHaptics.trigger(.detent)
                             withAnimation(.easeOut(duration: 0.2)) {
                                 selectedAssetToken = (selectedAssetToken == frame.assetToken) ? nil : frame.assetToken
                             }
                         }
                     )
+                    .onLongPressGesture(
+                        minimumDuration: 0.22,
+                        maximumDistance: 16,
+                        pressing: { pressing in
+                            if pressing != isPeekingOriginal {
+                                if pressing { FolioHaptics.trigger(.detent) }
+                                isPeekingOriginal = pressing
+                            }
+                        },
+                        perform: {}
+                    )
                     Spacer(minLength: 0)
                 }
-                .padding(.vertical, 4)
+                .frame(height: cardH + 12)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 14) {
                         ForEach(Array(slides.enumerated()), id: \.element.id) { idx, slide in
                             Group {
                                 if idx == 0, usesArtboardCover, let coverUI = artboardCoverImage {
-                                    let cardH = (cardWidth * (4.0 / 3.0)).rounded()
                                     Image(uiImage: coverUI)
                                         .resizable()
                                         .interpolation(.high)
                                         .scaledToFill()
                                         .frame(width: cardWidth, height: cardH)
                                         .clipped()
-                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .stroke(palette.copperStroke, lineWidth: 1.0 / max(1.0, displayScale))
+                                        .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                                        .shadow(
+                                            color: Color.black.opacity(palette.isDark ? 0.55 : 0.22),
+                                            radius: 26,
+                                            x: 0,
+                                            y: 14
                                         )
-                                        .shadow(color: Color.black.opacity(currentDNA.paperTheme.isDark ? 0.42 : 0.10), radius: 14, y: 6)
                                 } else {
                                     let spec = EditorialPageSpec.build(for: slide, dna: currentDNA)
                                     EditorialPageSpecCardView(
@@ -738,11 +740,11 @@ public struct EditorialCarouselView: View {
                                         cardWidth: cardWidth,
                                         monochromeAssets: store.snapshot.monochromeAssets,
                                         selectedAssetToken: selectedAssetToken,
-                                        isComparingOriginal: isComparingOriginal,
+                                        isComparingOriginal: effectiveCompareOriginal,
                                         tier: .display,
                                         isInteractive: true,
                                         onTapFrame: { frame in
-                                            FolioHaptics.selection()
+                                            FolioHaptics.trigger(.detent)
                                             withAnimation(.easeOut(duration: 0.2)) {
                                                 selectedAssetToken = (selectedAssetToken == frame.assetToken) ? nil : frame.assetToken
                                             }
@@ -752,8 +754,8 @@ public struct EditorialCarouselView: View {
                             }
                             .scrollTransition(.interactive, axis: .horizontal) { content, phase in
                                 content
-                                    .scaleEffect((reduceMotion || phase.isIdentity) ? 1.0 : 0.94)
-                                    .opacity((reduceMotion || phase.isIdentity) ? 1.0 : 0.86)
+                                    .scaleEffect((reduceMotion || phase.isIdentity) ? 1.0 : 0.95)
+                                    .opacity((reduceMotion || phase.isIdentity) ? 1.0 : 0.84)
                             }
                             .id(idx)
                         }
@@ -764,164 +766,31 @@ public struct EditorialCarouselView: View {
                 }
                 .scrollTargetBehavior(.viewAligned)
                 .scrollPosition(id: $activeSlideIndex)
+                .frame(height: cardH + 12)
             }
         }
     }
 
-    private func aiDeckControlBar(trigger: @escaping (String?) -> Void) -> some View {
-        HStack(spacing: 8) {
-            Button {
-                FolioHaptics.selection()
-                showAIDeckPromptSheet = true
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(palette.copperAccent)
-                    Text(curatedDeck == nil ? "AI 自由现画多页刊" : "换个想法现画多页刊")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(palette.primaryText)
-                }
-                .padding(.horizontal, 12)
-                .frame(minHeight: 36)
-                .background(palette.surface)
-                .clipShape(Capsule())
-                .overlay(
-                    Capsule()
-                        .stroke(palette.copperStroke, lineWidth: 1.0 / max(1.0, displayScale))
-                )
-            }
-            .buttonStyle(.plain)
-
-            if usesArtboardDeckStage {
-                Button {
-                    FolioHaptics.selection()
-                    store.cycleArtboardToneVariant()
-                } label: {
-                    Text("换纸感")
-                        .font(.system(size: 12, weight: .medium))
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 34)
-                        .background(palette.surface)
-                        .foregroundStyle(palette.secondaryText)
-                        .clipShape(Capsule())
-                        .overlay(
-                            Capsule()
-                                .stroke(palette.border, lineWidth: 1.0 / max(1.0, displayScale))
-                        )
-                }
-                .buttonStyle(.plain)
-
-                if usesOfflineNativeDeck {
-                    Button {
-                        FolioHaptics.selection()
-                        let cur = store.snapshot.resolvedArtboardDraft().layoutKind
-                        store.setArtboardLayoutKind(cur == .colorField ? .coverBleed : .colorField)
-                    } label: {
-                        Text("换封面风格")
-                            .font(.system(size: 12, weight: .medium))
-                            .padding(.horizontal, 10)
-                            .frame(minHeight: 34)
-                            .background(palette.surface)
-                            .foregroundStyle(palette.secondaryText)
-                            .clipShape(Capsule())
-                            .overlay(
-                                Capsule()
-                                    .stroke(palette.border, lineWidth: 1.0 / max(1.0, displayScale))
-                            )
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    Button {
-                        FolioHaptics.selection()
-                        store.clearCuratedArtboardDeck()
-                    } label: {
-                        Text("切回离线版")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(palette.secondaryText)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
-    private var aiDeckPromptSheetView: some View {
-        let suggestions = [
-            "独立画刊：封面大字穿插人像景深，内页留白对页与票根收尾",
-            "暗调夜墨胶片集：高反差暗房质感，节奏克制",
-            "建筑与街巷漫游手记：竖排宋体刊头 + 现场观察细线",
-            "萌宠与日常拍立得活页手账：轻松温暖",
-        ]
-        return NavigationStack {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("大模型会基于每张照片的构图留白、人像前景景深与影调，直接为你现画整套 3:4 多页自由图元画刊（原图 0 字节离开手机），并同步写好小红书配文。")
-                    .font(.system(size: 13))
-                    .foregroundStyle(palette.secondaryText)
-
-                TextField("说说你想要的多页刊气质（留空则由 AI 读懂画面自由发挥）", text: $aiDeckPromptDraft, axis: .vertical)
-                    .lineLimit(2...4)
-                    .padding(12)
-                    .background(palette.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(suggestions, id: \.self) { chip in
-                            Button {
-                                FolioHaptics.selection()
-                                aiDeckPromptDraft = chip
-                            } label: {
-                                Text(chip)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .lineLimit(1)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 7)
-                                    .background(palette.surface)
-                                    .foregroundStyle(palette.primaryText)
-                                    .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
+    private var minimalCarouselFooterRow: some View {
+        HStack(spacing: 10) {
+            if totalPageCount > 1 {
+                HStack(spacing: 5) {
+                    ForEach(0..<totalPageCount, id: \.self) { idx in
+                        let isCurrent = idx == (activeSlideIndex ?? 0)
+                        Capsule()
+                            .fill(isCurrent ? palette.copperAccent : palette.secondaryText.opacity(0.35))
+                            .frame(width: isCurrent ? 14 : 5, height: 5)
+                            .animation(reduceMotion ? .none : .easeOut(duration: 0.18), value: activeSlideIndex)
                     }
                 }
-
-                Button {
-                    FolioHaptics.lightImpact()
-                    let submitted = aiDeckPromptDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    showAIDeckPromptSheet = false
-                    onRequestArtboardDeckAIDirect?(submitted.isEmpty ? nil : submitted)
-                } label: {
-                    Text("开始自由现画多页刊")
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                        .background(palette.primaryButtonBg)
-                        .foregroundStyle(palette.primaryButtonFg)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-                .buttonStyle(.plain)
-
-                Spacer(minLength: 0)
             }
-            .padding(18)
-            .navigationTitle("AI 自由现画多页刊")
-            .navigationBarTitleDisplayMode(.inline)
-        }
-    }
 
-    private var pageIndicatorRow: some View {
-        HStack(spacing: 6) {
-            Spacer()
-            ForEach(0..<totalPageCount, id: \.self) { idx in
-                let isCurrent = idx == (activeSlideIndex ?? 0)
-                Capsule()
-                    .fill(isCurrent ? palette.copperAccent : palette.border)
-                    .frame(width: isCurrent ? 18 : 6, height: 4)
-                    .animation(.easeOut(duration: 0.18), value: activeSlideIndex)
-            }
-            Spacer()
+            Text(activePack.displayName)
+                .font(FolioType.micro)
+                .tracking(FolioType.microTracking)
+                .foregroundStyle(palette.secondaryText)
         }
+        .frame(height: 18)
     }
 
     private var emptyState: some View {
@@ -930,22 +799,21 @@ public struct EditorialCarouselView: View {
                 .font(.system(size: 28, weight: .light))
                 .foregroundStyle(palette.secondaryText)
             Text("当前画布里的照片都已收起")
-                .font(FolioFonts.action())
+                .font(FolioType.bodySemibold)
                 .foregroundStyle(palette.primaryText)
             if !store.snapshot.culledFrames.isEmpty {
                 Button("找回照片（\(store.snapshot.culledFrames.count)）") {
                     onOpenUnselectedPool()
                 }
-                .font(FolioFonts.action())
+                .font(FolioType.labelSemibold)
                 .padding(.horizontal, 18)
-                .frame(minHeight: 42)
-                .background(palette.ghostButtonBg)
-                .foregroundStyle(palette.primaryText)
+                .frame(minHeight: 40)
+                .background(palette.copperFill)
+                .foregroundStyle(palette.copperAccent)
                 .clipShape(Capsule())
             }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 48)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 #endif

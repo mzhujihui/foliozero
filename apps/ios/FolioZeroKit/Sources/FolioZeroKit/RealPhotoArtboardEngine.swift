@@ -1479,6 +1479,10 @@ public enum RealPhotoArtboardEngine {
                 // Honor explicit user "Original" reset
                 continue
             }
+            if !isMono && frame.manualGrade == nil && activeStrengthScale <= 0.005 {
+                // Explicit 0% film concentration ("原图") returns ungraded original image
+                continue
+            }
             let d = drafts[tok]!
             if isMono {
                 let g = frame.manualGrade

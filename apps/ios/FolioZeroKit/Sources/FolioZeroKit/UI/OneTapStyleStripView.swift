@@ -63,7 +63,7 @@ public struct OneTapStyleStripView: View {
                         Image(systemName: "slider.horizontal.3")
                             .font(.system(size: 12, weight: .semibold))
                         Text("细调")
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(.system(size: 13, weight: .medium))
                     }
                     .padding(.horizontal, 12)
                     .frame(minHeight: 40)
@@ -108,7 +108,7 @@ public struct OneTapStyleStripView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 3) {
                         Text(preset.displayName)
-                            .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                            .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                             .foregroundStyle(isSelected ? palette.copperAccent : palette.primaryText)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -312,7 +312,7 @@ public struct InPlaceTileActionDockView: View {
                         store.setFrameLocked(assetToken: assetToken, locked: false, isCover: isHero)
                         showLockedNotice = false
                     }
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(palette.copperAccent)
                 }
                 .padding(.horizontal, 10)
@@ -326,7 +326,7 @@ public struct InPlaceTileActionDockView: View {
             if !candidates.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("点一张原地替换")
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(palette.secondaryText)
 
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -366,7 +366,7 @@ public struct InPlaceTileActionDockView: View {
                                         )
 
                                         Text(reason)
-                                            .font(.system(size: 10.5, weight: .medium))
+                                            .font(.system(size: 10, weight: .medium))
                                             .foregroundStyle(palette.secondaryText)
                                             .lineLimit(1)
                                             .frame(width: 56)
@@ -400,9 +400,9 @@ public struct InPlaceTileActionDockView: View {
         Button(action: action) {
             HStack(spacing: 4) {
                 Image(systemName: icon)
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                 Text(title)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }

@@ -2092,4 +2092,95 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
             )
         }
     }
+
+    @MainActor
+    func testPhase1BDesignTokensNonBlindToneSwitchZeroConcentrationRawAndUILintGuard() throws {
+        // 1. Verify 6-tier FolioType scale sizes are clean integer points (zero 0.5pt drift)
+        XCTAssertEqual(FolioType.displaySize, 34)
+        XCTAssertEqual(FolioType.titleSize, 20)
+        XCTAssertEqual(FolioType.bodySize, 15)
+        XCTAssertEqual(FolioType.labelSize, 13)
+        XCTAssertEqual(FolioType.monoSize, 11)
+        XCTAssertEqual(FolioType.microSize, 10)
+
+        // 2. Verify 4-grade semantic haptics enum cases exist and remain distinct
+        let grades: [FolioHapticGrade] = [.ratchet(isZero: false, isMajor: true), .detent, .shutter, .none]
+        XCTAssertEqual(grades.count, 4)
+        XCTAssertNotEqual(grades[0], grades[1])
+        XCTAssertNotEqual(grades[1], grades[2])
+        XCTAssertNotEqual(grades[2], grades[3])
+
+        // 3. Verify explicit setArtboardToneVariant (non-blind) & 0% film concentration pure raw passthrough
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZero-P1B-Dial-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let assetStore = LocalAssetStore(baseDirectory: dir.appendingPathComponent("Assets", isDirectory: true))
+        let store = SurfaceStore(
+            storageURL: dir.appendingPathComponent("folio.json"),
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: true,
+            startWithEmptyLandingWhenNoUserProject: false
+        )
+
+        store.setStylePack(.fujiCover)
+        store.setArtboardToneVariant(2)
+        XCTAssertEqual(store.snapshot.resolvedArtboardDraft().toneVariantIndex, 2)
+        store.setArtboardToneVariant(0)
+        XCTAssertEqual(store.snapshot.resolvedArtboardDraft().toneVariantIndex, 0)
+
+        store.setFilmLUTOverride(.cinema2383TealAmber)
+        store.setFilmIntensityScale(0.0)
+        XCTAssertEqual(store.snapshot.resolvedArtboardDraft().filmLUTOverride, .cinema2383TealAmber)
+        XCTAssertEqual(store.snapshot.resolvedArtboardDraft().filmIntensityScale ?? -1, 0.0, accuracy: 0.001)
+
+        // Verify 0% strength skips LUT photo grades when frame has no explicit manual grade
+        let heroCG = try makeSyntheticCGImage(width: 1200, height: 1600, r: 0.45, g: 0.50, b: 0.55)
+        let f0 = makeRealFrame(token: "asset://p1b/raw0", aspectRatio: 0.75, palette: ["#6E7D8C"])
+        let rawSnap = FolioSnapshot(
+            tripId: "p1b_raw",
+            publishMode: .artboardPoster,
+            frames: [f0],
+            artboardDraft: RealPhotoArtboardDraft(
+                layoutKind: .coverBleed,
+                stylePack: .fujiCover,
+                filmLUTOverride: .fujiClassicNeg,
+                filmIntensityScale: 0.0
+            )
+        )
+        let rawOut = try XCTUnwrap(
+            RealPhotoArtboardEngine.buildArtboard(from: rawSnap, imageProvider: { _ in heroCG })
+        )
+        let heroGrade = rawOut.document.nodes.compactMap { node -> ArtboardPhotoGrade? in
+            if case .photo(let p) = node, p.asset == f0.assetToken { return p.grade }
+            return nil
+        }.first
+        XCTAssertNil(heroGrade, "0% film concentration must render clean ungraded original photo")
+
+        // 4. Structural UI regression guard: zero literal Color(hex: "#...") outside DarkroomTheme.swift & zero .5pt fonts in UI/
+        let uiDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/FolioZeroKit/UI", isDirectory: true)
+        let swiftFiles = try FileManager.default.contentsOfDirectory(at: uiDir, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "swift" }
+        XCTAssertFalse(swiftFiles.isEmpty)
+
+        let halfPtRegex = try NSRegularExpression(pattern: #"\.system\(size:\s*[0-9]+\.5\b"#)
+        for file in swiftFiles {
+            let content = try String(contentsOf: file, encoding: .utf8)
+            let range = NSRange(content.startIndex..<content.endIndex, in: content)
+            XCTAssertEqual(
+                halfPtRegex.numberOfMatches(in: content, range: range),
+                0,
+                "UI file \(file.lastPathComponent) must not introduce fractional 0.5pt font sizes"
+            )
+            if file.lastPathComponent != "DarkroomTheme.swift" {
+                XCTAssertFalse(
+                    content.contains("Color(hex: \"#"),
+                    "UI file \(file.lastPathComponent) must route all literal colors through DarkroomPalette tokens"
+                )
+            }
+        }
+    }
 }

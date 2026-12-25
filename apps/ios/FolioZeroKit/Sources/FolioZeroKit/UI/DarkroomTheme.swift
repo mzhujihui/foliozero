@@ -4,7 +4,7 @@ import SwiftUI
 import UIKit
 #endif
 
-/// Dual-mode editorial aesthetics aligned with Gallery Warm Paper (#F6F4EF) & Darkroom Obsidian (#0A0A0B).
+/// Dual-mode editorial aesthetics aligned with Paper Day (#F3F0E9) & Gallery Night (#0B0B0C).
 public struct DarkroomPalette: Sendable {
     public let isDark: Bool
 
@@ -12,32 +12,59 @@ public struct DarkroomPalette: Sendable {
         self.isDark = isDark
     }
 
-    // Paper & Ink
-    public var canvas: Color { isDark ? Color(hex: "#0A0A0B") : Color(hex: "#F6F4EF") }
+    // Paper & Gallery Wall
+    public var canvas: Color { isDark ? Color(hex: "#0B0B0C") : Color(hex: "#F3F0E9") }
     public var surface: Color { isDark ? Color(hex: "#141416") : Color(hex: "#FFFEFA") }
     public var surfaceElevated: Color { isDark ? Color(hex: "#1C1C20") : Color(hex: "#FFFEFA") }
-    public var dockSurface: Color { isDark ? Color(hex: "#1C1C20") : Color(hex: "#FFFEFA") }
-    public var darkroomStage: Color { isDark ? Color(hex: "#0A0A0B") : Color(hex: "#101011") }
+    public var dockSurface: Color { isDark ? Color(hex: "#18181B") : Color(hex: "#FAF8F3") }
+    public var darkroomStage: Color { isDark ? Color(hex: "#0B0B0C") : Color(hex: "#101011") }
+
+    // Brushed Black Aluminum Dial Rail (the sole frosted material surface in the app)
+    public var dialAluminumTint: Color { isDark ? Color.black.opacity(0.32) : Color(hex: "#1A1918").opacity(0.06) }
+    public var dialTopHighlight: Color { isDark ? Color.white.opacity(0.14) : Color.white.opacity(0.75) }
+    public var dialHairline: Color { isDark ? Color.white.opacity(0.10) : Color(hex: "#1A1918").opacity(0.10) }
+
+    // Fixed Darkroom / Fullscreen Overlay Tokens (used by DarkroomGradingDeck, busy/import overlays & photo badges)
+    public var studioStageBg: Color { Color(hex: "#0B0B0C") }
+    public var studioInspectBg: Color { Color(hex: "#0D0D0F") }
+    public var studioDeckSurface: Color { Color(hex: "#121214") }
+    public var studioOverlaySurface: Color { Color(hex: "#16171B") }
+    public var studioDeckHairline: Color { Color(hex: "#2C2C30") }
+    public var studioPrimaryInk: Color { Color(hex: "#F4F2ED") }
+    public var studioBodyInk: Color { Color(hex: "#D6D3CD") }
+    public var studioSoftInk: Color { Color(hex: "#E6E3DD") }
+    public var studioSecondaryInk: Color { Color(hex: "#9E9B95") }
+    public var studioCopperInk: Color { Color(hex: "#D9A066") }
+    public var studioButtonBg: Color { Color(hex: "#F4F2ED") }
+    public var studioButtonFg: Color { Color(hex: "#141416") }
+
+    // Stage Micro-Interaction Semantic Tokens
+    public var heroPinBg: Color { Color(hex: "#B56A3B") }
+    public var heroPinFg: Color { Color(hex: "#FFF9F2") }
+    public var faceHaloStroke: Color { Color(hex: "#E5AA58") }
+    public var placeholderNeutral: Color { Color(hex: "#D8D2C8") }
 
     // Hairline & Rules
-    public var border: Color { isDark ? Color(hex: "#343437") : Color(hex: "#D8D1C6") }
+    public var border: Color { isDark ? Color(hex: "#323236") : Color(hex: "#D8D1C6") }
     public var strongBorder: Color { isDark ? Color(hex: "#4A4A4F") : Color(hex: "#BFB6A8") }
     public var filmStripRail: Color { isDark ? Color(hex: "#141416") : Color(hex: "#1E1D1B") }
 
     // Typography Ink
     public var primaryText: Color { isDark ? Color(hex: "#F4F2ED") : Color(hex: "#1A1918") }
-    public var secondaryText: Color { isDark ? Color(hex: "#AAA7A2") : Color(hex: "#665F58") }
+    public var secondaryText: Color { isDark ? Color(hex: "#A8A49E") : Color(hex: "#665F58") }
     public var bodyText: Color { isDark ? Color(hex: "#E2DFD9") : Color(hex: "#292524") }
     public var brandWord: Color { isDark ? Color(hex: "#F4F2ED") : Color(hex: "#1A1918") }
 
-    // Warm Copper Selection & Low-Saturation Temperature Cues
-    public var copperAccent: Color { isDark ? Color(hex: "#F6C383") : Color(hex: "#85480E") }
-    public var copperFill: Color { isDark ? Color(hex: "#F6C383").opacity(0.16) : Color(hex: "#85480E").opacity(0.11) }
-    public var copperStroke: Color { isDark ? Color(hex: "#F6C383").opacity(0.45) : Color(hex: "#85480E").opacity(0.38) }
+    // Sole Accent: Developing Copper (Copper #D9A066 dark / #8A4E1A light)
+    public var copperAccent: Color { isDark ? Color(hex: "#D9A066") : Color(hex: "#8A4E1A") }
+    public var copperFill: Color { isDark ? Color(hex: "#D9A066").opacity(0.16) : Color(hex: "#8A4E1A").opacity(0.11) }
+    public var copperStroke: Color { isDark ? Color(hex: "#D9A066").opacity(0.45) : Color(hex: "#8A4E1A").opacity(0.38) }
     public var coolHint: Color { isDark ? Color(hex: "#89B6DC") : Color(hex: "#3A6B94") }
     public var warmHint: Color { isDark ? Color(hex: "#E5AB73") : Color(hex: "#9A5B25") }
+    public var studioCoolHint: Color { Color(hex: "#89B6DC") }
+    public var studioWarmHint: Color { Color(hex: "#E5AB73") }
 
-    // Verified Green & Blocking Red (strictly reserved for verified pass / genuine error)
+    // Fixer Green & Blocking Red (strictly reserved for verified pass / genuine error)
     public var emeraldFill: Color { isDark ? Color(hex: "#6EE7B7").opacity(0.14) : Color(hex: "#046444").opacity(0.09) }
     public var emeraldStroke: Color { isDark ? Color(hex: "#6EE7B7").opacity(0.35) : Color(hex: "#046444").opacity(0.32) }
     public var emeraldText: Color { isDark ? Color(hex: "#6EE7B7") : Color(hex: "#046444") }
@@ -46,14 +73,14 @@ public struct DarkroomPalette: Sendable {
     public var amberFill: Color { copperFill }
     public var amberStroke: Color { copperStroke }
     public var amberText: Color { copperAccent }
-    public var warningAmber: Color { isDark ? Color(hex: "#F6C383") : Color(hex: "#85480E") }
+    public var warningAmber: Color { copperAccent }
     public var dialCyan: Color { copperAccent }
     public var dialReadout: Color { copperAccent }
 
     // Buttons
     public var primaryButtonBg: Color { isDark ? Color(hex: "#F4F2ED") : Color(hex: "#1A1918") }
-    public var primaryButtonFg: Color { isDark ? Color(hex: "#0A0A0B") : Color(hex: "#F6F4EF") }
-    public var ghostButtonBg: Color { isDark ? Color.white.opacity(0.09) : Color(hex: "#E8E3D9") }
+    public var primaryButtonFg: Color { isDark ? Color(hex: "#0B0B0C") : Color(hex: "#F3F0E9") }
+    public var ghostButtonBg: Color { isDark ? Color.white.opacity(0.09) : Color(hex: "#E6E1D7") }
     public var ghostButtonFg: Color { isDark ? Color(hex: "#E6E3DD") : Color(hex: "#292524") }
 
     public var dangerBg: Color { isDark ? Color(hex: "#FCA5A5").opacity(0.14) : Color(hex: "#A32626").opacity(0.09) }
@@ -64,6 +91,11 @@ public struct DarkroomPalette: Sendable {
     public var toneShadow: Color { isDark ? Color(hex: "#4B4B50") : Color(hex: "#282724") }
     public var toneMidtone: Color { isDark ? Color(hex: "#A3A3AB") : Color(hex: "#918B80") }
     public var toneHighlight: Color { isDark ? Color(hex: "#F4F2ED") : Color(hex: "#E7E1D5") }
+
+    // Paper tone swatch chips (for non-blind paper mood picker)
+    public var paperSwatchWarm: Color { Color(hex: "#F4EFE6") }
+    public var paperSwatchAiry: Color { Color(hex: "#FAF9F6") }
+    public var paperSwatchDarkroom: Color { Color(hex: "#161618") }
 }
 
 public extension Color {
@@ -100,7 +132,77 @@ public struct FolioMetrics: Sendable {
     }
 }
 
-/// Real Chinese Songti-preferred typography with Dynamic Type scaling.
+/// 6-tier FolioZero Design System Type Scale (strictly eliminates 0.5pt fractional drift).
+/// - Display: 34pt Songti (collection / showcase hero)
+/// - Title:   20pt Semibold (screen / section titles)
+/// - Body:    15pt Regular / Semibold (primary actions & copy)
+/// - Label:   13pt Medium / Semibold (controls & secondary metadata)
+/// - Mono:    11pt Medium Monospaced (vernier readouts `FUJI · 88`, page `01 / 05`)
+/// - Micro:   10pt Semibold (dial tabs & captions, pair with `.tracking(1.2)`)
+public enum FolioType {
+    public static let displaySize: CGFloat = 34
+    public static let titleSize: CGFloat = 20
+    public static let bodySize: CGFloat = 15
+    public static let labelSize: CGFloat = 13
+    public static let monoSize: CGFloat = 11
+    public static let microSize: CGFloat = 10
+
+    #if canImport(UIKit)
+    private static let resolvedDisplaySerifName: String? = {
+        for candidate in ["SourceHanSerifSC-Heavy", "SongtiSC-Regular", "STSongti-SC-Regular", "STSong"] {
+            if UIFont(name: candidate, size: 17) != nil {
+                return candidate
+            }
+        }
+        return nil
+    }()
+    #endif
+
+    public static var display: Font {
+        #if canImport(UIKit)
+        if let name = resolvedDisplaySerifName {
+            return .custom(name, size: displaySize, relativeTo: .largeTitle)
+        }
+        #endif
+        return .system(size: displaySize, weight: .regular, design: .serif)
+    }
+
+    public static var title: Font {
+        .system(size: titleSize, weight: .semibold, design: .default)
+    }
+
+    public static var body: Font {
+        .system(size: bodySize, weight: .regular, design: .default)
+    }
+
+    public static var bodySemibold: Font {
+        .system(size: bodySize, weight: .semibold, design: .default)
+    }
+
+    public static var label: Font {
+        .system(size: labelSize, weight: .medium, design: .default)
+    }
+
+    public static var labelSemibold: Font {
+        .system(size: labelSize, weight: .semibold, design: .default)
+    }
+
+    public static var mono: Font {
+        .system(size: monoSize, weight: .medium, design: .monospaced)
+    }
+
+    public static var monoSemibold: Font {
+        .system(size: monoSize, weight: .semibold, design: .monospaced)
+    }
+
+    public static var micro: Font {
+        .system(size: microSize, weight: .semibold, design: .default)
+    }
+
+    public static let microTracking: CGFloat = 1.2
+}
+
+/// Real Chinese Songti-preferred typography mapped onto the 6-tier `FolioType` scale.
 public enum FolioFonts {
     #if canImport(UIKit)
     private static let resolvedChineseSerifName: String? = {
@@ -114,42 +216,37 @@ public enum FolioFonts {
     #endif
 
     public static func coverTitle(wideScreen: Bool) -> Font {
-        let size: CGFloat = wideScreen ? 36 : 34
-        #if canImport(UIKit)
-        if let name = resolvedChineseSerifName {
-            return .custom(name, size: size, relativeTo: .largeTitle)
-        }
-        #endif
-        return .system(size: size, weight: .regular, design: .serif)
+        _ = wideScreen
+        return FolioType.display
     }
 
     public static func chapterTitle() -> Font {
         #if canImport(UIKit)
         if let name = resolvedChineseSerifName {
-            return .custom(name, size: 22, relativeTo: .title2)
+            return .custom(name, size: FolioType.titleSize, relativeTo: .title2)
         }
         #endif
-        return .system(size: 22, weight: .regular, design: .serif)
+        return FolioType.title
     }
 
     public static func captionBody() -> Font {
-        .system(size: 15, weight: .regular, design: .default)
+        FolioType.body
     }
 
     public static func action() -> Font {
-        .system(size: 15, weight: .semibold, design: .default)
+        FolioType.bodySemibold
     }
 
     public static func secondary() -> Font {
-        .system(size: 13, weight: .regular, design: .default)
+        FolioType.label
     }
 
     public static func issueMono() -> Font {
-        .system(size: 11, weight: .medium, design: .monospaced)
+        FolioType.mono
     }
 
     public static func indexMono() -> Font {
-        .system(size: 12, weight: .medium, design: .monospaced)
+        FolioType.monoSemibold
     }
 }
 
@@ -205,23 +302,178 @@ public struct FolioBrandMark: View {
     }
 }
 
+/// 4-grade semantic haptics replacing indiscriminate click buzzing across the app.
+public enum FolioHapticGrade: Equatable, Sendable {
+    /// Mechanical dial tick (CoreHaptics transient 0.35 / 0.60 with major & zero emphasis).
+    case ratchet(isZero: Bool = false, isMajor: Bool = false)
+    /// Soft physical settle (style-pack page snap, film stock lock, photo pin).
+    case detent
+    /// Dual-stage mechanical shutter (rigid 0.8 + 80ms + soft 0.4 on export save).
+    case shutter
+    /// Silent — ordinary button taps emit zero haptics.
+    case none
+}
+
 #if canImport(UIKit)
-/// Restrained system haptics helper for discrete UI events (never buzzes on scroll/load).
+import CoreHaptics
+
+/// Shared pre-warmed CoreHaptics ratchet engine reused by VernierRuler & DarkroomGradingDeckView.
+@MainActor
+public final class FolioRatchetHapticsEngine {
+    public static let shared = FolioRatchetHapticsEngine()
+
+    private var engine: CHHapticEngine?
+    private var normalPlayer: CHHapticPatternPlayer?
+    private var majorPlayer: CHHapticPatternPlayer?
+    private var zeroPlayer: CHHapticPatternPlayer?
+    private let fallbackSelection = UISelectionFeedbackGenerator()
+    private var lastTickStep: Int?
+    private var lastNormalFireTime: CFTimeInterval = 0
+    private var needsRestart = false
+
+    public init() {
+        fallbackSelection.prepare()
+    }
+
+    public func prepare() {
+        fallbackSelection.prepare()
+        guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else { return }
+        if engine == nil {
+            buildEngine()
+        } else if needsRestart {
+            try? engine?.start()
+            needsRestart = false
+            rebuildPlayers()
+        }
+    }
+
+    private func buildEngine() {
+        guard let eng = try? CHHapticEngine() else { return }
+        eng.playsHapticsOnly = true
+        eng.isAutoShutdownEnabled = true
+        eng.stoppedHandler = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.needsRestart = true
+            }
+        }
+        eng.resetHandler = { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.needsRestart = true
+                self?.prepare()
+            }
+        }
+        do {
+            try eng.start()
+            self.engine = eng
+            self.needsRestart = false
+            rebuildPlayers()
+        } catch {
+            self.engine = nil
+        }
+    }
+
+    private func rebuildPlayers() {
+        guard let engine else { return }
+        normalPlayer = makeTransientPlayer(engine: engine, intensity: 0.35, sharpness: 0.60)
+        majorPlayer = makeTransientPlayer(engine: engine, intensity: 0.50, sharpness: 0.72)
+        zeroPlayer = makeTransientPlayer(engine: engine, intensity: 0.65, sharpness: 0.85)
+    }
+
+    private func makeTransientPlayer(engine: CHHapticEngine, intensity: Float, sharpness: Float) -> CHHapticPatternPlayer? {
+        let p1 = CHHapticEventParameter(parameterID: .hapticIntensity, value: intensity)
+        let p2 = CHHapticEventParameter(parameterID: .hapticSharpness, value: sharpness)
+        let ev = CHHapticEvent(eventType: .hapticTransient, parameters: [p1, p2], relativeTime: 0)
+        guard let pattern = try? CHHapticPattern(events: [ev], parameters: []) else { return nil }
+        return try? engine.makePlayer(with: pattern)
+    }
+
+    public func beginDrag(atStep step: Int) {
+        prepare()
+        lastTickStep = step
+    }
+
+    public func tick(step: Int, isZero: Bool, isMajor: Bool) {
+        guard step != lastTickStep else { return }
+        lastTickStep = step
+        fireImmediate(isZero: isZero, isMajor: isMajor)
+    }
+
+    public func fireImmediate(isZero: Bool, isMajor: Bool) {
+        let now = CACurrentMediaTime()
+        if !isZero && !isMajor && (now - lastNormalFireTime) < 0.04 {
+            return
+        }
+        if !isZero && !isMajor {
+            lastNormalFireTime = now
+        }
+
+        guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else {
+            fallbackSelection.selectionChanged()
+            return
+        }
+
+        if engine == nil || needsRestart {
+            prepare()
+        }
+
+        let targetPlayer = isZero ? zeroPlayer : (isMajor ? majorPlayer : normalPlayer)
+        if let player = targetPlayer {
+            do {
+                try player.start(atTime: 0)
+                return
+            } catch {
+                needsRestart = true
+            }
+        }
+        fallbackSelection.selectionChanged()
+    }
+
+    public func endDrag() {
+        lastTickStep = nil
+    }
+
+    public func stop() {
+        lastTickStep = nil
+        engine?.stop(completionHandler: nil)
+        needsRestart = true
+    }
+}
+
+/// Restrained 4-grade semantic haptics helper (ordinary taps stay silent).
 @MainActor
 public enum FolioHaptics {
+    public static func trigger(_ grade: FolioHapticGrade) {
+        switch grade {
+        case .ratchet(let isZero, let isMajor):
+            FolioRatchetHapticsEngine.shared.fireImmediate(isZero: isZero, isMajor: isMajor)
+        case .detent:
+            let gen = UIImpactFeedbackGenerator(style: .light)
+            gen.impactOccurred()
+        case .shutter:
+            let rigid = UIImpactFeedbackGenerator(style: .rigid)
+            rigid.prepare()
+            rigid.impactOccurred(intensity: 0.8)
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                let soft = UIImpactFeedbackGenerator(style: .soft)
+                soft.impactOccurred(intensity: 0.4)
+            }
+        case .none:
+            break
+        }
+    }
+
     public static func selection() {
         let gen = UISelectionFeedbackGenerator()
         gen.selectionChanged()
     }
 
     public static func lightImpact() {
-        let gen = UIImpactFeedbackGenerator(style: .light)
-        gen.impactOccurred()
+        trigger(.detent)
     }
 
     public static func notifySuccess() {
-        let gen = UINotificationFeedbackGenerator()
-        gen.notificationOccurred(.success)
+        trigger(.shutter)
     }
 
     public static func notifyError() {
@@ -292,7 +544,7 @@ public struct GradedPhotoView: View {
         if let hex = placeholderHex, PrivacyFirewall.isValidHexColor(hex) {
             return Color(hex: hex).opacity(0.20)
         }
-        return Color(hex: "#D8D2C8").opacity(0.26)
+        return DarkroomPalette(isDark: false).placeholderNeutral.opacity(0.26)
     }
 
     private var renderKey: String {
@@ -450,7 +702,7 @@ public struct StrategyPreviewRow: View {
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 2)
                                 .background(Color.black.opacity(0.72))
-                                .foregroundStyle(Color(hex: "#F6C383"))
+                                .foregroundStyle(palette.studioCopperInk)
                                 .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
                                 .padding(3)
                             } else if slot.isNightProtected {
@@ -463,14 +715,14 @@ public struct StrategyPreviewRow: View {
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 2)
                                 .background(Color.black.opacity(0.72))
-                                .foregroundStyle(Color(hex: "#F6C383"))
+                                .foregroundStyle(palette.studioCopperInk)
                                 .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
                                 .padding(3)
                             }
                         }
 
                         Text(slot.roleLabel)
-                            .font(.system(size: 10.5, weight: slot.isReference ? .semibold : .medium))
+                            .font(FolioType.micro)
                             .foregroundStyle(
                                 isProtected
                                     ? palette.copperAccent

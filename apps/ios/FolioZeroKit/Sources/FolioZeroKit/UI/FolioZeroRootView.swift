@@ -48,6 +48,22 @@ public struct FolioZeroRootView: View {
     @State var isComparingOriginal: Bool = false
     @State var fineTuneTarget: FineTuneTargetItem?
 
+    // Phase 1B Unified 4-Tab Darkroom Dial Rail & Stage Coordination
+    @State var activeDialTab: FolioDialTab? = nil
+    @State var inlineTextSlot: FolioInlineTextSlot? = nil
+    @State var inlineTextDraft: String = ""
+    @State var highlightedTextTarget: ArtboardEditableTextTarget? = nil
+    @State var activeSuggestedTitles: [String] = []
+    @State var activeIncludedTokens: [String] = []
+    @State var cachedPackThumbnails: [FolioStylePack: UIImage] = [:]
+    @State var showMoreLayoutsSheet: Bool = false
+    @State var showCustomComposeSheet: Bool = false
+    @State var customComposePromptDraft: String = ""
+    @State var customComposePromptError: String?
+    @State var pendingNoteSwap: PendingNoteSwapPrompt? = nil
+    @State var exportShutterBounce: Bool = false
+    @State var shouldAutoShareAfterSave: Bool = false
+
     // Dedicated sheets (Unselected Pool is completely separate from Privacy!)
     @State var showProjectsSheet: Bool = false
     @State var showUnselectedPoolSheet: Bool = false
@@ -151,9 +167,6 @@ public struct FolioZeroRootView: View {
     }
 
     var preferredScheme: ColorScheme? {
-        if !store.isViewingEmptyLanding && currentDNA.paperTheme.isDark {
-            return .dark
-        }
         switch store.snapshot.themePreference {
         case .dark: return .dark
         case .light: return .light
@@ -166,26 +179,19 @@ public struct FolioZeroRootView: View {
         store.snapshot.computedStyleDNA()
     }
 
-    /// App shell palette (chrome controls follow system/user appearance; darkroom feels elevate canvas naturally).
+    /// App shell palette (chrome controls follow system/user appearance).
     var palette: DarkroomPalette {
         DarkroomPalette(isDark: resolvedIsDark)
     }
 
-    /// Ambient workspace background gently tinted by collection DNA when viewing darkroom visual feels,
-    /// while keeping chrome legible in both light & dark modes.
+    /// Unified gallery wall background strictly aligned with Paper Day (#F3F0E9) & Gallery Night (#0B0B0C).
     var workspaceCanvasColor: Color {
-        if !store.isViewingEmptyLanding && currentDNA.paperTheme.isDark {
-            return Color(hex: currentDNA.paperTheme.canvasHex)
-        }
-        return palette.canvas
+        palette.canvas
     }
 
-    /// Chrome palette used inside workspace when darkroom canvas takes over in light system mode.
+    /// Chrome palette used inside workspace (respects user light/dark choice consistently).
     var workspaceChromePalette: DarkroomPalette {
-        if !store.isViewingEmptyLanding && currentDNA.paperTheme.isDark {
-            return DarkroomPalette(isDark: true)
-        }
-        return palette
+        palette
     }
 
     var hairline: CGFloat {
@@ -340,21 +346,20 @@ public struct FolioZeroRootView: View {
                     HStack(spacing: 10) {
                         ProgressView()
                             .controlSize(.small)
-                            .tint(Color(hex: "#F6C383"))
+                            .tint(palette.studioCopperInk)
                         Text(relayoutStatusMessage)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Color(hex: "#F4F2ED"))
+                            .font(FolioType.label)
+                            .foregroundStyle(palette.studioPrimaryInk)
                             .lineLimit(1)
                         Spacer(minLength: 4)
                         Button("取消") {
-                            FolioHaptics.selection()
                             activeRelayoutTask?.cancel()
                             activeRelayoutTask = nil
                             isRelayoutRunning = false
-                            store.setStatusBanner("已取消远端自由现画")
+                            store.setStatusBanner("已取消重排")
                         }
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(Color(hex: "#F6C383"))
+                        .font(FolioType.labelSemibold)
+                        .foregroundStyle(palette.studioCopperInk)
                         .padding(.horizontal, 10)
                         .frame(minHeight: 28)
                         .background(Color.white.opacity(0.12))
@@ -362,7 +367,7 @@ public struct FolioZeroRootView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    .background(Color(hex: "#16171B").opacity(0.95))
+                    .background(palette.studioOverlaySurface.opacity(0.95))
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -414,14 +419,25 @@ public struct FolioZeroRootView: View {
         }
         .onChange(of: store.snapshot.publishMode) { _, _ in
             selectedAssetToken = nil
+            highlightedTextTarget = nil
+            inlineTextSlot = nil
             showCompletionCard = false
             store.invalidateTransientExportState()
         }
         .onChange(of: store.snapshot.tripId) { _, _ in
             selectedAssetToken = nil
+            highlightedTextTarget = nil
+            inlineTextSlot = nil
+            activeDialTab = nil
+            cachedPackThumbnails = [:]
             showCompletionCard = false
             copiedCaptionRecently = false
             store.invalidateTransientExportState()
+        }
+        .onChange(of: activeDialTab) { _, newTab in
+            if newTab != .text {
+                highlightedTextTarget = nil
+            }
         }
         // Batch 0: Exclude system screenshots by default in the photo picker!
         .photosPicker(
@@ -573,6 +589,51 @@ public struct FolioZeroRootView: View {
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
         }
+        .sheet(isPresented: $showMoreLayoutsSheet) {
+            FolioMoreLayoutsSheet(
+                store: store,
+                palette: palette,
+                onRequestCustomCompose: {
+                    customComposePromptError = nil
+                    showCustomComposeSheet = true
+                }
+            )
+            .preferredColorScheme(preferredScheme)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showCustomComposeSheet) {
+            customComposePromptSheet
+                .preferredColorScheme(preferredScheme)
+                .presentationDetents([.height(320), .medium])
+                .presentationDragIndicator(.visible)
+        }
+        .confirmationDialog(
+            "这张照片上写了旁注，换图后怎么处理？",
+            isPresented: Binding(
+                get: { pendingNoteSwap != nil },
+                set: { if !$0 { pendingNoteSwap = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let pending = pendingNoteSwap {
+                Button("留给新照片：「\(pending.existingNote)」") {
+                    store.replaceArtboardPhoto(oldToken: pending.oldToken, with: pending.newToken, keepNote: true)
+                    selectedAssetToken = pending.newToken
+                    pendingNoteSwap = nil
+                    presentToast("已换好图，并保留旁注")
+                }
+                Button("换图并清空这句旁注", role: .destructive) {
+                    store.replaceArtboardPhoto(oldToken: pending.oldToken, with: pending.newToken, keepNote: false)
+                    selectedAssetToken = pending.newToken
+                    pendingNoteSwap = nil
+                    presentToast("已换好图")
+                }
+                Button("取消", role: .cancel) {
+                    pendingNoteSwap = nil
+                }
+            }
+        }
         .sheet(isPresented: $showLayoutStyleSheet) {
             simplifiedLayoutStyleSheet
                 .preferredColorScheme(preferredScheme)
@@ -599,7 +660,7 @@ public struct FolioZeroRootView: View {
                 HStack(spacing: 7) {
                     FolioBrandMark(size: 22, color: palette.brandWord)
                     Text("零印 · FOLIOZERO")
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .tracking(1.2)
                         .foregroundStyle(palette.brandWord)
                 }
@@ -626,7 +687,7 @@ public struct FolioZeroRootView: View {
                     if let banner = store.statusBanner {
                         HStack(spacing: 8) {
                             Text(banner)
-                                .font(.system(size: 12.5, weight: .medium))
+                                .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(palette.primaryText)
                                 .lineLimit(2)
                             Spacer(minLength: 4)
@@ -701,7 +762,7 @@ public struct FolioZeroRootView: View {
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(palette.copperAccent)
                                 Text("帮我从最近照片里挑一组 · 试试看")
-                                    .font(.system(size: 12.5, weight: .medium))
+                                    .font(.system(size: 13, weight: .medium))
                                     .foregroundStyle(palette.primaryText)
                                 Spacer(minLength: 4)
                                 Image(systemName: "chevron.right")
@@ -729,18 +790,17 @@ public struct FolioZeroRootView: View {
             VStack(spacing: 8) {
                 HStack(spacing: 10) {
                     Button {
-                        FolioHaptics.selection()
                         openPhotoPicker(createNewProject: true)
                     } label: {
-                        Text("选照片，长出画报")
-                            .font(.system(size: 16, weight: .semibold))
+                        Text("选照片，开始冲洗")
+                            .font(FolioType.bodySemibold)
                             .frame(maxWidth: .infinity, minHeight: 52)
                             .background(palette.primaryButtonBg)
                             .foregroundStyle(palette.primaryButtonFg)
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("选照片，长出画报，单次最多可选 100 张")
+                    .accessibilityLabel("选照片，开始冲洗，单次最多可选 100 张")
 
                     Button {
                         FolioHaptics.selection()
@@ -748,7 +808,7 @@ public struct FolioZeroRootView: View {
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "square.grid.2x2")
-                                .font(.system(size: 13.5, weight: .semibold))
+                                .font(.system(size: 13, weight: .semibold))
                             Text("快选")
                                 .font(.system(size: 14, weight: .semibold))
                         }
@@ -771,7 +831,7 @@ public struct FolioZeroRootView: View {
                     showPrivacySheet = true
                 } label: {
                     Text("原图不出手机 · 开飞行模式也能用 ›")
-                        .font(.system(size: 12.5, weight: .regular))
+                        .font(.system(size: 13, weight: .regular))
                         .foregroundStyle(palette.secondaryText)
                         .frame(minHeight: 30)
                 }

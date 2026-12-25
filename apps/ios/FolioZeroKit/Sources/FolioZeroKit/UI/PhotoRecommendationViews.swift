@@ -139,7 +139,7 @@ struct RecommendationOptInBannerCard: View {
                     .foregroundStyle(palette.primaryText)
                     .lineLimit(1)
                 Text(subtitle)
-                    .font(.system(size: 11.5))
+                    .font(.system(size: 11))
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -152,7 +152,7 @@ struct RecommendationOptInBannerCard: View {
                 onTapAction()
             } label: {
                 Text(buttonTitle)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .padding(.horizontal, 12)
                     .frame(minHeight: 34)
                     .background(palette.primaryButtonBg)
@@ -200,7 +200,7 @@ struct RecommendationConsentExplainerSheet: View {
                                 .font(.system(size: 17, weight: .semibold))
                                 .foregroundStyle(palette.primaryText)
                             Text("可以选「允许访问所有照片」，也可以只挑几张给我看")
-                                .font(.system(size: 12.5))
+                                .font(.system(size: 13))
                                 .foregroundStyle(palette.secondaryText)
                         }
                     }
@@ -239,7 +239,7 @@ struct RecommendationConsentExplainerSheet: View {
                             onConfirmAuthorize()
                         } label: {
                             Text("去选允许查看的照片")
-                                .font(.system(size: 15.5, weight: .semibold))
+                                .font(.system(size: 15, weight: .semibold))
                                 .frame(maxWidth: .infinity, minHeight: 50)
                                 .background(palette.primaryButtonBg)
                                 .foregroundStyle(palette.primaryButtonFg)
@@ -281,7 +281,7 @@ struct RecommendationConsentExplainerSheet: View {
                 .frame(width: 24, height: 24)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(palette.primaryText)
                 Text(detail)
                     .font(.system(size: 12))
@@ -319,7 +319,7 @@ struct RecommendedAlbumCarouselSection: View {
                         .foregroundStyle(palette.primaryText)
                     if !compact {
                         Text("自动跳过截图和拍糊的 · 点一下就能看效果")
-                            .font(.system(size: 11.5))
+                            .font(.system(size: 11))
                             .foregroundStyle(palette.secondaryText)
                     }
                 }
@@ -354,7 +354,7 @@ struct RecommendedAlbumCarouselSection: View {
                         controller.refreshRecommendations()
                     } label: {
                         Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(palette.secondaryText)
                             .frame(width: 32, height: 32)
                     }
@@ -409,7 +409,7 @@ struct RecommendedAlbumCarouselSection: View {
                             onManualPickFallback()
                         } label: {
                             Text("手动选几张")
-                                .font(.system(size: 12.5, weight: .semibold))
+                                .font(.system(size: 13, weight: .semibold))
                                 .padding(.horizontal, 12)
                                 .frame(minHeight: 34)
                                 .background(palette.primaryButtonBg)
@@ -424,7 +424,7 @@ struct RecommendedAlbumCarouselSection: View {
                                 controller.presentLimitedLibraryPicker()
                             } label: {
                                 Text("管理可见照片")
-                                    .font(.system(size: 12.5, weight: .medium))
+                                    .font(.system(size: 13, weight: .medium))
                                     .padding(.horizontal, 12)
                                     .frame(minHeight: 34)
                                     .background(palette.ghostButtonBg)
@@ -519,8 +519,8 @@ struct RecommendedAlbumCardView: View {
                 HStack(alignment: .top, spacing: 6) {
                     HStack(spacing: 4) {
                         Text("✦")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(Color(hex: paper.isDark ? paper.accentHex : "#F6C383"))
+                            .font(FolioType.micro)
+                            .foregroundStyle(paper.isDark ? Color(hex: paper.accentHex) : DarkroomPalette(isDark: true).studioCopperInk)
                         Text(card.badgeLabel)
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(Color.white)
@@ -568,7 +568,7 @@ struct RecommendedAlbumCardView: View {
                             Image(systemName: "heart.fill")
                                 .font(.system(size: 9))
                             Text("\(card.favoriteCount)")
-                                .font(.system(size: 10.5, weight: .semibold))
+                                .font(.system(size: 10, weight: .semibold))
                                 .monospacedDigit()
                         }
                         .foregroundStyle(accentInk)
@@ -577,7 +577,7 @@ struct RecommendedAlbumCardView: View {
 
                 HStack(alignment: .center, spacing: 6) {
                     Text(card.subtitle)
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 11))
                         .foregroundStyle(secondaryInk)
                         .lineLimit(1)
 
@@ -665,7 +665,7 @@ struct InlineZeroPermissionPickerSheet: View {
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(palette.primaryText)
                             Text("原图稳稳留在你手机里，选好马上帮你排")
-                                .font(.system(size: 11.5))
+                                .font(.system(size: 11))
                                 .foregroundStyle(palette.secondaryText)
                         }
                         Spacer()
@@ -677,7 +677,7 @@ struct InlineZeroPermissionPickerSheet: View {
                             onConfirmItems(chosen)
                         } label: {
                             Text(selection.isEmpty ? "请先点选" : "开始整理（\(selection.count)）")
-                                .font(.system(size: 14.5, weight: .semibold))
+                                .font(.system(size: 15, weight: .semibold))
                                 .padding(.horizontal, 18)
                                 .frame(minHeight: 44)
                                 .background(selection.isEmpty ? palette.ghostButtonBg : palette.primaryButtonBg)
@@ -713,26 +713,27 @@ struct RecommendationImportProgressOverlay: View {
     let onCancel: () -> Void
 
     var body: some View {
+        let studio = DarkroomPalette(isDark: true)
         ZStack {
             Color.black.opacity(0.46).ignoresSafeArea()
 
             VStack(spacing: 14) {
                 if !progress.isAwaitingCloudChoice {
                     ProgressView()
-                        .tint(Color(hex: "#F4F2ED"))
+                        .tint(studio.studioPrimaryInk)
                 } else {
                     Image(systemName: "icloud.and.arrow.down")
                         .font(.system(size: 26, weight: .light))
-                        .foregroundStyle(Color(hex: "#F6C383"))
+                        .foregroundStyle(studio.studioCopperInk)
                 }
 
                 Text(progress.cardTitle)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Color(hex: "#F4F2ED"))
+                    .font(FolioType.bodySemibold)
+                    .foregroundStyle(studio.studioPrimaryInk)
 
                 Text(progress.message)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Color(hex: "#D6D3CD"))
+                    .font(FolioType.label)
+                    .foregroundStyle(studio.studioBodyInk)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
 
@@ -740,48 +741,44 @@ struct RecommendationImportProgressOverlay: View {
                     VStack(spacing: 8) {
                         if progress.localReadyCount > 0 {
                             Button {
-                                FolioHaptics.selection()
                                 onChooseLocalOnly()
                             } label: {
                                 Text("只用本机可用的 \(progress.localReadyCount) 张")
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(FolioType.labelSemibold)
                                     .frame(maxWidth: .infinity, minHeight: 44)
-                                    .background(Color(hex: "#F4F2ED"))
-                                    .foregroundStyle(Color(hex: "#141416"))
+                                    .background(studio.studioButtonBg)
+                                    .foregroundStyle(studio.studioButtonFg)
                                     .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                             }
                             .buttonStyle(.plain)
                         }
 
                         Button {
-                            FolioHaptics.selection()
                             onChooseDownloadCloud()
                         } label: {
                             Text("从 iCloud 下载其余 \(progress.pendingCloudCount) 张")
-                                .font(.system(size: 13.5, weight: .semibold))
+                                .font(FolioType.labelSemibold)
                                 .frame(maxWidth: .infinity, minHeight: 42)
                                 .background(Color.white.opacity(0.14))
-                                .foregroundStyle(Color(hex: "#F6C383"))
+                                .foregroundStyle(studio.studioCopperInk)
                                 .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                         }
                         .buttonStyle(.plain)
 
                         Button("取消") {
-                            FolioHaptics.selection()
                             onCancel()
                         }
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Color(hex: "#A8A49E"))
+                        .font(FolioType.label)
+                        .foregroundStyle(studio.studioSecondaryInk)
                         .frame(minHeight: 36)
                     }
                     .padding(.top, 4)
                 } else {
                     Button("取消") {
-                        FolioHaptics.selection()
                         onCancel()
                     }
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color(hex: "#F6C383"))
+                    .font(FolioType.labelSemibold)
+                    .foregroundStyle(studio.studioCopperInk)
                     .padding(.horizontal, 18)
                     .frame(minHeight: 36)
                     .background(Color.white.opacity(0.10))
@@ -790,7 +787,7 @@ struct RecommendationImportProgressOverlay: View {
             }
             .padding(22)
             .frame(maxWidth: 310)
-            .background(Color(hex: "#16171B"))
+            .background(studio.studioOverlaySurface)
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -858,7 +855,7 @@ struct RecommendationPrivacyStatusCardView: View {
             }
 
             Text(statusDetailText)
-                .font(.system(size: 12.5))
+                .font(.system(size: 13))
                 .foregroundStyle(palette.secondaryText)
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -882,7 +879,7 @@ struct RecommendationPrivacyStatusCardView: View {
                         onRequestEnableRecommendation()
                     } label: {
                         Text("开启最近照片推荐")
-                            .font(.system(size: 13.5, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                             .frame(maxWidth: .infinity, minHeight: 42)
                             .background(palette.primaryButtonBg)
                             .foregroundStyle(palette.primaryButtonFg)
@@ -895,7 +892,7 @@ struct RecommendationPrivacyStatusCardView: View {
                         onOpenSettings()
                     } label: {
                         Text("去系统设置开启相册读取")
-                            .font(.system(size: 13.5, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                             .frame(maxWidth: .infinity, minHeight: 42)
                             .background(palette.ghostButtonBg)
                             .foregroundStyle(palette.primaryText)
@@ -909,7 +906,7 @@ struct RecommendationPrivacyStatusCardView: View {
                             controller.presentLimitedLibraryPicker()
                         } label: {
                             Text("管理可见照片")
-                                .font(.system(size: 13.5, weight: .semibold))
+                                .font(.system(size: 13, weight: .semibold))
                                 .frame(maxWidth: .infinity, minHeight: 42)
                                 .background(palette.ghostButtonBg)
                                 .foregroundStyle(palette.primaryText)
@@ -925,7 +922,7 @@ struct RecommendationPrivacyStatusCardView: View {
                             actionBanner = "已停用自动推荐并清空临时缓存，你已经做好的作品不受影响。"
                         } label: {
                             Text("停止推荐并清除缓存")
-                                .font(.system(size: 13.5, weight: .semibold))
+                                .font(.system(size: 13, weight: .semibold))
                                 .frame(maxWidth: .infinity, minHeight: 42)
                                 .background(palette.dangerText.opacity(palette.isDark ? 0.16 : 0.10))
                                 .foregroundStyle(palette.dangerText)
@@ -943,7 +940,7 @@ struct RecommendationPrivacyStatusCardView: View {
                             controller.enableRecommendationsIfAuthorized()
                         } label: {
                             Text("重新开启最近照片推荐")
-                                .font(.system(size: 13.5, weight: .semibold))
+                                .font(.system(size: 13, weight: .semibold))
                                 .frame(maxWidth: .infinity, minHeight: 42)
                                 .background(palette.primaryButtonBg)
                                 .foregroundStyle(palette.primaryButtonFg)

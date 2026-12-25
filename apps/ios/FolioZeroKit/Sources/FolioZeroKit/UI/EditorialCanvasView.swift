@@ -248,11 +248,11 @@ public struct EditorialCanvasView: View {
                     .padding(.horizontal, 11)
                     .padding(.vertical, 6)
                     .background(Color.black.opacity(0.58))
-                    .foregroundStyle(Color(hex: "#F4F2ED"))
+                    .foregroundStyle(palette.studioPrimaryInk)
                     .clipShape(Capsule())
                     .overlay(
                         Capsule().stroke(
-                            isLocked ? Color(hex: "#F6C383").opacity(0.75) : Color.white.opacity(0.24),
+                            isLocked ? palette.studioCopperInk.opacity(0.75) : Color.white.opacity(0.24),
                             lineWidth: 0.8
                         )
                     )
@@ -890,7 +890,7 @@ public struct EditorialCanvasView: View {
                                             .font(.system(size: 9, weight: .bold))
                                             .padding(4)
                                             .background(Color.black.opacity(0.68))
-                                            .foregroundStyle(Color(hex: "#F6C383"))
+                                            .foregroundStyle(palette.studioCopperInk)
                                             .clipShape(Circle())
                                             .padding(5)
                                             .allowsHitTesting(false)
@@ -901,11 +901,11 @@ public struct EditorialCanvasView: View {
                                 HStack(spacing: 4) {
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(String(format: "%02d / %02d", idx + 1, allEligible.count))
-                                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                            .foregroundStyle(Color(hex: "#E6E3DD"))
+                                            .font(FolioType.mono)
+                                            .foregroundStyle(palette.studioSoftInk)
                                         Text(frame.sceneCategory.displayName)
-                                            .font(.system(size: 11, weight: .regular))
-                                            .foregroundStyle(Color(hex: "#AAA7A2"))
+                                            .font(FolioType.mono)
+                                            .foregroundStyle(palette.studioSecondaryInk)
                                     }
                                     Spacer(minLength: 2)
                                     Menu {
@@ -915,7 +915,7 @@ public struct EditorialCanvasView: View {
                                             Label("调颜色", systemImage: "dial.low")
                                         }
                                         Button {
-                                            FolioHaptics.lightImpact()
+                                            FolioHaptics.trigger(.detent)
                                             store.setFrameLocked(assetToken: frame.assetToken, locked: !frame.locked)
                                         } label: {
                                             Label(frame.locked ? "取消钉住" : "钉住这张", systemImage: frame.locked ? "pin.slash" : "pin")
@@ -931,8 +931,8 @@ public struct EditorialCanvasView: View {
                                         }
                                     } label: {
                                         Image(systemName: "ellipsis")
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundStyle(Color(hex: "#AAA7A2"))
+                                            .font(FolioType.label)
+                                            .foregroundStyle(palette.studioSecondaryInk)
                                             .frame(width: 32, height: 32)
                                             .contentShape(Rectangle())
                                     }

@@ -135,7 +135,7 @@ extension FolioZeroRootView {
                             self.isSavingExport = false
                             self.store.recordExportFailure(
                                 forTaskID: taskID,
-                                message: "多页画刊有照片暂时读不到原图或未通过 R1 护脸校验，已拦下导出。",
+                                message: "多页画刊有照片暂时读不到原图或人物构图校验未通过，已拦下导出。",
                                 clearPendingBundle: true
                             )
                             FolioHaptics.notifyError()
@@ -275,8 +275,15 @@ extension FolioZeroRootView {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                         showCompletionCard = true
                     }
-                    FolioHaptics.notifySuccess()
+                    FolioHaptics.trigger(.shutter)
+                    if shouldAutoShareAfterSave {
+                        shouldAutoShareAfterSave = false
+                        if let verified = store.validatedShareableFileURLs() {
+                            sharePayload = SharePayloadItem(fileURLs: verified)
+                        }
+                    }
                 case .failure(let err):
+                    shouldAutoShareAfterSave = false
                     store.recordExportFailure(forTaskID: taskID, message: err.localizedDescription, clearPendingBundle: false)
                     showCompletionCard = false
                     FolioHaptics.notifyError()
@@ -786,6 +793,22 @@ extension FolioZeroRootView {
 
     func applyLaunchOverridesIfPresent() {
         let args = ProcessInfo.processInfo.arguments
+        let explicitModeArg: PublishMode? = {
+            if args.contains("--folio-mode=carousel") { return .xiaohongshuCarousel }
+            if args.contains("--folio-mode=moments") { return .momentsGrid }
+            if args.contains("--folio-mode=zine") { return .longFormZine }
+            if args.contains("--folio-mode=artboard") { return .artboardPoster }
+            return nil
+        }()
+
+        let explicitDialArg: FolioDialTab? = {
+            if args.contains("--folio-dial=style") { return .style }
+            if args.contains("--folio-dial=film") { return .film }
+            if args.contains("--folio-dial=text") { return .text }
+            if args.contains("--folio-dial=export") { return .export }
+            return nil
+        }()
+
         for arg in args {
             if arg == "--folio-landing=1" {
                 if store.isReadOnlyDemoSession {
@@ -800,7 +823,8 @@ extension FolioZeroRootView {
             } else if arg == "--folio-demo=1" {
                 store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk)
             } else if arg == "--folio-real-artboard=1" {
-                let sampleTokens = Array(LocalAssetStore.shared.builtInCuratedSampleTokens().prefix(4))
+                let targetCount = (explicitModeArg == .xiaohongshuCarousel) ? 6 : 4
+                let sampleTokens = Array(LocalAssetStore.shared.builtInCuratedSampleTokens().prefix(targetCount))
                 let items: [(data: Data, fileExtension: String)] = sampleTokens.compactMap { token in
                     guard let url = LocalAssetStore.shared.builtInSampleURL(for: token),
                           let data = try? Data(contentsOf: url)
@@ -808,34 +832,55 @@ extension FolioZeroRootView {
                     return (data, "jpg")
                 }
                 if !items.isEmpty {
+                    let targetMode = explicitModeArg ?? .artboardPoster
                     Task {
                         await store.importStreamingPhotoBatch(items: items, createNewProject: true)
                         await MainActor.run {
-                            store.setPublishMode(.artboardPoster)
+                            store.setPublishMode(targetMode)
+                            store.setStylePack(.fujiCover)
                             if let first = store.snapshot.eligibleFrames.first {
                                 store.pinArtboardHero(assetToken: first.assetToken)
                                 store.setArtboardNote("午后刚下过一阵小雨", forAssetToken: first.assetToken)
                             }
                             store.setStatusBanner(nil)
+                            if let dial = explicitDialArg {
+                                activeDialTab = dial
+                            }
                         }
                     }
                 }
             } else if arg == "--folio-mode=artboard" {
-                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
+                if store.isViewingEmptyLanding && !args.contains("--folio-real-artboard=1") {
+                    store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk)
+                }
                 store.setPublishMode(.artboardPoster)
             } else if arg == "--folio-mode=moments" {
-                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
+                if store.isViewingEmptyLanding && !args.contains("--folio-real-artboard=1") {
+                    store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk)
+                }
                 store.setPublishMode(.momentsGrid)
             } else if arg == "--folio-mode=carousel" {
-                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
+                if store.isViewingEmptyLanding && !args.contains("--folio-real-artboard=1") {
+                    store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk)
+                }
                 store.setPublishMode(.xiaohongshuCarousel)
             } else if arg == "--folio-mode=zine" {
-                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
+                if store.isViewingEmptyLanding && !args.contains("--folio-real-artboard=1") {
+                    store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk)
+                }
                 store.setPublishMode(.longFormZine)
             } else if arg == "--folio-theme=dark" {
                 store.setThemePreference(.dark)
             } else if arg == "--folio-theme=light" {
                 store.setThemePreference(.light)
+            } else if arg == "--folio-dial=style" {
+                activeDialTab = .style
+            } else if arg == "--folio-dial=film" {
+                activeDialTab = .film
+            } else if arg == "--folio-dial=text" {
+                activeDialTab = .text
+            } else if arg == "--folio-dial=export" {
+                activeDialTab = .export
             } else if arg == "--folio-select-slot=0" {
                 if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
                 if let firstToken = store.snapshot.plannedMomentsCells().first?.frame.assetToken {
@@ -998,7 +1043,7 @@ struct StreamingImportPreviewOverlay: View {
                     Button("取消") {
                         onCancel()
                     }
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(palette.copperAccent)
                     .padding(.horizontal, 14)
                     .frame(minHeight: 36)
@@ -1131,13 +1176,13 @@ struct StreamingImportPreviewOverlay: View {
                             .font(.system(size: 24, weight: .light))
                             .foregroundStyle(palette.secondaryText)
                         Text("第 \(slot.index + 1) 张无法读取")
-                            .font(.system(size: 12.5))
+                            .font(.system(size: 13))
                             .foregroundStyle(palette.secondaryText)
                     } else {
                         ProgressView()
                             .tint(palette.copperAccent)
                         Text("正在读取第 \(slot.index + 1) 张…")
-                            .font(.system(size: 12.5))
+                            .font(.system(size: 13))
                             .foregroundStyle(palette.secondaryText)
                     }
                 }
@@ -1151,11 +1196,11 @@ struct StreamingImportPreviewOverlay: View {
                     .foregroundStyle(Color.white)
                 if slot.deduplicated {
                     Text("已存在")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(Color(hex: "#F6C383"))
+                        .font(FolioType.micro)
+                        .foregroundStyle(palette.studioCopperInk)
                 } else if slot.previewImage != nil {
                     Text("点开查看")
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(FolioType.micro)
                         .foregroundStyle(Color.white.opacity(0.8))
                 }
             }

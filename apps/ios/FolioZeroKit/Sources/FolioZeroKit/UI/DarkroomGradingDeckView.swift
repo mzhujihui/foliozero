@@ -1,126 +1,7 @@
 import SwiftUI
 
 #if canImport(UIKit)
-import CoreHaptics
 import UIKit
-
-// MARK: - CoreHaptics Ratchet Engine (Pre-warmed, 3-Tier Transients, Lifecycle Resilient)
-
-@MainActor
-private final class DarkroomHapticsEngine {
-    private var engine: CHHapticEngine?
-    private var normalPlayer: CHHapticPatternPlayer?
-    private var majorPlayer: CHHapticPatternPlayer?
-    private var zeroPlayer: CHHapticPatternPlayer?
-    private let fallbackSelection = UISelectionFeedbackGenerator()
-    private var lastTickStep: Int?
-    private var lastNormalFireTime: CFTimeInterval = 0
-    private var needsRestart = false
-
-    init() {
-        fallbackSelection.prepare()
-    }
-
-    func prepare() {
-        fallbackSelection.prepare()
-        guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else { return }
-        if engine == nil {
-            buildEngine()
-        } else if needsRestart {
-            try? engine?.start()
-            needsRestart = false
-            rebuildPlayers()
-        }
-    }
-
-    private func buildEngine() {
-        guard let eng = try? CHHapticEngine() else { return }
-        eng.playsHapticsOnly = true
-        eng.isAutoShutdownEnabled = true
-        eng.stoppedHandler = { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.needsRestart = true
-            }
-        }
-        eng.resetHandler = { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.needsRestart = true
-                self?.prepare()
-            }
-        }
-        do {
-            try eng.start()
-            self.engine = eng
-            self.needsRestart = false
-            rebuildPlayers()
-        } catch {
-            self.engine = nil
-        }
-    }
-
-    private func rebuildPlayers() {
-        guard let engine else { return }
-        normalPlayer = makeTransientPlayer(engine: engine, intensity: 0.17, sharpness: 0.55)
-        majorPlayer = makeTransientPlayer(engine: engine, intensity: 0.30, sharpness: 0.68)
-        zeroPlayer = makeTransientPlayer(engine: engine, intensity: 0.49, sharpness: 0.82)
-    }
-
-    private func makeTransientPlayer(engine: CHHapticEngine, intensity: Float, sharpness: Float) -> CHHapticPatternPlayer? {
-        let p1 = CHHapticEventParameter(parameterID: .hapticIntensity, value: intensity)
-        let p2 = CHHapticEventParameter(parameterID: .hapticSharpness, value: sharpness)
-        let ev = CHHapticEvent(eventType: .hapticTransient, parameters: [p1, p2], relativeTime: 0)
-        guard let pattern = try? CHHapticPattern(events: [ev], parameters: []) else { return nil }
-        return try? engine.makePlayer(with: pattern)
-    }
-
-    func beginDrag(atStep step: Int) {
-        prepare()
-        lastTickStep = step
-    }
-
-    func tick(step: Int, isZero: Bool, isMajor: Bool) {
-        guard step != lastTickStep else { return }
-        lastTickStep = step
-
-        let now = CACurrentMediaTime()
-        if !isZero && !isMajor && (now - lastNormalFireTime) < 0.04 {
-            return
-        }
-        if !isZero && !isMajor {
-            lastNormalFireTime = now
-        }
-
-        guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else {
-            fallbackSelection.selectionChanged()
-            return
-        }
-
-        if engine == nil || needsRestart {
-            prepare()
-        }
-
-        let targetPlayer = isZero ? zeroPlayer : (isMajor ? majorPlayer : normalPlayer)
-        if let player = targetPlayer {
-            do {
-                try player.start(atTime: 0)
-                return
-            } catch {
-                needsRestart = true
-            }
-        }
-        fallbackSelection.selectionChanged()
-    }
-
-    func endDrag() {
-        lastTickStep = nil
-    }
-
-    func stop() {
-        lastTickStep = nil
-        engine?.stop(completionHandler: nil)
-        needsRestart = true
-    }
-}
 
 // MARK: - Latest-Wins Background Render Coordinator (Zero Stale Frame Flashback)
 
@@ -265,10 +146,7 @@ public struct DarkroomGradingDeckView: View {
     // Dial & haptics state
     @State private var activeChannel: DialChannel = .temperature
     @State private var isDraggingDial: Bool = false
-    @State private var dragStartStepFloat: Double?
-    @State private var liveVisualStepFloat: Double?
-    @State private var isZeroSnapped: Bool = false
-    @State private var haptics = DarkroomHapticsEngine()
+    @State private var haptics = FolioRatchetHapticsEngine.shared
 
     // Presets & Strategy state
     @State private var presetThumbnails: [DarkroomPreset: UIImage] = [:]
@@ -300,12 +178,12 @@ public struct DarkroomGradingDeckView: View {
         _applyToWholeGroup = State(initialValue: defaultApplyToGroup)
     }
 
-    private var stageBg: Color { Color(hex: "#0A0A0B") }
-    private var deckSurface: Color { Color(hex: "#121214") }
-    private var deckHairline: Color { Color(hex: "#2C2C30") }
-    private var deckInk: Color { Color(hex: "#F4F2ED") }
-    private var deckSecondary: Color { Color(hex: "#9E9B95") }
-    private var copperInk: Color { Color(hex: "#F6C383") }
+    private var stageBg: Color { palette.studioStageBg }
+    private var deckSurface: Color { palette.studioDeckSurface }
+    private var deckHairline: Color { palette.studioDeckHairline }
+    private var deckInk: Color { palette.studioPrimaryInk }
+    private var deckSecondary: Color { palette.studioSecondaryInk }
+    private var copperInk: Color { palette.studioCopperInk }
 
     private var framePositionLabel: String {
         let eligible = store.snapshot.eligibleFrames
@@ -414,7 +292,7 @@ public struct DarkroomGradingDeckView: View {
                     .foregroundStyle(deckInk)
                 if let badge = activePresetOrCustomLabel {
                     Text(badge)
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(deckSecondary)
                         .lineLimit(1)
                 }
@@ -491,7 +369,7 @@ public struct DarkroomGradingDeckView: View {
                     // Labels pinned to imageRect top corners
                     if isShowingOriginal {
                         Text(isLongPressingOriginal ? "原图 · 松手恢复" : "原图")
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
                             .background(Color.black.opacity(0.68))
@@ -696,7 +574,7 @@ public struct DarkroomGradingDeckView: View {
     private var groupApplyToggleRow: some View {
         Toggle(isOn: $applyToWholeGroup) {
             Text("同时应用到整组（自动护人像和夜景）")
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(deckInk)
                 .lineLimit(1)
         }
@@ -734,7 +612,7 @@ public struct DarkroomGradingDeckView: View {
                                 }
 
                                 Text(preset.displayName)
-                                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                                     .foregroundStyle(isSelected ? deckInk : deckSecondary)
                                     .lineLimit(1)
 
@@ -783,7 +661,7 @@ public struct DarkroomGradingDeckView: View {
 
         return HStack(alignment: .center, spacing: 8) {
             Text(activeChannel.rawValue)
-                .font(.system(size: 13.5, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(deckSecondary)
                 .frame(minWidth: 52, alignment: .leading)
 
@@ -800,8 +678,8 @@ public struct DarkroomGradingDeckView: View {
                     HStack(spacing: 8) {
                         if activeChannel == .temperature {
                             Text("冷")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(Color(hex: "#89B6DC").opacity(0.85))
+                                .font(FolioType.mono)
+                                .foregroundStyle(palette.studioCoolHint.opacity(0.85))
                         }
 
                         intuitivePositionBar
@@ -809,12 +687,12 @@ public struct DarkroomGradingDeckView: View {
 
                         if activeChannel == .temperature {
                             Text("暖")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(Color(hex: "#E5AB73").opacity(0.85))
+                                .font(FolioType.mono)
+                                .foregroundStyle(palette.studioWarmHint.opacity(0.85))
                         }
 
                         Text(intuitiveDirectionCue)
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(isChannelNeutral ? deckSecondary : copperInk)
                             .frame(minWidth: 36, alignment: .leading)
                     }
@@ -863,7 +741,7 @@ public struct DarkroomGradingDeckView: View {
     private var intuitivePositionBar: some View {
         let minS = Double(activeChannel.minStep)
         let maxS = Double(activeChannel.maxStep)
-        let cur = liveVisualStepFloat ?? currentChannelStepFloat()
+        let cur = currentChannelStepFloat()
         let fraction = max(0.0, min(1.0, (cur - minS) / max(1.0, maxS - minS)))
 
         return GeometryReader { geo in
@@ -875,9 +753,9 @@ public struct DarkroomGradingDeckView: View {
                         .fill(
                             LinearGradient(
                                 colors: [
-                                    Color(hex: "#89B6DC").opacity(0.45),
+                                    palette.studioCoolHint.opacity(0.45),
                                     Color.white.opacity(0.16),
-                                    Color(hex: "#E5AB73").opacity(0.45),
+                                    palette.studioWarmHint.opacity(0.45),
                                 ],
                                 startPoint: .leading,
                                 endPoint: .trailing
@@ -956,166 +834,40 @@ public struct DarkroomGradingDeckView: View {
         }
     }
 
-    // MARK: - Unified Physical-Step Vernier Ruler (Fixed Center Copper Needle, Zero Glow)
+    // MARK: - Unified Physical-Step Vernier Ruler (Shared VernierRuler Component)
 
     private var vernierRulerView: some View {
-        GeometryReader { geo in
-            let width = max(1, geo.size.width)
-            let midX = width * 0.5
-            let pitch = activeChannel.pitch
-            let currentQ = liveVisualStepFloat ?? currentChannelStepFloat()
-
-            ZStack {
-                Canvas { ctx, size in
-                    let centerY = size.height * 0.5
-                    let visibleHalfSteps = Int(ceil(size.width * 0.5 / pitch)) + 2
-                    let centerIdx = Int(currentQ.rounded())
-                    let startIdx = max(activeChannel.minStep, centerIdx - visibleHalfSteps)
-                    let endIdx = min(activeChannel.maxStep, centerIdx + visibleHalfSteps)
-
-                    for i in startIdx...endIdx {
-                        let x = midX + (CGFloat(Double(i) - currentQ)) * pitch
-                        guard x >= -4, x <= size.width + 4 else { continue }
-
-                        let isZero = (i == 0)
-                        let isTen = (i % 10 == 0)
-                        let isFive = (i % 5 == 0)
-                        let tickH: CGFloat = isTen ? 20 : (isFive ? 14 : 8)
-                        let tickW: CGFloat = isZero ? 1.5 : (isFive ? 1.0 : 0.75)
-
-                        let tickColor: Color
-                        if isZero {
-                            tickColor = deckInk.opacity(0.90)
-                        } else if activeChannel == .temperature && i < 0 {
-                            tickColor = Color(hex: "#89B6DC").opacity(isFive ? 0.65 : 0.34)
-                        } else if activeChannel == .temperature && i > 0 {
-                            tickColor = Color(hex: "#E5AB73").opacity(isFive ? 0.65 : 0.34)
-                        } else {
-                            tickColor = deckInk.opacity(isFive ? 0.52 : 0.24)
-                        }
-
-                        let rect = CGRect(x: x - tickW * 0.5, y: centerY - tickH * 0.5, width: tickW, height: tickH)
-                        ctx.fill(Path(rect), with: .color(tickColor))
-
-                        if isZero {
-                            let dot = CGRect(x: x - 2.0, y: centerY + tickH * 0.5 + 4, width: 4, height: 4)
-                            ctx.fill(Path(ellipseIn: dot), with: .color(copperInk))
-                        }
-                    }
-                }
-                .mask(
-                    LinearGradient(
-                        stops: [
-                            .init(color: .clear, location: 0.0),
-                            .init(color: .black, location: 0.12),
-                            .init(color: .black, location: 0.88),
-                            .init(color: .clear, location: 1.0),
-                        ],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                )
-
-                // Fixed center copper needle (2x34, solid, zero neon glow)
-                RoundedRectangle(cornerRadius: 1)
-                    .fill(copperInk)
-                    .frame(width: 2, height: 34)
-            }
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 2)
-                    .onChanged { value in
-                        let minS = Double(activeChannel.minStep)
-                        let maxS = Double(activeChannel.maxStep)
-
-                        if dragStartStepFloat == nil {
-                            let startFloat = currentChannelStepFloat()
-                            dragStartStepFloat = startFloat
-                            isZeroSnapped = activeChannel.isBipolar && abs(startFloat) < 0.001
-                            isDraggingDial = true
-                            justSyncedCount = nil
-                            haptics.beginDrag(atStep: Int(startFloat.rounded()))
-                        }
-
-                        guard let base = dragStartStepFloat else { return }
-                        // Dragging finger left increases value (standard Halide / Photos vernier feel)
-                        let rawQ = base - Double(value.translation.width / pitch)
-                        let clampedQ = min(maxS, max(minS, rawQ))
-
-                        // Re-anchor drag origin if dragging past hard bounds so reverse motion responds immediately
-                        if rawQ < minS || rawQ > maxS {
-                            dragStartStepFloat = clampedQ + Double(value.translation.width / pitch)
-                        }
-
-                        // Bipolar zero magnetic detent (|q| <= 0.35 snaps to 0; |q| >= 0.8 unlocks)
-                        let effectiveQ: Double
-                        if activeChannel.isBipolar {
-                            if isZeroSnapped {
-                                if abs(clampedQ) >= 0.8 {
-                                    isZeroSnapped = false
-                                    effectiveQ = clampedQ
-                                } else {
-                                    effectiveQ = 0
-                                }
-                            } else if abs(clampedQ) <= 0.35 {
-                                isZeroSnapped = true
-                                effectiveQ = 0
-                            } else {
-                                effectiveQ = clampedQ
-                            }
-                        } else {
-                            effectiveQ = clampedQ
-                        }
-
-                        liveVisualStepFloat = effectiveQ
-                        let discreteStep = Int(effectiveQ.rounded())
-                        let prevStep = currentChannelDiscreteStep()
-                        if discreteStep != prevStep {
-                            applyDiscreteStep(discreteStep)
-                            haptics.tick(
-                                step: discreteStep,
-                                isZero: discreteStep == 0,
-                                isMajor: discreteStep % 5 == 0
-                            )
-                            schedulePreviewRender(tier: .analysis)
-                        }
-                    }
-                    .onEnded { _ in
-                        isDraggingDial = false
-                        dragStartStepFloat = nil
-                        haptics.endDrag()
-                        let snapped = Double(currentChannelDiscreteStep())
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.11)) {
-                            liveVisualStepFloat = nil
-                        }
-                        _ = snapped
-                        schedulePreviewRender(tier: .display)
-                        recomputeDebouncedPlan(immediate: false)
-                    }
-            )
-            .accessibilityElement()
-            .accessibilityLabel("\(activeChannel.rawValue)游标尺")
-            .accessibilityValue(voiceOverReadout)
-            .accessibilityAdjustableAction { direction in
-                let cur = currentChannelDiscreteStep()
-                let next: Int
-                switch direction {
-                case .increment:
-                    next = min(activeChannel.maxStep, cur + 1)
-                case .decrement:
-                    next = max(activeChannel.minStep, cur - 1)
-                @unknown default:
-                    return
-                }
-                applyDiscreteStep(next)
-                haptics.tick(step: next, isZero: next == 0, isMajor: next % 5 == 0)
+        VernierRuler(
+            minStep: activeChannel.minStep,
+            maxStep: activeChannel.maxStep,
+            currentStep: currentChannelStepFloat(),
+            pitch: activeChannel.pitch,
+            isBipolar: activeChannel.isBipolar,
+            tintMode: activeChannel == .temperature ? .temperature : .monochrome,
+            inkColor: deckInk,
+            needleColor: copperInk,
+            coolColor: palette.studioCoolHint,
+            warmColor: palette.studioWarmHint,
+            accessibilityLabelText: "\(activeChannel.rawValue)游标尺",
+            accessibilityValueText: voiceOverReadout,
+            haptics: haptics,
+            onDragStart: {
+                isDraggingDial = true
+                justSyncedCount = nil
+            },
+            onStepChange: { discreteStep in
+                applyDiscreteStep(discreteStep)
+                schedulePreviewRender(tier: .analysis)
+            },
+            onDragEnd: { _ in
+                isDraggingDial = false
                 schedulePreviewRender(tier: .display)
                 recomputeDebouncedPlan(immediate: false)
             }
-        }
+        )
     }
 
-    // MARK: - 4 Channel Tabs with Shared 20x2 Copper Underline & Non-Neutral Dot
+    // MARK: - 5 Channel Tabs with Shared 20x2 Copper Underline & Non-Neutral Dot
 
     private var channelTabBar: some View {
         HStack(spacing: 0) {
@@ -1124,9 +876,6 @@ public struct DarkroomGradingDeckView: View {
                 let nonNeutral = isChannelNonNeutral(channel)
                 Button {
                     guard activeChannel != channel else { return }
-                    FolioHaptics.selection()
-                    dragStartStepFloat = nil
-                    liveVisualStepFloat = nil
                     isDraggingDial = false
                     haptics.endDrag()
                     withAnimation(reduceMotion ? .easeOut(duration: 0.10) : .easeOut(duration: 0.18)) {
@@ -1136,7 +885,7 @@ public struct DarkroomGradingDeckView: View {
                     VStack(spacing: 5) {
                         HStack(spacing: 4) {
                             Text(channel.rawValue)
-                                .font(.system(size: 13.5, weight: isSelected ? .semibold : .regular))
+                                .font(isSelected ? FolioType.labelSemibold : FolioType.label)
                                 .foregroundStyle(isSelected ? deckInk : deckSecondary)
                             if nonNeutral {
                                 Circle()
@@ -1207,13 +956,12 @@ public struct DarkroomGradingDeckView: View {
         justSyncedCount = nil
         draftGrade = preset.applying(preservingExposureFrom: draftGrade)
         draftMonochrome = preset.isMonochrome
-        liveVisualStepFloat = nil
         schedulePreviewRender(tier: .display)
         recomputeDebouncedPlan(immediate: true)
     }
 
     private func resetCurrentChannel() {
-        FolioHaptics.selection()
+        FolioHaptics.trigger(.detent)
         hasModifiedDraft = true
         justSyncedCount = nil
         switch activeChannel {
@@ -1223,13 +971,11 @@ public struct DarkroomGradingDeckView: View {
         case .fade: draftGrade.fade = 0
         case .grain: draftGrade.grain = 0
         }
-        liveVisualStepFloat = nil
         schedulePreviewRender(tier: .display)
         recomputeDebouncedPlan(immediate: true)
     }
 
     private func commitAndDismiss() {
-        FolioHaptics.selection()
         if hasModifiedDraft {
             if applyToWholeGroup {
                 if let matchedPreset = draftGrade.matchedPreset(isMonochrome: draftMonochrome) {

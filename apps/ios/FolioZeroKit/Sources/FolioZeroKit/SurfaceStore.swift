@@ -891,13 +891,37 @@ public final class SurfaceStore: ObservableObject {
         persistToDisk()
     }
 
-    /// Adjusts global film LUT strength multiplier (`0.0...1.0`, ready for Phase 1B darkroom concentration dial).
+    /// Adjusts global film LUT strength multiplier (`0.0...1.0`, wired for Phase 1B darkroom concentration dial).
     public func setFilmIntensityScale(_ scale: Double) {
         let clamped = max(0.0, min(1.0, scale))
         var draft = snapshot.resolvedArtboardDraft()
         if let prev = draft.filmIntensityScale, abs(prev - clamped) < 0.005 { return }
         draft.filmIntensityScale = clamped
         snapshot.artboardDraft = draft
+        snapshot.projectRevision &+= 1
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        persistToDisk()
+    }
+
+    /// Sets explicit paper/ink tone variant (`0` warm cotton / `1` airy gallery / `2` darkroom charcoal) without blind cycling.
+    public func setArtboardToneVariant(_ variant: Int) {
+        let normalized = ((variant % 3) + 3) % 3
+        var draft = snapshot.resolvedArtboardDraft()
+        guard draft.toneVariantIndex != normalized else { return }
+        pushUndoSnapshot(kind: .relayout, label: "撤回换纸感")
+        draft.toneVariantIndex = normalized
+        snapshot.artboardDraft = draft
+        if var curated = snapshot.curatedArtboardDocument {
+            Self.applyToneVariantShift(to: &curated, variant: normalized)
+            snapshot.curatedArtboardDocument = curated
+        }
+        if var deck = snapshot.curatedArtboardDeck {
+            for idx in deck.pages.indices {
+                Self.applyToneVariantShift(to: &deck.pages[idx], variant: normalized)
+            }
+            snapshot.curatedArtboardDeck = deck
+        }
         snapshot.projectRevision &+= 1
         mutationGeneration += 1
         invalidateTransientExportState()

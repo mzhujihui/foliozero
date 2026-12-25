@@ -190,7 +190,7 @@ public struct MomentsGridView: View {
 
             if isComparingOriginal {
                 Text("原图")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(palette.copperAccent.opacity(0.16))
@@ -431,10 +431,10 @@ public struct MomentsGridView: View {
         } label: {
             HStack(spacing: 4) {
                 Text("本次 \(cells.count) 张 · 另有 \(extraAvailableCount) 张可换")
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(palette.secondaryText)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(palette.secondaryText)
                 Spacer(minLength: 0)
             }

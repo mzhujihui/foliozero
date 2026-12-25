@@ -1,0 +1,1443 @@
+import SwiftUI
+
+#if canImport(UIKit)
+import UIKit
+
+/// The 4 fixed darkroom dial tabs on the bottom brushed-aluminum rail.
+public enum FolioDialTab: String, CaseIterable, Identifiable, Sendable {
+    case style
+    case film
+    case text
+    case export
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .style: return "流派"
+        case .film: return "胶片"
+        case .text: return "文字"
+        case .export: return "导出"
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .style: return "square.stack.3d.up"
+        case .film: return "camera.filters"
+        case .text: return "character"
+        case .export: return "square.and.arrow.up"
+        }
+    }
+}
+
+/// Inline keyboard-docked text editing target (replaces the old 230pt sheet).
+public enum FolioInlineTextSlot: Equatable, Identifiable, Sendable {
+    case posterTitle
+    case photoNote(assetToken: String)
+    case footNote
+
+    public var id: String {
+        switch self {
+        case .posterTitle: return "poster_title"
+        case .photoNote(let token): return "photo_note_\(token)"
+        case .footNote: return "foot_note"
+        }
+    }
+
+    public var placeholder: String {
+        switch self {
+        case .posterTitle: return "写一句简洁标题（留空则收起）"
+        case .photoNote: return "给这张照片写一句小旁注"
+        case .footNote: return "写一句时间或地点落款"
+        }
+    }
+
+    public var label: String {
+        switch self {
+        case .posterTitle: return "主标题"
+        case .photoNote: return "照片旁注"
+        case .footNote: return "落款"
+        }
+    }
+}
+
+/// Concise monospaced film-stock codes for the Vernier readout (e.g. `FUJI · 88`).
+public extension ArtboardFilmLUT {
+    var dialShortCode: String {
+        switch self {
+        case .fujiClassicNeg, .fujiClean: return "FUJI"
+        case .kodakPortra400, .portraWarm: return "PORTRA"
+        case .cinema2383TealAmber, .kodakCinema: return "2383"
+        case .kinfolkAiryMist: return "MIST"
+        case .ilfordHP5Darkroom: return "HP5"
+        }
+    }
+
+    var dialShortName: String {
+        switch self {
+        case .fujiClassicNeg, .fujiClean: return "富士负片"
+        case .kodakPortra400, .portraWarm: return "柯达暖阳"
+        case .cinema2383TealAmber, .kodakCinema: return "电影2383"
+        case .kinfolkAiryMist: return "日系清透"
+        case .ilfordHP5Darkroom: return "暗房银盐"
+        }
+    }
+
+    /// Best matching legacy `DarkroomPreset` for Modes that use `DarkroomRenderer` (Moments Grid / Long Zine).
+    var mappedLegacyPreset: DarkroomPreset {
+        switch self {
+        case .fujiClassicNeg, .fujiClean: return .portraCool
+        case .kodakPortra400, .portraWarm: return .kyotoGold
+        case .cinema2383TealAmber, .kodakCinema: return .kyotoGold
+        case .kinfolkAiryMist: return .softMist
+        case .ilfordHP5Darkroom: return .silverMono
+        }
+    }
+}
+
+/// The sole brushed-black-aluminum frosted rail (`.ultraThinMaterial`) in FolioZero.
+/// Hosts:
+/// - Collapsed single-row 4-tab bar: `流派 · 胶片 · 文字 · 导出` with Developing Copper underline
+/// - Expanded focused panel for the active tab (Style thumbnails, Film strip + VernierRuler concentration, Factual title candidates + keyboard-docked editor, One-step Export & Share)
+/// - Contextual photo-selected quick bar (`钉主角 · 换一张 · 旁注 · 细调`) when tapping a photo on stage
+public struct FolioDialRail: View {
+    @ObservedObject public var store: SurfaceStore
+    public let palette: DarkroomPalette
+    @Binding public var activeTab: FolioDialTab?
+    @Binding public var selectedPhotoToken: String?
+    @Binding public var inlineTextSlot: FolioInlineTextSlot?
+    @Binding public var inlineTextDraft: String
+
+    public let suggestedTitles: [String]
+    public let packThumbnails: [FolioStylePack: UIImage]
+    public let replacementCandidates: [SemanticFrame]
+    public let currentCaption: String
+    public let isSavingExport: Bool
+    public let exportProgressMessage: String
+    public let hasSavedCurrentExport: Bool
+    public let copiedCaptionRecently: Bool
+    public let showExportFeedback: Bool
+
+    public let onSelectStylePack: (FolioStylePack) -> Void
+    public let onOpenMoreLayouts: () -> Void
+    public let onOpenDarkroom: (String) -> Void
+    public let onReplacePhoto: (String, String) -> Void
+    public let onCommitInlineText: (FolioInlineTextSlot, String) -> Void
+    public let onTriggerSaveAndShare: () -> Void
+    public let onTriggerRepeatSave: () -> Void
+    public let onOpenShareSheet: () -> Void
+    public let onCopyCaption: () -> Void
+    public let onCycleCaptionStyle: () -> Void
+    public let onOpenPrivacy: () -> Void
+    public let onOpenSystemSettings: () -> Void
+    public let onOpenUnselectedPool: () -> Void
+    public let onShowToast: (String) -> Void
+
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var tabIndicatorNamespace
+
+    @FocusState private var isInlineFieldFocused: Bool
+    @State private var showPhotoSwapStrip: Bool = false
+    @State private var filmThumbnails: [String: UIImage] = [:]
+    @State private var loadedFilmThumbToken: String?
+    @State private var liveFilmStrengthPercent: Int?
+    @State private var filmCommitDebounceTask: Task<Void, Never>?
+
+    public init(
+        store: SurfaceStore,
+        palette: DarkroomPalette,
+        activeTab: Binding<FolioDialTab?>,
+        selectedPhotoToken: Binding<String?>,
+        inlineTextSlot: Binding<FolioInlineTextSlot?>,
+        inlineTextDraft: Binding<String>,
+        suggestedTitles: [String],
+        packThumbnails: [FolioStylePack: UIImage],
+        replacementCandidates: [SemanticFrame],
+        currentCaption: String,
+        isSavingExport: Bool,
+        exportProgressMessage: String,
+        hasSavedCurrentExport: Bool,
+        copiedCaptionRecently: Bool,
+        showExportFeedback: Bool,
+        onSelectStylePack: @escaping (FolioStylePack) -> Void,
+        onOpenMoreLayouts: @escaping () -> Void,
+        onOpenDarkroom: @escaping (String) -> Void,
+        onReplacePhoto: @escaping (String, String) -> Void,
+        onCommitInlineText: @escaping (FolioInlineTextSlot, String) -> Void,
+        onTriggerSaveAndShare: @escaping () -> Void,
+        onTriggerRepeatSave: @escaping () -> Void,
+        onOpenShareSheet: @escaping () -> Void,
+        onCopyCaption: @escaping () -> Void,
+        onCycleCaptionStyle: @escaping () -> Void,
+        onOpenPrivacy: @escaping () -> Void,
+        onOpenSystemSettings: @escaping () -> Void,
+        onOpenUnselectedPool: @escaping () -> Void,
+        onShowToast: @escaping (String) -> Void
+    ) {
+        self.store = store
+        self.palette = palette
+        _activeTab = activeTab
+        _selectedPhotoToken = selectedPhotoToken
+        _inlineTextSlot = inlineTextSlot
+        _inlineTextDraft = inlineTextDraft
+        self.suggestedTitles = suggestedTitles
+        self.packThumbnails = packThumbnails
+        self.replacementCandidates = replacementCandidates
+        self.currentCaption = currentCaption
+        self.isSavingExport = isSavingExport
+        self.exportProgressMessage = exportProgressMessage
+        self.hasSavedCurrentExport = hasSavedCurrentExport
+        self.copiedCaptionRecently = copiedCaptionRecently
+        self.showExportFeedback = showExportFeedback
+        self.onSelectStylePack = onSelectStylePack
+        self.onOpenMoreLayouts = onOpenMoreLayouts
+        self.onOpenDarkroom = onOpenDarkroom
+        self.onReplacePhoto = onReplacePhoto
+        self.onCommitInlineText = onCommitInlineText
+        self.onTriggerSaveAndShare = onTriggerSaveAndShare
+        self.onTriggerRepeatSave = onTriggerRepeatSave
+        self.onOpenShareSheet = onOpenShareSheet
+        self.onCopyCaption = onCopyCaption
+        self.onCycleCaptionStyle = onCycleCaptionStyle
+        self.onOpenPrivacy = onOpenPrivacy
+        self.onOpenSystemSettings = onOpenSystemSettings
+        self.onOpenUnselectedPool = onOpenUnselectedPool
+        self.onShowToast = onShowToast
+    }
+
+    private var hairline: CGFloat {
+        1.0 / max(1.0, displayScale)
+    }
+
+    private var draft: RealPhotoArtboardDraft {
+        store.snapshot.resolvedArtboardDraft()
+    }
+
+    private var activeStylePack: FolioStylePack {
+        draft.stylePack ?? FolioStylePack.inferred(from: draft.layoutKind)
+    }
+
+    private var heroReferenceToken: String? {
+        store.snapshot.userLockedCoverToken
+            ?? store.snapshot.coverAssetToken
+            ?? store.snapshot.eligibleFrames.first?.assetToken
+    }
+
+    private var activeFilmLUT: ArtboardFilmLUT {
+        draft.filmLUTOverride ?? activeStylePack.filmLUT
+    }
+
+    private var isOriginalFilmSelected: Bool {
+        if let scale = draft.filmIntensityScale, scale <= 0.005 {
+            return true
+        }
+        return false
+    }
+
+    private var persistedFilmStrengthPercent: Int {
+        if isOriginalFilmSelected { return 0 }
+        if let scale = draft.filmIntensityScale {
+            return Int((max(0.0, min(1.0, scale)) * 100.0).rounded())
+        }
+        return Int((max(0.0, min(1.0, activeStylePack.defaultLutIntensity)) * 100.0).rounded())
+    }
+
+    private var displayedFilmStrengthPercent: Int {
+        liveFilmStrengthPercent ?? persistedFilmStrengthPercent
+    }
+
+    private var filmReadoutText: String {
+        let pct = displayedFilmStrengthPercent
+        if pct <= 0 {
+            return "RAW · 00"
+        }
+        return String(format: "%@ · %02d", activeFilmLUT.dialShortCode, pct)
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            if let textSlot = inlineTextSlot {
+                inlineKeyboardTextBar(slot: textSlot)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if let photoToken = selectedPhotoToken {
+                selectedPhotoContextPanel(token: photoToken)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else {
+                if let tab = activeTab {
+                    expandedPanel(for: tab)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+
+                    Rectangle()
+                        .fill(palette.dialHairline)
+                        .frame(height: hairline)
+                }
+
+                fourTabBar
+            }
+        }
+        .background(
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                Rectangle().fill(palette.dialAluminumTint)
+            }
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(alignment: .top) {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(palette.dialTopHighlight, lineWidth: hairline)
+                .mask(
+                    VStack(spacing: 0) {
+                        Rectangle().frame(height: 1.5)
+                        Spacer(minLength: 0)
+                    }
+                )
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(palette.dialHairline, lineWidth: hairline)
+        )
+        .shadow(
+            color: Color.black.opacity(palette.isDark ? 0.42 : 0.12),
+            radius: 18,
+            x: 0,
+            y: 8
+        )
+        .gesture(
+            DragGesture(minimumDistance: 22)
+                .onEnded { value in
+                    guard inlineTextSlot == nil, selectedPhotoToken == nil else { return }
+                    let dy = value.translation.height
+                    let dx = abs(value.translation.width)
+                    guard abs(dy) > dx else { return }
+                    if dy < -26, activeTab == nil {
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.32, dampingFraction: 0.86)) {
+                            activeTab = .export
+                        }
+                    } else if dy > 28, activeTab != nil {
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.32, dampingFraction: 0.86)) {
+                            activeTab = nil
+                        }
+                    }
+                }
+        )
+        .onChange(of: selectedPhotoToken) { _, newVal in
+            if newVal == nil {
+                showPhotoSwapStrip = false
+            }
+        }
+        .onChange(of: inlineTextSlot) { _, newSlot in
+            if newSlot != nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                    isInlineFieldFocused = true
+                }
+            } else {
+                isInlineFieldFocused = false
+            }
+        }
+        .task(id: "\(activeTab?.rawValue ?? "none")|\(heroReferenceToken ?? "")") {
+            if activeTab == .film {
+                await loadFilmStockThumbnails()
+            }
+        }
+    }
+
+    // MARK: - Collapsed / Base 4-Tab Bar (`流派 · 胶片 · 文字 · 导出`)
+
+    private var fourTabBar: some View {
+        HStack(spacing: 0) {
+            ForEach(FolioDialTab.allCases) { tab in
+                let isSelected = (activeTab == tab)
+                let showExportDot = (tab == .export && hasSavedCurrentExport)
+                Button {
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.32, dampingFraction: 0.86)) {
+                        activeTab = (activeTab == tab) ? nil : tab
+                    }
+                } label: {
+                    VStack(spacing: 4) {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: tab.iconName)
+                                .font(.system(size: 14, weight: isSelected ? .semibold : .regular))
+                                .foregroundStyle(isSelected ? palette.copperAccent : palette.primaryText.opacity(0.84))
+                            if showExportDot {
+                                Circle()
+                                    .fill(palette.emeraldDot)
+                                    .frame(width: 5, height: 5)
+                                    .offset(x: 5, y: -2)
+                            }
+                        }
+                        Text(tab.title)
+                            .font(FolioType.micro)
+                            .tracking(FolioType.microTracking)
+                            .foregroundStyle(isSelected ? palette.copperAccent : palette.secondaryText)
+
+                        if isSelected {
+                            Rectangle()
+                                .fill(palette.copperAccent)
+                                .frame(width: 20, height: 2)
+                                .matchedGeometryEffect(id: "folio_dial_tab_underline", in: tabIndicatorNamespace)
+                        } else {
+                            Color.clear.frame(width: 20, height: 2)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 54)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("dial_tab_\(tab.rawValue)")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, 6)
+    }
+
+    // MARK: - Expanded Tab Router
+
+    @ViewBuilder
+    private func expandedPanel(for tab: FolioDialTab) -> some View {
+        switch tab {
+        case .style:
+            styleDialPanel
+        case .film:
+            filmDialPanel
+        case .text:
+            textDialPanel
+        case .export:
+            exportDialPanel
+        }
+    }
+
+    // MARK: - Tab 1: 流派 (5 Flagship Pack Real Thumbs + Non-Blind Paper Swatches + 更多 ›)
+
+    private var styleDialPanel: some View {
+        let isPackMode = (draft.stylePack != nil) || FolioStylePack.allCases.contains(where: { $0.primaryLayout == draft.layoutKind })
+        let toneOptions: [(index: Int, name: String, color: Color)] = [
+            (0, "暖棉", palette.paperSwatchWarm),
+            (1, "素白", palette.paperSwatchAiry),
+            (2, "暗房", palette.paperSwatchDarkroom),
+        ]
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(isPackMode ? activeStylePack.displayName : draft.layoutKind.displayTitle)
+                    .font(FolioType.labelSemibold)
+                    .foregroundStyle(palette.primaryText)
+                    .lineLimit(1)
+
+                Text(isPackMode ? activeStylePack.subtitle : "自定义版式")
+                    .font(FolioType.mono)
+                    .foregroundStyle(palette.secondaryText)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                // 3 explicit paper mood swatches (eliminates blind palette cycling!)
+                HStack(spacing: 6) {
+                    ForEach(toneOptions, id: \.index) { opt in
+                        let selected = (draft.toneVariantIndex % 3) == opt.index
+                        Button {
+                            FolioHaptics.trigger(.detent)
+                            store.setArtboardToneVariant(opt.index)
+                        } label: {
+                            Circle()
+                                .fill(opt.color)
+                                .frame(width: 16, height: 16)
+                                .overlay(
+                                    Circle().stroke(
+                                        selected ? palette.copperAccent : palette.strongBorder,
+                                        lineWidth: selected ? 2.0 : hairline
+                                    )
+                                )
+                                .frame(width: 24, height: 24)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("纸感：\(opt.name)")
+                    }
+                }
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(FolioStylePack.allCases) { pack in
+                        let isSelected = (draft.stylePack == pack) || (draft.stylePack == nil && draft.layoutKind == pack.primaryLayout)
+                        Button {
+                            FolioHaptics.trigger(.detent)
+                            onSelectStylePack(pack)
+                        } label: {
+                            VStack(spacing: 5) {
+                                ZStack {
+                                    if let thumb = packThumbnails[pack] {
+                                        Image(uiImage: thumb)
+                                            .resizable()
+                                            .scaledToFill()
+                                    } else {
+                                        Rectangle()
+                                            .fill(pack.isDarkBackdrop ? palette.studioDeckSurface : palette.surface)
+                                            .overlay(
+                                                Text(String(pack.displayName.prefix(2)))
+                                                    .font(FolioType.micro)
+                                                    .foregroundStyle(pack.isDarkBackdrop ? palette.studioSecondaryInk : palette.secondaryText)
+                                            )
+                                    }
+                                }
+                                .frame(width: 50, height: 66)
+                                .clipped()
+                                .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                        .stroke(isSelected ? palette.copperAccent : palette.border, lineWidth: isSelected ? 1.8 : hairline)
+                                )
+
+                                Text(pack.displayName)
+                                    .font(FolioType.micro)
+                                    .foregroundStyle(isSelected ? palette.copperAccent : palette.secondaryText)
+                                    .lineLimit(1)
+                            }
+                            .frame(width: 56)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("dial_style_pack_\(pack.rawValue)")
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    }
+
+                    // More long-tail layouts & paper moods
+                    Button {
+                        onOpenMoreLayouts()
+                    } label: {
+                        VStack(spacing: 5) {
+                            VStack(spacing: 4) {
+                                Image(systemName: "ellipsis")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(palette.primaryText)
+                                Text("更多")
+                                    .font(FolioType.micro)
+                                    .foregroundStyle(palette.secondaryText)
+                            }
+                            .frame(width: 50, height: 66)
+                            .background(palette.surface.opacity(0.65))
+                            .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                    .stroke(palette.border, lineWidth: hairline)
+                            )
+
+                            Text("版式 ›")
+                                .font(FolioType.micro)
+                                .foregroundStyle(palette.secondaryText)
+                        }
+                        .frame(width: 56)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("dial_style_more_button")
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+    }
+
+    // MARK: - Tab 2: 胶片 (5 True Film Stocks + Original + Shared VernierRuler 0–100 + 细调 ›)
+
+    private var filmDialPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            // Row 1: Monospaced precision readout (e.g. `FUJI · 88`) + Fine-Tune entry
+            HStack(spacing: 8) {
+                Text(filmReadoutText)
+                    .font(FolioType.monoSemibold)
+                    .monospacedDigit()
+                    .foregroundStyle(isOriginalFilmSelected ? palette.secondaryText : palette.copperAccent)
+                    .accessibilityIdentifier("dial_film_readout")
+
+                Text(isOriginalFilmSelected ? "数码原片" : activeFilmLUT.dialShortName)
+                    .font(FolioType.micro)
+                    .foregroundStyle(palette.secondaryText)
+
+                Spacer(minLength: 4)
+
+                Button {
+                    if let target = heroReferenceToken {
+                        onOpenDarkroom(target)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("细调 ›")
+                            .font(FolioType.label)
+                    }
+                    .foregroundStyle(palette.copperAccent)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 28)
+                    .background(palette.copperFill)
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("dial_film_finetune_button")
+            }
+
+            // Row 2: Horizontal Film Roll (Original + 5 True Film Stocks with Live Cover Thumbnails)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    filmStockCell(
+                        id: "raw",
+                        title: "原图",
+                        isSelected: isOriginalFilmSelected,
+                        thumb: filmThumbnails["raw"]
+                    ) {
+                        FolioHaptics.trigger(.detent)
+                        liveFilmStrengthPercent = 0
+                        store.setFilmIntensityScale(0.0)
+                        if store.snapshot.publishMode == .momentsGrid || store.snapshot.publishMode == .longFormZine {
+                            _ = store.applyOneTapStylePreset(.original)
+                        }
+                    }
+
+                    ForEach(ArtboardFilmLUT.flagshipStocks, id: \.rawValue) { lut in
+                        let isSelected = !isOriginalFilmSelected && (activeFilmLUT == lut)
+                        filmStockCell(
+                            id: lut.rawValue,
+                            title: lut.dialShortName,
+                            isSelected: isSelected,
+                            thumb: filmThumbnails[lut.rawValue]
+                        ) {
+                            FolioHaptics.trigger(.detent)
+                            store.setFilmLUTOverride(lut)
+                            if isOriginalFilmSelected || (draft.filmIntensityScale ?? 1.0) <= 0.05 {
+                                let targetPct = Int((activeStylePack.defaultLutIntensity * 100.0).rounded())
+                                liveFilmStrengthPercent = targetPct
+                                store.setFilmIntensityScale(Double(targetPct) / 100.0)
+                            }
+                            if store.snapshot.publishMode == .momentsGrid || store.snapshot.publishMode == .longFormZine {
+                                _ = store.applyOneTapStylePreset(lut.mappedLegacyPreset)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Row 3: Shared Physical VernierRuler for Film Concentration (0–100)
+            VernierRuler(
+                minStep: 0,
+                maxStep: 100,
+                currentStep: Double(displayedFilmStrengthPercent),
+                pitch: 6.5,
+                isBipolar: false,
+                tintMode: .monochrome,
+                inkColor: palette.primaryText,
+                needleColor: palette.copperAccent,
+                accessibilityLabelText: "胶片浓度刻度尺",
+                accessibilityValueText: "\(displayedFilmStrengthPercent)%",
+                onStepChange: { step in
+                    liveFilmStrengthPercent = step
+                    filmCommitDebounceTask?.cancel()
+                    filmCommitDebounceTask = Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 110_000_000)
+                        guard !Task.isCancelled else { return }
+                        store.setFilmIntensityScale(Double(step) / 100.0)
+                    }
+                },
+                onDragEnd: { finalStep in
+                    filmCommitDebounceTask?.cancel()
+                    liveFilmStrengthPercent = nil
+                    store.setFilmIntensityScale(Double(finalStep) / 100.0)
+                }
+            )
+            .frame(height: 36)
+            .accessibilityIdentifier("dial_film_vernier_ruler")
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
+    }
+
+    private func filmStockCell(
+        id: String,
+        title: String,
+        isSelected: Bool,
+        thumb: UIImage?,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Group {
+                    if let thumb {
+                        Image(uiImage: thumb)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Rectangle().fill(palette.ghostButtonBg)
+                    }
+                }
+                .frame(width: 44, height: 34)
+                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .stroke(isSelected ? palette.copperAccent : palette.border, lineWidth: isSelected ? 1.8 : hairline)
+                )
+
+                Text(title)
+                    .font(FolioType.micro)
+                    .foregroundStyle(isSelected ? palette.copperAccent : palette.secondaryText)
+                    .lineLimit(1)
+            }
+            .frame(width: 52)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("dial_film_stock_\(id)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    // MARK: - Tab 3: 文字 (3 Factual Candidates + Keyboard-Docked Custom Edit + Slot List)
+
+    private var textDialPanel: some View {
+        let activeTitle: String? = {
+            if let custom = draft.customTitle, !custom.isEmpty { return custom }
+            if let anchor = store.snapshot.narrativeAnchor, !anchor.isEmpty { return anchor }
+            if draft.hideAutoTitle { return nil }
+            return suggestedTitles.first
+        }()
+        let heroToken = heroReferenceToken
+        let heroNote = heroToken.flatMap { draft.notesByAssetToken[$0] } ?? ""
+        let footNote = draft.customFootNote ?? ""
+
+        return VStack(alignment: .leading, spacing: 10) {
+            // Row 1: 3 Factual Candidates + ✎ 自己写
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    ForEach(suggestedTitles.prefix(3), id: \.self) { candidate in
+                        let selected = (activeTitle == candidate)
+                        Button {
+                            FolioHaptics.trigger(.detent)
+                            store.setArtboardCustomTitle(candidate)
+                        } label: {
+                            Text(candidate)
+                                .font(selected ? FolioType.labelSemibold : FolioType.label)
+                                .foregroundStyle(selected ? palette.copperAccent : palette.primaryText)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 34)
+                                .background(selected ? palette.copperFill : palette.surface.opacity(0.75))
+                                .clipShape(Capsule())
+                                .overlay(
+                                    Capsule().stroke(selected ? palette.copperAccent : palette.border, lineWidth: selected ? 1.2 : hairline)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button {
+                        inlineTextDraft = activeTitle ?? ""
+                        withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
+                            inlineTextSlot = .posterTitle
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("自己写")
+                                .font(FolioType.labelSemibold)
+                        }
+                        .foregroundStyle(palette.copperAccent)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 34)
+                        .background(palette.copperFill)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("dial_text_custom_button")
+                }
+            }
+
+            // Row 2: All editable text slots on stage (solves fat-finger tapping on small notes)
+            HStack(spacing: 8) {
+                textSlotChip(
+                    title: "标题",
+                    preview: activeTitle ?? "未显示"
+                ) {
+                    inlineTextDraft = activeTitle ?? ""
+                    inlineTextSlot = .posterTitle
+                }
+
+                if let heroToken {
+                    textSlotChip(
+                        title: "主角旁注",
+                        preview: heroNote.isEmpty ? "添加" : heroNote
+                    ) {
+                        inlineTextDraft = heroNote
+                        inlineTextSlot = .photoNote(assetToken: heroToken)
+                    }
+                }
+
+                textSlotChip(
+                    title: "落款",
+                    preview: footNote.isEmpty ? "添加" : footNote
+                ) {
+                    inlineTextDraft = footNote
+                    inlineTextSlot = .footNote
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+    }
+
+    private func textSlotChip(title: String, preview: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(FolioType.micro)
+                    .foregroundStyle(palette.secondaryText)
+                Text(preview)
+                    .font(FolioType.label)
+                    .foregroundStyle(palette.primaryText)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(palette.surface.opacity(0.65))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(palette.border, lineWidth: hairline)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Tab 4: 导出 (Format Switcher + One-Step Save & Share + Caption + Privacy)
+
+    private var exportDialPanel: some View {
+        let hasFailure = store.exportPermissionDenied
+            || store.exportPermissionRestrictedMessage != nil
+            || store.exportFailureMessage != nil
+        let bundle = (store.pendingShareBundle?.binding == store.currentExportBindingKey) ? store.pendingShareBundle : nil
+
+        return VStack(alignment: .leading, spacing: 10) {
+            // Row 1: Compact Output Format Switcher (画报 / 多页刊 / 九宫格 / 长图)
+            HStack(spacing: 6) {
+                ForEach(PublishMode.allCases) { mode in
+                    let isSelected = (store.snapshot.publishMode == mode)
+                    Button {
+                        guard !isSelected else { return }
+                        FolioHaptics.trigger(.detent)
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.30, dampingFraction: 0.86)) {
+                            store.setPublishMode(mode)
+                        }
+                    } label: {
+                        Text(mode.shortTitle)
+                            .font(isSelected ? FolioType.labelSemibold : FolioType.label)
+                            .foregroundStyle(isSelected ? palette.copperAccent : palette.secondaryText)
+                            .frame(maxWidth: .infinity, minHeight: 32)
+                            .background(isSelected ? palette.copperFill : palette.surface.opacity(0.55))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(isSelected ? palette.copperAccent : palette.border, lineWidth: isSelected ? 1.1 : hairline)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("export_mode_\(mode.rawValue)")
+                }
+            }
+
+            // Row 2: Failure fallback OR Verified Saved state OR One-step Save & Share action
+            if hasFailure {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(
+                        store.exportPermissionRestrictedMessage
+                            ?? store.exportFailureMessage
+                            ?? "未开启相册写入权限，可直接分享成片或去设置开启。"
+                    )
+                    .font(FolioType.label)
+                    .foregroundStyle(palette.secondaryText)
+                    .lineLimit(2)
+
+                    HStack(spacing: 8) {
+                        if let verified = store.validatedShareableFileURLs(), !verified.isEmpty {
+                            Button {
+                                onOpenShareSheet()
+                            } label: {
+                                Label("直接分享成片", systemImage: "square.and.arrow.up")
+                                    .font(FolioType.labelSemibold)
+                                    .frame(maxWidth: .infinity, minHeight: 42)
+                                    .background(palette.copperFill)
+                                    .foregroundStyle(palette.copperAccent)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .stroke(palette.copperAccent, lineWidth: 1.0)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        if store.exportPermissionDenied {
+                            Button("去设置开启") {
+                                onOpenSystemSettings()
+                            }
+                            .font(FolioType.labelSemibold)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 42)
+                            .background(palette.ghostButtonBg)
+                            .foregroundStyle(palette.primaryText)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
+                }
+            } else if showExportFeedback && hasSavedCurrentExport, let bundle {
+                HStack(spacing: 8) {
+                    Button {
+                        onOpenShareSheet()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text("已存 \(bundle.itemCount) \(bundle.unitLabel) · 立即分享")
+                                .font(FolioType.bodySemibold)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(palette.emeraldFill)
+                        .foregroundStyle(palette.emeraldText)
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .stroke(palette.emeraldStroke, lineWidth: 1.0)
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    Button("再存一份") {
+                        onTriggerRepeatSave()
+                    }
+                    .font(FolioType.label)
+                    .foregroundStyle(palette.secondaryText)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 44)
+                    .background(palette.surface.opacity(0.65))
+                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .stroke(palette.border, lineWidth: hairline)
+                    )
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Button {
+                        onTriggerSaveAndShare()
+                    } label: {
+                        HStack(spacing: 7) {
+                            if isSavingExport {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(palette.copperAccent)
+                            } else {
+                                Image(systemName: "arrow.down.to.line.compact")
+                                    .font(.system(size: 13, weight: .semibold))
+                            }
+                            Text(isSavingExport ? exportProgressMessage : exportActionTitle)
+                                .font(FolioType.bodySemibold)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(palette.copperFill)
+                        .foregroundStyle(palette.copperAccent)
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .stroke(palette.copperAccent, lineWidth: 1.1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isSavingExport)
+                    .accessibilityIdentifier("dial_export_save_share_button")
+
+                    Button {
+                        onCopyCaption()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: copiedCaptionRecently ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(copiedCaptionRecently ? "已复制" : "配文")
+                                .font(FolioType.labelSemibold)
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                        .background(copiedCaptionRecently ? palette.emeraldFill : palette.surface.opacity(0.70))
+                        .foregroundStyle(copiedCaptionRecently ? palette.emeraldText : palette.primaryText)
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .stroke(copiedCaptionRecently ? palette.emeraldStroke : palette.border, lineWidth: hairline)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            // Row 3: Prepared Caption preview + Offline privacy entry (zero stage clutter)
+            HStack(spacing: 8) {
+                Text("配文：「\(currentCaption)」")
+                    .font(FolioType.micro)
+                    .foregroundStyle(palette.secondaryText)
+                    .lineLimit(1)
+
+                if store.snapshot.publishMode != .xiaohongshuCarousel {
+                    Button("换一句") {
+                        onCycleCaptionStyle()
+                    }
+                    .font(FolioType.micro)
+                    .foregroundStyle(palette.copperAccent)
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    onOpenPrivacy()
+                } label: {
+                    Text("离线冲洗 · 隐私 ›")
+                        .font(FolioType.micro)
+                        .foregroundStyle(palette.secondaryText)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("privacy_zero_kb_pill")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+    }
+
+    private var exportActionTitle: String {
+        if store.isReadOnlyDemoSession {
+            return "用我的照片开始冲洗"
+        }
+        switch store.snapshot.publishMode {
+        case .artboardPoster: return "存到相册并分享 · 画报"
+        case .xiaohongshuCarousel: return "存到相册并分享 · 多页刊"
+        case .momentsGrid: return "存到相册并分享 · 九宫格"
+        case .longFormZine: return "存到相册并分享 · 长图"
+        }
+    }
+
+    // MARK: - Contextual State A: Photo Selected Bar (`钉主角 · 换一张 · 旁注 · 细调`)
+
+    private func selectedPhotoContextPanel(token: String) -> some View {
+        let isPinned = (store.snapshot.userLockedCoverToken == token)
+        let currentNote = draft.notesByAssetToken[token] ?? ""
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                photoActionButton(
+                    title: isPinned ? "松主角" : "钉主角",
+                    icon: isPinned ? "pin.slash.fill" : "pin.fill",
+                    highlighted: isPinned
+                ) {
+                    if isPinned {
+                        store.unpinArtboardHero()
+                        onShowToast("已松开主角小钉")
+                    } else {
+                        FolioHaptics.trigger(.detent)
+                        store.pinArtboardHero(assetToken: token)
+                        onShowToast("已钉住为主角")
+                    }
+                }
+
+                photoActionButton(
+                    title: "换一张",
+                    icon: "arrow.left.arrow.right",
+                    highlighted: showPhotoSwapStrip
+                ) {
+                    if replacementCandidates.isEmpty {
+                        onOpenUnselectedPool()
+                    } else {
+                        withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
+                            showPhotoSwapStrip.toggle()
+                        }
+                    }
+                }
+
+                photoActionButton(
+                    title: currentNote.isEmpty ? "旁注" : "改旁注",
+                    icon: "text.bubble",
+                    highlighted: !currentNote.isEmpty
+                ) {
+                    inlineTextDraft = currentNote
+                    withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
+                        inlineTextSlot = .photoNote(assetToken: token)
+                    }
+                }
+
+                photoActionButton(
+                    title: "细调",
+                    icon: "slider.horizontal.3",
+                    highlighted: false
+                ) {
+                    onOpenDarkroom(token)
+                }
+
+                Button {
+                    withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
+                        selectedPhotoToken = nil
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(width: 30, height: 38)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("退出照片选中态")
+            }
+
+            if showPhotoSwapStrip && !replacementCandidates.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(replacementCandidates.prefix(12), id: \.assetToken) { candidate in
+                            Button {
+                                FolioHaptics.trigger(.detent)
+                                onReplacePhoto(token, candidate.assetToken)
+                                showPhotoSwapStrip = false
+                            } label: {
+                                if let img = LocalAssetStore.shared.loadDisplayUIImage(for: candidate.assetToken, tier: .analysis) {
+                                    Image(uiImage: img)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: 48, height: 48)
+                                        .clipped()
+                                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                .stroke(palette.border, lineWidth: hairline)
+                                        )
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+    }
+
+    private func photoActionButton(
+        title: String,
+        icon: String,
+        highlighted: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .semibold))
+                Text(title)
+                    .font(FolioType.micro)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, minHeight: 42)
+            .background(highlighted ? palette.copperFill : palette.surface.opacity(0.65))
+            .foregroundStyle(highlighted ? palette.copperAccent : palette.primaryText)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(highlighted ? palette.copperAccent : palette.border, lineWidth: highlighted ? 1.1 : hairline)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Contextual State B: Keyboard-Docked Inline Text Editor (Replaces 230pt Sheet)
+
+    private func inlineKeyboardTextBar(slot: FolioInlineTextSlot) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if slot == .posterTitle && !suggestedTitles.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(suggestedTitles.prefix(3), id: \.self) { cand in
+                            Button {
+                                FolioHaptics.trigger(.detent)
+                                inlineTextDraft = cand
+                                onCommitInlineText(slot, cand)
+                                inlineTextSlot = nil
+                            } label: {
+                                Text(cand)
+                                    .font(FolioType.label)
+                                    .foregroundStyle(palette.primaryText)
+                                    .padding(.horizontal, 10)
+                                    .frame(minHeight: 30)
+                                    .background(palette.surface.opacity(0.8))
+                                    .clipShape(Capsule())
+                                    .overlay(Capsule().stroke(palette.border, lineWidth: hairline))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                TextField(slot.placeholder, text: $inlineTextDraft)
+                    .font(FolioType.body)
+                    .foregroundStyle(palette.primaryText)
+                    .focused($isInlineFieldFocused)
+                    .submitLabel(.done)
+                    .onSubmit {
+                        onCommitInlineText(slot, inlineTextDraft)
+                        inlineTextSlot = nil
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 40)
+                    .background(palette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(palette.copperAccent, lineWidth: 1.0)
+                    )
+
+                if !inlineTextDraft.isEmpty {
+                    Button {
+                        inlineTextDraft = ""
+                        onCommitInlineText(slot, "")
+                        inlineTextSlot = nil
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(palette.secondaryText)
+                            .frame(width: 36, height: 40)
+                            .background(palette.surface.opacity(0.65))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清空并收起")
+                }
+
+                Button("完成") {
+                    onCommitInlineText(slot, inlineTextDraft)
+                    inlineTextSlot = nil
+                }
+                .font(FolioType.labelSemibold)
+                .foregroundStyle(palette.copperAccent)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 40)
+                .background(palette.copperFill)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+    }
+
+    // MARK: - Live Film-Stock Preview Thumbnails (True 33^3 LUT Render on Hero Frame)
+
+    private func loadFilmStockThumbnails() async {
+        guard let token = heroReferenceToken else {
+            filmThumbnails = [:]
+            loadedFilmThumbToken = nil
+            return
+        }
+        if loadedFilmThumbToken == token && filmThumbnails.count >= ArtboardFilmLUT.flagshipStocks.count + 1 {
+            return
+        }
+
+        let generated: [String: UIImage] = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard let baseCG = LocalAssetStore.shared.loadDownsampledCGImage(for: token, tier: .analysis)
+                else {
+                    continuation.resume(returning: [:])
+                    return
+                }
+                var map: [String: UIImage] = ["raw": UIImage(cgImage: baseCG)]
+                for lut in ArtboardFilmLUT.flagshipStocks {
+                    let previewGrade = ArtboardPhotoGrade(
+                        lut: lut,
+                        lutIntensity: 0.90,
+                        lutStrengthScale: 1.0,
+                        proMistBloom: 0.14,
+                        agxRollOff: 0.28,
+                        halation: lut == .cinema2383TealAmber ? 0.30 : nil,
+                        halationThreshold: lut == .cinema2383TealAmber ? 0.72 : nil,
+                        grain: lut == .ilfordHP5Darkroom ? 0.22 : 0.08
+                    )
+                    let graded = ArtboardNativeRenderer.shared.applyGrade(
+                        previewGrade,
+                        to: baseCG,
+                        cacheKeyPrefix: "dial_thumb_\(token)_\(lut.rawValue)",
+                        renderScale: 0.25
+                    )
+                    map[lut.rawValue] = UIImage(cgImage: graded)
+                }
+                continuation.resume(returning: map)
+            }
+        }
+
+        guard !Task.isCancelled, token == heroReferenceToken else { return }
+        filmThumbnails = generated
+        loadedFilmThumbToken = token
+    }
+}
+
+/// Clean secondary sheet for long-tail editorial layouts (小票单 / 拍立得 / 胶片印样 / 萌宠记 / 标本陈列 / 双联画册...)
+/// and 3 explicit paper tone swatches (keeps the primary screen completely free of 13-capsule clutter).
+public struct FolioMoreLayoutsSheet: View {
+    @ObservedObject public var store: SurfaceStore
+    public let palette: DarkroomPalette
+    public let onRequestCustomCompose: (() -> Void)?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.displayScale) private var displayScale
+
+    public init(
+        store: SurfaceStore,
+        palette: DarkroomPalette,
+        onRequestCustomCompose: (() -> Void)? = nil
+    ) {
+        self.store = store
+        self.palette = palette
+        self.onRequestCustomCompose = onRequestCustomCompose
+    }
+
+    private var hairline: CGFloat { 1.0 / max(1.0, displayScale) }
+    private var draft: RealPhotoArtboardDraft { store.snapshot.resolvedArtboardDraft() }
+
+    private var longTailLayouts: [RealPhotoArtboardLayoutKind] {
+        let flagshipSet = Set(FolioStylePack.allCases.map(\.primaryLayout))
+        return RealPhotoArtboardLayoutKind.allCases.filter { !flagshipSet.contains($0) }
+    }
+
+    public var body: some View {
+        NavigationStack {
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 18) {
+                    // Section 1: Explicit 3 Paper Moods
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("相纸底色")
+                            .font(FolioType.labelSemibold)
+                            .foregroundStyle(palette.secondaryText)
+
+                        let moods: [(idx: Int, name: String, desc: String, color: Color)] = [
+                            (0, "温润棉纸", "自然暖白质感", palette.paperSwatchWarm),
+                            (1, "画廊素白", "清透呼吸留白", palette.paperSwatchAiry),
+                            (2, "深邃暗房", "低明度高对比", palette.paperSwatchDarkroom),
+                        ]
+                        HStack(spacing: 10) {
+                            ForEach(moods, id: \.idx) { mood in
+                                let selected = (draft.toneVariantIndex % 3) == mood.idx
+                                Button {
+                                    FolioHaptics.trigger(.detent)
+                                    store.setArtboardToneVariant(mood.idx)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Circle()
+                                            .fill(mood.color)
+                                            .frame(width: 20, height: 20)
+                                            .overlay(Circle().stroke(palette.strongBorder, lineWidth: hairline))
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(mood.name)
+                                                .font(FolioType.labelSemibold)
+                                                .foregroundStyle(selected ? palette.copperAccent : palette.primaryText)
+                                            Text(mood.desc)
+                                                .font(FolioType.micro)
+                                                .foregroundStyle(palette.secondaryText)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(10)
+                                    .background(selected ? palette.copperFill : palette.surface)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .stroke(selected ? palette.copperAccent : palette.border, lineWidth: selected ? 1.2 : hairline)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    // Section 2: Long-Tail Specialized Layouts
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("更多特色版式")
+                            .font(FolioType.labelSemibold)
+                            .foregroundStyle(palette.secondaryText)
+
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                            ForEach(longTailLayouts) { kind in
+                                let selected = (draft.stylePack == nil && draft.layoutKind == kind)
+                                Button {
+                                    FolioHaptics.trigger(.detent)
+                                    store.setArtboardLayoutKind(kind)
+                                    dismiss()
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(kind.displayTitle)
+                                            .font(FolioType.bodySemibold)
+                                            .foregroundStyle(selected ? palette.copperAccent : palette.primaryText)
+                                        Text(kind.subtitle)
+                                            .font(FolioType.micro)
+                                            .foregroundStyle(palette.secondaryText)
+                                            .lineLimit(2)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(12)
+                                    .background(selected ? palette.copperFill : palette.surface)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .stroke(selected ? palette.copperAccent : palette.border, lineWidth: selected ? 1.2 : hairline)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    if let onRequestCustomCompose {
+                        Button {
+                            dismiss()
+                            onRequestCustomCompose()
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "wand.and.stars")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(palette.copperAccent)
+                                Text("自由构图重排")
+                                    .font(FolioType.labelSemibold)
+                                    .foregroundStyle(palette.primaryText)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(palette.secondaryText)
+                            }
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .background(palette.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(palette.border, lineWidth: hairline)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(16)
+            }
+            .background(palette.canvas.ignoresSafeArea())
+            .navigationTitle("更多版式与相纸")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                        .font(FolioType.labelSemibold)
+                        .foregroundStyle(palette.copperAccent)
+                }
+            }
+        }
+    }
+}
+#endif

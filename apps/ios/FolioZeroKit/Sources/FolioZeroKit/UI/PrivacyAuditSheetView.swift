@@ -208,10 +208,10 @@ public struct PrivacyAuditSheetView: View {
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("高级与开发者选项")
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(palette.secondaryText)
                     Text("仅用于安全自检或连接自建排版服务，日常使用不用管")
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 11))
                         .foregroundStyle(palette.secondaryText.opacity(0.85))
                 }
             }
@@ -242,10 +242,10 @@ public struct PrivacyAuditSheetView: View {
             // Honest dynamic scope & permission status statement
             VStack(alignment: .leading, spacing: 6) {
                 Text(dynamicPermissionHeadline)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(palette.primaryText)
                 Text("默认不申请相册读取权限；开启近期推荐后，也只在打开 App 时于手机内整理照片，绝不上传原图或相册记录。若你主动连外部排版服务，也只会发文字说明，不包含原图。")
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 13))
                     .foregroundStyle(palette.secondaryText)
                     .lineSpacing(3)
             }
@@ -256,7 +256,7 @@ public struct PrivacyAuditSheetView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(palette.secondaryText)
                     Text("「\(anchor)」")
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(palette.primaryText)
                 }
             }
@@ -403,11 +403,11 @@ public struct PrivacyAuditSheetView: View {
                 .foregroundStyle(palette.secondaryText)
 
             Text(status.heading)
-                .font(.system(size: 14.5, weight: .semibold))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(status.tint)
 
             Text(status.detail)
-                .font(.system(size: 12.5))
+                .font(.system(size: 13))
                 .foregroundStyle(palette.bodyText)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -489,7 +489,7 @@ public struct PrivacyAuditSheetView: View {
                 )
                 if let digestPreview {
                     Text("单次内容校验码：\(digestPreview)…（任何本地修改将自动作废）")
-                        .font(.system(size: 11.5, design: .monospaced))
+                        .font(.system(size: 11, design: .monospaced))
                 }
                 if eligibleCount > 60 {
                     Text("当前照片超过 60 张，已直接在你手机里完成排版。")
@@ -669,7 +669,7 @@ public struct PrivacyAuditSheetView: View {
                 }
 
                 Text(hasLocalFile ? "仅在本机" : "示例记录")
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(palette.secondaryText)
             }
 
@@ -807,7 +807,7 @@ public struct PrivacyAuditSheetView: View {
                                 .clipShape(Capsule())
 
                                 Text(frame.sceneCategory.displayName)
-                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(palette.primaryText)
                                     .lineLimit(1)
 
@@ -862,7 +862,7 @@ public struct PrivacyAuditSheetView: View {
                     } label: {
                         HStack {
                             Text("已选中的照片（\(eligible.count) 张 · 可移到暂未选中）")
-                                .font(.system(size: 13.5, weight: .medium))
+                                .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(palette.primaryText)
                             Spacer()
                             Text(showEligibleCullManager ? "收起" : "展开")
@@ -905,7 +905,7 @@ public struct PrivacyAuditSheetView: View {
                                                 ? "封面已钉住"
                                                 : (meta?.selectionReason ?? timeText ?? "已选中")
                                         )
-                                        .font(.system(size: 11.5))
+                                        .font(.system(size: 11))
                                         .foregroundStyle(palette.secondaryText)
                                     }
 
@@ -923,7 +923,7 @@ public struct PrivacyAuditSheetView: View {
                                                 store.cullFrame(assetToken: frame.assetToken, reason: "手动移至暂未选中")
                                             }
                                         }
-                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .font(.system(size: 13, weight: .semibold))
                                         .padding(.horizontal, 12)
                                         .frame(minHeight: 34)
                                         .background(palette.ghostButtonBg)
@@ -969,7 +969,7 @@ public struct PrivacyAuditSheetView: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(palette.secondaryText)
                 Text("都还在你的相册里，FolioZero 不会删除任何照片")
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(palette.secondaryText)
             }
             .frame(maxWidth: .infinity, alignment: .center)
@@ -1083,13 +1083,13 @@ public struct PrivacyAuditSheetView: View {
                         Image(systemName: allPassed ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
                             .foregroundStyle(allPassed ? palette.emeraldText : palette.dangerText)
                         Text(allPassed ? "\(passedCount)/\(chaosResults.count) 已拦截 · 样片保持原样" : "\(passedCount)/\(chaosResults.count) 通过 · 存在异常项")
-                            .font(.system(size: 13.5, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(allPassed ? palette.emeraldText : palette.dangerText)
                         Spacer()
                         Button(showChaosDetails ? "收起" : "查看详情") {
                             showChaosDetails.toggle()
                         }
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(palette.secondaryText)
                     }
 
@@ -1105,7 +1105,7 @@ public struct PrivacyAuditSheetView: View {
                                         .font(.system(size: 13, weight: .medium))
                                         .foregroundStyle(palette.primaryText)
                                     Text(item.detail + (item.primaryErrorCode.map { " · \($0)" } ?? ""))
-                                        .font(.system(size: 11.5))
+                                        .font(.system(size: 11))
                                         .foregroundStyle(palette.secondaryText)
                                 }
                             }
@@ -1201,7 +1201,7 @@ public struct PrivacyAuditSheetView: View {
                     }
                 } label: {
                     Text(isProbingServer ? "探测中" : "保存并探测")
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .padding(.horizontal, 14)
                         .frame(minHeight: 44)
                         .background(palette.ghostButtonBg)
@@ -1219,7 +1219,7 @@ public struct PrivacyAuditSheetView: View {
 
             if let serverProbeMessage {
                 Text(serverProbeMessage)
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 13))
                     .foregroundStyle(store.serverConnected ? palette.emeraldText : palette.secondaryText)
             }
         }
@@ -1306,7 +1306,7 @@ private struct SaliencyOriginalThumb: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                Color(hex: "#161618")
+                DarkroomPalette(isDark: true).studioOverlaySurface
                 if let image {
                     let fitRect = aspectFitRect(imageSize: image.size, in: geo.size)
                     Image(uiImage: image)
@@ -1410,7 +1410,7 @@ private struct ToneRatioBarView: View {
                         Text("高光 \(pct.highlight)%")
                     }
                 }
-                .font(.system(size: 11.5, design: .monospaced))
+                .font(.system(size: 11, design: .monospaced))
                 .monospacedDigit()
                 .foregroundStyle(palette.secondaryText)
             }
@@ -1447,7 +1447,7 @@ private struct FlowTagRow: View {
             HStack(spacing: 6) {
                 ForEach(tags, id: \.self) { tag in
                     Text(tag)
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 11))
                         .foregroundStyle(palette.bodyText)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
@@ -1458,14 +1458,14 @@ private struct FlowTagRow: View {
                     Button("+\(hiddenCount)") {
                         onExpand()
                     }
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(palette.copperAccent)
                 }
             }
 
             if !ambientKeywords.isEmpty {
                 Text("环境词：\(ambientKeywords.joined(separator: " · "))")
-                    .font(.system(size: 11.5))
+                    .font(.system(size: 11))
                     .foregroundStyle(palette.secondaryText)
             }
         }

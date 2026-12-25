@@ -155,7 +155,7 @@ public struct UnselectedPoolSheetView: View {
                     }
 
                     Text(reason)
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(palette.bodyText)
                         .lineLimit(1)
 
@@ -307,7 +307,7 @@ public struct ProjectsLibrarySheetView: View {
                                         .font(.system(size: 14, weight: .medium))
                                         .foregroundStyle(palette.primaryText)
                                     Text("点上面的「新建一组」，挑几张最近喜欢的照片就行。")
-                                        .font(.system(size: 12.5))
+                                        .font(.system(size: 13))
                                         .foregroundStyle(palette.secondaryText)
                                         .multilineTextAlignment(.center)
                                 }
@@ -355,7 +355,7 @@ public struct ProjectsLibrarySheetView: View {
                                                 .font(.system(size: 15, weight: .semibold))
                                                 .foregroundStyle(palette.primaryText)
                                             Text("样刊")
-                                                .font(.system(size: 10.5, weight: .semibold))
+                                                .font(.system(size: 10, weight: .semibold))
                                                 .padding(.horizontal, 7)
                                                 .padding(.vertical, 2)
                                                 .background(palette.copperFill)
