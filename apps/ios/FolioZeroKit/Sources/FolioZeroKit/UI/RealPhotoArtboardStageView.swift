@@ -116,10 +116,7 @@ public struct RealPhotoArtboardStageView: View {
     }
 
     private var isFlagshipPackMode: Bool {
-        guard store.snapshot.curatedArtboardDocument == nil else { return false }
-        if draft.stylePack != nil { return true }
-        return FolioStylePack.allCases.contains(where: { $0.primaryLayout == draft.layoutKind })
-            || draft.layoutKind == .thisMoment
+        RealPhotoArtboardEngine.resolveEffectiveArtboardLayout(for: store.snapshot).isFlagshipPrimaryLayout
     }
 
     private var activeStylePack: FolioStylePack {
@@ -131,11 +128,12 @@ public struct RealPhotoArtboardStageView: View {
     }
 
     /// Signature for the 5-pack swipe carousel (excludes `stylePack`/`layoutKind`/`toneVariantIndex` so swiping stays instant).
+    /// Includes grain & projectRevision so grain-only darkroom adjustments refresh immediately.
     private var sharedPackInputSignature: String {
         let framesPart = store.snapshot.eligibleFrames.map { f in
             let g = f.manualGrade ?? .neutral
             let mono = store.snapshot.monochromeAssets.contains(f.assetToken) ? 1 : 0
-            return "\(f.assetToken):\(mono):\(g.tempDeltaK):\(Int(g.contrast * 100)):\(Int(g.fade * 100)):\(Int((g.exposureEv ?? 0) * 100))"
+            return "\(f.assetToken):\(mono):\(g.tempDeltaK):\(Int((g.contrast * 100).rounded())):\(Int((g.fade * 100).rounded())):\(Int((g.grain * 100).rounded())):\(Int(((g.exposureEv ?? 0) * 100).rounded()))"
         }.joined(separator: ",")
         let notesPart = draft.notesByAssetToken.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ";")
         let lutPart = draft.filmLUTOverride?.rawValue ?? ""
@@ -143,6 +141,7 @@ public struct RealPhotoArtboardStageView: View {
         let quartzPart = draft.isQuartzDateImprintEnabled ? "Q1" : "Q0"
         return [
             store.snapshot.tripId,
+            "r\(store.snapshot.projectRevision)",
             store.snapshot.userLockedCoverToken ?? "",
             draft.selectedTokens.joined(separator: ","),
             notesPart,
@@ -347,23 +346,13 @@ public struct RealPhotoArtboardStageView: View {
         .accessibilityIdentifier("flagship_style_pack_carousel")
     }
 
-    // MARK: - Minimal Single-Line Indicator Below Canvas (`● ○ ○ ○ ○  富士封面刊`)
+    // MARK: - Minimal Single-Line Label Below Canvas (Top Bar carries `流派 X / 5`, footer keeps style name clean)
 
     private var minimalStageIndicatorRow: some View {
         let currentPack = scrolledPack ?? activeStylePack
 
-        return HStack(spacing: 10) {
+        return HStack(spacing: 8) {
             if isFlagshipPackMode {
-                HStack(spacing: 5) {
-                    ForEach(FolioStylePack.allCases) { pack in
-                        let isCurrent = (pack == currentPack)
-                        Capsule()
-                            .fill(isCurrent ? palette.copperAccent : palette.secondaryText.opacity(0.35))
-                            .frame(width: isCurrent ? 14 : 5, height: 5)
-                            .animation(reduceMotion ? .none : .easeOut(duration: 0.20), value: currentPack)
-                    }
-                }
-
                 Text(currentPack.displayName)
                     .font(FolioType.micro)
                     .tracking(FolioType.microTracking)

@@ -55,6 +55,53 @@ public struct OfflineArtboardDeckResult: Sendable {
     }
 }
 
+/// Strict signature & generation guard preventing stale multi-page deck async callbacks from overwriting
+/// newer style packs' page count, page images, or cover thumbnails.
+public struct DeckRenderRevisionGuard: Sendable, Equatable {
+    public private(set) var activeSignature: String = ""
+    public private(set) var activeGeneration: UInt64 = 0
+    public private(set) var activePack: FolioStylePack = .fujiCover
+    public private(set) var committedPageCount: Int?
+    public private(set) var committedPageVersions: [Int: UInt64] = [:]
+
+    public init() {}
+
+    @discardableResult
+    public mutating func beginRender(signature: String, pack: FolioStylePack) -> UInt64 {
+        activeGeneration &+= 1
+        activeSignature = signature
+        activePack = pack
+        committedPageCount = nil
+        committedPageVersions = [:]
+        return activeGeneration
+    }
+
+    public mutating func reset() {
+        activeGeneration &+= 1
+        activeSignature = ""
+        committedPageCount = nil
+        committedPageVersions = [:]
+    }
+
+    public func canCommit(signature: String, generation: UInt64) -> Bool {
+        signature == activeSignature && generation == activeGeneration
+    }
+
+    @discardableResult
+    public mutating func commitPageCount(_ count: Int, signature: String, generation: UInt64) -> Bool {
+        guard canCommit(signature: signature, generation: generation) else { return false }
+        committedPageCount = max(1, count)
+        return true
+    }
+
+    @discardableResult
+    public mutating func commitPage(index: Int, signature: String, generation: UInt64) -> Bool {
+        guard canCommit(signature: signature, generation: generation) else { return false }
+        committedPageVersions[index] = generation
+        return true
+    }
+}
+
 extension RealPhotoArtboardEngine {
     /// Minimum eligible non-junk photo count for automatic offline multi-page zine deck mode.
     public static let offlineDeckMinPhotoCount: Int = 5
@@ -64,6 +111,25 @@ extension RealPhotoArtboardEngine {
     /// True when the snapshot has no cloud/curated deck and meets the 5-photo threshold for offline native multi-page zine mode.
     public static func shouldUseOfflineNativeDeck(for snapshot: FolioSnapshot) -> Bool {
         snapshot.curatedArtboardDeck == nil && snapshot.eligibleFrames.count >= offlineDeckMinPhotoCount
+    }
+
+    /// Single source of truth for multi-page deck count across Top Bar, Export Caption, and Gallery Wall.
+    /// NEVER invents a fake page count via `ceil(count / 2)` before real deck outputs are computed.
+    public static func resolvedDeckPageCount(
+        for snapshot: FolioSnapshot,
+        renderedPageCount: Int?
+    ) -> Int? {
+        if let deck = snapshot.curatedArtboardDeck, !deck.pages.isEmpty {
+            return deck.pages.count
+        }
+        if shouldUseOfflineNativeDeck(for: snapshot) {
+            if let rendered = renderedPageCount, rendered > 0 {
+                return rendered
+            }
+            return nil
+        }
+        let slides = snapshot.plannedCarouselSlides().count
+        return slides > 0 ? slides : nil
     }
 
     /// Fast O(N) set of active photo tokens included in the current Carousel / Multi-Page Deck tab.

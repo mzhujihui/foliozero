@@ -809,3 +809,125 @@ public enum BuiltInFixtures {
         ])
     }
 }
+
+// MARK: - P0-2 Honest First-Launch Flagship Samples (100% Rendered by Core Engine & Reproducible by Users)
+
+/// Entry point from which the user taps "用这种冲我的照片" on a first-launch sample.
+public enum FirstLaunchSampleEntry: String, Sendable, Equatable {
+    case galleryWallCard
+    case sampleDetailSheet
+}
+
+/// First-launch flagship sample backed directly by `RealPhotoArtboardEngine` + `FolioStylePack`.
+/// Guarantees that what the user sees on cold launch is 100% reproducible on their own photos.
+public struct FolioHonestFirstLaunchSample: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let stylePack: FolioStylePack
+    public let title: String
+    public let styleTag: String
+    public let subtitle: String
+    public let demoKind: BuiltInFixtures.DemoShowcaseKind
+    public let sampleFrameTokens: [String]
+    public let customTitle: String
+
+    /// Unified photo count rule surfaced before entering the system photo picker.
+    public static let photoCountRuleHint: String = "选 1–4 张做单页海报，5 张起自动编排多页画刊"
+    public static let photoCountRuleFootnote: String = "以可用清晰照片为准 · 原图不出手机"
+
+    /// The 3 flagship reproducible styles shown on the First-Launch Gallery Wall:
+    /// 1) 富士封面刊  2) 弥散光影集  3) 王家卫暗房
+    public static let flagshipSamples: [FolioHonestFirstLaunchSample] = [
+        FolioHonestFirstLaunchSample(
+            id: "honest_fuji_cover",
+            stylePack: .fujiCover,
+            title: "午后杉木",
+            styleTag: "富士封面刊",
+            subtitle: "富士负片 · 满幅画中画 · 三层刊头",
+            demoKind: .kyotoFullWalk,
+            sampleFrameTokens: [
+                BuiltInFixtures.heroToken,
+                BuiltInFixtures.coffeeToken,
+                BuiltInFixtures.matchaToken,
+            ],
+            customTitle: "午后杉木"
+        ),
+        FolioHonestFirstLaunchSample(
+            id: "honest_atmospheric_plate",
+            stylePack: .atmosphericPlate,
+            title: "清水与斜阳",
+            styleTag: "弥散光影集",
+            subtitle: "柯达暖阳 · 弥散光晕底 · 悬浮相纸",
+            demoKind: .concreteAndSun,
+            sampleFrameTokens: [
+                BuiltInFixtures.archToken,
+                BuiltInFixtures.coffeeToken,
+                BuiltInFixtures.bambooToken,
+            ],
+            customTitle: "清水与斜阳"
+        ),
+        FolioHonestFirstLaunchSample(
+            id: "honest_wong_kar_wai_darkroom",
+            stylePack: .wongKarWaiDarkroom,
+            title: "雨夜电车",
+            styleTag: "王家卫暗房",
+            subtitle: "电影2383 · 宽银幕叠帧 · 朱红光晕",
+            demoKind: .rainyNightCinema,
+            sampleFrameTokens: [
+                BuiltInFixtures.nightToken,
+                BuiltInFixtures.tramToken,
+                BuiltInFixtures.rainWindowToken,
+            ],
+            customTitle: "雨夜电车"
+        ),
+    ]
+
+    /// Single source of truth ensuring the gallery card CTA and sample detail sheet CTA
+    /// ALWAYS pass the exact same `FolioStylePack` into the photo picker flow.
+    public static func resolvedStylePack(
+        for sample: FolioHonestFirstLaunchSample,
+        entry: FirstLaunchSampleEntry
+    ) -> FolioStylePack {
+        _ = entry
+        return sample.stylePack
+    }
+
+    /// Builds a real `FolioSnapshot` directly rendered by `RealPhotoArtboardEngine.buildArtboard(from:)`.
+    public func makeSnapshot() -> FolioSnapshot {
+        let allFrames = BuiltInFixtures.kyotoFrames()
+        let byToken = Dictionary(uniqueKeysWithValues: allFrames.map { ($0.assetToken, $0) })
+        let frames: [SemanticFrame] = sampleFrameTokens.enumerated().compactMap { idx, tok in
+            guard var f = byToken[tok] else { return nil }
+            f.isCulled = false
+            f.locked = (idx == 0)
+            f.manualGrade = nil
+            return f
+        }
+        let allMeta = BuiltInFixtures.kyotoLocalMetadata()
+        let allowed = Set(frames.map(\.assetToken))
+        let meta = allMeta.filter { allowed.contains($0.key) }
+        var draft = RealPhotoArtboardDraft(
+            layoutKind: stylePack.primaryLayout,
+            selectedTokens: frames.map(\.assetToken),
+            customTitle: customTitle,
+            toneVariantIndex: stylePack.defaultToneVariant,
+            stylePack: stylePack,
+            enableQuartzDateImprint: stylePack == .wongKarWaiDarkroom
+        )
+        draft.filmLUTOverride = nil
+        return FolioSnapshot(
+            tripId: "first_launch_\(id)",
+            threadId: "thread_first_launch_\(id)",
+            surfaceId: "surf_first_launch_\(id)",
+            title: title,
+            narrativeAnchor: title,
+            narrativeStyle: .editorialClassic,
+            publishMode: .artboardPoster,
+            frames: frames,
+            palette: BuiltInFixtures.showcasePalette(for: demoKind),
+            userLockedCoverToken: frames.first?.assetToken,
+            frameLocalMetadata: meta,
+            projectRevision: 1,
+            artboardDraft: draft
+        )
+    }
+}

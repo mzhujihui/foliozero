@@ -52,8 +52,9 @@ public struct FolioZeroRootView: View {
     @State var activeDialTab: FolioDialTab? = nil
     @State var isShowingContactSheet: Bool = false
     @State var activeMultiPageIndex: Int = 1
-    @State var activeMultiPageTotal: Int = 1
+    @State var activeMultiPageTotal: Int? = nil
     @State var pendingShowcasePreferredPack: FolioStylePack? = nil
+    @State var activeHonestSample: FolioHonestFirstLaunchSample? = nil
     @State var inlineTextSlot: FolioInlineTextSlot? = nil
     @State var inlineTextDraft: String = ""
     @State var highlightedTextTarget: ArtboardEditableTextTarget? = nil
@@ -227,6 +228,19 @@ public struct FolioZeroRootView: View {
         return all[copyStyleIndex % all.count]
     }
 
+    /// Authoritative real page count for the active multi-page deck (shared by Top Bar, Export Caption, and Gallery Wall).
+    var resolvedCurrentMultiPageTotal: Int? {
+        let cached = activeMultiPageTotal ?? store.resolvedDeckPageCountByProject[store.snapshot.tripId]
+        return RealPhotoArtboardEngine.resolvedDeckPageCount(
+            for: store.snapshot,
+            renderedPageCount: cached
+        )
+    }
+
+    var isImportInProgress: Bool {
+        store.streamingImportPreview != nil || recommendationController.activeImportProgress != nil
+    }
+
     var currentPreparedCaption: String {
         switch store.snapshot.publishMode {
         case .artboardPoster:
@@ -263,7 +277,7 @@ public struct FolioZeroRootView: View {
                     narrativeAnchor: store.snapshot.narrativeAnchor,
                     title: store.snapshot.title,
                     frames: capped,
-                    slideCount: max(3, min(9, (capped.count + 1) / 2)),
+                    slideCount: resolvedCurrentMultiPageTotal,
                     totalInputCount: store.snapshot.frames.count,
                     localMetadata: store.snapshot.frameLocalMetadata,
                     isBuiltInDemo: store.snapshot.isBuiltInDemo
@@ -274,7 +288,7 @@ public struct FolioZeroRootView: View {
                 narrativeAnchor: store.snapshot.narrativeAnchor,
                 title: store.snapshot.title,
                 frames: currentCarouselSlides.flatMap(\.frames),
-                slideCount: max(1, currentCarouselSlides.count),
+                slideCount: resolvedCurrentMultiPageTotal,
                 totalInputCount: store.snapshot.frames.count,
                 localMetadata: store.snapshot.frameLocalMetadata,
                 isBuiltInDemo: store.snapshot.isBuiltInDemo
@@ -338,9 +352,20 @@ public struct FolioZeroRootView: View {
                         onInspectShowcasePack: { pack in
                             activeArtboardPack = pack
                         },
-                        onUseShowcaseStyleForMyPhotos: { pack in
-                            pendingShowcasePreferredPack = preferredStylePack(forShowcasePackId: pack.id)
+                        onInspectHonestSample: { sample in
+                            activeHonestSample = sample
+                        },
+                        onUseHonestSampleStyle: { sample, entry in
+                            pendingShowcasePreferredPack = FolioHonestFirstLaunchSample.resolvedStylePack(
+                                for: sample,
+                                entry: entry
+                            )
                             openPhotoPicker(createNewProject: true)
+                        },
+                        onOpenConceptGallery: {
+                            if let firstPack = ArtboardShowcaseStore.shared.packs.first {
+                                activeArtboardPack = firstPack
+                            }
                         },
                         onOpenPrivacy: {
                             showPrivacySheet = true
@@ -509,6 +534,8 @@ public struct FolioZeroRootView: View {
             inlineTextSlot = nil
             activeDialTab = nil
             isShowingContactSheet = false
+            activeMultiPageIndex = 1
+            activeMultiPageTotal = nil
             cachedPackThumbnails = [:]
             showCompletionCard = false
             copiedCaptionRecently = false
@@ -535,13 +562,25 @@ public struct FolioZeroRootView: View {
             selectedPhotoItems = []
             startManualPhotoImport(itemsSnapshot, createNewProject: createNew)
         }
+        .fullScreenCover(item: $activeHonestSample) { sample in
+            HonestFlagshipSampleDetailView(
+                sample: sample,
+                palette: palette,
+                onUseThisStyle: { chosenSample, entry in
+                    pendingShowcasePreferredPack = FolioHonestFirstLaunchSample.resolvedStylePack(
+                        for: chosenSample,
+                        entry: entry
+                    )
+                    openPhotoPicker(createNewProject: true)
+                }
+            )
+        }
         .fullScreenCover(item: $activeArtboardPack) { pack in
+            // Concept Gallery ("灵感展 · 概念预览"): intentionally omits "用这种冲我的照片" CTA to prevent expectation mismatch.
             ArtboardShowcaseView(
                 pack: pack,
                 palette: palette,
-                onUseMyPhotos: {
-                    openPhotoPicker(createNewProject: true)
-                }
+                onUseMyPhotos: nil
             )
         }
         .fullScreenCover(item: $fineTuneTarget) { item in
@@ -714,13 +753,33 @@ public struct FolioZeroRootView: View {
                 .folioSheetChrome(palette: palette, detents: [.medium])
         }
         .sheet(item: $sharePayload) { payload in
-            SystemShareSheetView(activityItems: payload.fileURLs) { completed in
-                if completed {
-                    presentToast("发出去啦")
+            SystemShareSheetView(
+                activityItems: payload.fileURLs,
+                onCompleteWithActivity: { activityType, completed in
+                    guard completed else { return }
+                    presentToast(Self.honestShareCompletionToast(for: activityType))
                 }
-            }
+            )
             .ignoresSafeArea()
         }
+    }
+
+    static func honestShareCompletionToast(for activityType: UIActivity.ActivityType?) -> String {
+        guard let activityType else { return "已完成操作" }
+        if activityType == .saveToCameraRoll {
+            return "已存入系统相册"
+        }
+        if activityType == .copyToPasteboard {
+            return "已复制成片"
+        }
+        if activityType == .airDrop {
+            return "已通过隔空投送分享"
+        }
+        let raw = activityType.rawValue.lowercased()
+        if raw.contains("savetofiles") || raw.contains("documentmanager") || raw.contains("files") {
+            return "已存到「文件」"
+        }
+        return "已交由系统完成分享"
     }
 
     func preferredStylePack(forShowcasePackId packId: String) -> FolioStylePack {

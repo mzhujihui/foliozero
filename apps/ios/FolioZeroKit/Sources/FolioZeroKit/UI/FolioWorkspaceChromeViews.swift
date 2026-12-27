@@ -243,25 +243,26 @@ extension FolioZeroRootView {
                     .padding(.horizontal, 8)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 } else if let banner = store.statusBanner,
-                          store.canUndo,
-                          let undoLabel = store.lastUndoActionLabel,
+                          !banner.isEmpty,
                           inlineTextSlot == nil
                 {
                     HStack(spacing: 10) {
                         Text(banner)
                             .font(FolioType.label)
                             .foregroundStyle(chromePalette.primaryText)
-                            .lineLimit(1)
+                            .lineLimit(2)
                         Spacer(minLength: 4)
-                        Button(undoLabel) {
-                            _ = store.undoLastAction()
+                        if store.canUndo, let undoLabel = store.lastUndoActionLabel {
+                            Button(undoLabel) {
+                                _ = store.undoLastAction()
+                            }
+                            .font(FolioType.labelSemibold)
+                            .foregroundStyle(chromePalette.copperAccent)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 30)
+                            .background(chromePalette.copperFill)
+                            .clipShape(Capsule())
                         }
-                        .font(FolioType.labelSemibold)
-                        .foregroundStyle(chromePalette.copperAccent)
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 30)
-                        .background(chromePalette.copperFill)
-                        .clipShape(Capsule())
                         Button {
                             store.setStatusBanner(nil)
                         } label: {
@@ -305,6 +306,7 @@ extension FolioZeroRootView {
                     hasSavedCurrentExport: !store.isReadOnlyDemoSession && store.hasAlreadySavedCurrentExport(),
                     copiedCaptionRecently: copiedCaptionRecently,
                     showExportFeedback: showCompletionCard,
+                    isImportLocked: isImportInProgress,
                     onSelectStylePack: { pack in
                         store.setStylePack(pack)
                     },
@@ -324,11 +326,18 @@ extension FolioZeroRootView {
                         commitInlineDialText(slot: slot, rawText: text)
                     },
                     onTriggerSaveAndShare: {
-                        handleDialExportTap()
+                        handleDialSaveToPhotosTap()
+                    },
+                    onTriggerDirectShare: {
+                        handleDialDirectShareTap()
                     },
                     onTriggerRepeatSave: {
-                        shouldAutoShareAfterSave = true
+                        shouldAutoShareAfterSave = false
                         triggerShutterAndSave(forceRepeatWrite: true)
+                    },
+                    onRetryExport: {
+                        store.invalidateTransientExportState()
+                        handleDialSaveToPhotosTap()
                     },
                     onOpenShareSheet: {
                         if let verifiedURLs = store.validatedShareableFileURLs() {
@@ -465,7 +474,8 @@ extension FolioZeroRootView {
         highlightedTextTarget = nil
     }
 
-    private func handleDialExportTap() {
+    private func handleDialSaveToPhotosTap() {
+        guard !isImportInProgress else { return }
         if Date() < importReturnGuardUntil { return }
         if store.isReadOnlyDemoSession {
             openPhotoPicker(createNewProject: true)
@@ -487,15 +497,26 @@ extension FolioZeroRootView {
             presentToast("已切至 \(preflight.recommendedSlideCount) 页多页刊以保清晰")
             return
         }
-        if store.hasAlreadySavedCurrentExport(), let verified = store.validatedShareableFileURLs() {
-            sharePayload = SharePayloadItem(fileURLs: verified)
-            return
-        }
-        shouldAutoShareAfterSave = true
+        shouldAutoShareAfterSave = false
         triggerShutterAndSave(forceRepeatWrite: false)
     }
 
+    private func handleDialDirectShareTap() {
+        guard !isImportInProgress else { return }
+        if Date() < importReturnGuardUntil { return }
+        if store.isReadOnlyDemoSession {
+            openPhotoPicker(createNewProject: true)
+            return
+        }
+        if let verified = store.validatedShareableFileURLs(), !verified.isEmpty {
+            sharePayload = SharePayloadItem(fileURLs: verified)
+            return
+        }
+        triggerDirectShareForCurrentMode()
+    }
+
     private func triggerShutterAndSave(forceRepeatWrite: Bool) {
+        guard !isImportInProgress else { return }
         FolioHaptics.trigger(.shutter)
         if !reduceMotion {
             exportShutterBounce = true
@@ -507,30 +528,33 @@ extension FolioZeroRootView {
         triggerDirectSaveForCurrentMode(forceRepeatWrite: forceRepeatWrite)
     }
 
-    // MARK: - Minimal 52pt Symmetrical Top Bar (`‹ 画廊 | 01 / 05 | ⋯`, Zero Format Tabs!)
+    // MARK: - Minimal 52pt Symmetrical Top Bar (`‹ 画廊 | 流派 X / 5 or 第 1 / 4 页 | ⋯`)
 
     private var isMultiPageContactSheetCapable: Bool {
         store.snapshot.publishMode == .xiaohongshuCarousel
-            && (activeMultiPageTotal > 1
-                || RealPhotoArtboardEngine.shouldUseOfflineNativeDeck(for: store.snapshot)
-                || (store.snapshot.curatedArtboardDeck?.pages.count ?? 0) > 1)
+            && (resolvedCurrentMultiPageTotal ?? 0) > 1
     }
 
     private var topBarCenterReadoutText: String {
         switch store.snapshot.publishMode {
         case .artboardPoster:
-            let draft = store.snapshot.resolvedArtboardDraft()
-            let pack = draft.stylePack ?? FolioStylePack.inferred(from: draft.layoutKind)
-            let idx = (FolioStylePack.allCases.firstIndex(of: pack) ?? 0) + 1
-            return String(format: "%02d / %02d", idx, FolioStylePack.allCases.count)
+            let spec = RealPhotoArtboardEngine.resolveEffectiveArtboardLayout(for: store.snapshot)
+            if spec.isFlagshipPrimaryLayout {
+                let pack = spec.stylePack ?? FolioStylePack.inferred(from: spec.layoutKind)
+                let idx = (FolioStylePack.allCases.firstIndex(of: pack) ?? 0) + 1
+                return "流派 \(idx) / \(FolioStylePack.allCases.count)"
+            }
+            return "版式 · \(spec.layoutKind.displayTitle)"
         case .xiaohongshuCarousel:
-            let total = max(1, activeMultiPageTotal)
-            let cur = min(max(1, activeMultiPageIndex), total)
-            return String(format: "%02d / %02d", cur, total)
+            if let total = resolvedCurrentMultiPageTotal, total > 0 {
+                let cur = min(max(1, activeMultiPageIndex), total)
+                return "第 \(cur) / \(total) 页"
+            }
+            return "多页画刊"
         case .momentsGrid:
-            return String(format: "%02d 宫格", max(1, currentMomentsCells.count))
+            return "九宫格 · \(max(1, currentMomentsCells.count)) 张"
         case .longFormZine:
-            return String(format: "%02d 长图", max(1, store.snapshot.eligibleFrames.count))
+            return "长图 · \(max(1, store.snapshot.eligibleFrames.count)) 张"
         }
     }
 

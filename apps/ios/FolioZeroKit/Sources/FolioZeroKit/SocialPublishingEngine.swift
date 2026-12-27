@@ -1062,7 +1062,7 @@ public enum SocialCopyGenerator {
         narrativeAnchor: String?,
         title: String,
         frames: [SemanticFrame],
-        slideCount: Int,
+        slideCount: Int?,
         totalInputCount: Int? = nil,
         localMetadata: [String: FrameLocalMetadata] = [:],
         isBuiltInDemo: Bool? = nil
@@ -1070,6 +1070,7 @@ public enum SocialCopyGenerator {
         _ = totalInputCount
         let eligible = frames.filter { !$0.isCulled }
         let count = max(1, eligible.count)
+        let verifiedPageCount: Int? = (slideCount ?? 0) > 0 ? slideCount : nil
         let nightCount = eligible.filter { $0.sceneCategory == .nightScene }.count
         let portraitCount = eligible.filter { $0.sceneCategory == .portrait || $0.containsPortrait == true }.count
         let goldenCount = eligible.filter { $0.sceneCategory == .goldenHour }.count
@@ -1086,14 +1087,14 @@ public enum SocialCopyGenerator {
             let demoAnchor = anchor ?? "午后杉木与斜阳"
             switch style {
             case .minimal:
-                postTitle = "\(demoAnchor)｜把这一程翻成 \(slideCount) 页"
+                postTitle = verifiedPageCount.map { "\(demoAnchor)｜把这一程翻成 \($0) 页" } ?? "\(demoAnchor)｜这一程的多页画刊"
                 body = "沿着老街慢慢走完的一天，从午后的木檐光影走到入夜的灯笼。\n翻着这 \(count) 张照片，好像风又吹过一遍。"
             case .atmosphere:
-                postTitle = "\(demoAnchor) · \(slideCount) 页小记"
+                postTitle = verifiedPageCount.map { "\(demoAnchor) · \($0) 页小记" } ?? "\(demoAnchor) · 画刊小记"
                 body = "留白多一点，光影就慢下来了。\n这 \(count) 张，够记住这一天。"
             case .whitespace:
                 postTitle = "攒了 \(count) 张「\(demoAnchor)」发个存档"
-                body = "从白天逛到天黑，每张都舍不得删，干脆整理成 \(slideCount) 页慢慢翻。"
+                body = verifiedPageCount.map { "从白天逛到天黑，每张都舍不得删，干脆整理成 \($0) 页慢慢翻。" } ?? "从白天逛到天黑，每张都舍不得删，干脆整理成画刊慢慢翻。"
             }
         } else {
             let mood = sceneMoodHint(
@@ -1114,9 +1115,17 @@ public enum SocialCopyGenerator {
                 }
                 var lines: [String] = []
                 if let timeLabel {
-                    lines.append("\(timeLabel)拍的一组照片，整理出这 \(count) 张，翻成 \(slideCount) 页留个档。")
+                    if let pages = verifiedPageCount {
+                        lines.append("\(timeLabel)拍的一组照片，整理出这 \(count) 张，翻成 \(pages) 页留个档。")
+                    } else {
+                        lines.append("\(timeLabel)拍的一组照片，整理出这 \(count) 张，收成画刊留个档。")
+                    }
                 } else {
-                    lines.append("翻了翻相册，把这 \(count) 张喜欢的瞬间收成 \(slideCount) 页。")
+                    if let pages = verifiedPageCount {
+                        lines.append("翻了翻相册，把这 \(count) 张喜欢的瞬间收成 \(pages) 页。")
+                    } else {
+                        lines.append("翻了翻相册，把这 \(count) 张喜欢的瞬间收成一本画刊。")
+                    }
                 }
                 if let mood {
                     lines.append(mood)
@@ -1125,7 +1134,7 @@ public enum SocialCopyGenerator {
 
             case .atmosphere: // 克制
                 if let anchor {
-                    postTitle = "\(anchor) · \(slideCount) 页"
+                    postTitle = verifiedPageCount.map { "\(anchor) · \($0) 页" } ?? "\(anchor) · 画刊"
                 } else if let timeLabel {
                     postTitle = "\(timeLabel) · 留此 \(count) 帧"
                 } else {
@@ -1148,9 +1157,17 @@ public enum SocialCopyGenerator {
                 }
                 var lines: [String] = []
                 if let timeLabel {
-                    lines.append("\(timeLabel)攒下来的 \(count) 张，每张都挺喜欢，凑成 \(slideCount) 页刚好够翻。")
+                    if let pages = verifiedPageCount {
+                        lines.append("\(timeLabel)攒下来的 \(count) 张，每张都挺喜欢，凑成 \(pages) 页刚好够翻。")
+                    } else {
+                        lines.append("\(timeLabel)攒下来的 \(count) 张，每张都挺喜欢，整理成画刊刚好够翻。")
+                    }
                 } else {
-                    lines.append("挑了 \(count) 张舍不得沉底的照片，拼成 \(slideCount) 页发出来透透气。")
+                    if let pages = verifiedPageCount {
+                        lines.append("挑了 \(count) 张舍不得沉底的照片，拼成 \(pages) 页发出来透透气。")
+                    } else {
+                        lines.append("挑了 \(count) 张舍不得沉底的照片，收成画刊发出来透透气。")
+                    }
                 }
                 if let mood {
                     lines.append(mood)

@@ -732,7 +732,7 @@ public struct ArtboardShowcaseView: View {
             .accessibilityLabel("返回画廊")
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(sceneShortTitle)
+                Text("灵感展 · 概念预览 · \(sceneShortTitle)")
                     .font(FolioType.micro)
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)
@@ -1245,5 +1245,157 @@ private struct ArtboardActivityShareView: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+// MARK: - P0-2 Honest First-Launch Flagship Sample Detail View (Engine-Rendered, 100% Reproducible)
+
+public struct HonestFlagshipSampleDetailView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.displayScale) private var displayScale
+
+    public let sample: FolioHonestFirstLaunchSample
+    public let palette: DarkroomPalette
+    public let onUseThisStyle: (FolioHonestFirstLaunchSample, FirstLaunchSampleEntry) -> Void
+
+    @State private var renderedImage: UIImage?
+    @State private var isLoading: Bool = false
+
+    public init(
+        sample: FolioHonestFirstLaunchSample,
+        palette: DarkroomPalette,
+        onUseThisStyle: @escaping (FolioHonestFirstLaunchSample, FirstLaunchSampleEntry) -> Void
+    ) {
+        self.sample = sample
+        self.palette = palette
+        self.onUseThisStyle = onUseThisStyle
+    }
+
+    private var hairline: CGFloat {
+        1.0 / max(1.0, displayScale)
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Button {
+                    FolioHaptics.trigger(.detent)
+                    dismiss()
+                } label: {
+                    FolioTopBarCircleGlyph(
+                        systemName: "chevron.down",
+                        palette: palette,
+                        iconSize: 14,
+                        iconWeight: .semibold,
+                        hitAlignment: .leading
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("返回展墙")
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(sample.styleTag)
+                        .font(FolioType.micro)
+                        .foregroundStyle(palette.copperAccent)
+                    Text(sample.title)
+                        .font(FolioType.bodySemibold)
+                        .foregroundStyle(palette.primaryText)
+                }
+
+                Spacer(minLength: 8)
+            }
+            .frame(height: FolioChromeLayout.topBarHeight)
+            .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+
+            GeometryReader { geo in
+                let availW = max(160, geo.size.width - 36)
+                let availH = max(200, geo.size.height - 12)
+                let fitW = min(availW, availH * 0.75)
+                let fitH = fitW / 0.75
+
+                ZStack {
+                    if let renderedImage {
+                        Image(uiImage: renderedImage)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: fitW, height: fitH)
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            .shadow(
+                                color: Color.black.opacity(palette.isDark ? 0.54 : 0.16),
+                                radius: 22,
+                                x: 0,
+                                y: 12
+                            )
+                    } else {
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(palette.surface)
+                            .frame(width: fitW, height: fitH)
+                            .overlay(
+                                VStack(spacing: 10) {
+                                    ProgressView().tint(palette.copperAccent)
+                                    Text("正在冲洗高清样片…")
+                                        .font(FolioType.label)
+                                        .foregroundStyle(palette.secondaryText)
+                                }
+                            )
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            VStack(spacing: 10) {
+                Text(sample.subtitle)
+                    .font(FolioType.label)
+                    .foregroundStyle(palette.secondaryText)
+                    .lineLimit(1)
+
+                Text(FolioHonestFirstLaunchSample.photoCountRuleHint)
+                    .font(FolioType.micro)
+                    .foregroundStyle(palette.copperAccent)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(palette.copperFill)
+                    .clipShape(Capsule())
+
+                Button {
+                    FolioHaptics.trigger(.detent)
+                    dismiss()
+                    onUseThisStyle(sample, .sampleDetailSheet)
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "photo.on.rectangle.angled")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("用「\(sample.styleTag)」冲我的照片")
+                            .font(FolioType.bodySemibold)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .background(palette.primaryButtonBg)
+                    .foregroundStyle(palette.primaryButtonFg)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("honest_sample_detail_use_button")
+            }
+            .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+            .padding(.top, 10)
+            .padding(.bottom, 18)
+        }
+        .background(palette.canvas.ignoresSafeArea())
+        .preferredColorScheme(palette.isDark ? .dark : .light)
+        .task(id: sample.id) {
+            guard renderedImage == nil, !isLoading else { return }
+            isLoading = true
+            let snap = sample.makeSnapshot()
+            let img: UIImage? = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                guard let output = RealPhotoArtboardEngine.buildArtboard(from: snap) else { return nil }
+                let (cg, _) = RealPhotoArtboardEngine.render(output: output, scale: 0.85, strict: false)
+                return cg.map { UIImage(cgImage: $0) }
+            }.value
+            renderedImage = img
+            isLoading = false
+        }
+    }
 }
 #endif

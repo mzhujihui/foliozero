@@ -119,6 +119,8 @@ public struct FolioDialRail: View {
     public let hasSavedCurrentExport: Bool
     public let copiedCaptionRecently: Bool
     public let showExportFeedback: Bool
+    /// Locks editing & export actions while a new batch import is in flight so old drafts can never be edited/exported by mistake.
+    public let isImportLocked: Bool
 
     public let onSelectStylePack: (FolioStylePack) -> Void
     public let onOpenMoreLayouts: () -> Void
@@ -126,7 +128,9 @@ public struct FolioDialRail: View {
     public let onReplacePhoto: (String, String) -> Void
     public let onCommitInlineText: (FolioInlineTextSlot, String) -> Void
     public let onTriggerSaveAndShare: () -> Void
+    public let onTriggerDirectShare: () -> Void
     public let onTriggerRepeatSave: () -> Void
+    public let onRetryExport: () -> Void
     public let onOpenShareSheet: () -> Void
     public let onCopyCaption: () -> Void
     public let onSelectCopyStyle: (MomentsCopyStyle) -> Void
@@ -163,13 +167,16 @@ public struct FolioDialRail: View {
         hasSavedCurrentExport: Bool,
         copiedCaptionRecently: Bool,
         showExportFeedback: Bool,
+        isImportLocked: Bool = false,
         onSelectStylePack: @escaping (FolioStylePack) -> Void,
         onOpenMoreLayouts: @escaping () -> Void,
         onOpenDarkroom: @escaping (String) -> Void,
         onReplacePhoto: @escaping (String, String) -> Void,
         onCommitInlineText: @escaping (FolioInlineTextSlot, String) -> Void,
         onTriggerSaveAndShare: @escaping () -> Void,
+        onTriggerDirectShare: @escaping () -> Void = {},
         onTriggerRepeatSave: @escaping () -> Void,
+        onRetryExport: @escaping () -> Void = {},
         onOpenShareSheet: @escaping () -> Void,
         onCopyCaption: @escaping () -> Void,
         onSelectCopyStyle: @escaping (MomentsCopyStyle) -> Void,
@@ -194,13 +201,16 @@ public struct FolioDialRail: View {
         self.hasSavedCurrentExport = hasSavedCurrentExport
         self.copiedCaptionRecently = copiedCaptionRecently
         self.showExportFeedback = showExportFeedback
+        self.isImportLocked = isImportLocked
         self.onSelectStylePack = onSelectStylePack
         self.onOpenMoreLayouts = onOpenMoreLayouts
         self.onOpenDarkroom = onOpenDarkroom
         self.onReplacePhoto = onReplacePhoto
         self.onCommitInlineText = onCommitInlineText
         self.onTriggerSaveAndShare = onTriggerSaveAndShare
+        self.onTriggerDirectShare = onTriggerDirectShare
         self.onTriggerRepeatSave = onTriggerRepeatSave
+        self.onRetryExport = onRetryExport
         self.onOpenShareSheet = onOpenShareSheet
         self.onCopyCaption = onCopyCaption
         self.onSelectCopyStyle = onSelectCopyStyle
@@ -277,14 +287,14 @@ public struct FolioDialRail: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            if let textSlot = inlineTextSlot {
+            if !isImportLocked, let textSlot = inlineTextSlot {
                 inlineKeyboardTextBar(slot: textSlot)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
-            } else if let photoToken = selectedPhotoToken {
+            } else if !isImportLocked, let photoToken = selectedPhotoToken {
                 selectedPhotoContextPanel(token: photoToken)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             } else {
-                if let tab = activeTab {
+                if !isImportLocked, let tab = activeTab {
                     expandedPanel(for: tab)
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
 
@@ -296,6 +306,8 @@ public struct FolioDialRail: View {
                 fourTabBar
             }
         }
+        .opacity(isImportLocked ? 0.45 : 1.0)
+        .allowsHitTesting(!isImportLocked)
         .background(
             ZStack {
                 Rectangle().fill(.ultraThinMaterial)
@@ -326,7 +338,7 @@ public struct FolioDialRail: View {
         .gesture(
             DragGesture(minimumDistance: 22)
                 .onEnded { value in
-                    guard inlineTextSlot == nil, selectedPhotoToken == nil else { return }
+                    guard !isImportLocked, inlineTextSlot == nil, selectedPhotoToken == nil else { return }
                     let dy = value.translation.height
                     let dx = abs(value.translation.width)
                     guard abs(dy) > dx else { return }
@@ -891,38 +903,72 @@ public struct FolioDialRail: View {
                 }
             }
 
-            // Row 2: Failure fallback OR Verified Saved state OR One-step Save & Share action
+            // Row 2: Failure fallback (highlighted error + one-tap Retry) OR Verified Saved state OR Clear Save vs Direct Share actions
             if hasFailure {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(
-                        store.exportPermissionRestrictedMessage
-                            ?? store.exportFailureMessage
-                            ?? "未开启相册写入权限，可直接分享成片或去设置开启。"
+                    HStack(alignment: .top, spacing: 7) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.copperAccent)
+                            .padding(.top, 1)
+                        Text(
+                            store.exportPermissionRestrictedMessage
+                                ?? store.exportFailureMessage
+                                ?? "未开启相册写入权限，可直接分享成片或去设置开启。"
+                        )
+                        .font(FolioType.label)
+                        .foregroundStyle(palette.primaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.copperFill)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(palette.copperStroke, lineWidth: 1.0)
                     )
-                    .font(FolioType.label)
-                    .foregroundStyle(palette.secondaryText)
-                    .lineLimit(2)
 
                     HStack(spacing: 8) {
+                        Button {
+                            onRetryExport()
+                        } label: {
+                            Label("原地重试", systemImage: "arrow.clockwise")
+                                .font(FolioType.labelSemibold)
+                                .frame(maxWidth: .infinity, minHeight: 42)
+                                .background(palette.copperFill)
+                                .foregroundStyle(palette.copperAccent)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .stroke(palette.copperAccent, lineWidth: 1.0)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isSavingExport)
+                        .accessibilityIdentifier("dial_export_retry_button")
+
                         if let verified = store.validatedShareableFileURLs(), !verified.isEmpty {
                             Button {
                                 onOpenShareSheet()
                             } label: {
-                                Label("直接分享成片", systemImage: "square.and.arrow.up")
+                                Label("直接分享", systemImage: "square.and.arrow.up")
                                     .font(FolioType.labelSemibold)
-                                    .frame(maxWidth: .infinity, minHeight: 42)
-                                    .background(palette.copperFill)
-                                    .foregroundStyle(palette.copperAccent)
+                                    .padding(.horizontal, 14)
+                                    .frame(minHeight: 42)
+                                    .background(palette.surface.opacity(0.85))
+                                    .foregroundStyle(palette.primaryText)
                                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .stroke(palette.copperAccent, lineWidth: 1.0)
+                                            .stroke(palette.border, lineWidth: hairline)
                                     )
                             }
                             .buttonStyle(.plain)
                         }
                         if store.exportPermissionDenied {
-                            Button("去设置开启") {
+                            Button("去设置") {
                                 onOpenSystemSettings()
                             }
                             .font(FolioType.labelSemibold)
@@ -942,7 +988,7 @@ public struct FolioDialRail: View {
                         HStack(spacing: 6) {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.system(size: 14, weight: .semibold))
-                            Text("已存 \(bundle.itemCount) \(bundle.unitLabel) · 立即分享")
+                            Text("已存 \(bundle.itemCount) \(bundle.unitLabel) · 分享")
                                 .font(FolioType.bodySemibold)
                                 .lineLimit(1)
                         }
@@ -957,7 +1003,7 @@ public struct FolioDialRail: View {
                     }
                     .buttonStyle(.plain)
 
-                    Button("再存一份") {
+                    Button("再存") {
                         onTriggerRepeatSave()
                     }
                     .font(FolioType.labelSemibold)
@@ -970,23 +1016,25 @@ public struct FolioDialRail: View {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .stroke(palette.border, lineWidth: hairline)
                     )
+
+                    captionCopyButton
                 }
             } else {
                 HStack(spacing: 8) {
                     Button {
                         onTriggerSaveAndShare()
                     } label: {
-                        HStack(spacing: 7) {
+                        HStack(spacing: 6) {
                             if isSavingExport {
                                 ProgressView()
                                     .controlSize(.small)
                                     .tint(palette.copperAccent)
                             } else {
                                 Image(systemName: "arrow.down.to.line.compact")
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(.system(size: 13, weight: .semibold))
                             }
                             Text(isSavingExport ? exportProgressMessage : exportActionTitle)
-                                .font(FolioType.bodySemibold)
+                                .font(FolioType.labelSemibold)
                                 .lineLimit(1)
                         }
                         .frame(maxWidth: .infinity, minHeight: 46)
@@ -1002,26 +1050,33 @@ public struct FolioDialRail: View {
                     .disabled(isSavingExport)
                     .accessibilityIdentifier("dial_export_save_share_button")
 
-                    Button {
-                        onCopyCaption()
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: copiedCaptionRecently ? "checkmark" : "doc.on.doc")
-                                .font(.system(size: 12, weight: .semibold))
-                            Text(copiedCaptionRecently ? "已复制" : "配文")
-                                .font(FolioType.labelSemibold)
+                    if !store.isReadOnlyDemoSession {
+                        Button {
+                            onTriggerDirectShare()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text("直接分享")
+                                    .font(FolioType.labelSemibold)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 46)
+                            .background(palette.surface.opacity(0.84))
+                            .foregroundStyle(palette.primaryText)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(palette.border, lineWidth: hairline)
+                            )
                         }
-                        .padding(.horizontal, 13)
-                        .frame(minHeight: 46)
-                        .background(copiedCaptionRecently ? palette.emeraldFill : palette.surface.opacity(0.78))
-                        .foregroundStyle(copiedCaptionRecently ? palette.emeraldText : palette.primaryText)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(copiedCaptionRecently ? palette.emeraldStroke : palette.border, lineWidth: hairline)
-                        )
+                        .buttonStyle(.plain)
+                        .disabled(isSavingExport)
+                        .accessibilityIdentifier("dial_export_direct_share_button")
                     }
-                    .buttonStyle(.plain)
+
+                    captionCopyButton
                 }
             }
 
@@ -1077,15 +1132,38 @@ public struct FolioDialRail: View {
         .padding(.bottom, 10)
     }
 
+    private var captionCopyButton: some View {
+        Button {
+            onCopyCaption()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: copiedCaptionRecently ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 12, weight: .semibold))
+                Text(copiedCaptionRecently ? "已复制" : "配文")
+                    .font(FolioType.labelSemibold)
+            }
+            .padding(.horizontal, 11)
+            .frame(minHeight: 46)
+            .background(copiedCaptionRecently ? palette.emeraldFill : palette.surface.opacity(0.78))
+            .foregroundStyle(copiedCaptionRecently ? palette.emeraldText : palette.primaryText)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(copiedCaptionRecently ? palette.emeraldStroke : palette.border, lineWidth: hairline)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
     private var exportActionTitle: String {
         if store.isReadOnlyDemoSession {
             return "用我的照片开始冲洗"
         }
         switch store.snapshot.publishMode {
-        case .artboardPoster: return "存到相册并分享 · 画报"
-        case .xiaohongshuCarousel: return "存到相册并分享 · 多页刊"
-        case .momentsGrid: return "存到相册并分享 · 九宫格"
-        case .longFormZine: return "存到相册并分享 · 长图"
+        case .artboardPoster: return "存到相册 · 画报"
+        case .xiaohongshuCarousel: return "存到相册 · 多页刊"
+        case .momentsGrid: return "存到相册 · 九宫格"
+        case .longFormZine: return "存到相册 · 长图"
         }
     }
 

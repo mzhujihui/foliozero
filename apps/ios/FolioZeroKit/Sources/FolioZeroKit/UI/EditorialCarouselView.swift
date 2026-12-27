@@ -226,7 +226,7 @@ public struct EditorialCarouselView: View {
     public let onOpenUnselectedPool: () -> Void
     public let onTapEmptyWall: () -> Void
     public let onShowToast: (String) -> Void
-    public let onPageCounterChanged: ((Int, Int) -> Void)?
+    public let onPageCounterChanged: ((Int, Int?) -> Void)?
     public let onUpdateSuggestedTitles: (([String]) -> Void)?
     public let onUpdatePackThumbnails: (([FolioStylePack: UIImage]) -> Void)?
     public let onRequestArtboardDeckAIDirect: ((String?) -> Void)?
@@ -237,9 +237,12 @@ public struct EditorialCarouselView: View {
     @State private var activeSlideIndex: Int? = 0
     @State private var artboardCoverImage: UIImage?
     @State private var artboardCoverKey: String?
+    @State private var artboardCoverTask: Task<Void, Never>?
     @State private var curatedDeckImages: [Int: UIImage] = [:]
     @State private var curatedDeckOutputs: [RealPhotoArtboardOutput] = []
     @State private var curatedDeckRenderKey: String?
+    @State private var deckRenderGuard = DeckRenderRevisionGuard()
+    @State private var deckRenderTask: Task<Void, Never>?
     @State private var failedDeckPageIndices: Set<Int> = []
     @State private var isPeekingOriginal: Bool = false
     @State private var pinchScale: CGFloat = 1.0
@@ -261,7 +264,7 @@ public struct EditorialCarouselView: View {
         onOpenUnselectedPool: @escaping () -> Void,
         onTapEmptyWall: @escaping () -> Void = {},
         onShowToast: @escaping (String) -> Void,
-        onPageCounterChanged: ((Int, Int) -> Void)? = nil,
+        onPageCounterChanged: ((Int, Int?) -> Void)? = nil,
         onUpdateSuggestedTitles: (([String]) -> Void)? = nil,
         onUpdatePackThumbnails: (([FolioStylePack: UIImage]) -> Void)? = nil,
         onRequestArtboardDeckAIDirect: ((String?) -> Void)? = nil
@@ -309,17 +312,16 @@ public struct EditorialCarouselView: View {
         store.snapshot.plannedCarouselSlides()
     }
 
+    /// Authoritative page count from the single source of truth; `nil` while an offline native deck is still computing its real pagination.
+    private var resolvedRealPageCount: Int? {
+        RealPhotoArtboardEngine.resolvedDeckPageCount(
+            for: store.snapshot,
+            renderedPageCount: curatedDeckOutputs.isEmpty ? nil : curatedDeckOutputs.count
+        )
+    }
+
     private var totalPageCount: Int {
-        if let deck = curatedDeck, !deck.pages.isEmpty {
-            return deck.pages.count
-        }
-        if usesOfflineNativeDeck {
-            if !curatedDeckOutputs.isEmpty {
-                return curatedDeckOutputs.count
-            }
-            return max(3, min(9, (store.snapshot.eligibleFrames.count + 1) / 2))
-        }
-        return slides.count
+        resolvedRealPageCount ?? 0
     }
 
     private var currentDisplayPage: Int {
@@ -340,7 +342,7 @@ public struct EditorialCarouselView: View {
         let gradesSig = store.snapshot.eligibleFrames.prefix(RealPhotoArtboardEngine.offlineDeckMaxPhotoCount).map { f in
             let g = f.manualGrade ?? .neutral
             let mono = store.snapshot.monochromeAssets.contains(f.assetToken) ? 1 : 0
-            return "\(f.assetToken):\(mono):\(g.tempDeltaK):\(Int(g.contrast * 100)):\(Int(g.fade * 100))"
+            return "\(f.assetToken):\(mono):\(g.tempDeltaK):\(Int((g.contrast * 100).rounded())):\(Int((g.fade * 100).rounded())):\(Int((g.grain * 100).rounded())):\(Int(((g.exposureEv ?? 0) * 100).rounded()))"
         }.joined(separator: ",")
         if let deck = curatedDeck, !deck.pages.isEmpty {
             let pageIds = deck.pages.map(\.id).joined(separator: ",")
@@ -354,18 +356,26 @@ public struct EditorialCarouselView: View {
     }
 
     private func refreshArtboardCoverIfNeeded() {
-        guard usesArtboardCover else { return }
+        guard usesArtboardCover else {
+            artboardCoverTask?.cancel()
+            artboardCoverTask = nil
+            return
+        }
         let sig = artboardCoverSignature
         guard sig != artboardCoverKey || artboardCoverImage == nil else { return }
         let snap = store.snapshot
-        Task.detached(priority: .userInitiated) {
+        artboardCoverTask?.cancel()
+        artboardCoverTask = Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return }
             guard let output = RealPhotoArtboardEngine.buildArtboard(from: snap) else { return }
             var (cg, _) = RealPhotoArtboardEngine.render(output: output, scale: 0.85, strict: true)
             if cg == nil {
                 cg = RealPhotoArtboardEngine.render(output: output, scale: 0.85, strict: false).image
             }
+            guard !Task.isCancelled else { return }
             let ui = cg.map { UIImage(cgImage: $0) }
             await MainActor.run {
+                guard !Task.isCancelled, self.artboardCoverSignature == sig else { return }
                 if let ui {
                     self.artboardCoverImage = ui
                     self.artboardCoverKey = sig
@@ -376,6 +386,9 @@ public struct EditorialCarouselView: View {
 
     private func refreshCuratedDeckIfNeeded() {
         guard usesArtboardDeckStage else {
+            deckRenderTask?.cancel()
+            deckRenderTask = nil
+            deckRenderGuard.reset()
             curatedDeckImages = [:]
             curatedDeckOutputs = []
             curatedDeckRenderKey = nil
@@ -385,36 +398,70 @@ public struct EditorialCarouselView: View {
         let sig = curatedDeckSignature
         guard sig != curatedDeckRenderKey || curatedDeckImages.isEmpty else { return }
         let snap = store.snapshot
+        let targetPack = activePack
+        let targetTripId = snap.tripId
+        deckRenderTask?.cancel()
+        let generation = deckRenderGuard.beginRender(signature: sig, pack: targetPack)
+        curatedDeckImages = [:]
+        curatedDeckOutputs = []
         failedDeckPageIndices = []
-        Task.detached(priority: .userInitiated) {
+        onPageCounterChanged?(1, resolvedRealPageCount)
+
+        deckRenderTask = Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return }
             guard let outputs = RealPhotoArtboardEngine.buildDeckOutputs(from: snap) else { return }
-            await MainActor.run {
+            guard !Task.isCancelled else { return }
+            let canProceed = await MainActor.run { () -> Bool in
+                guard !Task.isCancelled,
+                      self.curatedDeckSignature == sig,
+                      self.deckRenderGuard.commitPageCount(outputs.count, signature: sig, generation: generation)
+                else {
+                    return false
+                }
                 self.curatedDeckOutputs = outputs
+                self.store.recordResolvedDeckPageCount(outputs.count, forProjectId: targetTripId)
                 if let titles = outputs.first?.suggestedTitles, !titles.isEmpty {
                     self.onUpdateSuggestedTitles?(titles)
                 }
-                self.onPageCounterChanged?(self.currentDisplayPage, max(1, outputs.count))
+                self.onPageCounterChanged?(self.currentDisplayPage, outputs.count)
+                return true
             }
-            // Stream each page onto the stage & Contact Sheet as soon as it renders (zero waiting for all pages!)
+            guard canProceed else { return }
+
+            // Stream each page onto the stage & Contact Sheet only while signature & generation still match!
             for (idx, pageOut) in outputs.enumerated() {
+                guard !Task.isCancelled else { return }
                 var (cg, _) = RealPhotoArtboardEngine.render(output: pageOut, scale: 0.78, strict: true)
                 if cg == nil {
                     cg = RealPhotoArtboardEngine.render(output: pageOut, scale: 0.78, strict: false).image
                 }
-                await MainActor.run {
+                guard !Task.isCancelled else { return }
+                let stillCurrent = await MainActor.run { () -> Bool in
+                    guard !Task.isCancelled,
+                          self.curatedDeckSignature == sig,
+                          self.deckRenderGuard.commitPage(index: idx, signature: sig, generation: generation)
+                    else {
+                        return false
+                    }
                     if let cg {
                         let pageUI = UIImage(cgImage: cg)
                         self.curatedDeckImages[idx] = pageUI
                         if idx == 0 {
-                            self.packCoverThumbs[self.activePack] = pageUI
+                            self.packCoverThumbs[targetPack] = pageUI
                             self.onUpdatePackThumbnails?(self.packCoverThumbs)
                         }
                     } else {
                         self.failedDeckPageIndices.insert(idx)
                     }
+                    return true
                 }
+                if !stillCurrent { return }
             }
             await MainActor.run {
+                guard !Task.isCancelled,
+                      self.curatedDeckSignature == sig,
+                      self.deckRenderGuard.canCommit(signature: sig, generation: generation)
+                else { return }
                 self.curatedDeckRenderKey = sig
             }
         }
@@ -516,9 +563,17 @@ public struct EditorialCarouselView: View {
             .allowsHitTesting(false)
             .animation(reduceMotion ? .none : .easeInOut(duration: 0.40), value: activePack)
 
-            if totalPageCount == 0 {
+            if store.snapshot.eligibleFrames.isEmpty {
                 emptyState
                     .padding(.horizontal, 16)
+            } else if totalPageCount == 0 {
+                VStack(spacing: 10) {
+                    ProgressView().tint(palette.copperAccent)
+                    Text("正在编排多页画刊…")
+                        .font(FolioType.label)
+                        .foregroundStyle(palette.secondaryText)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if showContactSheet {
                 contactSheetGridView
                     .transition(reduceMotion ? .opacity : .scale(scale: 0.94).combined(with: .opacity))
@@ -586,7 +641,11 @@ public struct EditorialCarouselView: View {
             refreshArtboardCoverIfNeeded()
             refreshCuratedDeckIfNeeded()
             refreshPackCoverThumbnailsIfNeeded()
-            onPageCounterChanged?(currentDisplayPage, max(1, totalPageCount))
+            onPageCounterChanged?(currentDisplayPage, resolvedRealPageCount)
+        }
+        .onDisappear {
+            deckRenderTask?.cancel()
+            artboardCoverTask?.cancel()
         }
         .onReceive(NotificationCenter.default.publisher(for: .folioZeroArtboardFontsDidUpdate)) { _ in
             ArtboardNativeRenderer.shared.clearCaches()
@@ -602,16 +661,16 @@ public struct EditorialCarouselView: View {
             refreshCuratedDeckIfNeeded()
         }
         .onChange(of: totalPageCount) { _, newCount in
-            if let idx = activeSlideIndex, idx >= newCount {
+            if let idx = activeSlideIndex, newCount > 0, idx >= newCount {
                 activeSlideIndex = 0
             }
-            onPageCounterChanged?(currentDisplayPage, max(1, newCount))
+            onPageCounterChanged?(currentDisplayPage, resolvedRealPageCount)
         }
         .onChange(of: activeSlideIndex) { oldVal, newVal in
             if oldVal != nil, newVal != nil, oldVal != newVal {
                 FolioHaptics.trigger(.detent)
             }
-            onPageCounterChanged?(currentDisplayPage, max(1, totalPageCount))
+            onPageCounterChanged?(currentDisplayPage, resolvedRealPageCount)
         }
     }
 
@@ -999,22 +1058,11 @@ public struct EditorialCarouselView: View {
 
     private var minimalUnifiedFooterRow: some View {
         HStack(spacing: 12) {
-            // Left: 5 flagship style-pack dots + active pack name (synced across horizontal swipe)
-            HStack(spacing: 7) {
-                HStack(spacing: 4) {
-                    ForEach(FolioStylePack.allCases) { pack in
-                        let isCurrent = (pack == activePack)
-                        Capsule()
-                            .fill(isCurrent ? palette.copperAccent : palette.secondaryText.opacity(0.35))
-                            .frame(width: isCurrent ? 12 : 4, height: 4)
-                            .animation(reduceMotion ? .none : .easeOut(duration: 0.20), value: activePack)
-                    }
-                }
-                Text(activePack.displayName)
-                    .font(FolioType.micro)
-                    .tracking(FolioType.microTracking)
-                    .foregroundStyle(palette.secondaryText)
-            }
+            // Left: Clean style-pack name (zero duplicate style dot counters)
+            Text(activePack.displayName)
+                .font(FolioType.micro)
+                .tracking(FolioType.microTracking)
+                .foregroundStyle(palette.secondaryText)
 
             if totalPageCount > 1 {
                 HStack(spacing: 6) {

@@ -70,6 +70,8 @@ public final class SurfaceStore: ObservableObject {
 
     // Wave 2: Multi-project, Safe Draft, Read-Only Demo, Style Memory, Anti-Duplicate Save
     @Published public internal(set) var projectSummaries: [FolioProjectSummary] = []
+    /// Authoritative rendered multi-page deck counts keyed by projectId (shared by Top Bar, Export Copy, and Gallery Wall).
+    @Published public internal(set) var resolvedDeckPageCountByProject: [String: Int] = [:]
     @Published public internal(set) var isViewingEmptyLanding: Bool = false
     /// Phase 2B: Both returning users (with saved works) and fresh users land on the Gallery Wall Home on cold launch.
     @Published public internal(set) var isViewingGalleryWall: Bool = false
@@ -834,6 +836,38 @@ public final class SurfaceStore: ObservableObject {
         snapshot.publishMode = mode
         invalidateTransientExportState()
         persistToDisk()
+    }
+
+    /// Persists the genuine rendered multi-page deck count so Top Bar, Export Caption, and Gallery Wall never disagree.
+    public func recordResolvedDeckPageCount(_ count: Int?, forProjectId projectId: String) {
+        if let count, count > 0 {
+            if resolvedDeckPageCountByProject[projectId] == count,
+               projectSummaries.first(where: { $0.projectId == projectId })?.resolvedPageCount == count
+            {
+                return
+            }
+            resolvedDeckPageCountByProject[projectId] = count
+        } else {
+            resolvedDeckPageCountByProject.removeValue(forKey: projectId)
+        }
+        if let idx = projectSummaries.firstIndex(where: { $0.projectId == projectId }) {
+            var updated = projectSummaries[idx]
+            let nextCount = (updated.publishMode == .xiaohongshuCarousel) ? count : nil
+            if updated.resolvedPageCount != nextCount {
+                updated.resolvedPageCount = nextCount
+                projectSummaries[idx] = updated
+                let index = ProjectsIndex(
+                    version: 1,
+                    activeProjectId: snapshot.tripId,
+                    projects: projectSummaries
+                )
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                if let data = try? encoder.encode(index) {
+                    try? Self.writeAtomically(data, to: projectsIndexURL)
+                }
+            }
+        }
     }
 
     // MARK: - Real-Photo Artboard Cooperative Light Editing (Persisted, Revision-Tracked & Undoable)

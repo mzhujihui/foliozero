@@ -583,21 +583,30 @@ private struct ProjectsRecommendationStripContainer: View {
     }
 }
 
-/// Real system UIActivityViewController bridge bound to exported files, reporting genuine completion vs cancel.
-/// Fixes the empty-callback Share bug when Photos Add-Only permission is denied.
+/// Real system UIActivityViewController bridge bound to exported files, reporting genuine activity type & completion.
 public struct SystemShareSheetView: UIViewControllerRepresentable {
     public let activityItems: [Any]
     public let onComplete: (Bool) -> Void
+    public let onCompleteWithActivity: ((UIActivity.ActivityType?, Bool) -> Void)?
 
-    public init(activityItems: [Any], onComplete: @escaping (Bool) -> Void = { _ in }) {
+    public init(
+        activityItems: [Any],
+        onComplete: @escaping (Bool) -> Void = { _ in },
+        onCompleteWithActivity: ((UIActivity.ActivityType?, Bool) -> Void)? = nil
+    ) {
         self.activityItems = activityItems
         self.onComplete = onComplete
+        self.onCompleteWithActivity = onCompleteWithActivity
     }
 
     public func makeUIViewController(context: Context) -> UIActivityViewController {
         let vc = UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
-        vc.completionWithItemsHandler = { _, completed, _, _ in
-            onComplete(completed)
+        vc.completionWithItemsHandler = { activityType, completed, _, _ in
+            if let onCompleteWithActivity {
+                onCompleteWithActivity(activityType, completed)
+            } else {
+                onComplete(completed)
+            }
         }
         return vc
     }

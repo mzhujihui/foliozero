@@ -45,13 +45,18 @@ public struct FolioGalleryWallView: View {
     public let onSelectRecommendation: (RecommendedAlbumCard) -> Void
     public let onRequestEnableRecommendation: () -> Void
     public let onInspectShowcasePack: (ArtboardPack) -> Void
-    public let onUseShowcaseStyleForMyPhotos: (ArtboardPack) -> Void
+    public let onInspectHonestSample: (FolioHonestFirstLaunchSample) -> Void
+    public let onUseHonestSampleStyle: (FolioHonestFirstLaunchSample, FirstLaunchSampleEntry) -> Void
+    public let onOpenConceptGallery: () -> Void
     public let onOpenPrivacy: () -> Void
     public let onOpenDemoShowcase: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var renderedWallThumbnails: [String: UIImage] = [:]
+    @State private var resolvedWallPageCounts: [String: Int] = [:]
     @State private var renderingProjectIds: Set<String> = []
+    @State private var renderedSampleThumbnails: [String: UIImage] = [:]
+    @State private var renderingSampleIds: Set<String> = []
     @State private var pendingDeleteProject: FolioProjectSummary?
 
     public init(
@@ -66,8 +71,10 @@ public struct FolioGalleryWallView: View {
         onOpenNewPhotoPicker: @escaping () -> Void,
         onSelectRecommendation: @escaping (RecommendedAlbumCard) -> Void,
         onRequestEnableRecommendation: @escaping () -> Void,
-        onInspectShowcasePack: @escaping (ArtboardPack) -> Void,
-        onUseShowcaseStyleForMyPhotos: @escaping (ArtboardPack) -> Void,
+        onInspectShowcasePack: @escaping (ArtboardPack) -> Void = { _ in },
+        onInspectHonestSample: @escaping (FolioHonestFirstLaunchSample) -> Void = { _ in },
+        onUseHonestSampleStyle: @escaping (FolioHonestFirstLaunchSample, FirstLaunchSampleEntry) -> Void = { _, _ in },
+        onOpenConceptGallery: @escaping () -> Void = {},
         onOpenPrivacy: @escaping () -> Void,
         onOpenDemoShowcase: @escaping () -> Void
     ) {
@@ -83,7 +90,9 @@ public struct FolioGalleryWallView: View {
         self.onSelectRecommendation = onSelectRecommendation
         self.onRequestEnableRecommendation = onRequestEnableRecommendation
         self.onInspectShowcasePack = onInspectShowcasePack
-        self.onUseShowcaseStyleForMyPhotos = onUseShowcaseStyleForMyPhotos
+        self.onInspectHonestSample = onInspectHonestSample
+        self.onUseHonestSampleStyle = onUseHonestSampleStyle
+        self.onOpenConceptGallery = onOpenConceptGallery
         self.onOpenPrivacy = onOpenPrivacy
         self.onOpenDemoShowcase = onOpenDemoShowcase
     }
@@ -99,32 +108,30 @@ public struct FolioGalleryWallView: View {
         max(132, ((metrics.containerWidth - wallHorizontalPadding * 2 - wallColumnSpacing) * 0.5).rounded(.down))
     }
 
-    /// Picks 3 iconic curated prints for fresh-install empty state (receipt, magazine cover, park ticket).
-    private var featuredShowcaseItems: [(pack: ArtboardPack, doc: ArtboardDocument, styleTag: String, caption: String)] {
-        let packs = showcaseStore.packs
-        let preferredIds: [(packId: String, docId: String, tag: String, title: String)] = [
-            ("dinner", "dinner-receipt", "剧场小票", "今晚的小票"),
-            ("checkin", "checkin-cover", "封面杂志", "午后拱窗"),
-            ("park", "park-ticket", "纪念票根", "一日入场券"),
-        ]
-        var result: [(ArtboardPack, ArtboardDocument, String, String)] = []
-        for pref in preferredIds {
-            if let pack = packs.first(where: { $0.id == pref.packId }) {
-                let doc = pack.documents.first(where: { $0.id == pref.docId }) ?? pack.documents.first
-                if let doc {
-                    result.append((pack, doc, pref.tag, pref.title))
-                }
+    /// Three engine-rendered flagship samples for fresh-install empty state (100% reproducible on user photos).
+    private var honestFirstLaunchSamples: [FolioHonestFirstLaunchSample] {
+        FolioHonestFirstLaunchSample.flagshipSamples
+    }
+
+    /// Disambiguates duplicate gallery wall titles deterministically so same-scene works stay distinguishable.
+    public static func disambiguatedWallTitles(for projects: [FolioProjectSummary]) -> [String: String] {
+        var totalsByBase: [String: Int] = [:]
+        for project in projects {
+            totalsByBase[project.title, default: 0] += 1
+        }
+        var seenByBase: [String: Int] = [:]
+        var result: [String: String] = [:]
+        for project in projects {
+            let base = project.title
+            if (totalsByBase[base] ?? 0) > 1 {
+                let order = (seenByBase[base] ?? 0) + 1
+                seenByBase[base] = order
+                result[project.projectId] = order == 1 ? base : "\(base) · \(order)"
+            } else {
+                result[project.projectId] = base
             }
         }
-        if result.count < 3 {
-            for pack in packs where !result.contains(where: { $0.0.id == pack.id }) {
-                if let doc = pack.documents.first {
-                    result.append((pack, doc, pack.scene.title, doc.direction.title))
-                }
-                if result.count == 3 { break }
-            }
-        }
-        return Array(result.prefix(3))
+        return result
     }
 
     private static let shortDateFormatter: DateFormatter = {
@@ -244,6 +251,14 @@ public struct FolioGalleryWallView: View {
                     Label("翻翻 3 组小样", systemImage: "sparkles.rectangle.stack")
                 }
 
+                if !showcaseStore.packs.isEmpty {
+                    Button {
+                        onOpenConceptGallery()
+                    } label: {
+                        Label("灵感展（概念预览）", systemImage: "ticket")
+                    }
+                }
+
                 if !store.savedSceneStylePreferences.isEmpty {
                     Button {
                         store.clearSavedStylePreferences()
@@ -269,6 +284,7 @@ public struct FolioGalleryWallView: View {
 
     private var savedWorksStaggeredWall: some View {
         let projects = store.projectSummaries
+        let displayTitles = Self.disambiguatedWallTitles(for: projects)
         let leftItems = projects.enumerated().filter { $0.offset % 2 == 0 }.map(\.element)
         let rightItems = projects.enumerated().filter { $0.offset % 2 == 1 }.map(\.element)
 
@@ -289,16 +305,22 @@ public struct FolioGalleryWallView: View {
             HStack(alignment: .top, spacing: wallColumnSpacing) {
                 VStack(spacing: 18) {
                     ForEach(leftItems) { project in
-                        let slotIdx = projects.firstIndex(where: { $0.projectId == project.projectId }) ?? 0
-                        savedProjectWallCard(project: project, projectIndex: slotIdx, width: wallColumnWidth)
+                        savedProjectWallCard(
+                            project: project,
+                            displayTitle: displayTitles[project.projectId] ?? project.title,
+                            width: wallColumnWidth
+                        )
                     }
                 }
                 .frame(maxWidth: .infinity)
 
                 VStack(spacing: 18) {
                     ForEach(rightItems) { project in
-                        let slotIdx = projects.firstIndex(where: { $0.projectId == project.projectId }) ?? 0
-                        savedProjectWallCard(project: project, projectIndex: slotIdx, width: wallColumnWidth)
+                        savedProjectWallCard(
+                            project: project,
+                            displayTitle: displayTitles[project.projectId] ?? project.title,
+                            width: wallColumnWidth
+                        )
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -309,14 +331,31 @@ public struct FolioGalleryWallView: View {
         .accessibilityIdentifier("gallery_wall_saved_works")
     }
 
-    private func savedProjectWallCard(project: FolioProjectSummary, projectIndex: Int, width: CGFloat) -> some View {
+    private func savedProjectWallCard(project: FolioProjectSummary, displayTitle: String, width: CGFloat) -> some View {
         let cardH = (width * (4.0 / 3.0)).rounded()
-        let countTag = project.selectedPhotoCount >= RealPhotoArtboardEngine.offlineDeckMinPhotoCount
-            ? "\(project.selectedPhotoCount) 张 · 画刊"
-            : "\(max(1, project.selectedPhotoCount)) 张"
+        let realDeckPages = resolvedWallPageCounts[project.projectId]
+            ?? store.resolvedDeckPageCountByProject[project.projectId]
+            ?? project.resolvedPageCount
+        let isDeckMode = project.publishMode == .xiaohongshuCarousel
+        let countTag: String = {
+            let n = max(1, project.selectedPhotoCount)
+            switch project.publishMode {
+            case .xiaohongshuCarousel:
+                if let pages = realDeckPages, pages > 0 {
+                    return "\(n) 张 · \(pages) 页"
+                }
+                return "\(n) 张 · 画刊"
+            case .artboardPoster:
+                return "\(n) 张 · 画报"
+            case .momentsGrid:
+                return "\(n) 张 · 九宫格"
+            case .longFormZine:
+                return "\(n) 张 · 长图"
+            }
+        }()
         let dateStr = Self.shortDateFormatter.string(from: project.updatedAt)
 
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 6) {
             ZStack {
                 Button {
                     FolioHaptics.trigger(.detent)
@@ -358,12 +397,12 @@ public struct FolioGalleryWallView: View {
                 }
                 .buttonStyle(FolioPhotoPressStyle())
 
-                // Top-right page count badge for multi-page decks (plain Chinese: `3 页`)
-                if project.selectedPhotoCount >= RealPhotoArtboardEngine.offlineDeckMinPhotoCount {
+                // Top-right badge ONLY when mode is multi-page deck AND genuine page count is known (zero guessed page counts!)
+                if isDeckMode, let pages = realDeckPages, pages > 1 {
                     VStack {
                         HStack {
                             Spacer()
-                            Text("\(max(3, min(9, (project.selectedPhotoCount + 1) / 2))) 页")
+                            Text("\(pages) 页")
                                 .font(FolioType.monoSemibold)
                                 .monospacedDigit()
                                 .foregroundStyle(palette.studioPrimaryInk)
@@ -377,63 +416,64 @@ public struct FolioGalleryWallView: View {
                     }
                     .allowsHitTesting(false)
                 }
-
-                // Bottom-right direct share button (subtle frosted circle, zero guesswork)
-                VStack {
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        Button {
-                            FolioHaptics.trigger(.detent)
-                            onShareProject(project.projectId)
-                        } label: {
-                            Image(systemName: "square.and.arrow.up")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(palette.studioPrimaryInk)
-                                .frame(width: 28, height: 28)
-                                .background(Color.black.opacity(0.56))
-                                .clipShape(Circle())
-                                .overlay(
-                                    Circle()
-                                        .stroke(Color.white.opacity(0.24), lineWidth: 0.5)
-                                )
-                                .padding(8)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("分享「\(project.title)」")
-                        .accessibilityIdentifier("gallery_wall_share_\(project.projectId)")
-                    }
-                }
             }
             .frame(width: width, height: cardH)
 
-            Button {
-                FolioHaptics.trigger(.detent)
-                onOpenProject(project.projectId)
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(project.title)
-                        .font(FolioType.labelSemibold)
-                        .foregroundStyle(palette.primaryText)
-                        .lineLimit(1)
+            // Clean metadata row below the artwork: left = title + format/date, right = 44pt share button (never covers the photo!)
+            HStack(alignment: .center, spacing: 4) {
+                Button {
+                    FolioHaptics.trigger(.detent)
+                    onOpenProject(project.projectId)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(displayTitle)
+                            .font(FolioType.labelSemibold)
+                            .foregroundStyle(palette.primaryText)
+                            .lineLimit(1)
 
-                    HStack(spacing: 6) {
-                        Text(countTag)
-                            .font(FolioType.mono)
-                            .monospacedDigit()
-                            .foregroundStyle(palette.secondaryText)
-                        Spacer(minLength: 4)
-                        Text(dateStr)
-                            .font(FolioType.mono)
-                            .monospacedDigit()
-                            .foregroundStyle(palette.secondaryText)
+                        HStack(spacing: 4) {
+                            Text(countTag)
+                                .font(FolioType.micro)
+                                .monospacedDigit()
+                                .foregroundStyle(palette.secondaryText)
+                                .lineLimit(1)
+                            Text("·")
+                                .font(FolioType.micro)
+                                .foregroundStyle(palette.secondaryText.opacity(0.7))
+                            Text(dateStr)
+                                .font(FolioType.micro)
+                                .monospacedDigit()
+                                .foregroundStyle(palette.secondaryText)
+                                .lineLimit(1)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 2)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+
+                Button {
+                    FolioHaptics.trigger(.detent)
+                    onShareProject(project.projectId)
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(width: 30, height: 30)
+                        .background(palette.surface.opacity(palette.isDark ? 0.85 : 0.92))
+                        .clipShape(Circle())
+                        .overlay(
+                            Circle()
+                                .stroke(palette.border, lineWidth: hairline)
+                        )
+                        .frame(width: 44, height: 44, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("分享「\(displayTitle)」")
+                .accessibilityIdentifier("gallery_wall_share_\(project.projectId)")
             }
-            .buttonStyle(.plain)
+            .padding(.leading, 2)
         }
         .contextMenu {
             Button {
@@ -456,69 +496,62 @@ public struct FolioGalleryWallView: View {
                 Label("删除作品", systemImage: "trash")
             }
         }
-        .task(id: "\(project.projectId)|\(project.updatedAt.timeIntervalSince1970)|\(projectIndex)") {
-            await renderProjectWallThumbnailIfNeeded(projectId: project.projectId, projectIndex: projectIndex)
+        .task(id: "\(project.projectId)|\(project.updatedAt.timeIntervalSince1970)|\(project.publishMode.rawValue)") {
+            await renderProjectWallThumbnailIfNeeded(projectId: project.projectId)
         }
-        .accessibilityLabel("\(project.title)，\(countTag)")
+        .accessibilityLabel("\(displayTitle)，\(countTag)")
         .accessibilityIdentifier("gallery_wall_project_\(project.projectId)")
     }
 
-    private func renderProjectWallThumbnailIfNeeded(projectId: String, projectIndex: Int) async {
-        guard renderedWallThumbnails[projectId] == nil, !renderingProjectIds.contains(projectId) else { return }
-        guard var snap = store.loadPersistedSnapshot(projectId: projectId),
+    private func renderProjectWallThumbnailIfNeeded(projectId: String) async {
+        guard !renderingProjectIds.contains(projectId) else { return }
+        guard let snap = store.loadPersistedSnapshot(projectId: projectId),
               !snap.eligibleFrames.isEmpty
         else { return }
 
-        // Avoid identical-looking adjacent wall covers when multiple saved rolls share the same default cover photo & pack.
-        let projects = store.projectSummaries
-        if projectIndex > 0, let myCover = snap.coverAssetToken ?? snap.eligibleFrames.first?.assetToken {
-            let myHash = LocalAssetStore.shared.contentHash(for: myCover) ?? myCover
-            let curDraft = snap.resolvedArtboardDraft()
-            let myPack = curDraft.stylePack ?? FolioStylePack.inferred(from: curDraft.layoutKind)
-            var earlierMatches = 0
-            for prevIdx in 0..<projectIndex {
-                let prevSummary = projects[prevIdx]
-                let prevHash = prevSummary.coverAssetToken.flatMap { LocalAssetStore.shared.contentHash(for: $0) } ?? prevSummary.coverAssetToken
-                if prevHash == myHash {
-                    earlierMatches += 1
-                }
-            }
-            if earlierMatches > 0 {
-                // First try alternating to another distinct eligible frame inside this roll if user hasn't locked the cover
-                let eligible = snap.eligibleFrames
-                if snap.userLockedCoverToken == nil, eligible.count > 1 {
-                    let altFrame = eligible[earlierMatches % eligible.count]
-                    snap.userLockedCoverToken = altFrame.assetToken
-                }
-                // Also diversify visual style pack on display card if default pack collided
-                let allPacks = FolioStylePack.allCases
-                if let curIdx = allPacks.firstIndex(of: myPack) {
-                    var draft = snap.resolvedArtboardDraft()
-                    let nextPack = allPacks[(curIdx + earlierMatches) % allPacks.count]
-                    draft.stylePack = nextPack
-                    draft.layoutKind = nextPack.primaryLayout
-                    snap.artboardDraft = draft
-                }
-            }
-        }
-
+        // Single source of truth: NEVER mutate cover photo or style pack on the wall!
+        // Always render the genuine active artifact (deck page 1 for multi-page deck, resolved single artboard otherwise).
         renderingProjectIds.insert(projectId)
         defer { renderingProjectIds.remove(projectId) }
 
         let snapshotForRender = snap
-        let uiImg: UIImage? = await Task.detached(priority: .utility) { () -> UIImage? in
-            guard let output = RealPhotoArtboardEngine.buildArtboard(from: snapshotForRender) else { return nil }
+        let result: (image: UIImage?, realDeckPageCount: Int?) = await Task.detached(priority: .utility) { () -> (UIImage?, Int?) in
+            let isNativeDeck = snapshotForRender.publishMode == .xiaohongshuCarousel
+                && ((snapshotForRender.curatedArtboardDeck?.pages.isEmpty == false)
+                    || RealPhotoArtboardEngine.shouldUseOfflineNativeDeck(for: snapshotForRender))
+            if isNativeDeck,
+               let deckOutputs = RealPhotoArtboardEngine.buildDeckOutputs(from: snapshotForRender),
+               let firstPage = deckOutputs.first
+            {
+                let (cg, _) = RealPhotoArtboardEngine.render(
+                    output: firstPage,
+                    scale: 0.36,
+                    strict: false,
+                    preferAnalysisTier: true
+                )
+                return (cg.map { UIImage(cgImage: $0) }, deckOutputs.count)
+            }
+            guard let output = RealPhotoArtboardEngine.buildArtboard(from: snapshotForRender) else {
+                return (nil, nil)
+            }
             let (cg, _) = RealPhotoArtboardEngine.render(
                 output: output,
                 scale: 0.36,
                 strict: false,
                 preferAnalysisTier: true
             )
-            return cg.map { UIImage(cgImage: $0) }
+            let slideCount: Int? = snapshotForRender.publishMode == .xiaohongshuCarousel
+                ? RealPhotoArtboardEngine.resolvedDeckPageCount(for: snapshotForRender, renderedPageCount: nil)
+                : nil
+            return (cg.map { UIImage(cgImage: $0) }, slideCount)
         }.value
 
-        if let uiImg {
+        if let uiImg = result.image {
             renderedWallThumbnails[projectId] = uiImg
+        }
+        if let pageCount = result.realDeckPageCount, pageCount > 0 {
+            resolvedWallPageCounts[projectId] = pageCount
+            store.recordResolvedDeckPageCount(pageCount, forProjectId: projectId)
         }
     }
 
@@ -680,73 +713,40 @@ public struct FolioGalleryWallView: View {
         }
     }
 
-    // MARK: - Fresh Install Empty State: 3 Staggered Curated Prints on the Wall (Zero Dead Space, Zero Duplicate CTAs)
+    // MARK: - Fresh Install Empty State: 3 Honest Flagship Samples Directly Rendered by Core Engine
 
     private var freshInstallShowcaseWall: some View {
-        let items = featuredShowcaseItems
+        let samples = honestFirstLaunchSamples
         let colW = wallColumnWidth
 
         return VStack(alignment: .leading, spacing: 14) {
-            // Concise gallery header (no verbose manual copy, no duplicate buttons)
             HStack(alignment: .firstTextBaseline) {
-                Text("展墙样片")
+                Text("可复刻样片")
                     .font(FolioType.micro)
                     .tracking(FolioType.microTracking)
                     .foregroundStyle(palette.secondaryText)
                 Spacer()
-                Text("3 组样片")
+                Text("3 套旗舰流派")
                     .font(FolioType.mono)
                     .monospacedDigit()
                     .foregroundStyle(palette.secondaryText)
             }
             .padding(.horizontal, wallHorizontalPadding)
 
-            if items.count >= 3 {
-                // Staggered 2-column wall hanging 3 curated 3:4 prints:
-                // Left column: Print #1 + Print #3; Right column (offset +28pt): Print #2
+            if samples.count >= 3 {
                 HStack(alignment: .top, spacing: wallColumnSpacing) {
                     VStack(spacing: 18) {
-                        showcaseWallPrintCard(
-                            pack: items[0].pack,
-                            doc: items[0].doc,
-                            styleTag: items[0].styleTag,
-                            caption: items[0].caption,
-                            width: colW
-                        )
-                        showcaseWallPrintCard(
-                            pack: items[2].pack,
-                            doc: items[2].doc,
-                            styleTag: items[2].styleTag,
-                            caption: items[2].caption,
-                            width: colW
-                        )
+                        honestSampleWallPrintCard(sample: samples[0], width: colW)
+                        honestSampleWallPrintCard(sample: samples[2], width: colW)
                     }
                     .frame(maxWidth: .infinity)
 
                     VStack(spacing: 18) {
-                        showcaseWallPrintCard(
-                            pack: items[1].pack,
-                            doc: items[1].doc,
-                            styleTag: items[1].styleTag,
-                            caption: items[1].caption,
-                            width: colW
-                        )
+                        honestSampleWallPrintCard(sample: samples[1], width: colW)
+                        firstLaunchPhotoCountRuleCard(width: colW)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.top, 28)
-                }
-                .padding(.horizontal, wallHorizontalPadding)
-            } else {
-                HStack(alignment: .top, spacing: wallColumnSpacing) {
-                    ForEach(Array(items.enumerated()), id: \.element.doc.id) { _, item in
-                        showcaseWallPrintCard(
-                            pack: item.pack,
-                            doc: item.doc,
-                            styleTag: item.styleTag,
-                            caption: item.caption,
-                            width: colW
-                        )
-                    }
                 }
                 .padding(.horizontal, wallHorizontalPadding)
             }
@@ -754,20 +754,17 @@ public struct FolioGalleryWallView: View {
         .accessibilityIdentifier("gallery_wall_first_launch_samples")
     }
 
-    private func showcaseWallPrintCard(
-        pack: ArtboardPack,
-        doc: ArtboardDocument,
-        styleTag: String,
-        caption: String,
+    private func honestSampleWallPrintCard(
+        sample: FolioHonestFirstLaunchSample,
         width: CGFloat
     ) -> some View {
         let cardH = (width * (4.0 / 3.0)).rounded()
-        let image = showcaseStore.stageImages[doc.id] ?? showcaseStore.thumbnails[doc.id]
+        let image = renderedSampleThumbnails[sample.id]
 
         return VStack(alignment: .leading, spacing: 8) {
             Button {
                 FolioHaptics.trigger(.detent)
-                onInspectShowcasePack(pack)
+                onInspectHonestSample(sample)
             } label: {
                 Group {
                     if let image {
@@ -793,17 +790,17 @@ public struct FolioGalleryWallView: View {
                 )
             }
             .buttonStyle(FolioPhotoPressStyle())
-            .onAppear {
-                showcaseStore.ensureThumbnail(pack: pack, doc: doc)
+            .task(id: sample.id) {
+                await renderHonestSampleThumbnailIfNeeded(sample)
             }
 
             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(caption)
+                Text(sample.title)
                     .font(FolioType.labelSemibold)
                     .foregroundStyle(palette.primaryText)
                     .lineLimit(1)
                 Spacer(minLength: 2)
-                Text(styleTag)
+                Text(sample.styleTag)
                     .font(FolioType.micro)
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)
@@ -812,7 +809,7 @@ public struct FolioGalleryWallView: View {
 
             Button {
                 FolioHaptics.trigger(.detent)
-                onUseShowcaseStyleForMyPhotos(pack)
+                onUseHonestSampleStyle(sample, .galleryWallCard)
             } label: {
                 HStack(spacing: 4) {
                     Text("用这种冲我的照片")
@@ -822,8 +819,8 @@ public struct FolioGalleryWallView: View {
                         .font(.system(size: 9, weight: .bold))
                 }
                 .foregroundStyle(palette.copperAccent)
-                .padding(.horizontal, 9)
-                .frame(minHeight: 28)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 30)
                 .background(palette.copperFill)
                 .clipShape(Capsule())
                 .overlay(
@@ -831,7 +828,92 @@ public struct FolioGalleryWallView: View {
                 )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("用「\(caption)」风格冲我的照片")
+            .accessibilityLabel("用「\(sample.styleTag)」冲我的照片")
+            .accessibilityIdentifier("honest_sample_use_\(sample.stylePack.rawValue)")
+        }
+    }
+
+    private func firstLaunchPhotoCountRuleCard(width: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("选图规则")
+                    .font(FolioType.micro)
+                    .tracking(FolioType.microTracking)
+                    .foregroundStyle(palette.copperAccent)
+
+                Text(FolioHonestFirstLaunchSample.photoCountRuleHint)
+                    .font(FolioType.labelSemibold)
+                    .foregroundStyle(palette.primaryText)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Text(FolioHonestFirstLaunchSample.photoCountRuleFootnote)
+                    .font(FolioType.micro)
+                    .foregroundStyle(palette.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(14)
+            .frame(width: width, alignment: .leading)
+            .background(palette.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(palette.border, lineWidth: hairline)
+            )
+            .accessibilityIdentifier("first_launch_photo_rule_card")
+
+            if !showcaseStore.packs.isEmpty {
+                Button {
+                    FolioHaptics.trigger(.detent)
+                    onOpenConceptGallery()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(palette.secondaryText)
+                        Text("灵感展 · 概念预览")
+                            .font(FolioType.micro)
+                            .foregroundStyle(palette.secondaryText)
+                            .lineLimit(1)
+                        Spacer(minLength: 2)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(width: width, height: 36)
+                    .background(palette.surface.opacity(0.7))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(palette.border, lineWidth: hairline)
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("first_launch_concept_gallery_entry")
+            }
+        }
+    }
+
+    private func renderHonestSampleThumbnailIfNeeded(_ sample: FolioHonestFirstLaunchSample) async {
+        guard renderedSampleThumbnails[sample.id] == nil, !renderingSampleIds.contains(sample.id) else { return }
+        renderingSampleIds.insert(sample.id)
+        defer { renderingSampleIds.remove(sample.id) }
+
+        let snap = sample.makeSnapshot()
+        let uiImg: UIImage? = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            guard let output = RealPhotoArtboardEngine.buildArtboard(from: snap) else { return nil }
+            let (cg, _) = RealPhotoArtboardEngine.render(
+                output: output,
+                scale: 0.44,
+                strict: false,
+                preferAnalysisTier: true
+            )
+            return cg.map { UIImage(cgImage: $0) }
+        }.value
+
+        if let uiImg {
+            renderedSampleThumbnails[sample.id] = uiImg
         }
     }
 

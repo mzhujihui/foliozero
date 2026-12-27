@@ -25,6 +25,8 @@ public struct FolioProjectSummary: Codable, Sendable, Equatable, Identifiable {
     public var totalPhotoCount: Int
     public var selectedPhotoCount: Int
     public var publishMode: PublishMode
+    /// Authoritative rendered multi-page count once computed; `nil` when not yet rendered or not a multi-page deck.
+    public var resolvedPageCount: Int?
     public var updatedAt: Date
     public var isBuiltInDemo: Bool
 
@@ -35,6 +37,7 @@ public struct FolioProjectSummary: Codable, Sendable, Equatable, Identifiable {
         totalPhotoCount: Int,
         selectedPhotoCount: Int,
         publishMode: PublishMode,
+        resolvedPageCount: Int? = nil,
         updatedAt: Date = Date(),
         isBuiltInDemo: Bool = false
     ) {
@@ -44,6 +47,7 @@ public struct FolioProjectSummary: Codable, Sendable, Equatable, Identifiable {
         self.totalPhotoCount = totalPhotoCount
         self.selectedPhotoCount = selectedPhotoCount
         self.publishMode = publishMode
+        self.resolvedPageCount = resolvedPageCount
         self.updatedAt = updatedAt
         self.isBuiltInDemo = isBuiltInDemo
     }
@@ -709,6 +713,15 @@ extension SurfaceStore {
 
     func syncSnapshotIntoMultiProjectIndex() {
         guard !snapshot.isBuiltInDemo else { return }
+        let existingResolvedPages = resolvedDeckPageCountByProject[snapshot.tripId]
+            ?? projectSummaries.first(where: { $0.projectId == snapshot.tripId })?.resolvedPageCount
+        let resolvedPages: Int? = {
+            guard snapshot.publishMode == .xiaohongshuCarousel else { return nil }
+            return RealPhotoArtboardEngine.resolvedDeckPageCount(
+                for: snapshot,
+                renderedPageCount: existingResolvedPages
+            )
+        }()
         let summary = FolioProjectSummary(
             projectId: snapshot.tripId,
             title: displayTitleForProjectSummary(snapshot),
@@ -716,6 +729,7 @@ extension SurfaceStore {
             totalPhotoCount: snapshot.frames.count,
             selectedPhotoCount: snapshot.eligibleFrames.count,
             publishMode: snapshot.publishMode,
+            resolvedPageCount: resolvedPages,
             updatedAt: snapshot.updatedAt,
             isBuiltInDemo: false
         )
@@ -737,20 +751,48 @@ extension SurfaceStore {
     }
 
     func displayTitleForProjectSummary(_ snap: FolioSnapshot) -> String {
+        if let custom = snap.artboardDraft?.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty
+        {
+            return custom
+        }
         if let anchor = snap.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty {
             return anchor
         }
-        if let firstDate = snap.frames.compactMap({ snap.frameLocalMetadata[$0.assetToken]?.capturedDate }).min() {
+        let detected = RealPhotoArtboardEngine.detectScene(
+            frames: snap.eligibleFrames,
+            localMetadata: snap.frameLocalMetadata
+        )
+        let subjectTag: String = {
+            if detected.kind != .general {
+                return detected.kind.shortLabel
+            }
+            if snap.eligibleFrames.contains(where: { $0.sceneCategory == .nightScene }) {
+                return "夜色片段"
+            }
+            if snap.eligibleFrames.contains(where: { $0.sceneCategory == .goldenHour }) {
+                return "黄昏光影"
+            }
+            return "日常片段"
+        }()
+        let reliableDates: [Date] = snap.frames.compactMap { frame in
+            guard let meta = snap.frameLocalMetadata[frame.assetToken],
+                  meta.hasReliableCaptureTime,
+                  let ts = meta.capturedTimestamp
+            else { return nil }
+            return Date(timeIntervalSince1970: ts)
+        }
+        if let firstDate = reliableDates.min() {
             let cal = Calendar.current
             let m = cal.component(.month, from: firstDate)
             let d = cal.component(.day, from: firstDate)
-            return "\(m)月\(d)日 · \(snap.eligibleFrames.count) 张"
+            return "\(m)月\(d)日 · \(subjectTag)"
         }
         let trimmed = snap.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty && trimmed != "午后杉木与斜阳" {
+        if !trimmed.isEmpty && trimmed != "午后杉木与斜阳" && trimmed != "这组照片" {
             return trimmed
         }
-        return "这组照片 · \(snap.eligibleFrames.count) 张"
+        return "\(subjectTag) · \(max(1, snap.eligibleFrames.count)) 张"
     }
 
     /// Detailed disk loader that NEVER treats an empty-components user draft as missing/corrupted.

@@ -42,23 +42,16 @@ extension FolioZeroRootView {
         showInlinePickerSheet = true
     }
 
-    /// Long-press Gallery Wall card -> quick offline 1200x1600 Display P3 render + system share sheet.
+    /// Gallery Wall direct share -> uses the exact same single-source `exportArtifactForCurrentPublishMode` as Stage export.
     func sharePersistedProjectFromWall(projectId: String) {
-        guard !isSavingExport, let snap = store.loadPersistedSnapshot(projectId: projectId),
+        guard !isSavingExport, !isImportInProgress,
+              let snap = store.loadPersistedSnapshot(projectId: projectId),
               !snap.eligibleFrames.isEmpty
         else { return }
         isSavingExport = true
         exportProgressMessage = "正在准备分享成片…"
         Task.detached(priority: .userInitiated) {
-            let urls: [URL]? = {
-                if RealPhotoArtboardEngine.shouldUseOfflineNativeDeck(for: snap) {
-                    return RealPhotoArtboardEngine.exportStrictDeck1200x1600JPEGs(from: snap)?.fileURLs
-                }
-                if let single = RealPhotoArtboardEngine.exportStrict1200x1600JPEG(from: snap) {
-                    return [single.fileURL]
-                }
-                return nil
-            }()
+            let urls: [URL]? = try? RealPhotoArtboardEngine.exportArtifactForCurrentPublishMode(from: snap).fileURLs
             await MainActor.run {
                 self.isSavingExport = false
                 if let urls, !urls.isEmpty {
@@ -82,8 +75,49 @@ extension FolioZeroRootView {
         }
     }
 
+    /// Directly renders & opens the system share sheet for the current `publishMode` without forcing a Photos write.
+    func triggerDirectShareForCurrentMode() {
+        guard !isSavingExport, !isImportInProgress, !store.snapshot.eligibleFrames.isEmpty else { return }
+        let (taskID, binding) = store.beginExportTask()
+        isSavingExport = true
+        exportProgressMessage = "正在准备分享成片…"
+        let snap = store.snapshot
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                let artifact = try RealPhotoArtboardEngine.exportArtifactForCurrentPublishMode(from: snap)
+                let bundle = RenderedExportBundle(
+                    id: taskID,
+                    binding: binding,
+                    fileURLs: artifact.fileURLs,
+                    previewThumbURLs: artifact.fileURLs,
+                    itemCount: artifact.itemCount,
+                    unitLabel: artifact.unitLabel
+                )
+                await MainActor.run {
+                    self.isSavingExport = false
+                    guard self.store.acceptRenderedExportBundle(bundle, forTaskID: taskID),
+                          let verified = self.store.validatedShareableFileURLs(),
+                          !verified.isEmpty
+                    else { return }
+                    self.sharePayload = SharePayloadItem(fileURLs: verified)
+                }
+            } catch {
+                await MainActor.run {
+                    self.isSavingExport = false
+                    self.store.recordExportFailure(
+                        forTaskID: taskID,
+                        message: error.localizedDescription,
+                        clearPendingBundle: true
+                    )
+                    FolioHaptics.notifyError()
+                }
+            }
+        }
+    }
+
     func triggerDirectSaveForCurrentMode(forceRepeatWrite: Bool) {
-        guard !isSavingExport, !store.snapshot.eligibleFrames.isEmpty else { return }
+        guard !isSavingExport, !isImportInProgress, !store.snapshot.eligibleFrames.isEmpty else { return }
         if !forceRepeatWrite && store.hasAlreadySavedCurrentExport() && store.validatedShareableFileURLs() != nil {
             showCompletionCard = true
             return
@@ -94,192 +128,41 @@ extension FolioZeroRootView {
         isSavingExport = true
         showCompletionCard = false
 
-        let mode = store.snapshot.publishMode
         let snap = store.snapshot
-        let dna = snap.computedStyleDNA()
-        let paper = dna.paperTheme
-
-        switch mode {
+        switch snap.publishMode {
         case .artboardPoster:
             exportProgressMessage = "正在核验并生成高清画报…"
-            Task.detached(priority: .userInitiated) {
-                if let exported = RealPhotoArtboardEngine.exportStrict1200x1600JPEG(from: snap) {
-                    let bundle = RenderedExportBundle(
-                        id: taskID,
-                        binding: binding,
-                        fileURLs: [exported.fileURL],
-                        previewThumbURLs: [exported.fileURL],
-                        itemCount: 1,
-                        unitLabel: "张画报"
-                    )
-                    await MainActor.run {
-                        self.handleRenderedBundle(bundle, taskID: taskID)
-                    }
-                } else {
-                    await MainActor.run {
-                        self.isSavingExport = false
-                        self.store.recordExportFailure(
-                            forTaskID: taskID,
-                            message: "有照片暂时读不到原图，已拦下本次导出，上一份好稿原样保留。",
-                            clearPendingBundle: true
-                        )
-                        FolioHaptics.notifyError()
-                    }
-                }
-            }
-
-        case .momentsGrid:
-            let cells = snap.plannedMomentsCells()
-            exportProgressMessage = "正在生成 \(cells.count) 张成片…"
-            let mono = snap.monochromeAssets
-            Task.detached(priority: .userInitiated) {
-                do {
-                    let result = try DarkroomRenderer.shared.exportMomentsGridBatch(
-                        cells: cells,
-                        monochromeAssets: mono,
-                        isDarkTheme: paper.isDark,
-                        paperTheme: paper,
-                        preserveNaturalAspectForSingle: cells.count == 1
-                    )
-                    let bundle = RenderedExportBundle(
-                        id: taskID,
-                        binding: binding,
-                        fileURLs: result.allFileURLs,
-                        previewThumbURLs: result.allFileURLs,
-                        itemCount: result.tiles.count,
-                        unitLabel: "张"
-                    )
-                    await MainActor.run {
-                        self.handleRenderedBundle(bundle, taskID: taskID)
-                    }
-                } catch {
-                    await MainActor.run {
-                        self.isSavingExport = false
-                        self.store.recordExportFailure(forTaskID: taskID, message: error.localizedDescription, clearPendingBundle: true)
-                        FolioHaptics.notifyError()
-                    }
-                }
-            }
-
         case .xiaohongshuCarousel:
-            let hasNativeDeck = (snap.curatedArtboardDeck != nil && !(snap.curatedArtboardDeck?.pages.isEmpty ?? true))
-                || RealPhotoArtboardEngine.shouldUseOfflineNativeDeck(for: snap)
-            if hasNativeDeck {
-                let isCurated = snap.curatedArtboardDeck != nil && !(snap.curatedArtboardDeck?.pages.isEmpty ?? true)
-                exportProgressMessage = isCurated
-                    ? "正在核验并生成 \(snap.curatedArtboardDeck!.pages.count) 页自由画刊…"
-                    : "正在核验并生成离线原生多页画刊…"
-                Task.detached(priority: .userInitiated) {
-                    if let exported = RealPhotoArtboardEngine.exportStrictDeck1200x1600JPEGs(from: snap) {
-                        let bundle = RenderedExportBundle(
-                            id: taskID,
-                            binding: binding,
-                            fileURLs: exported.fileURLs,
-                            previewThumbURLs: exported.fileURLs,
-                            itemCount: exported.fileURLs.count,
-                            unitLabel: "页画刊"
-                        )
-                        await MainActor.run {
-                            self.handleRenderedBundle(bundle, taskID: taskID)
-                        }
-                    } else {
-                        await MainActor.run {
-                            self.isSavingExport = false
-                            self.store.recordExportFailure(
-                                forTaskID: taskID,
-                                message: "多页画刊有照片暂时读不到原图或人物构图校验未通过，已拦下导出。",
-                                clearPendingBundle: true
-                            )
-                            FolioHaptics.notifyError()
-                        }
-                    }
-                }
-            } else {
-                let slides = snap.plannedCarouselSlides()
-                let isTriptych = slides.count == 1 && slides.first?.kind == .triptychPlate
-                let useArtboardCover = snap.resolvedArtboardDraft().useAsCarouselCover && slides.count >= 2
-                exportProgressMessage = isTriptych ? "正在生成展板成片…" : "正在生成 \(slides.count) 页多页刊…"
-                let mono = snap.monochromeAssets
-                Task.detached(priority: .userInitiated) {
-                    do {
-                        var coverOverride: CGImage?
-                        if useArtboardCover {
-                            guard let output = RealPhotoArtboardEngine.buildArtboard(from: snap) else {
-                                throw DarkroomRenderer.ExportError.contextAllocationFailed
-                            }
-                            let (cg, report) = RealPhotoArtboardEngine.render(output: output, scale: 1.0, strict: true)
-                            guard let cg, report.unresolvedViolations.isEmpty else {
-                                throw DarkroomRenderer.ExportError.contextAllocationFailed
-                            }
-                            coverOverride = cg
-                        }
-                        let result = try DarkroomRenderer.shared.exportEditorialCarouselBatch(
-                            slides: slides,
-                            monochromeAssets: mono,
-                            isDarkTheme: paper.isDark,
-                            styleDNA: dna,
-                            coverOverrideCGImage: coverOverride
-                        )
-                        let unit = isTriptych ? "张展板" : "页"
-                        let bundle = RenderedExportBundle(
-                            id: taskID,
-                            binding: binding,
-                            fileURLs: result.allFileURLs,
-                            previewThumbURLs: result.allFileURLs,
-                            itemCount: result.slides.count,
-                            unitLabel: unit
-                        )
-                        await MainActor.run {
-                            self.handleRenderedBundle(bundle, taskID: taskID)
-                        }
-                    } catch {
-                        await MainActor.run {
-                            self.isSavingExport = false
-                            self.store.recordExportFailure(forTaskID: taskID, message: error.localizedDescription, clearPendingBundle: true)
-                            FolioHaptics.notifyError()
-                        }
-                    }
-                }
-            }
-
+            exportProgressMessage = "正在核验并生成多页画刊…"
+        case .momentsGrid:
+            exportProgressMessage = "正在生成 \(snap.plannedMomentsCells().count) 张九宫格成片…"
         case .longFormZine:
             exportProgressMessage = "正在生成成品长图…"
-            let plan = DarkroomRenderer.PrintPlan.build(
-                from: snap,
-                isDarkTheme: paper.isDark,
-                paperTheme: paper
-            )
-            let heroProps = snap.components[snap.rootComponentId]?.props ?? [:]
-            let config = DarkroomRenderer.ExportConfiguration(
-                title: heroProps["title"]?.stringValue ?? snap.title,
-                subtitle: "",
-                issueLabel: plan.issueLabel,
-                editorialNote: "",
-                paletteHexes: snap.palette,
-                frames: snap.frames,
-                isDarkTheme: paper.isDark,
-                printPlan: plan
-            )
-            Task.detached(priority: .userInitiated) {
-                do {
-                    let result = try DarkroomRenderer.shared.exportEditorialPoster2048(config: config)
-                    let bundle = RenderedExportBundle(
-                        id: taskID,
-                        binding: binding,
-                        fileURLs: [result.fileURL],
-                        previewThumbURLs: [result.fileURL],
-                        itemCount: 1,
-                        unitLabel: "张长图"
+        }
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                let artifact = try RealPhotoArtboardEngine.exportArtifactForCurrentPublishMode(from: snap)
+                let bundle = RenderedExportBundle(
+                    id: taskID,
+                    binding: binding,
+                    fileURLs: artifact.fileURLs,
+                    previewThumbURLs: artifact.fileURLs,
+                    itemCount: artifact.itemCount,
+                    unitLabel: artifact.unitLabel
+                )
+                await MainActor.run {
+                    self.handleRenderedBundle(bundle, taskID: taskID)
+                }
+            } catch {
+                await MainActor.run {
+                    self.isSavingExport = false
+                    self.store.recordExportFailure(
+                        forTaskID: taskID,
+                        message: error.localizedDescription,
+                        clearPendingBundle: true
                     )
-                    await MainActor.run {
-                        self.handleRenderedBundle(bundle, taskID: taskID)
-                    }
-                } catch {
-                    await MainActor.run {
-                        self.isSavingExport = false
-                        self.store.recordExportFailure(forTaskID: taskID, message: error.localizedDescription, clearPendingBundle: true)
-                        FolioHaptics.notifyError()
-                    }
+                    FolioHaptics.notifyError()
                 }
             }
         }

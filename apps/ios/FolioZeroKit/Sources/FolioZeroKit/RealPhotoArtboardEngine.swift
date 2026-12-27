@@ -866,14 +866,14 @@ public enum RealPhotoArtboardEngine {
                 + f.semanticTags.map { $0.lowercased() }
             return tags.contains { $0.contains("coffee") || $0.contains("espresso") || $0.contains("latte") || $0 == "cup" || $0 == "mug" || $0 == "tea" }
         }.count
-        let cupMark: String? = cupFrameCount >= 2 ? "\(["", "一", "两", "三", "四"][min(4, cupFrameCount)])杯。" : nil
+        // Never infer drink cup counts ("两杯/三杯") from photo frame counts — one cup photographed twice is still one cup.
+        let cupMark: String? = cupFrameCount >= 1 ? "咖啡。" : nil
 
         let petBoxFrameCount = frames.filter { f in
             (localMetadata[f.assetToken]?.detectedFaceBoxes ?? []).contains { $0.kind == .pet }
         }.count
-        let petMark: String? = petBoxFrameCount >= 2
-            ? "\(["", "一", "两", "三", "四"][min(4, petBoxFrameCount)])只。"
-            : (petBoxFrameCount == 1 ? "毛孩子。" : nil)
+        // Never infer pet counts ("两只/三只") from photo frame counts — one dog photographed three times is still one dog.
+        let petMark: String? = petBoxFrameCount >= 1 ? "毛孩子。" : nil
 
         let humanFaceFrameCount = frames.filter { f in
             (localMetadata[f.assetToken]?.detectedFaceBoxes ?? []).contains { $0.kind == .human && !$0.isMinor }
@@ -1381,6 +1381,15 @@ public enum RealPhotoArtboardEngine {
         return Int(h & 0x7FFF_FFFF)
     }
 
+    /// Single source of truth for film LUT final mix strength (`0.0...1.0`).
+    /// Eliminates double-multiplication (`0.92 * 0.92 = 0.8464`) when users move the dial away from default and back.
+    public static func resolvedFilmMixStrength(
+        baseStockIntensity: Double,
+        explicitStrength: Double?
+    ) -> Double {
+        max(0.0, min(1.0, explicitStrength ?? baseStockIntensity))
+    }
+
     /// Computes unified-LUT + Pre-LUT rescue + Hero-anchor harmonized grades AND outer-edge clutter scores.
     static func computeGroupPhotoGrades(
         frames: [SemanticFrame],
@@ -1398,7 +1407,7 @@ public enum RealPhotoArtboardEngine {
         let draft = snapshot.resolvedArtboardDraft()
         let activePack = stylePack ?? draft.stylePack
         let activeLUTOverride = lutOverride ?? draft.filmLUTOverride
-        let activeStrengthScale = max(0.0, min(1.0, filmIntensityScale ?? draft.filmIntensityScale ?? 1.0))
+        let explicitStrength = filmIntensityScale ?? draft.filmIntensityScale
         let opticsSpec = darkroomOpticsSpec(for: layoutKind, stylePack: activePack)
         let quartzEnabled = opticsSpec.allowQuartzDate && draft.isQuartzDateImprintEnabled
         let stock = forcedFilmStock ?? recommendedGroupFilmStock(
@@ -1408,6 +1417,10 @@ public enum RealPhotoArtboardEngine {
             stylePack: activePack,
             lutOverride: activeLUTOverride
         )
+        let finalLutMix = resolvedFilmMixStrength(baseStockIntensity: stock.intensity, explicitStrength: explicitStrength)
+        let opticalScale = stock.intensity > 1e-4 ? min(1.25, finalLutMix / stock.intensity) : finalLutMix
+        let monoFinalLutMix = resolvedFilmMixStrength(baseStockIntensity: 0.94, explicitStrength: explicitStrength)
+        let monoOpticalScale = min(1.25, monoFinalLutMix / 0.94)
 
         var metricsByToken: [String: FrameColorMetrics] = [:]
         var edgeClutterByToken: [String: Double] = [:]
@@ -1546,7 +1559,7 @@ public enum RealPhotoArtboardEngine {
                 // Honor explicit user "Original" reset
                 continue
             }
-            if !isMono && frame.manualGrade == nil && activeStrengthScale <= 0.005 {
+            if !isMono && frame.manualGrade == nil && finalLutMix <= 0.005 {
                 // Explicit 0% film concentration ("原图") returns ungraded original image
                 continue
             }
@@ -1556,8 +1569,8 @@ public enum RealPhotoArtboardEngine {
                 || (frame.supportsPersonMatte == true)
                 || (frame.containsPet == true)
                 || (tok == heroFrame.assetToken && frame.sharpnessScore >= 0.34 && frame.saliencyBox.width * frame.saliencyBox.height >= 0.08 && frame.saliencyBox.width * frame.saliencyBox.height <= 0.72)
-            let relightAmount: Double? = (hasRelightSubjectSignal && activeStrengthScale > 0.05)
-                ? min(1.0, max(0.75, activeStrengthScale))
+            let relightAmount: Double? = (hasRelightSubjectSignal && finalLutMix > 0.05)
+                ? min(1.0, max(0.75, opticalScale))
                 : nil
             let relightMode: ArtboardMatteMode? = relightAmount != nil
                 ? ((frame.containsPortrait == true) ? .person : .subject)
@@ -1566,7 +1579,7 @@ public enum RealPhotoArtboardEngine {
             // Phase 2A Authentic 35mm Film Gate + Organic Corner Light Leak + Authentic EXIF-only Quartz Date Imprint
             let opticalSeed = deterministicOpticalSeed(for: tok)
             let filmGateVal = opticsSpec.filmGate
-            let cornerLeakVal = opticsSpec.cornerLightLeak.map { $0 * max(0.35, activeStrengthScale) }
+            let cornerLeakVal = opticsSpec.cornerLightLeak.map { $0 * max(0.35, min(1.0, opticalScale)) }
             let quartzText = authenticQuartzDateImprint(
                 for: frame,
                 localMetadata: snapshot.frameLocalMetadata,
@@ -1584,9 +1597,9 @@ public enum RealPhotoArtboardEngine {
                     contrast: g.map { max(0.85, min(1.22, 1.0 + $0.contrast * 0.6)) } ?? max(1.04, d.con),
                     fade: g.map { max(0.0, min(0.25, $0.fade)) } ?? (d.fade > 0.005 ? d.fade : nil),
                     lut: .ilfordHP5Darkroom,
-                    lutIntensity: 0.94,
-                    lutStrengthScale: activeStrengthScale,
-                    proMistBloom: 0.18 * activeStrengthScale,
+                    lutIntensity: monoFinalLutMix,
+                    lutStrengthScale: 1.0,
+                    proMistBloom: 0.18 * monoOpticalScale,
                     agxRollOff: 0.34,
                     shadowLift: d.shadowLift > 0.02 ? d.shadowLift : nil,
                     highlightProtect: d.highlightProtect > 0.02 ? d.highlightProtect : nil,
@@ -1613,13 +1626,13 @@ public enum RealPhotoArtboardEngine {
                     contrast: max(0.85, min(1.25, 1.0 + g.contrast * 0.6)),
                     fade: max(0.0, min(0.25, max(g.fade, d.fade))),
                     lut: stock.lut,
-                    lutIntensity: stock.intensity,
-                    lutStrengthScale: activeStrengthScale,
-                    proMistBloom: stock.proMistBloom * activeStrengthScale,
+                    lutIntensity: finalLutMix,
+                    lutStrengthScale: 1.0,
+                    proMistBloom: stock.proMistBloom * opticalScale,
                     agxRollOff: stock.agxRollOff,
                     shadowLift: d.shadowLift > 0.02 ? d.shadowLift : nil,
                     highlightProtect: d.highlightProtect > 0.02 ? d.highlightProtect : nil,
-                    halation: stock.halation * activeStrengthScale,
+                    halation: stock.halation * opticalScale,
                     halationThreshold: stock.halationThreshold,
                     vignette: stock.vignette,
                     grain: max(stock.grain, g.grain),
@@ -1639,13 +1652,13 @@ public enum RealPhotoArtboardEngine {
                     contrast: abs(d.con - 1.0) > 0.01 ? d.con : nil,
                     fade: d.fade > 0.005 ? d.fade : nil,
                     lut: stock.lut,
-                    lutIntensity: stock.intensity,
-                    lutStrengthScale: activeStrengthScale,
-                    proMistBloom: stock.proMistBloom * activeStrengthScale,
+                    lutIntensity: finalLutMix,
+                    lutStrengthScale: 1.0,
+                    proMistBloom: stock.proMistBloom * opticalScale,
                     agxRollOff: stock.agxRollOff,
                     shadowLift: d.shadowLift > 0.02 ? d.shadowLift : nil,
                     highlightProtect: d.highlightProtect > 0.02 ? d.highlightProtect : nil,
-                    halation: stock.halation * activeStrengthScale,
+                    halation: stock.halation * opticalScale,
                     halationThreshold: stock.halationThreshold,
                     vignette: stock.vignette,
                     grain: stock.grain,
@@ -1702,6 +1715,39 @@ public enum RealPhotoArtboardEngine {
         )
     }
 
+    // MARK: - Single Source of Truth: Effective Layout & Publish-Mode Export
+
+    /// Resolved single-page artboard layout shared identically by stage preview, gallery wall thumbnail, and export.
+    public struct ResolvedArtboardLayoutSpec: Sendable, Equatable {
+        public let layoutKind: RealPhotoArtboardLayoutKind
+        public let stylePack: FolioStylePack?
+        public let isFlagshipPrimaryLayout: Bool
+    }
+
+    /// Resolves the single authoritative layout & style pack for a snapshot so stage preview, gallery thumbnail,
+    /// and export NEVER diverge (fixes non-primary draft layouts such as `typologyGrid` being overwritten on stage).
+    public static func resolveEffectiveArtboardLayout(
+        for snapshot: FolioSnapshot,
+        layoutOverride: RealPhotoArtboardLayoutKind? = nil,
+        stylePackOverride: FolioStylePack? = nil
+    ) -> ResolvedArtboardLayoutSpec {
+        let draft = snapshot.resolvedArtboardDraft()
+        let activeStylePack: FolioStylePack? = stylePackOverride ?? draft.stylePack
+        let resolvedLayout: RealPhotoArtboardLayoutKind = layoutOverride ?? stylePackOverride?.primaryLayout ?? draft.layoutKind
+        let matchesFlagshipPrimary: Bool = {
+            guard snapshot.curatedArtboardDocument == nil else { return false }
+            if let pack = activeStylePack {
+                return resolvedLayout == pack.primaryLayout
+            }
+            return FolioStylePack.allCases.contains(where: { $0.primaryLayout == resolvedLayout })
+        }()
+        return ResolvedArtboardLayoutSpec(
+            layoutKind: resolvedLayout,
+            stylePack: activeStylePack,
+            isFlagshipPrimaryLayout: matchesFlagshipPrimary
+        )
+    }
+
     // MARK: - Build Dynamic ArtboardDocument
 
     public static func buildArtboard(
@@ -1729,8 +1775,13 @@ public enum RealPhotoArtboardEngine {
         {
             return hydrated
         }
-        let activeStylePack: FolioStylePack? = stylePackOverride ?? draft.stylePack
-        let layoutKind: RealPhotoArtboardLayoutKind = layoutOverride ?? stylePackOverride?.primaryLayout ?? draft.layoutKind
+        let resolvedSpec = resolveEffectiveArtboardLayout(
+            for: snapshot,
+            layoutOverride: layoutOverride,
+            stylePackOverride: stylePackOverride
+        )
+        let activeStylePack = resolvedSpec.stylePack
+        let layoutKind = resolvedSpec.layoutKind
         let detectedScene: RealPhotoSceneDetection = {
             if let pack = activeStylePack {
                 return RealPhotoSceneDetection(
@@ -2564,6 +2615,163 @@ public enum RealPhotoArtboardEngine {
             return (fileURL, jpegData, report)
         } catch {
             return nil
+        }
+    }
+
+    /// Unified exported artifact produced strictly according to `snapshot.publishMode`.
+    /// Shared by Gallery Wall quick share, stage direct share, and save-to-Photos export.
+    public struct ResolvedExportArtifact: Sendable {
+        public let mode: PublishMode
+        public let fileURLs: [URL]
+        public let itemCount: Int
+        public let unitLabel: String
+
+        public init(mode: PublishMode, fileURLs: [URL], itemCount: Int, unitLabel: String) {
+            self.mode = mode
+            self.fileURLs = fileURLs
+            self.itemCount = itemCount
+            self.unitLabel = unitLabel
+        }
+    }
+
+    public enum UnifiedExportError: LocalizedError, Sendable {
+        case singleArtboardFailed
+        case multiPageDeckFailed
+
+        public var errorDescription: String? {
+            switch self {
+            case .singleArtboardFailed:
+                return "有照片暂时读不到原图或排版校验未通过，已拦下本次导出，可点重试。"
+            case .multiPageDeckFailed:
+                return "多页画刊有照片暂时读不到原图或人物构图校验未通过，已拦下导出，可点重试。"
+            }
+        }
+    }
+
+    /// Single source of truth for exporting a snapshot's active `publishMode`.
+    /// Guarantees that a 6-photo project switched to `.artboardPoster` strictly exports 1 single poster file
+    /// across both Gallery Wall quick share and Stage export.
+    public static func exportArtifactForCurrentPublishMode(
+        from snapshot: FolioSnapshot,
+        assetStore: LocalAssetStore = .shared,
+        imageProvider: ((String) -> CGImage?)? = nil
+    ) throws -> ResolvedExportArtifact {
+        let dna = snapshot.computedStyleDNA()
+        let paper = dna.paperTheme
+
+        switch snapshot.publishMode {
+        case .artboardPoster:
+            guard let exported = exportStrict1200x1600JPEG(
+                from: snapshot,
+                assetStore: assetStore,
+                imageProvider: imageProvider
+            ) else {
+                throw UnifiedExportError.singleArtboardFailed
+            }
+            return ResolvedExportArtifact(
+                mode: .artboardPoster,
+                fileURLs: [exported.fileURL],
+                itemCount: 1,
+                unitLabel: "张画报"
+            )
+
+        case .xiaohongshuCarousel:
+            let hasNativeDeck = (snapshot.curatedArtboardDeck != nil && !(snapshot.curatedArtboardDeck?.pages.isEmpty ?? true))
+                || shouldUseOfflineNativeDeck(for: snapshot)
+            if hasNativeDeck {
+                guard let exported = exportStrictDeck1200x1600JPEGs(
+                    from: snapshot,
+                    assetStore: assetStore,
+                    imageProvider: imageProvider
+                ), !exported.fileURLs.isEmpty else {
+                    throw UnifiedExportError.multiPageDeckFailed
+                }
+                return ResolvedExportArtifact(
+                    mode: .xiaohongshuCarousel,
+                    fileURLs: exported.fileURLs,
+                    itemCount: exported.fileURLs.count,
+                    unitLabel: "页画刊"
+                )
+            } else {
+                let slides = snapshot.plannedCarouselSlides()
+                let isTriptych = slides.count == 1 && slides.first?.kind == .triptychPlate
+                let useArtboardCover = snapshot.resolvedArtboardDraft().useAsCarouselCover && slides.count >= 2
+                var coverOverride: CGImage?
+                if useArtboardCover {
+                    guard let output = buildArtboard(
+                        from: snapshot,
+                        assetStore: assetStore,
+                        imageProvider: imageProvider
+                    ) else {
+                        throw DarkroomRenderer.ExportError.contextAllocationFailed
+                    }
+                    let (cg, report) = render(
+                        output: output,
+                        scale: 1.0,
+                        strict: true,
+                        assetStore: assetStore,
+                        imageProvider: imageProvider
+                    )
+                    guard let cg, report.unresolvedViolations.isEmpty else {
+                        throw DarkroomRenderer.ExportError.contextAllocationFailed
+                    }
+                    coverOverride = cg
+                }
+                let result = try DarkroomRenderer.shared.exportEditorialCarouselBatch(
+                    slides: slides,
+                    monochromeAssets: snapshot.monochromeAssets,
+                    isDarkTheme: paper.isDark,
+                    styleDNA: dna,
+                    coverOverrideCGImage: coverOverride
+                )
+                return ResolvedExportArtifact(
+                    mode: .xiaohongshuCarousel,
+                    fileURLs: result.allFileURLs,
+                    itemCount: result.slides.count,
+                    unitLabel: isTriptych ? "张展板" : "页"
+                )
+            }
+
+        case .momentsGrid:
+            let cells = snapshot.plannedMomentsCells()
+            let result = try DarkroomRenderer.shared.exportMomentsGridBatch(
+                cells: cells,
+                monochromeAssets: snapshot.monochromeAssets,
+                isDarkTheme: paper.isDark,
+                paperTheme: paper,
+                preserveNaturalAspectForSingle: cells.count == 1
+            )
+            return ResolvedExportArtifact(
+                mode: .momentsGrid,
+                fileURLs: result.allFileURLs,
+                itemCount: result.tiles.count,
+                unitLabel: "张"
+            )
+
+        case .longFormZine:
+            let plan = DarkroomRenderer.PrintPlan.build(
+                from: snapshot,
+                isDarkTheme: paper.isDark,
+                paperTheme: paper
+            )
+            let heroProps = snapshot.components[snapshot.rootComponentId]?.props ?? [:]
+            let config = DarkroomRenderer.ExportConfiguration(
+                title: heroProps["title"]?.stringValue ?? snapshot.title,
+                subtitle: "",
+                issueLabel: plan.issueLabel,
+                editorialNote: "",
+                paletteHexes: snapshot.palette,
+                frames: snapshot.frames,
+                isDarkTheme: paper.isDark,
+                printPlan: plan
+            )
+            let result = try DarkroomRenderer.shared.exportEditorialPoster2048(config: config)
+            return ResolvedExportArtifact(
+                mode: .longFormZine,
+                fileURLs: [result.fileURL],
+                itemCount: 1,
+                unitLabel: "张长图"
+            )
         }
     }
 
