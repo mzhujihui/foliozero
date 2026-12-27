@@ -68,14 +68,268 @@ public struct OfflineArtboardDeckResult: Sendable {
     }
 }
 
+/// Lightweight per-page strict render audit recorded alongside the active deck signature & generation.
+/// Ensures missing images, relaxed fallbacks, or unresolved R1–R4 violations are never silently discarded.
+public struct DeckPageRenderAudit: Sendable, Equatable {
+    public let pageIndex: Int
+    public let strictPassed: Bool
+    public let fallbackUsed: Bool
+    public let missingImage: Bool
+    public let unresolvedCount: Int
+    public let hasRenderedImage: Bool
+
+    public init(
+        pageIndex: Int,
+        strictPassed: Bool,
+        fallbackUsed: Bool,
+        missingImage: Bool,
+        unresolvedCount: Int,
+        hasRenderedImage: Bool
+    ) {
+        self.pageIndex = pageIndex
+        self.strictPassed = strictPassed
+        self.fallbackUsed = fallbackUsed
+        self.missingImage = missingImage
+        self.unresolvedCount = unresolvedCount
+        self.hasRenderedImage = hasRenderedImage
+    }
+
+    public var isStrictVerified: Bool {
+        strictPassed && !fallbackUsed && !missingImage && unresolvedCount == 0 && hasRenderedImage
+    }
+
+    public var needsAttention: Bool {
+        !isStrictVerified
+    }
+
+    public var badgeTitle: String? {
+        if missingImage { return "缺图待补" }
+        if needsAttention { return "待核对" }
+        return nil
+    }
+
+    public static func evaluate(
+        pageIndex: Int,
+        strictImage: CGImage?,
+        strictReport: ArtboardSolverResult,
+        fallbackImage: CGImage?
+    ) -> DeckPageRenderAudit {
+        let unresolved = strictReport.unresolvedViolations.count
+        let hasR1Violation = strictReport.unresolvedViolations.contains { $0.rule == .R1 }
+        if strictImage != nil {
+            let passed = (unresolved == 0)
+            return DeckPageRenderAudit(
+                pageIndex: pageIndex,
+                strictPassed: passed,
+                fallbackUsed: false,
+                missingImage: hasR1Violation,
+                unresolvedCount: unresolved,
+                hasRenderedImage: true
+            )
+        }
+        // Strict render failed: if strictReport had no other violations or had R1, strict decode preflight rejected a missing/undecodable photo.
+        let isMissing = (fallbackImage == nil) || hasR1Violation || (unresolved == 0)
+        return DeckPageRenderAudit(
+            pageIndex: pageIndex,
+            strictPassed: false,
+            fallbackUsed: fallbackImage != nil,
+            missingImage: isMissing,
+            unresolvedCount: unresolved,
+            hasRenderedImage: fallbackImage != nil
+        )
+    }
+}
+
+/// Ordered segment inside the read-only horizontal seamless flip preview.
+public enum DeckSeamlessFlipSegment: Equatable, Sendable, Identifiable {
+    case single(pageIndex: Int)
+    case crossSpread(leftPageIndex: Int, rightPageIndex: Int, assetToken: String)
+
+    public var id: String {
+        switch self {
+        case .single(let idx): return "flip_single_\(idx)"
+        case .crossSpread(let l, let r, _): return "flip_spread_\(l)_\(r)"
+        }
+    }
+}
+
+/// Pure pixel-aligned horizontal geometry for the read-only seamless flip preview.
+/// Cross-spread halves always share exact 0pt seam spacing on integer physical pixel boundaries;
+/// non-spread pages are separated by a restrained 8pt darkroom breathing gap.
+public struct DeckSeamlessFlipLayout: Equatable, Sendable {
+    public static let normalPageSpacing: CGFloat = 8.0
+    public static let crossSpreadSeamSpacing: CGFloat = 0.0
+
+    public let pageWidth: CGFloat
+    public let pageHeight: CGFloat
+    public let displayScale: CGFloat
+    public let segments: [DeckSeamlessFlipSegment]
+    public let totalPages: Int
+
+    public init(
+        pageWidth: CGFloat,
+        pageHeight: CGFloat,
+        displayScale: CGFloat,
+        segments: [DeckSeamlessFlipSegment],
+        totalPages: Int
+    ) {
+        self.pageWidth = pageWidth
+        self.pageHeight = pageHeight
+        self.displayScale = displayScale
+        self.segments = segments
+        self.totalPages = totalPages
+    }
+
+    public static func build(
+        outputs: [RealPhotoArtboardOutput],
+        viewportSize: CGSize,
+        displayScale: CGFloat
+    ) -> DeckSeamlessFlipLayout {
+        let items = RealPhotoArtboardEngine.buildContactSheetItems(from: outputs)
+        let segments: [DeckSeamlessFlipSegment] = items.map { item in
+            switch item {
+            case .singlePage(let idx, _, _, _):
+                return .single(pageIndex: idx)
+            case .crossSpreadPair(let l, let r, let tok):
+                return .crossSpread(leftPageIndex: l, rightPageIndex: r, assetToken: tok)
+            }
+        }
+        let safeScale = max(1.0, displayScale)
+        let availW = max(160.0, viewportSize.width)
+        let availH = max(160.0, viewportSize.height)
+        // Reserve clean horizontal breathing on single pages while keeping cross-spread halves wide and crisp.
+        let rawW = min(availW * 0.86, availH * 0.75)
+        // Align to whole points (integer physical pixels across 1x/2x/3x) and snap to 1/scale as safety guard.
+        let wholePtW = max(120.0, floor(rawW))
+        let alignedW = floor(wholePtW * safeScale) / safeScale
+        let wholePtH = max(160.0, floor(alignedW * (4.0 / 3.0)))
+        let alignedH = floor(wholePtH * safeScale) / safeScale
+
+        return DeckSeamlessFlipLayout(
+            pageWidth: alignedW,
+            pageHeight: alignedH,
+            displayScale: safeScale,
+            segments: segments,
+            totalPages: outputs.count
+        )
+    }
+
+    public var firstCrossSpread: (leftPageIndex: Int, rightPageIndex: Int)? {
+        for seg in segments {
+            if case .crossSpread(let l, let r, _) = seg {
+                return (l, r)
+            }
+        }
+        return nil
+    }
+
+    public var contentWidth: CGFloat {
+        guard !segments.isEmpty else { return 0 }
+        var total: CGFloat = 0
+        for (idx, seg) in segments.enumerated() {
+            if idx > 0 { total += Self.normalPageSpacing }
+            switch seg {
+            case .single:
+                total += pageWidth
+            case .crossSpread:
+                total += pageWidth * 2.0 + Self.crossSpreadSeamSpacing
+            }
+        }
+        return total
+    }
+
+    /// Exact `[minX...maxX]` range of a page inside the horizontal strip (before leading viewport inset).
+    public func xRange(forPageIndex targetIndex: Int) -> ClosedRange<CGFloat>? {
+        var cursor: CGFloat = 0
+        for (idx, seg) in segments.enumerated() {
+            if idx > 0 { cursor += Self.normalPageSpacing }
+            switch seg {
+            case .single(let pageIdx):
+                let end = cursor + pageWidth
+                if pageIdx == targetIndex { return cursor...end }
+                cursor = end
+            case .crossSpread(let l, let r, _):
+                let leftEnd = cursor + pageWidth
+                if l == targetIndex { return cursor...leftEnd }
+                let rightStart = leftEnd + Self.crossSpreadSeamSpacing
+                let rightEnd = rightStart + pageWidth
+                if r == targetIndex { return rightStart...rightEnd }
+                cursor = rightEnd
+            }
+        }
+        return nil
+    }
+
+    /// Exact horizontal seam coordinate between cross-spread left and right halves (equals `leftRange.upperBound == rightRange.lowerBound`).
+    public func seamCenterX(leftPageIndex: Int, rightPageIndex: Int) -> CGFloat? {
+        guard let leftRange = xRange(forPageIndex: leftPageIndex),
+              let rightRange = xRange(forPageIndex: rightPageIndex)
+        else { return nil }
+        return (leftRange.upperBound + rightRange.lowerBound) * 0.5
+    }
+
+    /// Minimal monospaced page counter readout for a given horizontal content coordinate at the viewport center.
+    public func readoutText(forContentX contentX: CGFloat) -> String {
+        guard totalPages > 0, !segments.isEmpty else { return "00 / 00" }
+        var cursor: CGFloat = 0
+        var bestSegment = segments[0]
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+
+        for (idx, seg) in segments.enumerated() {
+            if idx > 0 { cursor += Self.normalPageSpacing }
+            let segWidth: CGFloat = {
+                switch seg {
+                case .single: return pageWidth
+                case .crossSpread: return pageWidth * 2.0 + Self.crossSpreadSeamSpacing
+                }
+            }()
+            let segEnd = cursor + segWidth
+            if contentX >= cursor && contentX <= segEnd {
+                bestSegment = seg
+                break
+            }
+            let dist = min(abs(contentX - cursor), abs(contentX - segEnd))
+            if dist < bestDistance {
+                bestDistance = dist
+                bestSegment = seg
+            }
+            cursor = segEnd
+        }
+
+        switch bestSegment {
+        case .single(let idx):
+            return String(format: "%02d / %02d", idx + 1, totalPages)
+        case .crossSpread(let l, let r, _):
+            return String(format: "%02d–%02d / %02d · 跨页", l + 1, r + 1, totalPages)
+        }
+    }
+
+    public func readoutText(forPageIndex pageIndex: Int) -> String {
+        guard totalPages > 0 else { return "00 / 00" }
+        for seg in segments {
+            switch seg {
+            case .single(let idx) where idx == pageIndex:
+                return String(format: "%02d / %02d", idx + 1, totalPages)
+            case .crossSpread(let l, let r, _) where l == pageIndex || r == pageIndex:
+                return String(format: "%02d–%02d / %02d · 跨页", l + 1, r + 1, totalPages)
+            default:
+                break
+            }
+        }
+        let clamped = min(max(1, pageIndex + 1), totalPages)
+        return String(format: "%02d / %02d", clamped, totalPages)
+    }
+}
+
 /// Strict signature & generation guard preventing stale multi-page deck async callbacks from overwriting
-/// newer style packs' page count, page images, or cover thumbnails.
+/// newer style packs' page count, page images, per-page strict audits, or cover thumbnails.
 public struct DeckRenderRevisionGuard: Sendable, Equatable {
     public private(set) var activeSignature: String = ""
     public private(set) var activeGeneration: UInt64 = 0
     public private(set) var activePack: FolioStylePack = .fujiCover
     public private(set) var committedPageCount: Int?
     public private(set) var committedPageVersions: [Int: UInt64] = [:]
+    public private(set) var pageAudits: [Int: DeckPageRenderAudit] = [:]
 
     public init() {}
 
@@ -86,6 +340,7 @@ public struct DeckRenderRevisionGuard: Sendable, Equatable {
         activePack = pack
         committedPageCount = nil
         committedPageVersions = [:]
+        pageAudits = [:]
         return activeGeneration
     }
 
@@ -94,6 +349,7 @@ public struct DeckRenderRevisionGuard: Sendable, Equatable {
         activeSignature = ""
         committedPageCount = nil
         committedPageVersions = [:]
+        pageAudits = [:]
     }
 
     public func canCommit(signature: String, generation: UInt64) -> Bool {
@@ -112,6 +368,71 @@ public struct DeckRenderRevisionGuard: Sendable, Equatable {
         guard canCommit(signature: signature, generation: generation) else { return false }
         committedPageVersions[index] = generation
         return true
+    }
+
+    @discardableResult
+    public mutating func commitPage(
+        index: Int,
+        audit: DeckPageRenderAudit,
+        signature: String,
+        generation: UInt64
+    ) -> Bool {
+        guard canCommit(signature: signature, generation: generation) else { return false }
+        committedPageVersions[index] = generation
+        pageAudits[index] = audit
+        return true
+    }
+
+    public var completedPageCount: Int {
+        guard let total = committedPageCount, total > 0 else { return 0 }
+        return (0..<total).filter { committedPageVersions[$0] == activeGeneration }.count
+    }
+
+    public var isRenderComplete: Bool {
+        guard let total = committedPageCount, total > 0 else { return false }
+        return (0..<total).allSatisfy { committedPageVersions[$0] == activeGeneration }
+    }
+
+    public var attentionPageIndices: [Int] {
+        guard let total = committedPageCount, total > 0 else { return [] }
+        var indices: [Int] = []
+        for idx in 0..<total {
+            if let audit = pageAudits[idx] {
+                if audit.needsAttention {
+                    indices.append(idx)
+                }
+            } else if committedPageVersions[idx] == activeGeneration {
+                indices.append(idx)
+            }
+        }
+        return indices
+    }
+
+    public var isAllPagesStrictVerified: Bool {
+        guard isRenderComplete, let total = committedPageCount, total > 0 else { return false }
+        return (0..<total).allSatisfy { pageAudits[$0]?.isStrictVerified == true }
+    }
+
+    /// True only when all pages in the active generation completed strict render with zero missing/fallback/unresolved issues.
+    public var isWholeDeckDeliverable: Bool {
+        isRenderComplete && isAllPagesStrictVerified
+    }
+
+    /// Read-only seamless flip requires:
+    /// 1. Framing mode is closed (`!isFramingPhoto`)
+    /// 2. Multi-page deck (`total > 1`) finished rendering all pages in the active generation
+    /// 3. Every single page passed strict render audit (no missing/fallback/unresolved pages masquerading as ready)
+    /// 4. Every page index `0..<total` has a real rendered image in memory
+    public func canOpenSeamlessFlip(
+        isFramingPhoto: Bool,
+        availableImageIndices: Set<Int>
+    ) -> Bool {
+        guard !isFramingPhoto,
+              let total = committedPageCount,
+              total > 1,
+              isAllPagesStrictVerified
+        else { return false }
+        return (0..<total).allSatisfy { availableImageIndices.contains($0) }
     }
 }
 
@@ -384,14 +705,35 @@ extension RealPhotoArtboardEngine {
         return Set(snapshot.plannedCarouselSlides().flatMap { $0.frames.map(\.assetToken) })
     }
 
+    /// Horizontal focus drift tolerance (`|focusX - 0.5| <= 0.02`) allowed while keeping a wide photo in cross-spread mode.
+    public static let crossSpreadHorizontalFocusTolerance: Double = 0.02
+
+    /// Returns false when a photo carries an explicit `.fitWhole` framing override or explicit horizontal focus shift
+    /// (`|focusX - 0.5| > 0.02`), causing it to exit cross-spread candidacy so its user framing is respected on a single page.
+    public static func isFramingCompatibleWithCrossSpread(
+        _ framingOverride: ArtboardPhotoFramingOverride
+    ) -> Bool {
+        switch framingOverride.mode {
+        case .auto:
+            return true
+        case .fitWhole:
+            return false
+        case .customFocus:
+            return abs(framingOverride.focusX - 0.5) <= crossSpreadHorizontalFocusTolerance
+        }
+    }
+
     /// Evaluates whether a wide landscape frame is safe for a seamless 50/50 cross-spread bleed
-    /// across Page k (right edge) and Page k+1 (left edge) without slicing any human or pet face.
+    /// across Page k (right edge) and Page k+1 (left edge) without slicing any human or pet face
+    /// or conflicting with an explicit user `.fitWhole` / horizontal focus override.
     public static func isCrossSpreadSafe(
         frame: SemanticFrame,
         asset: ArtboardAssetMeta?,
+        framingOverride: ArtboardPhotoFramingOverride = .auto,
         seamNormalizedX: Double = 0.50,
         faceMargin: Double = 0.06
     ) -> Bool {
+        guard isFramingCompatibleWithCrossSpread(framingOverride) else { return false }
         guard frame.aspectRatio >= 1.45 else { return false }
         guard frame.aestheticsScore >= 0.36, frame.sharpnessScore >= 0.28 else { return false }
         let origW = Double(asset?.cgOriginalPixelSize.width ?? 1600)
@@ -725,7 +1067,11 @@ extension RealPhotoArtboardEngine {
             guard deckFrames.count >= 5 else { return nil }
             let safeWides = nonHeroFrames.filter {
                 $0.assetToken != pinnedClosingFrame?.assetToken
-                    && isCrossSpreadSafe(frame: $0, asset: allAssets[$0.assetToken])
+                    && isCrossSpreadSafe(
+                        frame: $0,
+                        asset: allAssets[$0.assetToken],
+                        framingOverride: draft.framingOverride(for: $0.assetToken)
+                    )
             }
             return safeWides.max(by: {
                 let s0 = $0.aestheticsScore * 0.6 + $0.sharpnessScore * 0.25 + min(0.35, ($0.aspectRatio - 1.40) * 0.4)

@@ -234,6 +234,7 @@ public struct EditorialCarouselView: View {
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Namespace private var contactSheetNamespace
     @State private var activeSlideIndex: Int? = 0
     @State private var artboardCoverImage: UIImage?
@@ -245,6 +246,8 @@ public struct EditorialCarouselView: View {
     @State private var deckRenderGuard = DeckRenderRevisionGuard()
     @State private var deckRenderTask: Task<Void, Never>?
     @State private var failedDeckPageIndices: Set<Int> = []
+    @State private var activeFlipSnapshot: DeckSeamlessFlipSnapshot? = nil
+    @State private var didAutoOpenDebugFlip: Bool = false
     @State private var isPeekingOriginal: Bool = false
     @State private var pinchScale: CGFloat = 1.0
     @State private var packSwipeOffsetX: CGFloat = 0
@@ -388,6 +391,26 @@ public struct EditorialCarouselView: View {
         }
     }
 
+    private func openSeamlessFlipPreview(focusCrossSpread: Bool = false) {
+        guard usesArtboardDeckStage,
+              deckRenderGuard.canOpenSeamlessFlip(
+                  isFramingPhoto: isFramingPhoto,
+                  availableImageIndices: Set(curatedDeckImages.keys)
+              ),
+              let snap = DeckSeamlessFlipSnapshot(
+                  generation: deckRenderGuard.activeGeneration,
+                  outputs: curatedDeckOutputs,
+                  imagesByIndex: curatedDeckImages,
+                  initialPageIndex: activeSlideIndex ?? 0,
+                  focusCrossSpreadOnAppear: focusCrossSpread
+              )
+        else {
+            return
+        }
+        FolioHaptics.trigger(.detent)
+        activeFlipSnapshot = snap
+    }
+
     private func refreshCuratedDeckIfNeeded() {
         guard usesArtboardDeckStage else {
             deckRenderTask?.cancel()
@@ -397,6 +420,7 @@ public struct EditorialCarouselView: View {
             curatedDeckOutputs = []
             curatedDeckRenderKey = nil
             failedDeckPageIndices = []
+            activeFlipSnapshot = nil
             return
         }
         let sig = curatedDeckSignature
@@ -409,6 +433,7 @@ public struct EditorialCarouselView: View {
         curatedDeckImages = [:]
         curatedDeckOutputs = []
         failedDeckPageIndices = []
+        activeFlipSnapshot = nil
         onPageCounterChanged?(1, resolvedRealPageCount)
 
         deckRenderTask = Task.detached(priority: .userInitiated) {
@@ -432,25 +457,32 @@ public struct EditorialCarouselView: View {
             }
             guard canProceed else { return }
 
-            // Stream each page onto the stage & Contact Sheet only while signature & generation still match!
+            // Stream each page onto the stage & Contact Sheet with full strict render audit preservation!
             for (idx, pageOut) in outputs.enumerated() {
                 guard !Task.isCancelled else { return }
-                var (cg, _) = RealPhotoArtboardEngine.render(output: pageOut, scale: 0.78, strict: true)
-                if cg == nil {
-                    cg = RealPhotoArtboardEngine.render(output: pageOut, scale: 0.78, strict: false).image
-                }
+                let (strictCG, strictReport) = RealPhotoArtboardEngine.render(output: pageOut, scale: 0.78, strict: true)
+                let fallbackCG: CGImage? = (strictCG == nil)
+                    ? RealPhotoArtboardEngine.render(output: pageOut, scale: 0.78, strict: false).image
+                    : nil
+                let audit = DeckPageRenderAudit.evaluate(
+                    pageIndex: idx,
+                    strictImage: strictCG,
+                    strictReport: strictReport,
+                    fallbackImage: fallbackCG
+                )
+                let displayCG = strictCG ?? fallbackCG
                 guard !Task.isCancelled else { return }
                 let stillCurrent = await MainActor.run { () -> Bool in
                     guard !Task.isCancelled,
                           self.curatedDeckSignature == sig,
-                          self.deckRenderGuard.commitPage(index: idx, signature: sig, generation: generation)
+                          self.deckRenderGuard.commitPage(index: idx, audit: audit, signature: sig, generation: generation)
                     else {
                         return false
                     }
-                    if let cg {
-                        let pageUI = UIImage(cgImage: cg)
+                    if let displayCG {
+                        let pageUI = UIImage(cgImage: displayCG)
                         self.curatedDeckImages[idx] = pageUI
-                        if idx == 0 {
+                        if idx == 0 && audit.isStrictVerified {
                             self.packCoverThumbs[targetPack] = pageUI
                             self.onUpdatePackThumbnails?(self.packCoverThumbs)
                         }
@@ -467,6 +499,14 @@ public struct EditorialCarouselView: View {
                       self.deckRenderGuard.canCommit(signature: sig, generation: generation)
                 else { return }
                 self.curatedDeckRenderKey = sig
+                #if DEBUG
+                if !self.didAutoOpenDebugFlip,
+                   ProcessInfo.processInfo.arguments.contains("--folio-flip-preview=1")
+                {
+                    self.didAutoOpenDebugFlip = true
+                    self.openSeamlessFlipPreview(focusCrossSpread: true)
+                }
+                #endif
             }
         }
     }
@@ -661,6 +701,10 @@ public struct EditorialCarouselView: View {
             ArtboardNativeRenderer.shared.clearCaches()
             artboardCoverKey = nil
             curatedDeckRenderKey = nil
+            activeFlipSnapshot = nil
+            deckRenderGuard.reset()
+            curatedDeckImages = [:]
+            failedDeckPageIndices = []
             refreshArtboardCoverIfNeeded()
             refreshCuratedDeckIfNeeded()
         }
@@ -669,6 +713,16 @@ public struct EditorialCarouselView: View {
         }
         .onChange(of: curatedDeckSignature) { _, _ in
             refreshCuratedDeckIfNeeded()
+        }
+        .fullScreenCover(item: $activeFlipSnapshot) { flipSnap in
+            DeckSeamlessFlipPreviewView(
+                snapshot: flipSnap,
+                palette: palette,
+                onClose: {
+                    activeFlipSnapshot = nil
+                }
+            )
+            .preferredColorScheme(palette.isDark ? .dark : .light)
         }
         .onChange(of: totalPageCount) { _, newCount in
             if let idx = activeSlideIndex, newCount > 0, idx >= newCount {
@@ -771,23 +825,100 @@ public struct EditorialCarouselView: View {
             return nil
         }()
 
+        let showPackChip = availableSize.width >= 390 && dynamicTypeSize < .accessibility1
+        let attentionPages = deckRenderGuard.attentionPageIndices
+        let canOpenFlip = usesArtboardDeckStage && deckRenderGuard.canOpenSeamlessFlip(
+            isFramingPhoto: isFramingPhoto,
+            availableImageIndices: Set(curatedDeckImages.keys)
+        )
+        let isStillRendering = usesArtboardDeckStage && !deckRenderGuard.isRenderComplete
+
         return VStack(spacing: 10) {
             HStack(spacing: 8) {
                 Text(String(format: "印样总览 · %02d 页", count))
                     .font(FolioType.labelMono)
                     .monospacedDigit()
                     .foregroundStyle(palette.primaryText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.84)
 
-                Text(activePack.displayName)
-                    .font(FolioType.micro)
-                    .tracking(FolioType.microTracking)
-                    .foregroundStyle(palette.copperAccent)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(palette.copperFill)
-                    .clipShape(Capsule())
+                if showPackChip {
+                    Text(activePack.displayName)
+                        .font(FolioType.micro)
+                        .tracking(FolioType.microTracking)
+                        .foregroundStyle(palette.copperAccent)
+                        .lineLimit(1)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(palette.copperFill)
+                        .clipShape(Capsule())
+                }
 
                 Spacer(minLength: 4)
+
+                if usesArtboardDeckStage && count > 1 {
+                    Button {
+                        openSeamlessFlipPreview(focusCrossSpread: false)
+                    } label: {
+                        HStack(spacing: 4) {
+                            if isStillRendering {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .tint(palette.secondaryText)
+                                Text("\(deckRenderGuard.completedPageCount)/\(count)")
+                                    .font(FolioType.monoSemibold)
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            } else if !attentionPages.isEmpty {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 10, weight: .semibold))
+                                Text("待核对")
+                                    .font(FolioType.labelSemibold)
+                                    .lineLimit(1)
+                            } else {
+                                Image(systemName: "book.pages")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text("试翻")
+                                    .font(FolioType.labelSemibold)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .foregroundStyle(
+                            canOpenFlip
+                                ? palette.primaryText
+                                : (!attentionPages.isEmpty ? palette.dangerText : palette.secondaryText)
+                        )
+                        .padding(.horizontal, 11)
+                        .frame(height: 32)
+                        .background(
+                            canOpenFlip
+                                ? palette.surface
+                                : (!attentionPages.isEmpty ? palette.dangerBg : palette.surface.opacity(0.65))
+                        )
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(
+                                    canOpenFlip
+                                        ? palette.border
+                                        : (!attentionPages.isEmpty ? palette.dangerStroke : palette.border.opacity(0.65)),
+                                    lineWidth: hairline
+                                )
+                        )
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canOpenFlip)
+                    .accessibilityLabel(
+                        canOpenFlip
+                            ? "打开全屏只读横滑试翻"
+                            : (isStillRendering
+                                ? "正在渲染整本页面，已完成 \(deckRenderGuard.completedPageCount) / \(count) 页"
+                                : (!attentionPages.isEmpty ? "存在待核对页面，请先点击异常页检查" : "退出构图模式后可试翻"))
+                    )
+                    .accessibilityIdentifier("contact_sheet_flip_preview_button")
+                }
 
                 Button {
                     FolioHaptics.trigger(.detent)
@@ -797,6 +928,7 @@ public struct EditorialCarouselView: View {
                 } label: {
                     Text("回舞台")
                         .font(FolioType.labelSemibold)
+                        .lineLimit(1)
                         .foregroundStyle(palette.copperAccent)
                         .padding(.horizontal, 12)
                         .frame(height: 32)
@@ -814,6 +946,12 @@ public struct EditorialCarouselView: View {
             }
             .padding(.horizontal, horizontalPad)
             .padding(.top, 2)
+
+            // Strict audit warning banner when any page has missing image / fallback / unresolved violations
+            if !attentionPages.isEmpty {
+                contactSheetAuditWarningBanner(attentionPages: attentionPages)
+                    .padding(.horizontal, horizontalPad)
+            }
 
             // Selected single-page quick pin bar (设为封面 / 设为尾页 / 恢复自动排序)
             if let sel = selectedSingleItem, count >= 2 {
@@ -980,6 +1118,55 @@ public struct EditorialCarouselView: View {
         .accessibilityIdentifier("contact_sheet_selected_action_bar")
     }
 
+    private func contactSheetAuditWarningBanner(attentionPages: [Int]) -> some View {
+        let firstBad = attentionPages[0]
+        let summaryText: String = {
+            if attentionPages.count == 1 {
+                let audit = deckRenderGuard.pageAudits[firstBad]
+                if audit?.missingImage == true {
+                    return "第 \(firstBad + 1) 页缺图待补"
+                }
+                return "第 \(firstBad + 1) 页待核对"
+            }
+            let pageList = attentionPages.prefix(3).map { "\($0 + 1)" }.joined(separator: "、")
+            let suffix = attentionPages.count > 3 ? " 等 \(attentionPages.count) 页" : " 页"
+            return "第 \(pageList)\(suffix)待核对"
+        }()
+
+        return Button {
+            FolioHaptics.trigger(.detent)
+            activeSlideIndex = firstBad
+            withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86)) {
+                showContactSheet = false
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.dangerText)
+                Text(summaryText)
+                    .font(FolioType.labelSemibold)
+                    .foregroundStyle(palette.dangerText)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text("回该页检查 ›")
+                    .font(FolioType.micro)
+                    .foregroundStyle(palette.dangerText)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(palette.dangerBg)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(palette.dangerStroke, lineWidth: hairline)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("contact_sheet_audit_warning_banner")
+    }
+
     @ViewBuilder
     private func contactSheetSingleCell(
         item: ContactSheetGridItem,
@@ -992,6 +1179,9 @@ public struct EditorialCarouselView: View {
             let isCurrent = (idx == currentIdx)
             let isCoverLocked = primaryToken != nil && store.snapshot.userLockedCoverToken == primaryToken
             let isClosingLocked = primaryToken != nil && store.snapshot.userLockedClosingToken == primaryToken
+            let pageAudit = deckRenderGuard.pageAudits[idx]
+            let isAttention = (pageAudit?.needsAttention == true) || failedDeckPageIndices.contains(idx)
+            let attentionBadge = pageAudit?.badgeTitle ?? (failedDeckPageIndices.contains(idx) ? "缺图待补" : nil)
             let roleTag: String = {
                 if isCover { return "封面" }
                 if isClosing { return "尾页" }
@@ -1000,7 +1190,8 @@ public struct EditorialCarouselView: View {
 
             Button {
                 FolioHaptics.trigger(.detent)
-                if isCurrent {
+                if isCurrent || isAttention {
+                    activeSlideIndex = idx
                     withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86)) {
                         showContactSheet = false
                     }
@@ -1015,6 +1206,23 @@ public struct EditorialCarouselView: View {
                         contactSheetThumbnail(index: idx, width: cellW, height: cellH, dna: dna)
                             .frame(width: cellW, height: cellH)
                             .clipped()
+
+                        if let attentionBadge {
+                            HStack(spacing: 3) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 8, weight: .bold))
+                                Text(attentionBadge)
+                                    .font(FolioType.micro)
+                            }
+                            .foregroundStyle(palette.dangerText)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(palette.surface.opacity(0.94))
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(palette.dangerStroke, lineWidth: hairline))
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                            .padding(7)
+                        }
 
                         if isCover || isClosing {
                             HStack(spacing: 3) {
@@ -1038,8 +1246,10 @@ public struct EditorialCarouselView: View {
                     .overlay(
                         RoundedRectangle(cornerRadius: 2, style: .continuous)
                             .stroke(
-                                isCurrent ? palette.copperAccent : palette.border,
-                                lineWidth: isCurrent ? 2.2 : hairline
+                                isAttention
+                                    ? palette.dangerStroke
+                                    : (isCurrent ? palette.copperAccent : palette.border),
+                                lineWidth: (isCurrent || isAttention) ? 2.0 : hairline
                             )
                     )
                     .shadow(
@@ -1054,10 +1264,15 @@ public struct EditorialCarouselView: View {
                         Text(String(format: "%02d", idx + 1))
                             .font(FolioType.monoSemibold)
                             .monospacedDigit()
-                            .foregroundStyle(isCurrent ? palette.copperAccent : palette.secondaryText)
-                        Text(roleTag)
+                            .foregroundStyle(isAttention ? palette.dangerText : (isCurrent ? palette.copperAccent : palette.secondaryText))
+                        Text(isAttention ? "第 \(idx + 1) 页待核对" : roleTag)
                             .font(FolioType.micro)
-                            .foregroundStyle((isCover || isClosing) ? palette.copperAccent : (isCurrent ? palette.primaryText : palette.secondaryText))
+                            .lineLimit(1)
+                            .foregroundStyle(
+                                isAttention
+                                    ? palette.dangerText
+                                    : ((isCover || isClosing) ? palette.copperAccent : (isCurrent ? palette.primaryText : palette.secondaryText))
+                            )
                         Spacer()
                         if isCurrent {
                             Circle()
@@ -1129,12 +1344,18 @@ public struct EditorialCarouselView: View {
         dna: CollectionStyleDNA
     ) -> some View {
         let isCurrent = (currentIdx == leftIdx || currentIdx == rightIdx)
+        let leftAudit = deckRenderGuard.pageAudits[leftIdx]
+        let rightAudit = deckRenderGuard.pageAudits[rightIdx]
+        let leftBad = (leftAudit?.needsAttention == true) || failedDeckPageIndices.contains(leftIdx)
+        let rightBad = (rightAudit?.needsAttention == true) || failedDeckPageIndices.contains(rightIdx)
+        let hasSpreadAttention = leftBad || rightBad
+        let targetReturnIdx = leftBad ? leftIdx : (rightBad ? rightIdx : leftIdx)
         let totalW = halfW * 2
         let spreadLabel = String(format: "跨页 · %02d–%02d", leftIdx + 1, rightIdx + 1)
 
         return Button {
             FolioHaptics.trigger(.detent)
-            activeSlideIndex = leftIdx
+            activeSlideIndex = targetReturnIdx
             withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86)) {
                 showContactSheet = false
             }
@@ -1174,14 +1395,33 @@ public struct EditorialCarouselView: View {
                         .frame(width: 6, height: spreadH)
                     }
                     .allowsHitTesting(false)
+
+                    if hasSpreadAttention {
+                        HStack(spacing: 4) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 9, weight: .bold))
+                            Text("第 \(targetReturnIdx + 1) 页待核对")
+                                .font(FolioType.micro)
+                        }
+                        .foregroundStyle(palette.dangerText)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(palette.surface.opacity(0.95))
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(palette.dangerStroke, lineWidth: hairline))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(8)
+                    }
                 }
                 .frame(width: totalW, height: spreadH)
                 .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
                         .stroke(
-                            isCurrent ? palette.copperAccent : palette.border,
-                            lineWidth: isCurrent ? 2.2 : hairline
+                            hasSpreadAttention
+                                ? palette.dangerStroke
+                                : (isCurrent ? palette.copperAccent : palette.border),
+                            lineWidth: (isCurrent || hasSpreadAttention) ? 2.2 : hairline
                         )
                 )
                 .shadow(
@@ -1195,21 +1435,21 @@ public struct EditorialCarouselView: View {
                     Text(String(format: "%02d–%02d", leftIdx + 1, rightIdx + 1))
                         .font(FolioType.monoSemibold)
                         .monospacedDigit()
-                        .foregroundStyle(isCurrent ? palette.copperAccent : palette.secondaryText)
+                        .foregroundStyle(hasSpreadAttention ? palette.dangerText : (isCurrent ? palette.copperAccent : palette.secondaryText))
 
-                    Text(spreadLabel)
+                    Text(hasSpreadAttention ? "第 \(targetReturnIdx + 1) 页待核对" : spreadLabel)
                         .font(FolioType.micro)
-                        .foregroundStyle(palette.copperAccent)
+                        .foregroundStyle(hasSpreadAttention ? palette.dangerText : palette.copperAccent)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2)
-                        .background(palette.copperFill)
+                        .background(hasSpreadAttention ? palette.dangerBg : palette.copperFill)
                         .clipShape(Capsule())
 
                     Spacer()
 
-                    Text("点此跳至跨页首页 ›")
+                    Text(hasSpreadAttention ? "点此检查 ›" : "点此跳至跨页首页 ›")
                         .font(FolioType.micro)
-                        .foregroundStyle(palette.secondaryText)
+                        .foregroundStyle(hasSpreadAttention ? palette.dangerText : palette.secondaryText)
                 }
                 .padding(.horizontal, 2)
             }

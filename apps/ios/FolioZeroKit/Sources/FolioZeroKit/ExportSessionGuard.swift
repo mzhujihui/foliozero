@@ -131,16 +131,23 @@ extension SurfaceStore {
     // MARK: - Anti-Cross-Contamination Export Session & Anti-Duplicate Save Tracking
 
     public var currentExportBindingKey: ExportBindingKey {
+        exportBindingKey(for: snapshot.publishMode)
+    }
+
+    /// Single source of truth for constructing an export / save identity binding for any publish mode.
+    /// Shared identically by `beginExportTask`, `validatedShareableFileURLs`, `markExportSavedToPhotos`,
+    /// and `hasAlreadySavedCurrentExport` so cover/closing pins, framing overrides, and style changes stay 100% consistent.
+    public func exportBindingKey(for mode: PublishMode) -> ExportBindingKey {
         let dna = snapshot.computedStyleDNA()
         let draft = snapshot.resolvedArtboardDraft()
         let curatedSuffix = snapshot.curatedArtboardDocument.map { "|curated:\($0.id)" } ?? ""
         let curatedDeckSuffix = snapshot.curatedArtboardDeck.map { "|deck:\($0.id):\($0.pages.count)" } ?? ""
         let pinSuffix = "|pin:\(snapshot.userLockedCoverToken ?? ""):\(snapshot.userLockedClosingToken ?? "")"
         let effectiveHash: String = {
-            if snapshot.publishMode == .artboardPoster {
+            if mode == .artboardPoster {
                 return "\(dna.paperTheme.themeHash)|artboard:\(draft.draftSignature)\(pinSuffix)\(curatedSuffix)"
             }
-            if snapshot.publishMode == .xiaohongshuCarousel {
+            if mode == .xiaohongshuCarousel {
                 if !curatedDeckSuffix.isEmpty {
                     return "\(dna.paperTheme.themeHash)|artboard:\(draft.draftSignature)\(pinSuffix)\(curatedDeckSuffix)"
                 }
@@ -151,7 +158,7 @@ extension SurfaceStore {
         return ExportBindingKey(
             projectId: snapshot.tripId,
             projectRevision: snapshot.projectRevision,
-            publishMode: snapshot.publishMode,
+            publishMode: mode,
             adaptiveArchetype: dna.archetype,
             paperThemeHash: effectiveHash
         )
@@ -238,29 +245,12 @@ extension SurfaceStore {
     public func hasAlreadySavedCurrentExport(for mode: PublishMode? = nil) -> Bool {
         let targetMode = mode ?? snapshot.publishMode
         guard let record = lastSavedExport else { return false }
-        let dna = snapshot.computedStyleDNA()
-        let draft = snapshot.resolvedArtboardDraft()
-        let curatedSuffix = snapshot.curatedArtboardDocument.map { "|curated:\($0.id)" } ?? ""
-        let curatedDeckSuffix = snapshot.curatedArtboardDeck.map { "|deck:\($0.id):\($0.pages.count)" } ?? ""
-        let effectiveHash: String = {
-            if targetMode == .artboardPoster {
-                return "\(dna.paperTheme.themeHash)|artboard:\(draft.draftSignature)\(curatedSuffix)"
-            }
-            if targetMode == .xiaohongshuCarousel {
-                if !curatedDeckSuffix.isEmpty {
-                    return "\(dna.paperTheme.themeHash)\(curatedDeckSuffix)"
-                }
-                if draft.useAsCarouselCover {
-                    return "\(dna.paperTheme.themeHash)|cover_artboard:\(draft.draftSignature)\(curatedSuffix)"
-                }
-            }
-            return dna.paperTheme.themeHash
-        }()
-        return record.projectId == snapshot.tripId
-            && record.projectRevision == snapshot.projectRevision
-            && record.publishMode == targetMode
-            && record.adaptiveArchetype == dna.archetype
-            && record.paperThemeHash == effectiveHash
+        let targetBinding = exportBindingKey(for: targetMode)
+        return record.projectId == targetBinding.projectId
+            && record.projectRevision == targetBinding.projectRevision
+            && record.publishMode == targetBinding.publishMode
+            && record.adaptiveArchetype == targetBinding.adaptiveArchetype
+            && record.paperThemeHash == targetBinding.paperThemeHash
     }
 
     public func markExportSavedToPhotos(
@@ -269,8 +259,8 @@ extension SurfaceStore {
         count: Int,
         expectedBinding: ExportBindingKey? = nil
     ) {
-        let current = currentExportBindingKey
-        if let expectedBinding, expectedBinding != current {
+        let targetBinding = exportBindingKey(for: mode)
+        if let expectedBinding, expectedBinding != targetBinding {
             return
         }
         guard !fileURLs.isEmpty,
@@ -279,11 +269,11 @@ extension SurfaceStore {
             return
         }
         lastSavedExport = SavedExportRecord(
-            projectId: current.projectId,
-            projectRevision: current.projectRevision,
-            publishMode: mode,
-            adaptiveArchetype: current.adaptiveArchetype,
-            paperThemeHash: current.paperThemeHash,
+            projectId: targetBinding.projectId,
+            projectRevision: targetBinding.projectRevision,
+            publishMode: targetBinding.publishMode,
+            adaptiveArchetype: targetBinding.adaptiveArchetype,
+            paperThemeHash: targetBinding.paperThemeHash,
             fileURLs: fileURLs,
             savedCount: count
         )
