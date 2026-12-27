@@ -135,17 +135,16 @@ extension SurfaceStore {
         let draft = snapshot.resolvedArtboardDraft()
         let curatedSuffix = snapshot.curatedArtboardDocument.map { "|curated:\($0.id)" } ?? ""
         let curatedDeckSuffix = snapshot.curatedArtboardDeck.map { "|deck:\($0.id):\($0.pages.count)" } ?? ""
+        let pinSuffix = "|pin:\(snapshot.userLockedCoverToken ?? ""):\(snapshot.userLockedClosingToken ?? "")"
         let effectiveHash: String = {
             if snapshot.publishMode == .artboardPoster {
-                return "\(dna.paperTheme.themeHash)|artboard:\(draft.draftSignature)\(curatedSuffix)"
+                return "\(dna.paperTheme.themeHash)|artboard:\(draft.draftSignature)\(pinSuffix)\(curatedSuffix)"
             }
             if snapshot.publishMode == .xiaohongshuCarousel {
                 if !curatedDeckSuffix.isEmpty {
-                    return "\(dna.paperTheme.themeHash)\(curatedDeckSuffix)"
+                    return "\(dna.paperTheme.themeHash)|artboard:\(draft.draftSignature)\(pinSuffix)\(curatedDeckSuffix)"
                 }
-                if draft.useAsCarouselCover {
-                    return "\(dna.paperTheme.themeHash)|cover_artboard:\(draft.draftSignature)\(curatedSuffix)"
-                }
+                return "\(dna.paperTheme.themeHash)|deck_artboard:\(draft.draftSignature)\(pinSuffix)\(curatedSuffix)"
             }
             return dna.paperTheme.themeHash
         }()

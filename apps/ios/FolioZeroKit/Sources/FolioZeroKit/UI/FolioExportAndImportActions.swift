@@ -839,6 +839,158 @@ extension FolioZeroRootView {
         let wantsPrivacySheet = args.contains("--folio-sheet=privacy")
         let wantsMoreLayoutsSheet = args.contains("--folio-sheet=more-layouts")
         let wantsDarkroomAfterImport = args.contains("--folio-open-darkroom=1")
+        let wantsFramingDrag = args.contains("--folio-framing=drag")
+        let wantsFramingFit = args.contains("--folio-framing=fit")
+        let wantsPinClosing = args.contains("--folio-pin-closing=1")
+        let wantsC2DemoVideo = args.contains("--folio-demo-c2-video=1")
+        let wantsDaylightWall = args.contains("--folio-seed-daylight-wall=1")
+        let explicitThemePref: FolioThemePreference? = {
+            if args.contains("--folio-theme=light") { return .light }
+            if args.contains("--folio-theme=dark") { return .dark }
+            return nil
+        }()
+        if let explicitThemePref {
+            store.setThemePreference(explicitThemePref)
+        }
+
+        #if DEBUG
+        if wantsDaylightWall {
+            let allTokens = LocalAssetStore.shared.builtInCuratedSampleTokens()
+            let batches: [(tokens: [String], pack: FolioStylePack, mode: PublishMode)] = [
+                (Array(allTokens.prefix(4)), .fujiCover, .artboardPoster),
+                (Array(allTokens.prefix(6)), .kinfolkCottonBook, .xiaohongshuCarousel),
+                (Array(allTokens.dropFirst(1).prefix(3)), .atmosphericPlate, .artboardPoster),
+            ]
+            Task {
+                for batch in batches {
+                    let items: [(data: Data, fileExtension: String)] = batch.tokens.compactMap { tok in
+                        guard let url = LocalAssetStore.shared.builtInSampleURL(for: tok),
+                              let data = try? Data(contentsOf: url)
+                        else { return nil }
+                        return (data, "jpg")
+                    }
+                    guard !items.isEmpty else { continue }
+                    await store.importStreamingPhotoBatch(items: items, createNewProject: true)
+                    await MainActor.run {
+                        store.setPublishMode(batch.mode)
+                        store.setStylePack(batch.pack)
+                        // Simulate daylight no-EXIF photos so Gallery Wall proves zero「夜色 / 墨夜」fallback
+                        for idx in store.snapshot.frames.indices {
+                            store.snapshot.frames[idx].sceneCategory = .daylight
+                            let tok = store.snapshot.frames[idx].assetToken
+                            var meta = store.snapshot.frameLocalMetadata[tok] ?? FrameLocalMetadata()
+                            meta.hasReliableCaptureTime = false
+                            meta.capturedTimestamp = nil
+                            store.snapshot.frameLocalMetadata[tok] = meta
+                        }
+                        store.persistToDisk()
+                        store.setStatusBanner(nil)
+                    }
+                }
+                await MainActor.run {
+                    if let explicitThemePref { store.setThemePreference(explicitThemePref) }
+                    store.openGalleryWall()
+                }
+            }
+            return
+        }
+
+        if wantsC2DemoVideo {
+            let allSamples = LocalAssetStore.shared.builtInCuratedSampleTokens()
+            let baseTokens = Array(allSamples.prefix(6))
+            var items: [(data: Data, fileExtension: String)] = []
+            for (idx, token) in baseTokens.enumerated() {
+                guard let url = LocalAssetStore.shared.builtInSampleURL(for: token),
+                      let data = try? Data(contentsOf: url)
+                else { continue }
+                // Make frame 2 a genuine 16:10 wide landscape (1600x1000) so OfflineArtboardDeckEngine builds a seamless cross-spread!
+                if idx == 2, let wideData = Self.makeWideLandscapeJPEGData(from: data, targetSize: CGSize(width: 1600, height: 1000)) {
+                    items.append((wideData, "jpg"))
+                } else if idx == 0, let wideHeroData = Self.makeWideLandscapeJPEGData(from: data, targetSize: CGSize(width: 1500, height: 1000)) {
+                    items.append((wideHeroData, "jpg"))
+                } else {
+                    items.append((data, "jpg"))
+                }
+            }
+            if !items.isEmpty {
+                Task {
+                    await store.importStreamingPhotoBatch(items: items, createNewProject: true)
+                    await MainActor.run {
+                        store.setPublishMode(.xiaohongshuCarousel)
+                        store.setStylePack(.fujiCover)
+                        if let first = store.snapshot.eligibleFrames.first {
+                            store.pinArtboardHero(assetToken: first.assetToken)
+                        }
+                        store.setStatusBanner(nil)
+                        if let explicitThemePref { store.setThemePreference(explicitThemePref) }
+                    }
+
+                    // 0.0–2.4s: Stage cover lands cleanly
+                    try? await Task.sleep(nanoseconds: 2_400_000_000)
+                    guard !Task.isCancelled else { return }
+
+                    // 2.4–4.8s: Select cover photo -> copper frame -> enter framing mode & shift focus left
+                    await MainActor.run {
+                        if let hero = store.snapshot.coverAssetToken ?? store.snapshot.eligibleFrames.first?.assetToken {
+                            withAnimation(.easeOut(duration: 0.22)) {
+                                selectedAssetToken = hero
+                                isFramingSelectedPhoto = true
+                            }
+                            store.setPhotoFraming(.customFocus(x: 0.16, y: 0.44), forAssetToken: hero)
+                        }
+                    }
+                    try? await Task.sleep(nanoseconds: 2_300_000_000)
+                    guard !Task.isCancelled else { return }
+
+                    // 4.8–7.2s: Toggle「保全图」for uncropped paper-margin framing
+                    await MainActor.run {
+                        if let hero = selectedAssetToken {
+                            store.setPhotoFraming(.fitWhole, forAssetToken: hero)
+                        }
+                    }
+                    try? await Task.sleep(nanoseconds: 2_300_000_000)
+                    guard !Task.isCancelled else { return }
+
+                    // 7.2–10.0s: Finish framing -> open Contact Sheet showing full-width paired Cross-Spread + Cover/Closing badges
+                    await MainActor.run {
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                            isFramingSelectedPhoto = false
+                            selectedAssetToken = nil
+                            isShowingContactSheet = true
+                        }
+                    }
+                    try? await Task.sleep(nanoseconds: 2_600_000_000)
+                    guard !Task.isCancelled else { return }
+
+                    // 10.0–12.0s: Pin a chosen interior photo as Closing page (尾页)
+                    await MainActor.run {
+                        if store.snapshot.eligibleFrames.count >= 5 {
+                            let targetClosing = store.snapshot.eligibleFrames[4].assetToken
+                            store.setClosingAsset(assetToken: targetClosing)
+                        }
+                    }
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    guard !Task.isCancelled else { return }
+
+                    // 12.0–13.6s: One-tap Undo reverts closing pin cleanly
+                    await MainActor.run {
+                        _ = store.undoLastAction()
+                    }
+                    try? await Task.sleep(nanoseconds: 1_600_000_000)
+                    guard !Task.isCancelled else { return }
+
+                    // 13.6–16.0s: Return to stage & open Export dial confirming exact page count parity
+                    await MainActor.run {
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                            isShowingContactSheet = false
+                            activeDialTab = .export
+                        }
+                    }
+                }
+            }
+            return
+        }
+        #endif
 
         for arg in args {
             if arg == "--folio-landing=1" {
@@ -898,11 +1050,26 @@ extension FolioZeroRootView {
                 let sampleTokens: [String] = (explicitPackArg == .wongKarWaiDarkroom && targetCount == 4)
                     ? Array(allSamples.suffix(3))
                     : Array(allSamples.prefix(targetCount))
-                let items: [(data: Data, fileExtension: String)] = sampleTokens.compactMap { token in
+                var items: [(data: Data, fileExtension: String)] = []
+                for (idx, token) in sampleTokens.enumerated() {
                     guard let url = LocalAssetStore.shared.builtInSampleURL(for: token),
                           let data = try? Data(contentsOf: url)
-                    else { return nil }
-                    return (data, "jpg")
+                    else { continue }
+                    #if DEBUG
+                    if (wantsFramingDrag || wantsFramingFit) && idx == 0,
+                       let wideData = Self.makeWideLandscapeJPEGData(from: data, targetSize: CGSize(width: 1600, height: 1000))
+                    {
+                        items.append((wideData, "jpg"))
+                        continue
+                    }
+                    if wantsContactSheet && idx == 2,
+                       let wideSpread = Self.makeWideLandscapeJPEGData(from: data, targetSize: CGSize(width: 1600, height: 1000))
+                    {
+                        items.append((wideSpread, "jpg"))
+                        continue
+                    }
+                    #endif
+                    items.append((data, "jpg"))
                 }
                 if !items.isEmpty {
                     let targetMode: PublishMode = explicitModeArg ?? (targetCount >= 5 ? .xiaohongshuCarousel : .artboardPoster)
@@ -927,9 +1094,27 @@ extension FolioZeroRootView {
                                 store.pinArtboardHero(assetToken: first.assetToken)
                                 store.setArtboardNote("午后刚下过一阵小雨", forAssetToken: first.assetToken)
                             }
+                            if wantsPinClosing, store.snapshot.eligibleFrames.count >= 4 {
+                                let closingCandidate = store.snapshot.eligibleFrames[store.snapshot.eligibleFrames.count - 2]
+                                store.setClosingAsset(assetToken: closingCandidate.assetToken)
+                            }
+                            if let explicitThemePref {
+                                store.setThemePreference(explicitThemePref)
+                            }
                             store.setStatusBanner(nil)
                             if wantsContactSheet {
                                 isShowingContactSheet = true
+                            }
+                            if wantsFramingDrag || wantsFramingFit,
+                               let targetToken = store.snapshot.coverAssetToken ?? store.snapshot.eligibleFrames.first?.assetToken
+                            {
+                                selectedAssetToken = targetToken
+                                if wantsFramingFit {
+                                    store.setPhotoFraming(.fitWhole, forAssetToken: targetToken, recordUndo: false)
+                                } else {
+                                    store.setPhotoFraming(.customFocus(x: 0.24, y: 0.42), forAssetToken: targetToken, recordUndo: false)
+                                }
+                                isFramingSelectedPhoto = true
                             }
                             if let dial = explicitDialArg {
                                 activeDialTab = dial
@@ -1324,4 +1509,35 @@ struct StreamingImportPreviewOverlay: View {
         )
     }
 }
+
+#if DEBUG
+private extension FolioZeroRootView {
+    /// Center-crops & resamples a bundled sample JPEG into a crisp wide landscape (e.g. 1600x1000)
+    /// for simulator QA verification of in-frame focus drag, fit-whole margins, and seamless cross-spread pairs.
+    static func makeWideLandscapeJPEGData(from rawData: Data, targetSize: CGSize) -> Data? {
+        guard let img = UIImage(data: rawData), let cg = img.cgImage else { return nil }
+        let srcW = CGFloat(cg.width)
+        let srcH = CGFloat(cg.height)
+        guard srcW > 0, srcH > 0 else { return nil }
+        let targetAR = targetSize.width / max(1, targetSize.height)
+        let cropRect: CGRect
+        if srcW / srcH > targetAR {
+            let cw = srcH * targetAR
+            cropRect = CGRect(x: (srcW - cw) * 0.5, y: 0, width: cw, height: srcH)
+        } else {
+            let ch = srcW / targetAR
+            cropRect = CGRect(x: 0, y: (srcH - ch) * 0.5, width: srcW, height: ch)
+        }
+        guard let cropped = cg.cropping(to: cropRect.integral) else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        let rendered = renderer.image { _ in
+            UIImage(cgImage: cropped).draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+        return rendered.jpegData(compressionQuality: 0.92)
+    }
+}
+#endif
 #endif

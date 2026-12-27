@@ -102,6 +102,8 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
     public var monochromeAssets: Set<String>
     /// Explicitly distinguishes a user-pinned cover from an automatically chosen cover.
     public var userLockedCoverToken: String?
+    /// Explicitly distinguishes a user-pinned closing (finale) page photo in multi-page decks.
+    public var userLockedClosingToken: String?
     /// Local-only metadata (true EXIF timestamps, utility flags, face quality, plain reasons).
     /// Never serialized into OutboundPrivacyPayload.
     public var frameLocalMetadata: [String: FrameLocalMetadata]
@@ -127,7 +129,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         case whitespaceScale, frames, palette, components, dataModel, lockedAssets, gradeStrategy
         case lastAssistantSummary, lastReasoning, userConfirmedAudit, themePreference
         case serverBaseURL, activeRunId, monochromeAssets
-        case userLockedCoverToken, frameLocalMetadata
+        case userLockedCoverToken, userLockedClosingToken, frameLocalMetadata
         case projectRevision, activeMomentsOrder, activeCarouselOrder, preferredAdaptiveArchetype, artboardDraft, curatedArtboardDocument, curatedArtboardDeck, updatedAt
     }
 
@@ -187,6 +189,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         activeRunId: String? = nil,
         monochromeAssets: Set<String> = [],
         userLockedCoverToken: String? = nil,
+        userLockedClosingToken: String? = nil,
         frameLocalMetadata: [String: FrameLocalMetadata] = [:],
         projectRevision: UInt64 = 1,
         activeMomentsOrder: [String] = [],
@@ -220,6 +223,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         self.activeRunId = activeRunId
         self.monochromeAssets = monochromeAssets
         self.userLockedCoverToken = userLockedCoverToken
+        self.userLockedClosingToken = userLockedClosingToken
         self.frameLocalMetadata = frameLocalMetadata
         self.projectRevision = projectRevision
         self.activeMomentsOrder = activeMomentsOrder
@@ -256,6 +260,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         activeRunId = try c.decodeIfPresent(String.self, forKey: .activeRunId)
         monochromeAssets = try c.decodeIfPresent(Set<String>.self, forKey: .monochromeAssets) ?? []
         userLockedCoverToken = try c.decodeIfPresent(String.self, forKey: .userLockedCoverToken)
+        userLockedClosingToken = try c.decodeIfPresent(String.self, forKey: .userLockedClosingToken)
         frameLocalMetadata = try c.decodeIfPresent([String: FrameLocalMetadata].self, forKey: .frameLocalMetadata) ?? [:]
         projectRevision = try c.decodeIfPresent(UInt64.self, forKey: .projectRevision) ?? 1
         activeMomentsOrder = try c.decodeIfPresent([String].self, forKey: .activeMomentsOrder) ?? []

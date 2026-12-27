@@ -218,6 +218,7 @@ public struct EditorialCarouselView: View {
     public let metrics: FolioMetrics
     public let availableSize: CGSize
     @Binding public var selectedAssetToken: String?
+    @Binding public var isFramingPhoto: Bool
     @Binding public var showContactSheet: Bool
     public let isComparingOriginal: Bool
     public let shutterBounce: Bool
@@ -256,6 +257,7 @@ public struct EditorialCarouselView: View {
         metrics: FolioMetrics,
         availableSize: CGSize = CGSize(width: 400, height: 640),
         selectedAssetToken: Binding<String?>,
+        isFramingPhoto: Binding<Bool> = .constant(false),
         showContactSheet: Binding<Bool> = .constant(false),
         isComparingOriginal: Bool = false,
         shutterBounce: Bool = false,
@@ -274,6 +276,7 @@ public struct EditorialCarouselView: View {
         self.metrics = metrics
         self.availableSize = availableSize
         _selectedAssetToken = selectedAssetToken
+        _isFramingPhoto = isFramingPhoto
         _showContactSheet = showContactSheet
         self.isComparingOriginal = isComparingOriginal
         self.shutterBounce = shutterBounce
@@ -346,11 +349,11 @@ public struct EditorialCarouselView: View {
         }.joined(separator: ",")
         if let deck = curatedDeck, !deck.pages.isEmpty {
             let pageIds = deck.pages.map(\.id).joined(separator: ",")
-            return "curated|\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|\(deck.id)|\(pageIds)|\(store.snapshot.userLockedCoverToken ?? "")|\(draftSig)|\(gradesSig)"
+            return "curated|\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|\(deck.id)|\(pageIds)|\(store.snapshot.userLockedCoverToken ?? "")|\(store.snapshot.userLockedClosingToken ?? "")|\(draftSig)|\(gradesSig)"
         }
         if usesOfflineNativeDeck {
             let orderSig = store.snapshot.activeCarouselOrder.joined(separator: ",")
-            return "offline|\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|n\(store.snapshot.eligibleFrames.count)|\(store.snapshot.userLockedCoverToken ?? "")|\(draftSig)|\(orderSig)|\(gradesSig)"
+            return "offline|\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|n\(store.snapshot.eligibleFrames.count)|\(store.snapshot.userLockedCoverToken ?? "")|\(store.snapshot.userLockedClosingToken ?? "")|\(draftSig)|\(orderSig)|\(gradesSig)"
         }
         return "none"
     }
@@ -612,9 +615,14 @@ public struct EditorialCarouselView: View {
                 .simultaneousGesture(
                     MagnificationGesture()
                         .onChanged { value in
+                            guard !isFramingPhoto else { return }
                             pinchScale = value
                         }
                         .onEnded { value in
+                            guard !isFramingPhoto else {
+                                pinchScale = 1.0
+                                return
+                            }
                             withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.32, dampingFraction: 0.86)) {
                                 pinchScale = 1.0
                                 if value < 0.88 && totalPageCount > 1 {
@@ -627,6 +635,7 @@ public struct EditorialCarouselView: View {
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 32)
                         .onEnded { value in
+                            guard !isFramingPhoto else { return }
                             let dx = value.translation.width
                             let dy = value.translation.height
                             guard abs(dx) > abs(dy) * 1.35 && abs(dx) > 48 else { return }
@@ -674,20 +683,94 @@ public struct EditorialCarouselView: View {
         }
     }
 
-    // MARK: - Full-Book Contact Sheet Grid (Pinch-In or Tap Top-Bar `01 / 06`)
+    // MARK: - Full-Book Contact Sheet Grid (Paired Cross-Spreads + Cover / Closing Pin Controls)
+
+    private var contactSheetItems: [ContactSheetGridItem] {
+        if usesArtboardDeckStage && !curatedDeckOutputs.isEmpty {
+            return RealPhotoArtboardEngine.buildContactSheetItems(from: curatedDeckOutputs)
+        }
+        let count = max(1, totalPageCount)
+        return (0..<count).map { idx in
+            let tok: String? = {
+                if idx < slides.count { return slides[idx].frames.first?.assetToken }
+                return nil
+            }()
+            return .singlePage(
+                pageIndex: idx,
+                primaryToken: tok,
+                isCover: idx == 0,
+                isClosing: idx == count - 1 && count >= 3
+            )
+        }
+    }
+
+    private enum ContactSheetRow: Identifiable {
+        case singlePair(left: ContactSheetGridItem, right: ContactSheetGridItem?)
+        case fullWidthSpread(leftPageIndex: Int, rightPageIndex: Int, assetToken: String)
+
+        var id: String {
+            switch self {
+            case .singlePair(let l, let r):
+                return "row_\(l.id)_\(r?.id ?? "none")"
+            case .fullWidthSpread(let l, let r, _):
+                return "row_spread_\(l)_\(r)"
+            }
+        }
+    }
+
+    private func buildContactSheetRows(from items: [ContactSheetGridItem]) -> [ContactSheetRow] {
+        var rows: [ContactSheetRow] = []
+        var pendingSingle: ContactSheetGridItem? = nil
+
+        for item in items {
+            switch item {
+            case .crossSpreadPair(let l, let r, let tok):
+                if let pending = pendingSingle {
+                    rows.append(.singlePair(left: pending, right: nil))
+                    pendingSingle = nil
+                }
+                rows.append(.fullWidthSpread(leftPageIndex: l, rightPageIndex: r, assetToken: tok))
+            case .singlePage:
+                if let pending = pendingSingle {
+                    rows.append(.singlePair(left: pending, right: item))
+                    pendingSingle = nil
+                } else {
+                    pendingSingle = item
+                }
+            }
+        }
+        if let pending = pendingSingle {
+            rows.append(.singlePair(left: pending, right: nil))
+        }
+        return rows
+    }
 
     private var contactSheetGridView: some View {
         let count = max(1, totalPageCount)
-        let columnCount = count >= 5 ? 3 : 2
         let spacing: CGFloat = 12
         let horizontalPad: CGFloat = FolioChromeLayout.horizontalPadding
-        let cellW = max(92, ((availableSize.width - horizontalPad * 2 - spacing * CGFloat(columnCount - 1)) / CGFloat(columnCount)).rounded(.down))
+        let fullRowW = max(200, availableSize.width - horizontalPad * 2)
+        let cellW = max(110, ((fullRowW - spacing) / 2.0).rounded(.down))
         let cellH = (cellW * (4.0 / 3.0)).rounded(.down)
-        let columns = Array(repeating: GridItem(.fixed(cellW), spacing: spacing), count: columnCount)
-        let currentIdx = activeSlideIndex ?? 0
+        let spreadHalfW = (fullRowW * 0.5).rounded(.down)
+        let spreadH = (spreadHalfW * (4.0 / 3.0)).rounded(.down)
+        let currentIdx = min(max(0, activeSlideIndex ?? 0), max(0, count - 1))
         let currentDNA = dna
+        let items = contactSheetItems
+        let rows = buildContactSheetRows(from: items)
+        let selectedSingleItem: (pageIndex: Int, token: String, isCover: Bool, isClosing: Bool)? = {
+            for item in items {
+                if case .singlePage(let idx, let tok, let isCover, let isClosing) = item,
+                   idx == currentIdx,
+                   let tok, !tok.isEmpty
+                {
+                    return (idx, tok, isCover, isClosing)
+                }
+            }
+            return nil
+        }()
 
-        return VStack(spacing: 12) {
+        return VStack(spacing: 10) {
             HStack(spacing: 8) {
                 Text(String(format: "印样总览 · %02d 页", count))
                     .font(FolioType.labelMono)
@@ -731,68 +814,57 @@ public struct EditorialCarouselView: View {
             .padding(.horizontal, horizontalPad)
             .padding(.top, 2)
 
+            // Selected single-page quick pin bar (设为封面 / 设为尾页 / 恢复自动排序)
+            if let sel = selectedSingleItem, count >= 2 {
+                contactSheetSelectedActionBar(
+                    pageIndex: sel.pageIndex,
+                    token: sel.token,
+                    isCover: sel.isCover,
+                    isClosing: sel.isClosing
+                )
+                .padding(.horizontal, horizontalPad)
+            }
+
             ScrollView(showsIndicators: false) {
-                LazyVGrid(columns: columns, spacing: 14) {
-                    ForEach(0..<count, id: \.self) { idx in
-                        let isCurrent = (idx == currentIdx)
-                        let roleTag: String = {
-                            if idx == 0 { return "封面" }
-                            if idx == count - 1 && count >= 3 { return "尾页" }
-                            return "内页"
-                        }()
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(rows) { row in
+                        switch row {
+                        case .fullWidthSpread(let leftIdx, let rightIdx, _):
+                            contactSheetCrossSpreadCard(
+                                leftIdx: leftIdx,
+                                rightIdx: rightIdx,
+                                halfW: spreadHalfW,
+                                spreadH: spreadH,
+                                currentIdx: currentIdx,
+                                dna: currentDNA
+                            )
 
-                        Button {
-                            FolioHaptics.trigger(.detent)
-                            activeSlideIndex = idx
-                            withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86)) {
-                                showContactSheet = false
-                            }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 5) {
-                                contactSheetThumbnail(index: idx, width: cellW, height: cellH, dna: currentDNA)
-                                    .frame(width: cellW, height: cellH)
-                                    .clipped()
-                                    .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 2, style: .continuous)
-                                            .stroke(
-                                                isCurrent ? palette.copperAccent : palette.border,
-                                                lineWidth: isCurrent ? 2.0 : hairline
-                                            )
+                        case .singlePair(let leftItem, let rightItem):
+                            HStack(alignment: .top, spacing: spacing) {
+                                contactSheetSingleCell(
+                                    item: leftItem,
+                                    cellW: cellW,
+                                    cellH: cellH,
+                                    currentIdx: currentIdx,
+                                    dna: currentDNA
+                                )
+                                if let rightItem {
+                                    contactSheetSingleCell(
+                                        item: rightItem,
+                                        cellW: cellW,
+                                        cellH: cellH,
+                                        currentIdx: currentIdx,
+                                        dna: currentDNA
                                     )
-                                    .shadow(
-                                        color: Color.black.opacity(palette.isDark ? 0.46 : 0.14),
-                                        radius: 10,
-                                        x: 0,
-                                        y: 5
-                                    )
-                                    .matchedGeometryEffect(id: "zine_page_\(idx)", in: contactSheetNamespace)
-
-                                HStack(spacing: 6) {
-                                    Text(String(format: "%02d", idx + 1))
-                                        .font(FolioType.monoSemibold)
-                                        .monospacedDigit()
-                                        .foregroundStyle(isCurrent ? palette.copperAccent : palette.secondaryText)
-                                    Text(roleTag)
-                                        .font(FolioType.micro)
-                                        .foregroundStyle(isCurrent ? palette.primaryText : palette.secondaryText)
-                                    Spacer()
-                                    if isCurrent {
-                                        Circle()
-                                            .fill(palette.copperAccent)
-                                            .frame(width: 5, height: 5)
-                                    }
+                                } else {
+                                    Color.clear.frame(width: cellW, height: 1)
                                 }
-                                .padding(.horizontal, 2)
                             }
                         }
-                        .buttonStyle(FolioPhotoPressStyle())
-                        .accessibilityLabel("第 \(idx + 1) 页，\(roleTag)，点此放大回到舞台")
-                        .accessibilityIdentifier("contact_sheet_page_\(idx)")
                     }
                 }
                 .padding(.horizontal, horizontalPad)
-                .padding(.bottom, 12)
+                .padding(.bottom, 16)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -808,6 +880,342 @@ public struct EditorialCarouselView: View {
                 }
         )
         .accessibilityIdentifier("multipage_contact_sheet_grid")
+    }
+
+    private func contactSheetSelectedActionBar(
+        pageIndex: Int,
+        token: String,
+        isCover: Bool,
+        isClosing: Bool
+    ) -> some View {
+        let isCoverLocked = (store.snapshot.userLockedCoverToken == token)
+        let isClosingLocked = (store.snapshot.userLockedClosingToken == token)
+
+        return HStack(spacing: 8) {
+            Text(String(format: "第 %02d 页", pageIndex + 1))
+                .font(FolioType.monoSemibold)
+                .monospacedDigit()
+                .foregroundStyle(palette.secondaryText)
+
+            Button {
+                FolioHaptics.trigger(.detent)
+                if isCoverLocked {
+                    store.unpinArtboardHero()
+                    onShowToast("已恢复自动封面")
+                } else {
+                    store.setCoverAsset(assetToken: token)
+                    activeSlideIndex = 0
+                    onShowToast("已设为封面")
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: isCoverLocked ? "pin.slash.fill" : "pin.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(isCoverLocked ? "恢复自动封面" : (isCover ? "已为封面" : "设为封面"))
+                        .font(FolioType.micro)
+                }
+                .foregroundStyle((isCover || isCoverLocked) ? palette.copperAccent : palette.primaryText)
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background((isCover || isCoverLocked) ? palette.copperFill : palette.surface)
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule().stroke((isCover || isCoverLocked) ? palette.copperAccent : palette.border, lineWidth: hairline)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(isCover && !isCoverLocked)
+            .accessibilityIdentifier("contact_sheet_pin_cover_button")
+
+            Button {
+                FolioHaptics.trigger(.detent)
+                if isClosingLocked {
+                    store.unpinClosingAsset()
+                    onShowToast("已恢复自动尾页")
+                } else {
+                    store.setClosingAsset(assetToken: token)
+                    activeSlideIndex = max(0, totalPageCount - 1)
+                    onShowToast("已设为尾页")
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: isClosingLocked ? "bookmark.slash.fill" : "bookmark.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(isClosingLocked ? "恢复自动尾页" : (isClosing ? "已为尾页" : "设为尾页"))
+                        .font(FolioType.micro)
+                }
+                .foregroundStyle((isClosing || isClosingLocked) ? palette.copperAccent : palette.primaryText)
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background((isClosing || isClosingLocked) ? palette.copperFill : palette.surface)
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule().stroke((isClosing || isClosingLocked) ? palette.copperAccent : palette.border, lineWidth: hairline)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(isClosing && !isClosingLocked)
+            .accessibilityIdentifier("contact_sheet_pin_closing_button")
+
+            Spacer(minLength: 2)
+
+            Button {
+                FolioHaptics.trigger(.detent)
+                activeSlideIndex = pageIndex
+                withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86)) {
+                    showContactSheet = false
+                }
+            } label: {
+                Text("查看")
+                    .font(FolioType.micro)
+                    .foregroundStyle(palette.secondaryText)
+                    .padding(.horizontal, 9)
+                    .frame(height: 28)
+                    .background(palette.surface.opacity(0.75))
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .accessibilityIdentifier("contact_sheet_selected_action_bar")
+    }
+
+    @ViewBuilder
+    private func contactSheetSingleCell(
+        item: ContactSheetGridItem,
+        cellW: CGFloat,
+        cellH: CGFloat,
+        currentIdx: Int,
+        dna: CollectionStyleDNA
+    ) -> some View {
+        if case .singlePage(let idx, let primaryToken, let isCover, let isClosing) = item {
+            let isCurrent = (idx == currentIdx)
+            let isCoverLocked = primaryToken != nil && store.snapshot.userLockedCoverToken == primaryToken
+            let isClosingLocked = primaryToken != nil && store.snapshot.userLockedClosingToken == primaryToken
+            let roleTag: String = {
+                if isCover { return "封面" }
+                if isClosing { return "尾页" }
+                return "内页"
+            }()
+
+            Button {
+                FolioHaptics.trigger(.detent)
+                if isCurrent {
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86)) {
+                        showContactSheet = false
+                    }
+                } else {
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) {
+                        activeSlideIndex = idx
+                    }
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    ZStack(alignment: .topTrailing) {
+                        contactSheetThumbnail(index: idx, width: cellW, height: cellH, dna: dna)
+                            .frame(width: cellW, height: cellH)
+                            .clipped()
+
+                        if isCover || isClosing {
+                            HStack(spacing: 3) {
+                                if isCoverLocked || isClosingLocked {
+                                    Image(systemName: isCoverLocked ? "pin.fill" : "bookmark.fill")
+                                        .font(.system(size: 8, weight: .bold))
+                                }
+                                Text(roleTag)
+                                    .font(FolioType.micro)
+                            }
+                            .foregroundStyle(palette.studioPrimaryInk)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(palette.copperAccent.opacity(0.92))
+                            .clipShape(Capsule())
+                            .padding(7)
+                        }
+                    }
+                    .frame(width: cellW, height: cellH)
+                    .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .stroke(
+                                isCurrent ? palette.copperAccent : palette.border,
+                                lineWidth: isCurrent ? 2.2 : hairline
+                            )
+                    )
+                    .shadow(
+                        color: Color.black.opacity(palette.isDark ? 0.46 : 0.14),
+                        radius: 10,
+                        x: 0,
+                        y: 5
+                    )
+                    .matchedGeometryEffect(id: "zine_page_\(idx)", in: contactSheetNamespace)
+
+                    HStack(spacing: 6) {
+                        Text(String(format: "%02d", idx + 1))
+                            .font(FolioType.monoSemibold)
+                            .monospacedDigit()
+                            .foregroundStyle(isCurrent ? palette.copperAccent : palette.secondaryText)
+                        Text(roleTag)
+                            .font(FolioType.micro)
+                            .foregroundStyle((isCover || isClosing) ? palette.copperAccent : (isCurrent ? palette.primaryText : palette.secondaryText))
+                        Spacer()
+                        if isCurrent {
+                            Circle()
+                                .fill(palette.copperAccent)
+                                .frame(width: 5, height: 5)
+                        }
+                    }
+                    .padding(.horizontal, 2)
+                }
+            }
+            .buttonStyle(FolioPhotoPressStyle())
+            .contextMenu {
+                if let token = primaryToken {
+                    if isCoverLocked {
+                        Button {
+                            store.unpinArtboardHero()
+                            onShowToast("已恢复自动封面")
+                        } label: {
+                            Label("恢复自动封面", systemImage: "pin.slash")
+                        }
+                    } else if !isCover {
+                        Button {
+                            store.setCoverAsset(assetToken: token)
+                            activeSlideIndex = 0
+                            onShowToast("已设为封面")
+                        } label: {
+                            Label("设为封面", systemImage: "pin.fill")
+                        }
+                    }
+
+                    if isClosingLocked {
+                        Button {
+                            store.unpinClosingAsset()
+                            onShowToast("已恢复自动尾页")
+                        } label: {
+                            Label("恢复自动尾页", systemImage: "bookmark.slash")
+                        }
+                    } else if !isClosing {
+                        Button {
+                            store.setClosingAsset(assetToken: token)
+                            activeSlideIndex = max(0, totalPageCount - 1)
+                            onShowToast("已设为尾页")
+                        } label: {
+                            Label("设为尾页", systemImage: "bookmark.fill")
+                        }
+                    }
+                }
+
+                Button {
+                    activeSlideIndex = idx
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86)) {
+                        showContactSheet = false
+                    }
+                } label: {
+                    Label("回到第 \(idx + 1) 页", systemImage: "arrow.up.left.and.arrow.down.right")
+                }
+            }
+            .accessibilityLabel("第 \(idx + 1) 页，\(roleTag)，点此选中或长按设为封面尾页")
+            .accessibilityIdentifier("contact_sheet_page_\(idx)")
+        }
+    }
+
+    private func contactSheetCrossSpreadCard(
+        leftIdx: Int,
+        rightIdx: Int,
+        halfW: CGFloat,
+        spreadH: CGFloat,
+        currentIdx: Int,
+        dna: CollectionStyleDNA
+    ) -> some View {
+        let isCurrent = (currentIdx == leftIdx || currentIdx == rightIdx)
+        let totalW = halfW * 2
+        let spreadLabel = String(format: "跨页 · %02d–%02d", leftIdx + 1, rightIdx + 1)
+
+        return Button {
+            FolioHaptics.trigger(.detent)
+            activeSlideIndex = leftIdx
+            withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86)) {
+                showContactSheet = false
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                ZStack {
+                    HStack(spacing: 0) {
+                        contactSheetThumbnail(index: leftIdx, width: halfW, height: spreadH, dna: dna)
+                            .frame(width: halfW, height: spreadH)
+                            .clipped()
+                            .matchedGeometryEffect(id: "zine_page_\(leftIdx)", in: contactSheetNamespace)
+
+                        contactSheetThumbnail(index: rightIdx, width: halfW, height: spreadH, dna: dna)
+                            .frame(width: halfW, height: spreadH)
+                            .clipped()
+                            .matchedGeometryEffect(id: "zine_page_\(rightIdx)", in: contactSheetNamespace)
+                    }
+
+                    // Tactile 1px book-spine gutter crease with gentle inner shadow
+                    HStack(spacing: 0) {
+                        LinearGradient(
+                            colors: [Color.clear, Color.black.opacity(0.22)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(width: 8, height: spreadH)
+
+                        Rectangle()
+                            .fill(Color.black.opacity(0.42))
+                            .frame(width: 1, height: spreadH)
+
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.14), Color.clear],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(width: 6, height: spreadH)
+                    }
+                    .allowsHitTesting(false)
+                }
+                .frame(width: totalW, height: spreadH)
+                .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .stroke(
+                            isCurrent ? palette.copperAccent : palette.border,
+                            lineWidth: isCurrent ? 2.2 : hairline
+                        )
+                )
+                .shadow(
+                    color: Color.black.opacity(palette.isDark ? 0.50 : 0.16),
+                    radius: 12,
+                    x: 0,
+                    y: 6
+                )
+
+                HStack(spacing: 8) {
+                    Text(String(format: "%02d–%02d", leftIdx + 1, rightIdx + 1))
+                        .font(FolioType.monoSemibold)
+                        .monospacedDigit()
+                        .foregroundStyle(isCurrent ? palette.copperAccent : palette.secondaryText)
+
+                    Text(spreadLabel)
+                        .font(FolioType.micro)
+                        .foregroundStyle(palette.copperAccent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(palette.copperFill)
+                        .clipShape(Capsule())
+
+                    Spacer()
+
+                    Text("点此跳至跨页首页 ›")
+                        .font(FolioType.micro)
+                        .foregroundStyle(palette.secondaryText)
+                }
+                .padding(.horizontal, 2)
+            }
+        }
+        .buttonStyle(FolioPhotoPressStyle())
+        .accessibilityLabel("\(spreadLabel)，点此跳转到跨页首页")
+        .accessibilityIdentifier("contact_sheet_spread_\(leftIdx)_\(rightIdx)")
     }
 
     @ViewBuilder
@@ -890,6 +1298,7 @@ public struct EditorialCarouselView: View {
                 }
                 .scrollTargetBehavior(.viewAligned)
                 .scrollPosition(id: $activeSlideIndex)
+                .scrollDisabled(isFramingPhoto)
                 .frame(height: viewportH)
                 .accessibilityIdentifier("multipage_vertical_deck_stage")
             } else {
@@ -948,6 +1357,7 @@ public struct EditorialCarouselView: View {
                 }
                 .scrollTargetBehavior(.viewAligned)
                 .scrollPosition(id: $activeSlideIndex)
+                .scrollDisabled(isFramingPhoto)
                 .frame(height: viewportH)
                 .accessibilityIdentifier("multipage_vertical_deck_stage")
             }
@@ -957,7 +1367,14 @@ public struct EditorialCarouselView: View {
     @ViewBuilder
     private func deckPageCard(idx: Int, pageTitle: String, cardWidth: CGFloat, cardH: CGFloat) -> some View {
         if let pageUI = curatedDeckImages[idx] {
-            ZStack {
+            let output = idx < curatedDeckOutputs.count ? curatedDeckOutputs[idx] : nil
+            let scaleX = cardWidth / RealPhotoArtboardEngine.canvasWidth
+            let scaleY = cardH / RealPhotoArtboardEngine.canvasHeight
+            let photoRects: [String: CGRect] = output.map {
+                RealPhotoArtboardEngine.photoRectsByToken(in: $0.document, tokenMap: $0.photoNodeTokenMap)
+            } ?? [:]
+
+            ZStack(alignment: .topLeading) {
                 Image(uiImage: pageUI)
                     .resizable()
                     .interpolation(.high)
@@ -967,13 +1384,107 @@ public struct EditorialCarouselView: View {
                     .opacity(effectiveCompareOriginal ? 0.14 : 1.0)
 
                 if effectiveCompareOriginal,
-                   idx < curatedDeckOutputs.count,
-                   let origImg = LocalAssetStore.shared.loadDisplayUIImage(for: curatedDeckOutputs[idx].heroToken, tier: .display)
+                   let output,
+                   let origImg = LocalAssetStore.shared.loadDisplayUIImage(for: output.heroToken, tier: .display)
                 {
                     Image(uiImage: origImg)
                         .resizable()
                         .scaledToFit()
                         .frame(width: cardWidth * 0.92, height: cardH * 0.92)
+                        .position(x: cardWidth * 0.5, y: cardH * 0.5)
+                }
+
+                // Selected photo copper highlight frame (non-framing state)
+                if !effectiveCompareOriginal,
+                   !isFramingPhoto,
+                   let sel = selectedAssetToken,
+                   let rect = photoRects[sel]
+                {
+                    let viewRect = CGRect(
+                        x: rect.minX * scaleX,
+                        y: rect.minY * scaleY,
+                        width: rect.width * scaleX,
+                        height: rect.height * scaleY
+                    )
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .stroke(palette.copperAccent, lineWidth: 2.0)
+                        .shadow(color: Color.black.opacity(0.32), radius: 10, y: 4)
+                        .frame(width: viewRect.width, height: viewRect.height)
+                        .position(x: viewRect.midX, y: viewRect.midY)
+                        .allowsHitTesting(false)
+                }
+
+                // Tap & long-press layer (disabled during in-frame focus drag so drag stays uninterrupted)
+                if !isFramingPhoto {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .frame(width: cardWidth, height: cardH)
+                        .onTapGesture { pt in
+                            let norm = CGPoint(
+                                x: max(0, min(1, pt.x / max(1, cardWidth))),
+                                y: max(0, min(1, pt.y / max(1, cardH)))
+                            )
+                            let token: String? = {
+                                if let output {
+                                    return RealPhotoArtboardEngine.hitTestPhotoToken(
+                                        atNormalizedPoint: norm,
+                                        in: output.document,
+                                        tokenMap: output.photoNodeTokenMap
+                                    ) ?? output.heroToken
+                                }
+                                return nil
+                            }()
+                            if let token {
+                                FolioHaptics.trigger(.detent)
+                                selectedAssetToken = (selectedAssetToken == token) ? nil : token
+                            }
+                        }
+                        .onLongPressGesture(
+                            minimumDuration: 0.22,
+                            maximumDistance: 16,
+                            pressing: { pressing in
+                                if pressing != isPeekingOriginal {
+                                    if pressing { FolioHaptics.trigger(.detent) }
+                                    withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
+                                        isPeekingOriginal = pressing
+                                    }
+                                }
+                            },
+                            perform: {}
+                        )
+                }
+
+                // In-frame copper focus drag overlay (100% shared with single-page stage)
+                if !effectiveCompareOriginal,
+                   isFramingPhoto,
+                   let sel = selectedAssetToken,
+                   let rect = photoRects[sel],
+                   let output,
+                   let assetMeta = output.assets[sel]
+                {
+                    let viewRect = CGRect(
+                        x: rect.minX * scaleX,
+                        y: rect.minY * scaleY,
+                        width: rect.width * scaleX,
+                        height: rect.height * scaleY
+                    )
+                    let framingOverride = store.snapshot.resolvedArtboardDraft().framingOverride(for: sel)
+                    let autoCenter = RealPhotoArtboardStageView.computeAutoFocusCenter(
+                        slotRect: rect,
+                        asset: assetMeta,
+                        hasFaces: !assetMeta.faces.isEmpty
+                    )
+                    ArtboardInFrameFocusOverlay(
+                        assetToken: sel,
+                        assetMeta: assetMeta,
+                        viewRect: viewRect,
+                        framingOverride: framingOverride,
+                        autoFocusCenter: autoCenter,
+                        palette: palette,
+                        onCommitFocus: { fx, fy in
+                            store.setPhotoFraming(.customFocus(x: fx, y: fy), forAssetToken: sel)
+                        }
+                    )
                 }
             }
             .frame(width: cardWidth, height: cardH)
@@ -983,41 +1494,6 @@ public struct EditorialCarouselView: View {
                 radius: 26,
                 x: 0,
                 y: 14
-            )
-            .contentShape(Rectangle())
-            .onTapGesture { pt in
-                let norm = CGPoint(
-                    x: max(0, min(1, pt.x / max(1, cardWidth))),
-                    y: max(0, min(1, pt.y / max(1, cardH)))
-                )
-                let token: String? = {
-                    if idx < curatedDeckOutputs.count {
-                        let out = curatedDeckOutputs[idx]
-                        return RealPhotoArtboardEngine.hitTestPhotoToken(
-                            atNormalizedPoint: norm,
-                            in: out.document,
-                            tokenMap: out.photoNodeTokenMap
-                        ) ?? out.heroToken
-                    }
-                    return nil
-                }()
-                if let token {
-                    FolioHaptics.trigger(.detent)
-                    selectedAssetToken = (selectedAssetToken == token) ? nil : token
-                }
-            }
-            .onLongPressGesture(
-                minimumDuration: 0.22,
-                maximumDistance: 16,
-                pressing: { pressing in
-                    if pressing != isPeekingOriginal {
-                        if pressing { FolioHaptics.trigger(.detent) }
-                        withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
-                            isPeekingOriginal = pressing
-                        }
-                    }
-                },
-                perform: {}
             )
         } else if failedDeckPageIndices.contains(idx) {
             RoundedRectangle(cornerRadius: 2, style: .continuous)

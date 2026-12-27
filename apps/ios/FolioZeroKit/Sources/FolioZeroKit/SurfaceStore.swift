@@ -19,6 +19,7 @@ public enum FolioThemePreference: String, Codable, Sendable, CaseIterable {
 
 public enum UndoActionKind: String, Sendable, Equatable {
     case relayout
+    case framing
     case lock
     case cull
     case restore
@@ -32,6 +33,7 @@ public enum UndoActionKind: String, Sendable, Equatable {
     public var undoTitle: String {
         switch self {
         case .relayout: return "撤销重排"
+        case .framing: return "撤销构图"
         case .lock: return "撤销固定"
         case .cull: return "撤销收起"
         case .restore: return "撤销找回"
@@ -622,6 +624,9 @@ public final class SurfaceStore: ObservableObject {
         if snapshot.userLockedCoverToken == assetToken {
             snapshot.userLockedCoverToken = nil
         }
+        if snapshot.userLockedClosingToken == assetToken {
+            snapshot.userLockedClosingToken = nil
+        }
         snapshot.activeMomentsOrder.removeAll { $0 == assetToken }
         snapshot.activeCarouselOrder.removeAll { $0 == assetToken }
         snapshot.projectRevision &+= 1
@@ -731,6 +736,9 @@ public final class SurfaceStore: ObservableObject {
                 role: "cover",
                 manualGrade: working.frames[newIdx].manualGrade
             )
+        }
+        if working.userLockedClosingToken == oldToken {
+            working.userLockedClosingToken = (newToken == working.userLockedCoverToken) ? nil : newToken
         }
 
         if var curatedDoc = working.curatedArtboardDocument {
@@ -1164,6 +1172,7 @@ public final class SurfaceStore: ObservableObject {
         if let oldNote = draft.notesByAssetToken.removeValue(forKey: oldToken), keepNote {
             draft.notesByAssetToken[newToken] = oldNote
         }
+        draft.photoFramingByToken.removeValue(forKey: oldToken)
 
         if updated.userLockedCoverToken == oldToken {
             if let oldIdx = updated.frames.firstIndex(where: { $0.assetToken == oldToken }) {
@@ -1172,6 +1181,9 @@ public final class SurfaceStore: ObservableObject {
             updated.lockedAssets.removeValue(forKey: oldToken)
             updated.userLockedCoverToken = newToken
             Self.synchronizeCoverTransaction(to: newToken, on: &updated)
+        }
+        if updated.userLockedClosingToken == oldToken {
+            updated.userLockedClosingToken = (newToken == updated.userLockedCoverToken) ? nil : newToken
         }
 
         // Swap asset handle in-place inside any active free-form AI `curatedArtboardDocument` & `curatedArtboardDeck` instead of wiping it!
@@ -1372,10 +1384,85 @@ public final class SurfaceStore: ObservableObject {
         }
     }
 
+    /// Atomically commits a per-photo framing override (`auto` / `fitWhole` / `customFocus`), pushing a single undo step.
+    public func setPhotoFraming(
+        _ override: ArtboardPhotoFramingOverride,
+        forAssetToken token: String,
+        recordUndo: Bool = true
+    ) {
+        guard snapshot.frames.contains(where: { $0.assetToken == token }) else { return }
+        var draft = snapshot.resolvedArtboardDraft()
+        let prev = draft.framingOverride(for: token)
+        guard prev != override else { return }
+        if recordUndo {
+            let undoLabel: String = {
+                switch override.mode {
+                case .auto: return "撤销恢复自动构图"
+                case .fitWhole: return "撤销保全图"
+                case .customFocus: return "撤销调整构图"
+                }
+            }()
+            pushUndoSnapshot(kind: .framing, label: undoLabel)
+        }
+        if override.mode == .auto {
+            draft.photoFramingByToken.removeValue(forKey: token)
+        } else {
+            draft.photoFramingByToken[token] = override
+        }
+        snapshot.artboardDraft = draft
+        snapshot.projectRevision &+= 1
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        persistToDisk()
+    }
+
+    /// Pins a specific photo as the multi-page deck's closing (finale) page with single-step undo & persistence.
+    public func setClosingAsset(assetToken: String) {
+        guard snapshot.frames.contains(where: { $0.assetToken == assetToken && !$0.isCulled }),
+              snapshot.eligibleFrames.count >= 2
+        else { return }
+        guard snapshot.userLockedClosingToken != assetToken else { return }
+        pushUndoSnapshot(kind: .lock, label: "撤销设为尾页")
+        var updated = snapshot
+        if updated.userLockedCoverToken == assetToken {
+            if let idx = updated.frames.firstIndex(where: { $0.assetToken == assetToken }) {
+                updated.frames[idx].locked = false
+            }
+            updated.lockedAssets.removeValue(forKey: assetToken)
+            updated.userLockedCoverToken = nil
+        }
+        updated.userLockedClosingToken = assetToken
+        updated.curatedArtboardDeck = nil
+        updated.projectRevision &+= 1
+        snapshot = updated
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        persistToDisk()
+        statusBanner = "已设为尾页"
+    }
+
+    /// Releases the pinned closing page lock so automatic finale selection resumes.
+    public func unpinClosingAsset() {
+        guard snapshot.userLockedClosingToken != nil else { return }
+        pushUndoSnapshot(kind: .lock, label: "撤销恢复自动尾页")
+        var updated = snapshot
+        updated.userLockedClosingToken = nil
+        updated.curatedArtboardDeck = nil
+        updated.projectRevision &+= 1
+        snapshot = updated
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        persistToDisk()
+        statusBanner = "已恢复自动尾页"
+    }
+
     public func setCoverAsset(assetToken: String) {
         guard snapshot.frames.contains(where: { $0.assetToken == assetToken && !$0.isCulled }) else { return }
         pushUndoSnapshot(kind: .relayout, label: "撤回更换封面")
         var updated = snapshot
+        if updated.userLockedClosingToken == assetToken {
+            updated.userLockedClosingToken = nil
+        }
         Self.synchronizeCoverTransaction(to: assetToken, on: &updated)
         // Keep persisted Moments order synchronized with newly pinned cover (without truncating Carousel)
         if !updated.activeMomentsOrder.isEmpty {

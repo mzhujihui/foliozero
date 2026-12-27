@@ -4,6 +4,19 @@ import Foundation
 
 // MARK: - Offline Native Multi-Page Artboard Deck (5–18 Photos, 0-Key, 3–9 Pages, Cross-Spread Seamless Bleed)
 
+/// Logical Contact Sheet item: pairs contiguous cross-spread left/right halves into one wide 2-column spread card.
+public enum ContactSheetGridItem: Equatable, Sendable, Identifiable {
+    case singlePage(pageIndex: Int, primaryToken: String?, isCover: Bool, isClosing: Bool)
+    case crossSpreadPair(leftPageIndex: Int, rightPageIndex: Int, assetToken: String)
+
+    public var id: String {
+        switch self {
+        case .singlePage(let idx, _, _, _): return "single_\(idx)"
+        case .crossSpreadPair(let l, let r, _): return "spread_\(l)_\(r)"
+        }
+    }
+}
+
 public struct CrossSpreadPlacement: Sendable, Equatable {
     public let leftPageIndex: Int
     public let rightPageIndex: Int
@@ -107,6 +120,54 @@ extension RealPhotoArtboardEngine {
     public static let offlineDeckMinPhotoCount: Int = 5
     /// Xiaohongshu carousel upper bound supported natively offline with zero silent drops.
     public static let offlineDeckMaxPhotoCount: Int = 18
+
+    /// Groups rendered deck pages into Contact Sheet items, merging contiguous cross-spread left/right halves
+    /// into a single full-width paired spread card so wide cross-spreads are never split awkwardly across grid cells.
+    public static func buildContactSheetItems(from outputs: [RealPhotoArtboardOutput]) -> [ContactSheetGridItem] {
+        guard !outputs.isEmpty else { return [] }
+        var items: [ContactSheetGridItem] = []
+        let total = outputs.count
+        var idx = 0
+        while idx < total {
+            let cur = outputs[idx]
+            if idx + 1 < total {
+                let next = outputs[idx + 1]
+                let pairedByRole: String? = {
+                    if case .left(let lTok) = cur.crossSpreadRole,
+                       case .right(let rTok) = next.crossSpreadRole,
+                       lTok == rTok
+                    {
+                        return lTok
+                    }
+                    // Fallback heuristic for hydrated/legacy decks with explicit left/right cross-spread titles & same single photo
+                    if cur.document.direction.title.contains("跨页") && cur.document.direction.title.contains("左"),
+                       next.document.direction.title.contains("跨页") && next.document.direction.title.contains("右"),
+                       cur.heroToken == next.heroToken
+                    {
+                        return cur.heroToken
+                    }
+                    return nil
+                }()
+                if let spreadToken = pairedByRole {
+                    items.append(.crossSpreadPair(
+                        leftPageIndex: idx,
+                        rightPageIndex: idx + 1,
+                        assetToken: spreadToken
+                    ))
+                    idx += 2
+                    continue
+                }
+            }
+            items.append(.singlePage(
+                pageIndex: idx,
+                primaryToken: cur.heroToken.isEmpty ? nil : cur.heroToken,
+                isCover: idx == 0,
+                isClosing: idx == total - 1 && total >= 3
+            ))
+            idx += 1
+        }
+        return items
+    }
 
     /// True when the snapshot has no cloud/curated deck and meets the 5-photo threshold for offline native multi-page zine mode.
     public static func shouldUseOfflineNativeDeck(for snapshot: FolioSnapshot) -> Bool {
@@ -490,13 +551,21 @@ extension RealPhotoArtboardEngine {
             )
         }
 
-        // 6. Pick Finale frame & Cross-Spread Seamless Bleed candidate (non-hero, aspect >= 1.45, face-safe seam!)
+        // 6. Pick Finale frame (honoring userLockedClosingToken!) & Cross-Spread Seamless Bleed candidate
         let nonHeroFrames = deckFrames.filter { $0.assetToken != heroFrame.assetToken }
+
+        let pinnedClosingFrame: SemanticFrame? = {
+            guard let pinnedClosing = snapshot.userLockedClosingToken,
+                  pinnedClosing != heroFrame.assetToken
+            else { return nil }
+            return nonHeroFrames.first(where: { $0.assetToken == pinnedClosing })
+        }()
 
         let crossSpreadCandidate: SemanticFrame? = {
             guard deckFrames.count >= 5 else { return nil }
             let safeWides = nonHeroFrames.filter {
-                isCrossSpreadSafe(frame: $0, asset: allAssets[$0.assetToken])
+                $0.assetToken != pinnedClosingFrame?.assetToken
+                    && isCrossSpreadSafe(frame: $0, asset: allAssets[$0.assetToken])
             }
             return safeWides.max(by: {
                 let s0 = $0.aestheticsScore * 0.6 + $0.sharpnessScore * 0.25 + min(0.35, ($0.aspectRatio - 1.40) * 0.4)
@@ -505,9 +574,12 @@ extension RealPhotoArtboardEngine {
             })
         }()
 
-        // Pick Finale frame (prefer quiet last/calm frame, distinct from hero & cross-spread candidate)
+        // Pick Finale frame (pinned closing always wins; otherwise prefer quiet last/calm frame distinct from hero & cross-spread)
         let finaleCandidates = nonHeroFrames.filter { $0.assetToken != crossSpreadCandidate?.assetToken }
         let finaleFrame: SemanticFrame = {
+            if let pinnedClosingFrame {
+                return pinnedClosingFrame
+            }
             if let lastCalm = finaleCandidates.last {
                 // Prefer a crisp non-blurred closing image from the second half of the sequence
                 let tailPool = Array(finaleCandidates.suffix(max(1, finaleCandidates.count / 2)))
@@ -534,8 +606,9 @@ extension RealPhotoArtboardEngine {
             fingerprint: fingerprint
         )
 
-        // 8. Pre-flight Vision 2.5D matte ONLY once for P1 cover hero (saves latency for 6–9 page decks!)
-        let coverMatte: VerifiedHeroMatte = (coverLayout == .coverBleed)
+        // 8. Pre-flight Vision 2.5D matte ONLY once for P1 cover hero (disabled if user overrode hero framing)
+        let coverFraming = draft.framingOverride(for: heroFrame.assetToken)
+        let coverMatte: VerifiedHeroMatte = (coverLayout == .coverBleed && coverFraming.mode == .auto)
             ? resolveVerifiedHeroMatte(heroFrame: heroFrame, assetStore: assetStore, imageProvider: imageProvider)
             : VerifiedHeroMatte(isAvailable: false, mode: .none, upperBandCoverage: 0, lowerBandCoverage: 0, mask: nil)
         let emptyMatte = VerifiedHeroMatte(isAvailable: false, mode: .none, upperBandCoverage: 0, lowerBandCoverage: 0, mask: nil)
@@ -846,6 +919,8 @@ extension RealPhotoArtboardEngine {
             let rawSig = (pageHashParts + [
                 docId,
                 draft.draftSignature,
+                "cover=\(snapshot.userLockedCoverToken ?? "")",
+                "closing=\(snapshot.userLockedClosingToken ?? "")",
                 "lut=\(unifiedFilmStock.lut.rawValue)",
                 pageTitle ?? "",
                 pagePalette.name,
@@ -858,6 +933,14 @@ extension RealPhotoArtboardEngine {
                 scale: 1.0,
                 contentSignature: sigDigest
             )
+
+            let spreadRole: CrossSpreadPageRole? = {
+                switch plan.kind {
+                case .crossSpreadLeft: return .left(assetToken: pageHero.assetToken)
+                case .crossSpreadRight: return .right(assetToken: pageHero.assetToken)
+                default: return nil
+                }
+            }()
 
             let out = RealPhotoArtboardOutput(
                 document: doc,
@@ -873,7 +956,8 @@ extension RealPhotoArtboardEngine {
                 detectedScene: detectedScene,
                 bindContext: .empty,
                 isDirectorCurated: false,
-                suggestedTitles: pageIdx == 0 ? deckSuggestedTitles : []
+                suggestedTitles: pageIdx == 0 ? deckSuggestedTitles : [],
+                crossSpreadRole: spreadRole
             )
             pageOutputs.append(out)
             pageDocuments.append(doc)
@@ -1295,6 +1379,9 @@ extension RealPhotoArtboardEngine {
         photoMap[pid] = frame.assetToken
 
         // Exact left-half crop [0, 0, W/2, H] flush to canvas right edge (x = 1200)
+        // Honors user's vertical focus override while preserving exact 50/50 horizontal seam continuity.
+        let spreadFraming = ctx.framingOverride(for: frame.assetToken)
+        let focusY = (spreadFraming.mode == .customFocus) ? spreadFraming.focusY : 0.50
         nodes.append(.photo(ArtboardPhotoNode(
             id: pid,
             role: .hero,
@@ -1305,7 +1392,7 @@ extension RealPhotoArtboardEngine {
             asset: frame.assetToken,
             mask: ArtboardPhotoMask(shape: .rect),
             cropIntent: .fill,
-            focus: ArtboardFocusPoint(x: 0.25, y: 0.50),
+            focus: ArtboardFocusPoint(x: 0.25, y: focusY),
             zoom: 1.0,
             grade: ctx.grade(for: frame.assetToken)
         )))
@@ -1396,6 +1483,8 @@ extension RealPhotoArtboardEngine {
         photoMap[pid] = frame.assetToken
 
         // Exact right-half crop [W/2, 0, W/2, H] seamlessly docked at canvas left edge (x = 0)
+        let spreadFraming = ctx.framingOverride(for: frame.assetToken)
+        let focusY = (spreadFraming.mode == .customFocus) ? spreadFraming.focusY : 0.50
         nodes.append(.photo(ArtboardPhotoNode(
             id: pid,
             role: .hero,
@@ -1406,7 +1495,7 @@ extension RealPhotoArtboardEngine {
             asset: frame.assetToken,
             mask: ArtboardPhotoMask(shape: .rect),
             cropIntent: .fill,
-            focus: ArtboardFocusPoint(x: 0.75, y: 0.50),
+            focus: ArtboardFocusPoint(x: 0.75, y: focusY),
             zoom: 1.0,
             grade: ctx.grade(for: frame.assetToken)
         )))

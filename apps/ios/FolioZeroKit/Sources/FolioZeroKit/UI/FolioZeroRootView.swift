@@ -45,6 +45,7 @@ public struct FolioZeroRootView: View {
 
     // In-place selection, compare-original, and Layer 2 fine-tune
     @State var selectedAssetToken: String?
+    @State var isFramingSelectedPhoto: Bool = false
     @State var isComparingOriginal: Bool = false
     @State var fineTuneTarget: FineTuneTargetItem?
 
@@ -522,6 +523,7 @@ public struct FolioZeroRootView: View {
         }
         .onChange(of: store.snapshot.publishMode) { _, _ in
             selectedAssetToken = nil
+            isFramingSelectedPhoto = false
             highlightedTextTarget = nil
             inlineTextSlot = nil
             isShowingContactSheet = false
@@ -530,6 +532,7 @@ public struct FolioZeroRootView: View {
         }
         .onChange(of: store.snapshot.tripId) { _, _ in
             selectedAssetToken = nil
+            isFramingSelectedPhoto = false
             highlightedTextTarget = nil
             inlineTextSlot = nil
             activeDialTab = nil

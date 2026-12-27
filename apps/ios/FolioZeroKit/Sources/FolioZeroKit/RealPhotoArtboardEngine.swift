@@ -26,6 +26,18 @@ public enum ArtboardEditableTextTarget: Equatable, Hashable, Sendable {
     }
 }
 
+/// Marks whether an offline multi-page deck page is one half of a seamless cross-spread wide plate.
+public enum CrossSpreadPageRole: Equatable, Hashable, Sendable {
+    case left(assetToken: String)
+    case right(assetToken: String)
+
+    public var assetToken: String {
+        switch self {
+        case .left(let t), .right(let t): return t
+        }
+    }
+}
+
 public struct RealPhotoArtboardOutput: Sendable {
     public let document: ArtboardDocument
     public let assets: [String: ArtboardAssetMeta]
@@ -48,6 +60,8 @@ public struct RealPhotoArtboardOutput: Sendable {
     public let isDirectorCurated: Bool
     /// Three distinct, zero-hallucination factual title candidates grounded in EXIF/OCR/palette/subject cues.
     public let suggestedTitles: [String]
+    /// Non-nil when this page is the left or right half of a seamless cross-spread wide photo in a multi-page deck.
+    public let crossSpreadRole: CrossSpreadPageRole?
 
     public init(
         document: ArtboardDocument,
@@ -63,7 +77,8 @@ public struct RealPhotoArtboardOutput: Sendable {
         detectedScene: RealPhotoSceneDetection,
         bindContext: ArtboardBindContext,
         isDirectorCurated: Bool,
-        suggestedTitles: [String] = []
+        suggestedTitles: [String] = [],
+        crossSpreadRole: CrossSpreadPageRole? = nil
     ) {
         self.document = document
         self.assets = assets
@@ -79,6 +94,7 @@ public struct RealPhotoArtboardOutput: Sendable {
         self.bindContext = bindContext
         self.isDirectorCurated = isDirectorCurated
         self.suggestedTitles = suggestedTitles
+        self.crossSpreadRole = crossSpreadRole
     }
 }
 
@@ -943,7 +959,7 @@ public enum RealPhotoArtboardEngine {
         // ④ Priority 4: Zero-hallucination color-tone & magazine-issue editorial fallback
         // NEVER emits machine-like frame counters ("三张。/四张。/留白。/定格。/此帧。") as giant cover titles!
         // Frame counts belong strictly in the 12pt micro eyebrow ("04 FRAMES").
-        let subtleColorTone = extractSubtleColorToneMark(from: heroFrame.dominantPalette)
+        let subtleColorTone = extractSubtleColorToneMark(from: heroFrame.dominantPalette, heroFrame: heroFrame)
         if let subtleColorTone { pool.append(subtleColorTone) }
         pool.append("ISSUE 01")
         pool.append("EDITION 01")
@@ -972,8 +988,33 @@ public enum RealPhotoArtboardEngine {
         return unique
     }
 
+    /// Returns true ONLY when a frame is genuinely a dark/night photograph (blocks daytime portraits wearing dark clothes from falling into「夜色 / 墨夜」).
+    static func isGenuinelyNightLightFrame(_ frame: SemanticFrame) -> Bool {
+        if frame.sceneCategory == .daylight || frame.sceneCategory == .goldenHour {
+            return false
+        }
+        if let tp = frame.toneProfile {
+            if tp.keyMood == .highKey || tp.keyMood == .balanced {
+                return false
+            }
+            if (tp.highlightRatio + tp.midtoneRatio) >= 0.48 {
+                return false
+            }
+        }
+        let parsed = frame.dominantPalette.prefix(3).compactMap(ArtboardColor.parse)
+        if !parsed.isEmpty {
+            let avgLum = parsed.map { (max($0.r, $0.g, $0.b) + min($0.r, $0.g, $0.b)) * 0.5 }.reduce(0, +) / Double(parsed.count)
+            let avgWarm = parsed.map { $0.r - $0.b }.reduce(0, +) / Double(parsed.count)
+            if avgLum >= 0.36 || avgWarm >= 0.12 {
+                return false
+            }
+        }
+        return frame.sceneCategory == .nightScene || frame.toneProfile?.keyMood == .lowKey
+    }
+
     /// Low-priority honest color-tone mark derived strictly from hero pixels when EXIF & OCR are absent.
-    private static func extractSubtleColorToneMark(from palette: [String]) -> String? {
+    private static func extractSubtleColorToneMark(from palette: [String], heroFrame: SemanticFrame? = nil) -> String? {
+        let allowNightWord = heroFrame.map(isGenuinelyNightLightFrame) ?? false
         for hex in palette.prefix(3) {
             guard let c = ArtboardColor.parse(hex) else { continue }
             let maxC = max(c.r, c.g, c.b)
@@ -1000,9 +1041,12 @@ public enum RealPhotoArtboardEngine {
                 default: return "绯红。"
                 }
             }
-            if lum < 0.28 { return "墨夜。" }
+            if lum < 0.28 {
+                if allowNightWord { return "墨夜。" }
+                return (c.r - c.b >= 0.05) ? "暖橘。" : "晴日。"
+            }
             if lum > 0.72 { return "素白。" }
-            return "灰调。"
+            return "静午。"
         }
         return nil
     }
@@ -1934,12 +1978,15 @@ public enum RealPhotoArtboardEngine {
             filmIntensityScale: draft.filmIntensityScale
         )
 
-        // Verified Vision 2.5D depth-matte pre-flight on Hero (cached mask reused 1:1 during occlusion check & render)
-        let heroMatte = resolveVerifiedHeroMatte(
-            heroFrame: heroFrame,
-            assetStore: assetStore,
-            imageProvider: imageProvider
-        )
+        // Verified Vision 2.5D depth-matte pre-flight on Hero (disabled when user explicitly overrides hero framing so matte never misaligns)
+        let heroFramingOverride = draft.framingOverride(for: heroFrame.assetToken)
+        let heroMatte: VerifiedHeroMatte = (heroFramingOverride.mode == .auto)
+            ? resolveVerifiedHeroMatte(
+                heroFrame: heroFrame,
+                assetStore: assetStore,
+                imageProvider: imageProvider
+            )
+            : VerifiedHeroMatte(isAvailable: false, mode: .none, upperBandCoverage: 0, lowerBandCoverage: 0, mask: nil)
 
         let ctx = LayoutBuildContext(
             frames: selectedFrames,
@@ -2347,6 +2394,10 @@ public enum RealPhotoArtboardEngine {
                     let isMono = snapshot.monochromeAssets.contains(p.asset)
                     if let localGrade = photoGrade(for: frame, isMono: isMono) {
                         p.grade = localGrade
+                    }
+                    let framing = draft.framingOverride(for: p.asset)
+                    if framing.mode != .auto {
+                        p = Self.applyingFramingOverride(framing, to: p)
                     }
                     return .photo(p)
                 case .text(var t):
@@ -3375,6 +3426,10 @@ public enum RealPhotoArtboardEngine {
         func edgeClutter(for token: String) -> Double {
             edgeClutterByToken[token] ?? 0.0
         }
+
+        func framingOverride(for token: String) -> ArtboardPhotoFramingOverride {
+            snapshot.resolvedArtboardDraft().framingOverride(for: token)
+        }
     }
 
     struct BuiltLayout {
@@ -3639,7 +3694,33 @@ public enum RealPhotoArtboardEngine {
         return (safeZoom, candidateFocus)
     }
 
-    /// Emits a clean rectangular photo print (zero rounded corners!) with automatic Smart Tight-Crop on cluttered borders.
+    /// Applies a persisted user `ArtboardPhotoFramingOverride` onto a constructed `ArtboardPhotoNode`.
+    static func applyingFramingOverride(
+        _ override: ArtboardPhotoFramingOverride,
+        to photo: ArtboardPhotoNode
+    ) -> ArtboardPhotoNode {
+        var next = photo
+        switch override.mode {
+        case .auto:
+            return next
+        case .fitWhole:
+            next.cropIntent = .fitWhole
+            next.focus = ArtboardFocusPoint(x: 0.5, y: 0.5)
+            next.zoom = 1.0
+            next.matte = nil
+            return next
+        case .customFocus:
+            // Explicit user focus overrides face-union auto-centering so the user's chosen framing is strictly respected
+            next.cropIntent = .fill
+            next.focus = ArtboardFocusPoint(x: override.focusX, y: override.focusY)
+            next.zoom = 1.0
+            next.matte = nil
+            return next
+        }
+    }
+
+    /// Emits a clean rectangular photo print (zero rounded corners!) with automatic Smart Tight-Crop on cluttered borders,
+    /// honoring any persisted per-photo user framing override (`auto` / `fitWhole` / `customFocus`).
     static func makePrintPhotoNode(
         frame: SemanticFrame,
         id: String,
@@ -3649,7 +3730,8 @@ public enum RealPhotoArtboardEngine {
         shadow: ArtboardShadow? = nil,
         allowSmartTightCrop: Bool = true
     ) -> ArtboardPhotoNode {
-        let tight: (zoom: Double?, focus: ArtboardFocusPoint?) = allowSmartTightCrop
+        let framing = ctx.framingOverride(for: frame.assetToken)
+        let tight: (zoom: Double?, focus: ArtboardFocusPoint?) = (allowSmartTightCrop && framing.mode == .auto)
             ? computeSmartTightCrop(
                 frame: frame,
                 asset: ctx.assets[frame.assetToken],
@@ -3657,7 +3739,7 @@ public enum RealPhotoArtboardEngine {
                 edgeClutterScore: ctx.edgeClutter(for: frame.assetToken)
             )
             : (nil, nil)
-        return ArtboardPhotoNode(
+        let base = ArtboardPhotoNode(
             id: id,
             role: isHero ? .hero : .support,
             x: rect.minX,
@@ -3672,6 +3754,7 @@ public enum RealPhotoArtboardEngine {
             grade: ctx.grade(for: frame.assetToken),
             shadow: shadow
         )
+        return applyingFramingOverride(framing, to: base)
     }
 
     /// Computes proportional widths & ideal aspect-matched height for a horizontal companion row (1...3 frames),
@@ -5280,6 +5363,7 @@ public enum RealPhotoArtboardEngine {
             return String(format: "%02d.%02d", mo, d)
         }
         // Strictly pixel-derived warm Chinese light/tone anchor when no reliable EXIF timestamp exists
+        let allowNightAnchor = isGenuinelyNightLightFrame(heroFrame)
         for hex in heroFrame.dominantPalette.prefix(2) {
             guard let c = ArtboardColor.parse(hex) else { continue }
             let mx = max(c.r, c.g, c.b)
@@ -5300,14 +5384,17 @@ public enum RealPhotoArtboardEngine {
                 case 190..<252: return "静蓝"
                 case 82..<165: return "松青"
                 case 18..<62: return "暖橘"
-                case 252..<336: return "暮色"
+                case 252..<336: return allowNightAnchor ? "暮色" : "晴日"
                 default: return "朱砂"
                 }
             }
-            if lum < 0.28 { return "夜色" }
+            if lum < 0.28 {
+                if allowNightAnchor { return "夜色" }
+                return (c.r - c.b >= 0.05) ? "暖橘" : "晴日"
+            }
             if lum > 0.72 { return "微风" }
         }
-        return "静午"
+        return heroFrame.sceneCategory == .goldenHour ? "暖橘" : "静午"
     }
 
     private static func containsCJK(_ text: String) -> Bool {
@@ -7064,18 +7151,21 @@ public enum RealPhotoArtboardEngine {
 
         let heroId = "photo::\(hero.assetToken)"
         photoMap[heroId] = hero.assetToken
-        nodes.append(.photo(ArtboardPhotoNode(
-            id: heroId,
-            role: .hero,
-            x: heroRect.minX,
-            y: heroRect.minY,
-            w: heroRect.width,
-            h: heroRect.height,
-            asset: hero.assetToken,
-            mask: ArtboardPhotoMask(shape: .polaroid, border: border, bottom: bottomChin, frameFill: "card"),
-            cropIntent: ctx.hasFaces(hero.assetToken) ? .keepAllFaces : .salientCenter,
-            grade: ctx.grade(for: hero.assetToken),
-            shadow: ArtboardShadow(dx: 0, dy: 12, blur: 26, color: "#000000", opacity: 0.11)
+        nodes.append(.photo(applyingFramingOverride(
+            ctx.framingOverride(for: hero.assetToken),
+            to: ArtboardPhotoNode(
+                id: heroId,
+                role: .hero,
+                x: heroRect.minX,
+                y: heroRect.minY,
+                w: heroRect.width,
+                h: heroRect.height,
+                asset: hero.assetToken,
+                mask: ArtboardPhotoMask(shape: .polaroid, border: border, bottom: bottomChin, frameFill: "card"),
+                cropIntent: ctx.hasFaces(hero.assetToken) ? .keepAllFaces : .salientCenter,
+                grade: ctx.grade(for: hero.assetToken),
+                shadow: ArtboardShadow(dx: 0, dy: 12, blur: 26, color: "#000000", opacity: 0.11)
+            )
         )))
 
         if let hNote = ctx.notesByToken[hero.assetToken] {
@@ -7103,18 +7193,21 @@ public enum RealPhotoArtboardEngine {
             let sRect = CGRect(x: r0.minX, y: rowY, width: r0.width, height: rowOuterH)
             let sid = "photo::\(sub.assetToken)"
             photoMap[sid] = sub.assetToken
-            nodes.append(.photo(ArtboardPhotoNode(
-                id: sid,
-                role: .support,
-                x: sRect.minX,
-                y: sRect.minY,
-                w: sRect.width,
-                h: sRect.height,
-                asset: sub.assetToken,
-                mask: ArtboardPhotoMask(shape: .polaroid, border: 14, bottom: 52, frameFill: "card"),
-                cropIntent: ctx.hasFaces(sub.assetToken) ? .keepAllFaces : .salientCenter,
-                grade: ctx.grade(for: sub.assetToken),
-                shadow: ArtboardShadow(dx: 0, dy: 10, blur: 22, color: "#000000", opacity: 0.10)
+            nodes.append(.photo(applyingFramingOverride(
+                ctx.framingOverride(for: sub.assetToken),
+                to: ArtboardPhotoNode(
+                    id: sid,
+                    role: .support,
+                    x: sRect.minX,
+                    y: sRect.minY,
+                    w: sRect.width,
+                    h: sRect.height,
+                    asset: sub.assetToken,
+                    mask: ArtboardPhotoMask(shape: .polaroid, border: 14, bottom: 52, frameFill: "card"),
+                    cropIntent: ctx.hasFaces(sub.assetToken) ? .keepAllFaces : .salientCenter,
+                    grade: ctx.grade(for: sub.assetToken),
+                    shadow: ArtboardShadow(dx: 0, dy: 10, blur: 22, color: "#000000", opacity: 0.10)
+                )
             )))
             if let sNote = ctx.notesByToken[sub.assetToken] {
                 let nid = "note::\(sub.assetToken)"

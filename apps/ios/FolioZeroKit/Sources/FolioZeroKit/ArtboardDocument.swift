@@ -1030,6 +1030,8 @@ public enum ArtboardCropIntent: String, Codable, Sendable {
     case keepAllFaces
     case salientCenter
     case fill
+    /// Preserves 100% of the source photo inside the slot via clean aspect-fit paper margins (zero subject cropping).
+    case fitWhole
 }
 
 public struct ArtboardFocusPoint: Codable, Sendable, Equatable {

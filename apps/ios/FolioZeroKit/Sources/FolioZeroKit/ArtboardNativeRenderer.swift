@@ -1177,13 +1177,27 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
 
             let PW = asset.cgPixelSize.width
             let PH = asset.cgPixelSize.height
-            let s = win.width / max(1, crop.width)
-            let drawRect = CGRect(
-                x: win.minX - crop.minX * s,
-                y: win.minY - crop.minY * s,
-                width: PW * s,
-                height: PH * s
-            )
+            let isFitWhole = (node.cropIntent == .fitWhole)
+            let activeWin = ArtboardConstraintSolver.resolvedPhotoDrawWindow(photo: node, asset: asset, window: win)
+            if isFitWhole {
+                // Clean archival paper margin backing inside the slot when showing the entire uncropped photo
+                let paperBackdrop = state.doc.designSystem.resolveSolidColor(
+                    "paper",
+                    currentColor: nil,
+                    fallback: ArtboardColor(space: .displayP3, r: 0.96, g: 0.945, b: 0.92, a: 1.0)
+                )
+                ctx.setFillColor(paperBackdrop.cgColor)
+                ctx.fill(win)
+            }
+            let s = activeWin.width / max(1, crop.width)
+            let drawRect = isFitWhole
+                ? activeWin
+                : CGRect(
+                    x: win.minX - crop.minX * s,
+                    y: win.minY - crop.minY * s,
+                    width: PW * s,
+                    height: PH * s
+                )
 
             // Phase 2A: Darkroom Optical Package (Face-safe Corner Light Leak via CIScreenBlendMode + 35mm Film Gate + Authentic EXIF Quartz Date)
             let filmGateStrength = max(0.0, min(1.0, node.grade?.filmGate ?? 0.0))
@@ -1214,7 +1228,7 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
                        cacheKey: "\(cachePrefix)|leak|\(safeCorners.lightLeakCorner.rawValue)|\(String(format: "%.2f", effectiveLeak))|\(opticalSeed)"
                    )
                 {
-                    drawImageFlipped(leaked, in: win, context: ctx)
+                    drawImageFlipped(leaked, in: activeWin, context: ctx)
                 } else {
                     drawImageFlipped(graded, in: drawRect, context: ctx)
                 }
@@ -1222,12 +1236,24 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
                 drawImageFlipped(graded, in: drawRect, context: ctx)
             }
 
+            if isFitWhole {
+                // Subtle hairline framing edge around the uncropped print on its paper margin
+                let hairlineCol = state.doc.designSystem.resolveSolidColor(
+                    "ink",
+                    currentColor: nil,
+                    fallback: .black
+                ).withAlpha(0.12)
+                ctx.setStrokeColor(hairlineCol.cgColor)
+                ctx.setLineWidth(1.0)
+                ctx.stroke(activeWin)
+            }
+
             var gateInset: CGFloat = 0
             if filmGateStrength > 1e-4 {
                 let frameOrdinal = (path.last ?? 0) + 1
                 gateInset = drawFilmGateOverlay(
                     in: ctx,
-                    windowRect: win,
+                    windowRect: activeWin,
                     intensity: filmGateStrength,
                     seed: opticalSeed,
                     frameOrdinal: frameOrdinal
@@ -1238,7 +1264,7 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
                 drawQuartzDateImprint(
                     text: quartzText,
                     in: ctx,
-                    windowRect: win,
+                    windowRect: activeWin,
                     corner: qCorner,
                     gateInset: gateInset,
                     scale: state.scale

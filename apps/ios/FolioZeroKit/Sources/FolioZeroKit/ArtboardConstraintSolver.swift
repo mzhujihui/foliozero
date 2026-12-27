@@ -262,12 +262,36 @@ public enum ArtboardConstraintSolver {
 
     // MARK: - Shared Deterministic Crop Computation (Used by Both Solver & Native Renderer)
 
+    /// Resolves the actual drawn image rect inside `window`.
+    /// For `.fitWhole`, fits the full source photo cleanly inside `window` via aspect-fit (zero cropping).
+    public static func resolvedPhotoDrawWindow(
+        photo: ArtboardPhotoNode,
+        asset: ArtboardAssetMeta,
+        window: CGRect
+    ) -> CGRect {
+        guard photo.cropIntent == .fitWhole else { return window }
+        let pw = max(1.0, asset.cgPixelSize.width)
+        let ph = max(1.0, asset.cgPixelSize.height)
+        let fitScale = min(window.width / pw, window.height / ph)
+        let drawW = pw * fitScale
+        let drawH = ph * fitScale
+        return CGRect(
+            x: window.minX + (window.width - drawW) * 0.5,
+            y: window.minY + (window.height - drawH) * 0.5,
+            width: drawW,
+            height: drawH
+        )
+    }
+
     public static func computeCropRect(
         photo: ArtboardPhotoNode,
         asset: ArtboardAssetMeta
     ) -> (crop: CGRect, facesOverflowed: Bool) {
         let W = Double(asset.cgPixelSize.width)
         let H = Double(asset.cgPixelSize.height)
+        if photo.cropIntent == .fitWhole {
+            return (CGRect(x: 0, y: 0, width: W, height: H), false)
+        }
         let (win, _) = ArtboardMaskGeometry.photoWindow(for: photo)
         let aspect = max(0.05, Double(win.width / max(1, win.height)))
 
@@ -326,7 +350,7 @@ public enum ArtboardConstraintSolver {
         }
 
         if let focus = photo.focus {
-            center = CGPoint(x: focus.x * W, y: focus.y * H)
+            center = CGPoint(x: min(1.0, max(0.0, focus.x)) * W, y: min(1.0, max(0.0, focus.y)) * H)
         }
 
         var cx = min(max(Double(center.x) - cw * 0.5, 0), max(0, W - cw))
@@ -718,11 +742,12 @@ public enum ArtboardConstraintSolver {
             // Check upscale ratio against originalPixelSize (allow up to 1.35x so WeChat-compressed
             // 720-800px photos remain crisp editorial plates instead of shrinking into tiny stamps)
             var (win, mask) = ArtboardMaskGeometry.photoWindow(for: photo)
+            var effectiveWin = resolvedPhotoDrawWindow(photo: photo, asset: asset, window: win)
             let PW = Double(asset.cgPixelSize.width)
             let PH = Double(asset.cgPixelSize.height)
             let OW = Double(asset.cgOriginalPixelSize.width)
             let maxAllowedUpscale = 1.35
-            var scaleRatio = (Double(win.width) / max(1, Double(crop.width))) * (PW / max(1, OW)) * exportScale
+            var scaleRatio = (Double(effectiveWin.width) / max(1, Double(crop.width))) * (PW / max(1, OW)) * exportScale
 
             if scaleRatio > maxAllowedUpscale + 0.0001 {
                 let reducedExport = max(0.9, exportScale * (maxAllowedUpscale / scaleRatio))
@@ -736,7 +761,7 @@ public enum ArtboardConstraintSolver {
                         toValue: String(format: "%.2f", reducedExport)
                     ))
                     exportScale = reducedExport
-                    scaleRatio = (Double(win.width) / max(1, Double(crop.width))) * (PW / max(1, OW)) * exportScale
+                    scaleRatio = (Double(effectiveWin.width) / max(1, Double(crop.width))) * (PW / max(1, OW)) * exportScale
                 }
                 if scaleRatio > maxAllowedUpscale + 0.0001 {
                     let shrink = maxAllowedUpscale / scaleRatio
@@ -786,6 +811,7 @@ public enum ArtboardConstraintSolver {
                         toValue: "\(Int(photo.w))x\(Int(photo.h))"
                     ))
                     (win, mask) = ArtboardMaskGeometry.photoWindow(for: photo)
+                    effectiveWin = resolvedPhotoDrawWindow(photo: photo, asset: asset, window: win)
                     (crop, _) = computeCropRect(photo: photo, asset: asset)
                 }
             }
@@ -958,7 +984,8 @@ public enum ArtboardConstraintSolver {
             }
 
             // Build canvas-space protected face safe zones for R2
-            let s = Double(win.width) / max(1, Double(crop.width))
+            let drawWin = resolvedPhotoDrawWindow(photo: photo, asset: asset, window: win)
+            let s = Double(drawWin.width) / max(1, Double(crop.width))
             for f in asset.faces {
                 let r = f.normalizedRect
                 let fx = Double(r.minX) * PW
@@ -971,17 +998,17 @@ public enum ArtboardConstraintSolver {
                 let iy1 = min(fy + fh, Double(crop.maxY))
                 if ix1 <= ix0 || iy1 <= iy0 { continue }
 
-                let lx = Double(win.minX) + (fx - Double(crop.minX)) * s
-                let ly = Double(win.minY) + (fy - Double(crop.minY)) * s
+                let lx = Double(drawWin.minX) + (fx - Double(crop.minX)) * s
+                let ly = Double(drawWin.minY) + (fy - Double(crop.minY)) * s
                 let lw = fw * s
                 let lh = fh * s
 
                 let margin = f.isMinor ? 6.0 : (0.12 * max(lw, lh) + 8.0)
                 let edge = f.isMinor ? 8.0 : 0.0
-                let qx0 = max(lx - margin, Double(win.minX) + edge)
-                let qy0 = max(ly - margin, Double(win.minY) + edge)
-                let qx1 = min(lx + lw + margin, Double(win.maxX) - edge)
-                let qy1 = min(ly + lh + margin, Double(win.maxY) - edge)
+                let qx0 = max(lx - margin, Double(drawWin.minX) + edge)
+                let qy0 = max(ly - margin, Double(drawWin.minY) + edge)
+                let qx1 = min(lx + lw + margin, Double(drawWin.maxX) - edge)
+                let qy1 = min(ly + lh + margin, Double(drawWin.maxY) - edge)
                 guard qx1 > qx0 && qy1 > qy0 else { continue }
 
                 var polyLocal: [CGPoint] = [
@@ -2107,26 +2134,36 @@ public enum ArtboardConstraintSolver {
                     let (win, mask) = ArtboardMaskGeometry.photoWindow(for: p)
                     if win.contains(localPt) {
                         let photoLum: Double
-                        if let asset = assets[p.asset],
-                           let cgImage = imageProvider?(asset.file) ?? ArtboardBuiltInLibrary.loadCGImage(for: asset.file)
-                        {
-                            let crop = photoCrops[pathKey(it.path)]
-                                ?? (p.id.flatMap { photoCrops[$0] })
-                                ?? computeCropRect(photo: p, asset: asset).crop
-                            let s = Double(win.width) / max(1, Double(crop.width))
-                            let sx = Double(crop.minX) + (Double(localPt.x) - Double(win.minX)) / s
-                            let sy = Double(crop.minY) + (Double(localPt.y) - Double(win.minY)) / s
-                            let rw = max(8, textW / 3.0 / s)
-                            let rh = max(8, textH / 3.0 / s)
-                            let sampleRect = CGRect(x: sx - rw * 0.5, y: sy - rh * 0.5, width: rw, height: rh)
-                            let (meanLum, stdLum) = sampleImageRegionLuminance(
-                                cgImage: cgImage,
-                                assetPixelSize: asset.cgPixelSize,
-                                rect: sampleRect,
-                                grade: p.grade
-                            )
-                            let extreme = fgLum < meanLum ? min(1, meanLum + stdLum * 0.6) : max(0, meanLum - stdLum * 0.6)
-                            photoLum = meanLum + (extreme - meanLum) * 0.5
+                        if let asset = assets[p.asset] {
+                            let drawWin = resolvedPhotoDrawWindow(photo: p, asset: asset, window: win)
+                            if p.cropIntent == .fitWhole && !drawWin.contains(localPt) {
+                                // Point sits on the archival paper margin around an uncropped fitWhole print
+                                photoLum = ds.resolveSolidColor(
+                                    "paper",
+                                    currentColor: nil,
+                                    fallback: ArtboardColor(space: .displayP3, r: 0.96, g: 0.945, b: 0.92, a: 1.0)
+                                ).relativeLuminance
+                            } else if let cgImage = imageProvider?(asset.file) ?? ArtboardBuiltInLibrary.loadCGImage(for: asset.file) {
+                                let crop = photoCrops[pathKey(it.path)]
+                                    ?? (p.id.flatMap { photoCrops[$0] })
+                                    ?? computeCropRect(photo: p, asset: asset).crop
+                                let s = Double(drawWin.width) / max(1, Double(crop.width))
+                                let sx = Double(crop.minX) + (Double(localPt.x) - Double(drawWin.minX)) / s
+                                let sy = Double(crop.minY) + (Double(localPt.y) - Double(drawWin.minY)) / s
+                                let rw = max(8, textW / 3.0 / s)
+                                let rh = max(8, textH / 3.0 / s)
+                                let sampleRect = CGRect(x: sx - rw * 0.5, y: sy - rh * 0.5, width: rw, height: rh)
+                                let (meanLum, stdLum) = sampleImageRegionLuminance(
+                                    cgImage: cgImage,
+                                    assetPixelSize: asset.cgPixelSize,
+                                    rect: sampleRect,
+                                    grade: p.grade
+                                )
+                                let extreme = fgLum < meanLum ? min(1, meanLum + stdLum * 0.6) : max(0, meanLum - stdLum * 0.6)
+                                photoLum = meanLum + (extreme - meanLum) * 0.5
+                            } else {
+                                photoLum = 0.25
+                            }
                         } else {
                             photoLum = 0.25
                         }

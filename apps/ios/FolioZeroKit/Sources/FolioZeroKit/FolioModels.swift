@@ -326,6 +326,48 @@ public struct RealPhotoSceneDetection: Codable, Sendable, Equatable {
     )
 }
 
+/// Per-photo user framing override inside an artboard slot (single-page & multi-page unified source of truth).
+public enum ArtboardPhotoFramingMode: String, Codable, Sendable, Equatable {
+    /// Default smart face-safe / saliency crop.
+    case auto
+    /// Preserves the entire photo without cropping inside the slot using clean aspect-fit paper margins.
+    case fitWhole = "fit_whole"
+    /// User-dragged focal center inside the slot (`focusX`, `focusY` in `0...1`).
+    case customFocus = "custom_focus"
+}
+
+/// Persisted lightweight framing override keyed by `assetToken` inside `RealPhotoArtboardDraft`.
+public struct ArtboardPhotoFramingOverride: Codable, Sendable, Equatable {
+    public var mode: ArtboardPhotoFramingMode
+    public var focusX: Double
+    public var focusY: Double
+
+    public init(
+        mode: ArtboardPhotoFramingMode = .auto,
+        focusX: Double = 0.5,
+        focusY: Double = 0.5
+    ) {
+        self.mode = mode
+        self.focusX = min(1.0, max(0.0, focusX))
+        self.focusY = min(1.0, max(0.0, focusY))
+    }
+
+    public static let auto = ArtboardPhotoFramingOverride(mode: .auto, focusX: 0.5, focusY: 0.5)
+    public static let fitWhole = ArtboardPhotoFramingOverride(mode: .fitWhole, focusX: 0.5, focusY: 0.5)
+
+    public static func customFocus(x: Double, y: Double) -> ArtboardPhotoFramingOverride {
+        ArtboardPhotoFramingOverride(mode: .customFocus, focusX: x, focusY: y)
+    }
+
+    public var signature: String {
+        switch mode {
+        case .auto: return "auto"
+        case .fitWhole: return "fit"
+        case .customFocus: return String(format: "f:%.3f,%.3f", focusX, focusY)
+        }
+    }
+}
+
 /// Persisted personal real-photo artboard draft inside FolioSnapshot (revision-tracked & undoable).
 public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
     public var layoutKind: RealPhotoArtboardLayoutKind
@@ -351,9 +393,15 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
     public var filmIntensityScale: Double?
     /// Phase 2A: User toggle for authentic EXIF quartz date imprint in darkroom/film packs (nil defaults to true when real EXIF exists; never fabricates dates).
     public var enableQuartzDateImprint: Bool?
+    /// Per-photo user framing overrides keyed by assetToken (auto / fitWhole / customFocus).
+    public var photoFramingByToken: [String: ArtboardPhotoFramingOverride]
 
     public var isQuartzDateImprintEnabled: Bool {
         enableQuartzDateImprint ?? true
+    }
+
+    public func framingOverride(for token: String) -> ArtboardPhotoFramingOverride {
+        photoFramingByToken[token] ?? .auto
     }
 
     public init(
@@ -368,7 +416,8 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
         stylePack: FolioStylePack? = nil,
         filmLUTOverride: ArtboardFilmLUT? = nil,
         filmIntensityScale: Double? = nil,
-        enableQuartzDateImprint: Bool? = nil
+        enableQuartzDateImprint: Bool? = nil,
+        photoFramingByToken: [String: ArtboardPhotoFramingOverride] = [:]
     ) {
         self.layoutKind = layoutKind
         self.selectedTokens = selectedTokens
@@ -382,10 +431,11 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
         self.filmLUTOverride = filmLUTOverride
         self.filmIntensityScale = filmIntensityScale
         self.enableQuartzDateImprint = enableQuartzDateImprint
+        self.photoFramingByToken = photoFramingByToken
     }
 
     private enum CodingKeys: String, CodingKey {
-        case layoutKind, selectedTokens, notesByAssetToken, customTitle, hideAutoTitle, customFootNote, useAsCarouselCover, toneVariantIndex, stylePack, filmLUTOverride, filmIntensityScale, enableQuartzDateImprint
+        case layoutKind, selectedTokens, notesByAssetToken, customTitle, hideAutoTitle, customFootNote, useAsCarouselCover, toneVariantIndex, stylePack, filmLUTOverride, filmIntensityScale, enableQuartzDateImprint, photoFramingByToken
     }
 
     public init(from decoder: Decoder) throws {
@@ -402,6 +452,7 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
         filmLUTOverride = try c.decodeIfPresent(ArtboardFilmLUT.self, forKey: .filmLUTOverride)
         filmIntensityScale = try c.decodeIfPresent(Double.self, forKey: .filmIntensityScale)
         enableQuartzDateImprint = try c.decodeIfPresent(Bool.self, forKey: .enableQuartzDateImprint)
+        photoFramingByToken = try c.decodeIfPresent([String: ArtboardPhotoFramingOverride].self, forKey: .photoFramingByToken) ?? [:]
     }
 
     /// Deterministic compact signature for cache isolation & export identity verification.
@@ -410,12 +461,18 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
             .sorted { $0.key < $1.key }
             .map { "\($0.key)=\($0.value)" }
             .joined(separator: ";")
+        let sortedFraming = photoFramingByToken
+            .filter { $0.value.mode != .auto }
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key)=\($0.value.signature)" }
+            .joined(separator: ";")
         let strengthStr = filmIntensityScale.map { String(format: "%.2f", $0) } ?? ""
         let quartzStr = isQuartzDateImprintEnabled ? "Q1" : "Q0"
         return [
             layoutKind.rawValue,
             selectedTokens.joined(separator: ","),
             sortedNotes,
+            sortedFraming,
             customTitle ?? "",
             hideAutoTitle ? "H1" : "H0",
             customFootNote ?? "",

@@ -83,6 +83,7 @@ extension FolioZeroRootView {
                             palette: chromePalette,
                             availableSize: stageGeo.size,
                             selectedAssetToken: $selectedAssetToken,
+                            isFramingPhoto: $isFramingSelectedPhoto,
                             highlightedTextTarget: highlightedTextTarget,
                             isComparingOriginal: isComparingOriginal,
                             shutterBounce: exportShutterBounce,
@@ -120,6 +121,7 @@ extension FolioZeroRootView {
                             metrics: metrics,
                             availableSize: stageGeo.size,
                             selectedAssetToken: $selectedAssetToken,
+                            isFramingPhoto: $isFramingSelectedPhoto,
                             showContactSheet: $isShowingContactSheet,
                             isComparingOriginal: isComparingOriginal,
                             shutterBounce: exportShutterBounce,
@@ -294,6 +296,7 @@ extension FolioZeroRootView {
                     palette: chromePalette,
                     activeTab: $activeDialTab,
                     selectedPhotoToken: $selectedAssetToken,
+                    isFramingPhoto: $isFramingSelectedPhoto,
                     inlineTextSlot: $inlineTextSlot,
                     inlineTextDraft: $inlineTextDraft,
                     suggestedTitles: activeSuggestedTitles,
@@ -407,11 +410,12 @@ extension FolioZeroRootView {
     }
 
     private func dismissActiveStageOverlay() {
-        guard selectedAssetToken != nil || highlightedTextTarget != nil || inlineTextSlot != nil || activeDialTab != nil else {
+        guard selectedAssetToken != nil || isFramingSelectedPhoto || highlightedTextTarget != nil || inlineTextSlot != nil || activeDialTab != nil else {
             return
         }
         withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.30, dampingFraction: 0.86)) {
             selectedAssetToken = nil
+            isFramingSelectedPhoto = false
             highlightedTextTarget = nil
             inlineTextSlot = nil
             activeDialTab = nil

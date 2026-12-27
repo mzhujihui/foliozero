@@ -31,6 +31,7 @@ public struct RealPhotoArtboardStageView: View {
     public let palette: DarkroomPalette
     public let availableSize: CGSize
     @Binding public var selectedAssetToken: String?
+    @Binding public var isFramingPhoto: Bool
     public let highlightedTextTarget: ArtboardEditableTextTarget?
     public let isComparingOriginal: Bool
     public let shutterBounce: Bool
@@ -84,6 +85,7 @@ public struct RealPhotoArtboardStageView: View {
         palette: DarkroomPalette,
         availableSize: CGSize,
         selectedAssetToken: Binding<String?>,
+        isFramingPhoto: Binding<Bool> = .constant(false),
         highlightedTextTarget: ArtboardEditableTextTarget? = nil,
         isComparingOriginal: Bool = false,
         shutterBounce: Bool = false,
@@ -99,6 +101,7 @@ public struct RealPhotoArtboardStageView: View {
         self.palette = palette
         self.availableSize = availableSize
         _selectedAssetToken = selectedAssetToken
+        _isFramingPhoto = isFramingPhoto
         self.highlightedTextTarget = highlightedTextTarget
         self.isComparingOriginal = isComparingOriginal
         self.shutterBounce = shutterBounce
@@ -136,6 +139,11 @@ public struct RealPhotoArtboardStageView: View {
             return "\(f.assetToken):\(mono):\(g.tempDeltaK):\(Int((g.contrast * 100).rounded())):\(Int((g.fade * 100).rounded())):\(Int((g.grain * 100).rounded())):\(Int(((g.exposureEv ?? 0) * 100).rounded()))"
         }.joined(separator: ",")
         let notesPart = draft.notesByAssetToken.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ";")
+        let framingPart = draft.photoFramingByToken
+            .filter { $0.value.mode != .auto }
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key)=\($0.value.signature)" }
+            .joined(separator: ";")
         let lutPart = draft.filmLUTOverride?.rawValue ?? ""
         let strengthPart = draft.filmIntensityScale.map { String(format: "%.2f", $0) } ?? ""
         let quartzPart = draft.isQuartzDateImprintEnabled ? "Q1" : "Q0"
@@ -145,6 +153,7 @@ public struct RealPhotoArtboardStageView: View {
             store.snapshot.userLockedCoverToken ?? "",
             draft.selectedTokens.joined(separator: ","),
             notesPart,
+            framingPart,
             draft.customTitle ?? "",
             draft.hideAutoTitle ? "H1" : "H0",
             draft.customFootNote ?? "",
@@ -342,6 +351,7 @@ public struct RealPhotoArtboardStageView: View {
         }
         .scrollTargetBehavior(.viewAligned)
         .scrollPosition(id: $scrolledPack)
+        .scrollDisabled(isFramingPhoto)
         .frame(height: cardSize.height + 12)
         .accessibilityIdentifier("flagship_style_pack_carousel")
     }
@@ -676,32 +686,68 @@ public struct RealPhotoArtboardStageView: View {
             }
 
             // 7. Interactive gesture layer (Tap text / Tap photo / Long-press anywhere for original X-Ray)
-            Color.clear
-                .contentShape(Rectangle())
-                .frame(width: cardW, height: cardH)
-                .onTapGesture { location in
-                    handleCanvasTap(
-                        at: location,
-                        canvasDisplaySize: CGSize(width: cardW, height: cardH),
-                        output: output,
-                        report: report
+            // Disabled while actively dragging focal crop inside the selected copper frame.
+            if !isFramingPhoto {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .frame(width: cardW, height: cardH)
+                    .onTapGesture { location in
+                        handleCanvasTap(
+                            at: location,
+                            canvasDisplaySize: CGSize(width: cardW, height: cardH),
+                            output: output,
+                            report: report
+                        )
+                    }
+                    .onLongPressGesture(
+                        minimumDuration: 0.22,
+                        maximumDistance: 16,
+                        pressing: { pressing in
+                            if pressing != isPeekingOriginal {
+                                if pressing {
+                                    FolioHaptics.trigger(.detent)
+                                }
+                                withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
+                                    isPeekingOriginal = pressing
+                                }
+                            }
+                        },
+                        perform: {}
                     )
-                }
-                .onLongPressGesture(
-                    minimumDuration: 0.22,
-                    maximumDistance: 16,
-                    pressing: { pressing in
-                        if pressing != isPeekingOriginal {
-                            if pressing {
-                                FolioHaptics.trigger(.detent)
-                            }
-                            withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
-                                isPeekingOriginal = pressing
-                            }
-                        }
-                    },
-                    perform: {}
+            }
+
+            // 7B. Active In-Frame Copper Framing Drag Layer (single-finger focus drag ONLY, never pinch!)
+            if !isXRayActive,
+               isFramingPhoto,
+               let sel = selectedAssetToken,
+               let rect = photoRects[sel],
+               let output,
+               let assetMeta = output.assets[sel]
+            {
+                let viewRect = CGRect(
+                    x: rect.minX * scaleX,
+                    y: rect.minY * scaleY,
+                    width: rect.width * scaleX,
+                    height: rect.height * scaleY
                 )
+                let framingOverride = draft.framingOverride(for: sel)
+                let autoCenter = Self.computeAutoFocusCenter(
+                    slotRect: rect,
+                    asset: assetMeta,
+                    hasFaces: !assetMeta.faces.isEmpty
+                )
+                ArtboardInFrameFocusOverlay(
+                    assetToken: sel,
+                    assetMeta: assetMeta,
+                    viewRect: viewRect,
+                    framingOverride: framingOverride,
+                    autoFocusCenter: autoCenter,
+                    palette: palette,
+                    onCommitFocus: { fx, fy in
+                        store.setPhotoFraming(.customFocus(x: fx, y: fy), forAssetToken: sel)
+                    }
+                )
+            }
 
             // 8. Quiet ephemeral badges (ONLY visible while long-pressing original or for 2s after face/pin guard)
             VStack {
@@ -1110,6 +1156,207 @@ public struct RealPhotoArtboardStageView: View {
                 heroGuardBanner = nil
             }
         }
+    }
+
+    /// Computes the default auto/face-safe crop center in normalized `0...1` source coordinates for tactile snap detents.
+    static func computeAutoFocusCenter(
+        slotRect: CGRect,
+        asset: ArtboardAssetMeta,
+        hasFaces: Bool
+    ) -> CGPoint {
+        let probe = ArtboardPhotoNode(
+            x: slotRect.minX,
+            y: slotRect.minY,
+            w: slotRect.width,
+            h: slotRect.height,
+            asset: asset.file,
+            mask: ArtboardPhotoMask(shape: .rect),
+            cropIntent: hasFaces ? .keepAllFaces : .salientCenter
+        )
+        let crop = ArtboardConstraintSolver.computeCropRect(photo: probe, asset: asset).crop
+        let w = max(1.0, asset.cgPixelSize.width)
+        let h = max(1.0, asset.cgPixelSize.height)
+        return CGPoint(
+            x: min(1.0, max(0.0, crop.midX / w)),
+            y: min(1.0, max(0.0, crop.midY / h))
+        )
+    }
+}
+
+/// Shared minimalist darkroom copper-frame single-finger focus drag overlay (used identically in Single-Page Stage & Multi-Page Deck).
+/// - Strictly single-finger drag (zero pinch-zoom gestures to avoid conflicting with Contact Sheet pinch-out)
+/// - Live 60fps direct-manipulation crop preview during drag + subtle rule-of-thirds guides
+/// - Tactile `.detent` snap + hairline copper crosshair when crossing the auto/face-safe center
+struct ArtboardInFrameFocusOverlay: View {
+    let assetToken: String
+    let assetMeta: ArtboardAssetMeta
+    let viewRect: CGRect
+    let framingOverride: ArtboardPhotoFramingOverride
+    let autoFocusCenter: CGPoint
+    let palette: DarkroomPalette
+    let onCommitFocus: (Double, Double) -> Void
+
+    @State private var dragStartFocus: CGPoint?
+    @State private var liveFocus: CGPoint?
+    @State private var isSnappedToAuto: Bool = false
+    @State private var didTriggerSnapHaptic: Bool = false
+
+    private var baseFocus: CGPoint {
+        switch framingOverride.mode {
+        case .customFocus:
+            return CGPoint(x: framingOverride.focusX, y: framingOverride.focusY)
+        case .auto, .fitWhole:
+            return autoFocusCenter
+        }
+    }
+
+    private var displayedFocus: CGPoint {
+        liveFocus ?? baseFocus
+    }
+
+    var body: some View {
+        let imgW = max(1.0, assetMeta.cgPixelSize.width)
+        let imgH = max(1.0, assetMeta.cgPixelSize.height)
+        let imgAR = imgW / imgH
+        let slotAR = max(0.05, viewRect.width / max(1.0, viewRect.height))
+
+        // Compute cover dimensions inside `viewRect` so live drag maps 1:1 to `computeCropRect`
+        let coverW: CGFloat = (imgAR > slotAR) ? (viewRect.height * imgAR) : viewRect.width
+        let coverH: CGFloat = (imgAR > slotAR) ? viewRect.height : (viewRect.width / max(0.05, imgAR))
+        let maxPanX = max(0, coverW - viewRect.width)
+        let maxPanY = max(0, coverH - viewRect.height)
+
+        let focus = displayedFocus
+        let cropW = (imgAR > slotAR) ? (imgH * slotAR) : imgW
+        let cropH = (imgAR > slotAR) ? imgH : (imgW / max(0.05, slotAR))
+        let cx = min(max(focus.x * imgW - cropW * 0.5, 0), max(0, imgW - cropW))
+        let cy = min(max(focus.y * imgH - cropH * 0.5, 0), max(0, imgH - cropH))
+        let fracX = (imgW - cropW) > 0.5 ? (cx / (imgW - cropW)) : 0.5
+        let fracY = (imgH - cropH) > 0.5 ? (cy / (imgH - cropH)) : 0.5
+        let offsetX = (0.5 - fracX) * maxPanX
+        let offsetY = (0.5 - fracY) * maxPanY
+
+        ZStack {
+            // Live direct-manipulation preview while dragging so fingers feel zero latency
+            if liveFocus != nil,
+               let liveImg = LocalAssetStore.shared.loadDisplayUIImage(for: assetToken, tier: .display)
+            {
+                Image(uiImage: liveImg)
+                    .resizable()
+                    .interpolation(.medium)
+                    .frame(width: coverW, height: coverH)
+                    .offset(x: offsetX, y: offsetY)
+                    .frame(width: viewRect.width, height: viewRect.height)
+                    .clipped()
+            }
+
+            // Subtle darkroom rule-of-thirds guides
+            Canvas { context, size in
+                var grid = Path()
+                for i in 1...2 {
+                    let gx = size.width * CGFloat(i) / 3.0
+                    let gy = size.height * CGFloat(i) / 3.0
+                    grid.move(to: CGPoint(x: gx, y: 0))
+                    grid.addLine(to: CGPoint(x: gx, y: size.height))
+                    grid.move(to: CGPoint(x: 0, y: gy))
+                    grid.addLine(to: CGPoint(x: size.width, y: gy))
+                }
+                context.stroke(
+                    grid,
+                    with: .color(Color.white.opacity(liveFocus != nil ? 0.42 : 0.24)),
+                    lineWidth: 0.75
+                )
+
+                // Center auto-snap reticle when passing through auto/face-safe center
+                if isSnappedToAuto {
+                    let cxMid = size.width * 0.5
+                    let cyMid = size.height * 0.5
+                    var cross = Path()
+                    cross.move(to: CGPoint(x: cxMid - 10, y: cyMid))
+                    cross.addLine(to: CGPoint(x: cxMid + 10, y: cyMid))
+                    cross.move(to: CGPoint(x: cxMid, y: cyMid - 10))
+                    cross.addLine(to: CGPoint(x: cxMid, y: cyMid + 10))
+                    context.stroke(cross, with: .color(palette.copperAccent), lineWidth: 1.5)
+                }
+            }
+            .frame(width: viewRect.width, height: viewRect.height)
+            .allowsHitTesting(false)
+
+            // Crisp copper darkroom viewfinder frame + corner L-brackets
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .stroke(palette.copperAccent, lineWidth: 2.2)
+                .frame(width: viewRect.width, height: viewRect.height)
+                .allowsHitTesting(false)
+
+            // Quiet mode micro-pill tucked at top of copper frame
+            VStack {
+                HStack(spacing: 4) {
+                    Image(systemName: framingOverride.mode == .fitWhole && liveFocus == nil ? "aspectratio" : "hand.draw")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(palette.studioCopperInk)
+                    Text(
+                        liveFocus != nil
+                            ? (isSnappedToAuto ? "已吸附自动中心" : "松手定格焦点")
+                            : (framingOverride.mode == .fitWhole ? "保全图 · 拖动可改焦点" : "单指拖动调整焦点")
+                    )
+                    .font(FolioType.micro)
+                    .foregroundStyle(palette.studioPrimaryInk)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.72))
+                .clipShape(Capsule())
+                .padding(.top, 8)
+                Spacer()
+            }
+            .frame(width: viewRect.width, height: viewRect.height)
+            .allowsHitTesting(false)
+        }
+        .frame(width: viewRect.width, height: viewRect.height)
+        .contentShape(Rectangle())
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 2)
+                .onChanged { value in
+                    if dragStartFocus == nil {
+                        dragStartFocus = baseFocus
+                    }
+                    let start = dragStartFocus ?? baseFocus
+                    // Direct manipulation: dragging image right moves crop focal center left
+                    let sensitivityX = max(120.0, Double(max(viewRect.width, maxPanX)))
+                    let sensitivityY = max(120.0, Double(max(viewRect.height, maxPanY)))
+                    let rawX = min(1.0, max(0.0, Double(start.x) - Double(value.translation.width) / sensitivityX))
+                    let rawY = min(1.0, max(0.0, Double(start.y) - Double(value.translation.height) / sensitivityY))
+
+                    // Tactile snap when crossing the auto / face-safe focal center
+                    let nearAutoX = abs(rawX - Double(autoFocusCenter.x)) < 0.028
+                    let nearAutoY = abs(rawY - Double(autoFocusCenter.y)) < 0.028
+                    let snapped = nearAutoX && nearAutoY
+                    if snapped {
+                        if !didTriggerSnapHaptic {
+                            FolioHaptics.trigger(.detent)
+                            didTriggerSnapHaptic = true
+                        }
+                        isSnappedToAuto = true
+                        liveFocus = autoFocusCenter
+                    } else {
+                        if didTriggerSnapHaptic && (abs(rawX - Double(autoFocusCenter.x)) > 0.05 || abs(rawY - Double(autoFocusCenter.y)) > 0.05) {
+                            didTriggerSnapHaptic = false
+                        }
+                        isSnappedToAuto = false
+                        liveFocus = CGPoint(x: rawX, y: rawY)
+                    }
+                }
+                .onEnded { _ in
+                    let finalPt = liveFocus ?? baseFocus
+                    dragStartFocus = nil
+                    isSnappedToAuto = false
+                    didTriggerSnapHaptic = false
+                    onCommitFocus(Double(finalPt.x), Double(finalPt.y))
+                    liveFocus = nil
+                }
+        )
+        .position(x: viewRect.midX, y: viewRect.midY)
+        .accessibilityIdentifier("stage_inframe_focus_overlay")
     }
 }
 #endif

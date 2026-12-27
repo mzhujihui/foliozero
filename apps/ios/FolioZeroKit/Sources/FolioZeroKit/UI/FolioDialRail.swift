@@ -106,6 +106,7 @@ public struct FolioDialRail: View {
     public let palette: DarkroomPalette
     @Binding public var activeTab: FolioDialTab?
     @Binding public var selectedPhotoToken: String?
+    @Binding public var isFramingPhoto: Bool
     @Binding public var inlineTextSlot: FolioInlineTextSlot?
     @Binding public var inlineTextDraft: String
 
@@ -155,6 +156,7 @@ public struct FolioDialRail: View {
         palette: DarkroomPalette,
         activeTab: Binding<FolioDialTab?>,
         selectedPhotoToken: Binding<String?>,
+        isFramingPhoto: Binding<Bool> = .constant(false),
         inlineTextSlot: Binding<FolioInlineTextSlot?>,
         inlineTextDraft: Binding<String>,
         suggestedTitles: [String],
@@ -189,6 +191,7 @@ public struct FolioDialRail: View {
         self.palette = palette
         _activeTab = activeTab
         _selectedPhotoToken = selectedPhotoToken
+        _isFramingPhoto = isFramingPhoto
         _inlineTextSlot = inlineTextSlot
         _inlineTextDraft = inlineTextDraft
         self.suggestedTitles = suggestedTitles
@@ -356,6 +359,7 @@ public struct FolioDialRail: View {
         .onChange(of: selectedPhotoToken) { _, newVal in
             if newVal == nil {
                 showPhotoSwapStrip = false
+                isFramingPhoto = false
             }
         }
         .onChange(of: inlineTextSlot) { _, newSlot in
@@ -1167,106 +1171,215 @@ public struct FolioDialRail: View {
         }
     }
 
-    // MARK: - Contextual State A: Photo Selected Bar (`钉主角 · 换一张 · 旁注 · 细调`)
+    // MARK: - Contextual State A: Photo Selected Bar (`钉主角 · 换一张 · 构图 · 旁注 · 微调`)
+    // When `isFramingPhoto == true`, switches to restrained 3-pill darkroom framing bar (`自动 · 保全图 · 完成`).
 
     private func selectedPhotoContextPanel(token: String) -> some View {
         let isPinned = (store.snapshot.userLockedCoverToken == token)
         let currentNote = draft.notesByAssetToken[token] ?? ""
+        let framing = draft.framingOverride(for: token)
+        let supportsInFrameFraming = (store.snapshot.publishMode == .artboardPoster || store.snapshot.publishMode == .xiaohongshuCarousel)
 
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                photoActionButton(
-                    title: isPinned ? "松主角" : "钉主角",
-                    icon: isPinned ? "pin.slash.fill" : "pin.fill",
-                    highlighted: isPinned
-                ) {
-                    if isPinned {
-                        store.unpinArtboardHero()
-                        onShowToast("已松开主角小钉")
-                    } else {
-                        FolioHaptics.trigger(.detent)
-                        store.pinArtboardHero(assetToken: token)
-                        onShowToast("已钉住为主角")
+        return Group {
+            if isFramingPhoto && supportsInFrameFraming {
+                framingControlPanel(token: token, framing: framing)
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 6) {
+                        photoActionButton(
+                            title: isPinned ? "松主角" : "钉主角",
+                            icon: isPinned ? "pin.slash.fill" : "pin.fill",
+                            highlighted: isPinned
+                        ) {
+                            if isPinned {
+                                store.unpinArtboardHero()
+                                onShowToast("已松开主角小钉")
+                            } else {
+                                FolioHaptics.trigger(.detent)
+                                store.pinArtboardHero(assetToken: token)
+                                onShowToast("已钉住为主角")
+                            }
+                        }
+
+                        photoActionButton(
+                            title: "换一张",
+                            icon: "arrow.left.arrow.right",
+                            highlighted: showPhotoSwapStrip
+                        ) {
+                            if replacementCandidates.isEmpty {
+                                onOpenUnselectedPool()
+                            } else {
+                                withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
+                                    showPhotoSwapStrip.toggle()
+                                }
+                            }
+                        }
+
+                        if supportsInFrameFraming {
+                            photoActionButton(
+                                title: framing.mode == .fitWhole ? "全图" : "构图",
+                                icon: "crop",
+                                highlighted: framing.mode != .auto
+                            ) {
+                                FolioHaptics.trigger(.detent)
+                                showPhotoSwapStrip = false
+                                withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
+                                    isFramingPhoto = true
+                                }
+                            }
+                            .accessibilityIdentifier("photo_context_framing_button")
+                        }
+
+                        photoActionButton(
+                            title: currentNote.isEmpty ? "旁注" : "改旁注",
+                            icon: "text.bubble",
+                            highlighted: !currentNote.isEmpty
+                        ) {
+                            inlineTextDraft = currentNote
+                            withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
+                                inlineTextSlot = .photoNote(assetToken: token)
+                            }
+                        }
+
+                        photoActionButton(
+                            title: "微调",
+                            icon: "slider.horizontal.3",
+                            highlighted: false
+                        ) {
+                            onOpenDarkroom(token)
+                        }
+
+                        Button {
+                            withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
+                                isFramingPhoto = false
+                                selectedPhotoToken = nil
+                            }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.secondaryText)
+                                .frame(width: 28, height: 38)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("退出照片选中态")
                     }
-                }
 
-                photoActionButton(
-                    title: "换一张",
-                    icon: "arrow.left.arrow.right",
-                    highlighted: showPhotoSwapStrip
-                ) {
-                    if replacementCandidates.isEmpty {
-                        onOpenUnselectedPool()
-                    } else {
-                        withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
-                            showPhotoSwapStrip.toggle()
+                    if showPhotoSwapStrip && !replacementCandidates.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(replacementCandidates.prefix(12), id: \.assetToken) { candidate in
+                                    Button {
+                                        FolioHaptics.trigger(.detent)
+                                        onReplacePhoto(token, candidate.assetToken)
+                                        showPhotoSwapStrip = false
+                                    } label: {
+                                        if let img = LocalAssetStore.shared.loadDisplayUIImage(for: candidate.assetToken, tier: .analysis) {
+                                            Image(uiImage: img)
+                                                .resizable()
+                                                .scaledToFill()
+                                                .frame(width: 48, height: 48)
+                                                .clipped()
+                                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                        .stroke(palette.border, lineWidth: hairline)
+                                                )
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
                         }
                     }
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+            }
+        }
+    }
 
-                photoActionButton(
-                    title: currentNote.isEmpty ? "旁注" : "改旁注",
-                    icon: "text.bubble",
-                    highlighted: !currentNote.isEmpty
+    private func framingControlPanel(token: String, framing: ArtboardPhotoFramingOverride) -> some View {
+        let statusHint: String = {
+            switch framing.mode {
+            case .auto: return "自动护脸裁切 · 铜框内单指拖动可改焦点"
+            case .fitWhole: return "已保全图不裁切 · 拖动画面可切回自定焦点"
+            case .customFocus: return "已自定焦点 · 点「自动」一键归位"
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(statusHint)
+                .font(FolioType.micro)
+                .foregroundStyle(palette.secondaryText)
+                .lineLimit(1)
+                .padding(.horizontal, 2)
+
+            HStack(spacing: 10) {
+                framingModeCapsule(
+                    title: "自动",
+                    isSelected: framing.mode == .auto,
+                    identifier: "framing_pill_auto"
                 ) {
-                    inlineTextDraft = currentNote
-                    withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
-                        inlineTextSlot = .photoNote(assetToken: token)
-                    }
+                    FolioHaptics.trigger(.detent)
+                    store.setPhotoFraming(.auto, forAssetToken: token)
                 }
 
-                photoActionButton(
-                    title: "微调",
-                    icon: "slider.horizontal.3",
-                    highlighted: false
+                framingModeCapsule(
+                    title: "保全图",
+                    isSelected: framing.mode == .fitWhole,
+                    identifier: "framing_pill_fit_whole"
                 ) {
-                    onOpenDarkroom(token)
+                    FolioHaptics.trigger(.detent)
+                    store.setPhotoFraming(.fitWhole, forAssetToken: token)
                 }
 
                 Button {
+                    FolioHaptics.trigger(.detent)
                     withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
-                        selectedPhotoToken = nil
+                        isFramingPhoto = false
                     }
                 } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.secondaryText)
-                        .frame(width: 30, height: 38)
+                    Text("完成")
+                        .font(FolioType.labelSemibold)
+                        .foregroundStyle(palette.primaryText)
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .background(palette.surface.opacity(0.88))
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(palette.strongBorder, lineWidth: hairline)
+                        )
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("退出照片选中态")
-            }
-
-            if showPhotoSwapStrip && !replacementCandidates.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(replacementCandidates.prefix(12), id: \.assetToken) { candidate in
-                            Button {
-                                FolioHaptics.trigger(.detent)
-                                onReplacePhoto(token, candidate.assetToken)
-                                showPhotoSwapStrip = false
-                            } label: {
-                                if let img = LocalAssetStore.shared.loadDisplayUIImage(for: candidate.assetToken, tier: .analysis) {
-                                    Image(uiImage: img)
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(width: 48, height: 48)
-                                        .clipped()
-                                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                                .stroke(palette.border, lineWidth: hairline)
-                                        )
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
+                .accessibilityIdentifier("framing_pill_done")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .accessibilityIdentifier("framing_control_panel")
+    }
+
+    private func framingModeCapsule(
+        title: String,
+        isSelected: Bool,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(isSelected ? FolioType.labelSemibold : FolioType.label)
+                .foregroundStyle(isSelected ? palette.copperAccent : palette.primaryText)
+                .frame(maxWidth: .infinity, minHeight: 38)
+                .background(isSelected ? palette.copperFill : palette.surface.opacity(0.65))
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(isSelected ? palette.copperAccent : palette.border, lineWidth: isSelected ? 1.2 : hairline)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func photoActionButton(
