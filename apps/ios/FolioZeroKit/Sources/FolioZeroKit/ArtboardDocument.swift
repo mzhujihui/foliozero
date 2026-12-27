@@ -1064,6 +1064,17 @@ public enum ArtboardFilmLUT: String, Codable, Sendable, CaseIterable {
         .ilfordHP5Darkroom,
     ]
 
+    /// Maps legacy enum aliases onto their canonical flagship stock for clean display & persistence parity.
+    public var canonicalFlagshipStock: ArtboardFilmLUT {
+        switch self {
+        case .fujiClassicNeg, .fujiClean: return .fujiClassicNeg
+        case .kodakPortra400, .portraWarm: return .kodakPortra400
+        case .cinema2383TealAmber, .kodakCinema: return .cinema2383TealAmber
+        case .kinfolkAiryMist: return .kinfolkAiryMist
+        case .ilfordHP5Darkroom: return .ilfordHP5Darkroom
+        }
+    }
+
     /// Maps legacy enum aliases smoothly onto the newly baked high-character 33^3 Display P3 LUT files.
     public var resolvedCubeFileName: String {
         switch self {

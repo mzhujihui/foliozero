@@ -3,8 +3,50 @@ import Foundation
 
 // MARK: - Multi-Project Archive & Snapshot Persistence Subsystem
 
+/// Single local-only saved favorite film stock + effective concentration (0...100%).
+/// Strictly scoped to built-in `ArtboardFilmLUT` stocks; never stores external `.cube` paths or multi-slot presets.
+public struct SavedFavoriteFilmSetting: Codable, Equatable, Sendable {
+    public var filmLUT: ArtboardFilmLUT
+    public var intensityPercent: Int
+    public var savedAt: Date
+
+    public var intensityScale: Double {
+        Double(intensityPercent) / 100.0
+    }
+
+    public var shortSummary: String {
+        "\(filmLUT.displayName) · \(intensityPercent)%"
+    }
+
+    public init(
+        filmLUT: ArtboardFilmLUT,
+        intensityPercent: Int,
+        savedAt: Date = Date()
+    ) {
+        self.filmLUT = filmLUT.canonicalFlagshipStock
+        self.intensityPercent = max(0, min(100, intensityPercent))
+        self.savedAt = savedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case filmLUT, intensityPercent, savedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawLUT = try c.decode(ArtboardFilmLUT.self, forKey: .filmLUT)
+        let rawPercent = try c.decode(Int.self, forKey: .intensityPercent)
+        let decodedDate = try c.decodeIfPresent(Date.self, forKey: .savedAt) ?? Date()
+        self.filmLUT = rawLUT.canonicalFlagshipStock
+        self.intensityPercent = max(0, min(100, rawPercent))
+        self.savedAt = decodedDate
+    }
+}
+
 /// Atomic disk persistence and multi-project index facade for `SurfaceStore`.
 public enum ProjectArchiveStore {
+    public static let favoriteFilmSettingFilename = "favorite-film-setting.json"
+
     @MainActor
     public static func loadSnapshotDetailed(from url: URL) -> DiskLoadOutcome {
         SurfaceStore.loadFromDiskDetailed(url: url)
@@ -13,6 +55,53 @@ public enum ProjectArchiveStore {
     @MainActor
     public static func loadSnapshot(from url: URL) -> FolioSnapshot? {
         SurfaceStore.loadFromDisk(url: url)
+    }
+
+    public static func favoriteFilmSettingURL(in baseDirectory: URL) -> URL {
+        baseDirectory.appendingPathComponent(favoriteFilmSettingFilename)
+    }
+
+    public static func loadFavoriteFilmSetting(from baseDirectory: URL) -> SavedFavoriteFilmSetting? {
+        let url = favoriteFilmSettingURL(in: baseDirectory)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        if let decoded = try? decoder.decode(SavedFavoriteFilmSetting.self, from: data) {
+            return decoded
+        }
+        return try? JSONDecoder().decode(SavedFavoriteFilmSetting.self, from: data)
+    }
+
+    public static func saveFavoriteFilmSetting(_ setting: SavedFavoriteFilmSetting, to baseDirectory: URL) {
+        let normalized = SavedFavoriteFilmSetting(
+            filmLUT: setting.filmLUT,
+            intensityPercent: setting.intensityPercent,
+            savedAt: setting.savedAt
+        )
+        let url = favoriteFilmSettingURL(in: baseDirectory)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(normalized) else { return }
+        let fm = FileManager.default
+        let dir = url.deletingLastPathComponent()
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tmp = dir.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
+        do {
+            try data.write(to: tmp, options: [.atomic])
+            if fm.fileExists(atPath: url.path) {
+                _ = try fm.replaceItemAt(url, withItemAt: tmp)
+            } else {
+                try fm.moveItem(at: tmp, to: url)
+            }
+        } catch {
+            try? fm.removeItem(at: tmp)
+        }
+    }
+
+    public static func clearFavoriteFilmSetting(in baseDirectory: URL) {
+        let url = favoriteFilmSettingURL(in: baseDirectory)
+        try? FileManager.default.removeItem(at: url)
     }
 }
 
@@ -1207,6 +1296,174 @@ extension SurfaceStore {
             return [:]
         }
         return decoded
+    }
+
+    // MARK: - Local Favorite Film & Concentration (Single Built-In Slot + Atomic Apply + Undo)
+
+    /// Single source of truth gating where "记住这卷 / 套用常用 / 清除" is allowed.
+    /// Strictly limited to native single-page poster & offline multi-page deck drafts;
+    /// excludes read-only demos, curated AI documents/decks, Moments Grid, and Long-Form Zine.
+    public var supportsFavoriteFilmActions: Bool {
+        guard !isReadOnlyDemoSession,
+              !snapshot.isBuiltInDemo,
+              !isViewingEmptyLanding,
+              !snapshot.eligibleFrames.isEmpty
+        else {
+            return false
+        }
+        switch snapshot.publishMode {
+        case .artboardPoster:
+            return snapshot.curatedArtboardDocument == nil
+        case .xiaohongshuCarousel:
+            return snapshot.curatedArtboardDeck == nil
+        case .momentsGrid, .longFormZine:
+            return false
+        }
+    }
+
+    /// Resolves the actual effective built-in film LUT and concentration percentage (0...100%)
+    /// matching the native artboard & offline deck renderer (never falls back when 0% is explicit).
+    public func resolvedEffectiveFilmSetting(pendingIntensityPercent: Int? = nil) -> (filmLUT: ArtboardFilmLUT, intensityPercent: Int) {
+        let draft = snapshot.resolvedArtboardDraft()
+        let eligible = snapshot.eligibleFrames
+        let heroToken = snapshot.userLockedCoverToken ?? snapshot.coverAssetToken
+        let hero = eligible.first(where: { $0.assetToken == heroToken }) ?? eligible.first
+
+        let effectiveStock: RealPhotoArtboardEngine.GroupFilmStock = {
+            if let overrideLUT = draft.filmLUTOverride {
+                let isDarkroom = draft.layoutKind == .cinemaSequence || draft.layoutKind == .contactSheet
+                return RealPhotoArtboardEngine.filmStock(for: overrideLUT, isDarkroom: isDarkroom)
+            }
+            if let pack = draft.stylePack {
+                return RealPhotoArtboardEngine.filmStock(for: pack)
+            }
+            if let hero {
+                return RealPhotoArtboardEngine.recommendedGroupFilmStock(
+                    frames: eligible,
+                    heroFrame: hero,
+                    layoutKind: draft.layoutKind,
+                    stylePack: nil,
+                    lutOverride: nil
+                )
+            }
+            let inferred = FolioStylePack.inferred(from: draft.layoutKind)
+            return RealPhotoArtboardEngine.filmStock(for: inferred)
+        }()
+
+        let effectivePercent: Int = {
+            if let pending = pendingIntensityPercent {
+                return max(0, min(100, pending))
+            }
+            if let explicitScale = draft.filmIntensityScale {
+                return Int((max(0.0, min(1.0, explicitScale)) * 100.0).rounded())
+            }
+            return Int((max(0.0, min(1.0, effectiveStock.intensity)) * 100.0).rounded())
+        }()
+
+        return (effectiveStock.lut.canonicalFlagshipStock, effectivePercent)
+    }
+
+    @discardableResult
+    public func loadFavoriteFilmSetting() -> SavedFavoriteFilmSetting? {
+        let loaded = ProjectArchiveStore.loadFavoriteFilmSetting(from: baseDirectory)
+        savedFavoriteFilmSetting = loaded
+        return loaded
+    }
+
+    public func saveFavoriteFilmSetting(_ setting: SavedFavoriteFilmSetting) {
+        let normalized = SavedFavoriteFilmSetting(
+            filmLUT: setting.filmLUT,
+            intensityPercent: setting.intensityPercent,
+            savedAt: setting.savedAt
+        )
+        if let existing = savedFavoriteFilmSetting,
+           (existing.filmLUT != normalized.filmLUT || existing.intensityPercent != normalized.intensityPercent)
+        {
+            previousFavoriteFilmSettingForUndo = existing
+        } else {
+            previousFavoriteFilmSettingForUndo = nil
+        }
+        savedFavoriteFilmSetting = normalized
+        ProjectArchiveStore.saveFavoriteFilmSetting(normalized, to: baseDirectory)
+    }
+
+    public func clearFavoriteFilmSetting() {
+        guard let existing = savedFavoriteFilmSetting else {
+            ProjectArchiveStore.clearFavoriteFilmSetting(in: baseDirectory)
+            return
+        }
+        previousFavoriteFilmSettingForUndo = existing
+        savedFavoriteFilmSetting = nil
+        ProjectArchiveStore.clearFavoriteFilmSetting(in: baseDirectory)
+        statusBanner = "已清除常用胶片"
+    }
+
+    /// Reverts the most recent favorite-film overwrite or clear without touching the project's edit undo stack.
+    @discardableResult
+    public func undoFavoriteFilmOverwrite() -> Bool {
+        guard let previous = previousFavoriteFilmSettingForUndo else { return false }
+        previousFavoriteFilmSettingForUndo = nil
+        savedFavoriteFilmSetting = previous
+        ProjectArchiveStore.saveFavoriteFilmSetting(previous, to: baseDirectory)
+        statusBanner = "已恢复常用胶片 · \(previous.shortSummary)"
+        return true
+    }
+
+    /// Captures the active draft's effective built-in film LUT & concentration (0...100%) as the local favorite.
+    /// When `pendingIntensityPercent` is supplied (e.g. during VernierRuler 110ms debounce), flushes it into the draft first.
+    @discardableResult
+    public func saveCurrentFilmAsFavorite(pendingIntensityPercent: Int? = nil) -> SavedFavoriteFilmSetting? {
+        guard supportsFavoriteFilmActions else { return nil }
+        if let pending = pendingIntensityPercent {
+            let clamped = max(0, min(100, pending))
+            setFilmIntensityScale(Double(clamped) / 100.0)
+        }
+        let resolved = resolvedEffectiveFilmSetting(pendingIntensityPercent: nil)
+        let next = SavedFavoriteFilmSetting(
+            filmLUT: resolved.filmLUT,
+            intensityPercent: resolved.intensityPercent,
+            savedAt: Date()
+        )
+        let hadDifferentExisting = savedFavoriteFilmSetting.map {
+            $0.filmLUT != next.filmLUT || $0.intensityPercent != next.intensityPercent
+        } ?? false
+        saveFavoriteFilmSetting(next)
+        statusBanner = hadDifferentExisting
+            ? "已更新常用胶片 · \(next.shortSummary)"
+            : "已记住常用胶片 · \(next.shortSummary)"
+        return next
+    }
+
+    /// Atomically applies the saved local favorite film LUT & concentration to the active native poster / offline deck.
+    /// Single write, single undo entry, single render refresh, and immediate invalidation of stale export/save guards.
+    /// Strictly preserves layout, style pack, titles, framing/focus, selected roster, cover/closing locks, single-photo manual grades & monochrome intent.
+    @discardableResult
+    public func applySavedFavoriteFilm() -> Bool {
+        guard supportsFavoriteFilmActions,
+              let favorite = savedFavoriteFilmSetting
+        else {
+            return false
+        }
+        let targetLUT = favorite.filmLUT.canonicalFlagshipStock
+        let targetScale = favorite.intensityScale
+        var draft = snapshot.resolvedArtboardDraft()
+        if draft.filmLUTOverride == targetLUT,
+           let currentScale = draft.filmIntensityScale,
+           abs(currentScale - targetScale) < 0.005
+        {
+            return false
+        }
+        pushUndoSnapshot(kind: .groupGrade, label: "撤回套用常用胶片")
+        draft.filmLUTOverride = targetLUT
+        draft.filmIntensityScale = targetScale
+        snapshot.artboardDraft = draft
+        snapshot.projectRevision &+= 1
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        clearSavedExportRecord()
+        persistToDisk()
+        statusBanner = "已套用常用 · \(favorite.shortSummary)"
+        return true
     }
 
 }

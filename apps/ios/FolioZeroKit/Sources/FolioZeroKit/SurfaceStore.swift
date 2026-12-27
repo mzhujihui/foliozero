@@ -89,6 +89,8 @@ public final class SurfaceStore: ObservableObject {
     @Published public internal(set) var exportPermissionDenied: Bool = false
     @Published public internal(set) var exportPermissionRestrictedMessage: String?
     @Published public internal(set) var savedSceneStylePreferences: [String: String] = [:] // SceneCategory.rawValue -> DarkroomPreset.rawValue
+    @Published public internal(set) var savedFavoriteFilmSetting: SavedFavoriteFilmSetting?
+    @Published public internal(set) var previousFavoriteFilmSettingForUndo: SavedFavoriteFilmSetting?
     @Published public internal(set) var activeConsentGrant: ConsentGrant?
     @Published public internal(set) var includeAmbientKeywordsInRemote: Bool = false
 
@@ -120,6 +122,7 @@ public final class SurfaceStore: ObservableObject {
     let projectsIndexURL: URL
     let foliosDirectoryURL: URL
     let stylePreferencesURL: URL
+    let favoriteFilmSettingURL: URL
     let assetStore: LocalAssetStore
     let registrationWriter: StreamingRegistrationWriter
     let analyzer: OnDevicePhotoAnalyzer
@@ -131,6 +134,7 @@ public final class SurfaceStore: ObservableObject {
     /// Unified single undo stack exposed to the consumer UI (replaces conflicting layout vs grade undo stacks).
     public var canUndo: Bool { !undoStack.isEmpty }
     public var lastUndoActionLabel: String? { undoStack.last?.label }
+    public var canUndoFavoriteFilmOverwrite: Bool { previousFavoriteFilmSettingForUndo != nil }
 
     public var canUndoLayout: Bool {
         guard let last = undoStack.last else { return false }
@@ -184,10 +188,12 @@ public final class SurfaceStore: ObservableObject {
         self.projectsIndexURL = self.baseDirectory.appendingPathComponent("projects-index.json")
         self.foliosDirectoryURL = self.baseDirectory.appendingPathComponent("Folios", isDirectory: true)
         self.stylePreferencesURL = self.baseDirectory.appendingPathComponent("style-preferences.json")
+        self.favoriteFilmSettingURL = ProjectArchiveStore.favoriteFilmSettingURL(in: self.baseDirectory)
 
         self.snapshot = FolioSnapshot()
         self.lastAuditReport = Self.buildAuditReport(for: FolioSnapshot())
         self.savedSceneStylePreferences = Self.loadStylePreferences(from: self.stylePreferencesURL)
+        self.savedFavoriteFilmSetting = ProjectArchiveStore.loadFavoriteFilmSetting(from: self.baseDirectory)
 
         bootstrapFromDisk(
             autoLoadBuiltInIfEmpty: autoLoadBuiltInIfEmpty,
@@ -415,6 +421,7 @@ public final class SurfaceStore: ObservableObject {
         snapshot = restored
         mutationGeneration += 1
         gradeUndoStack.removeAll()
+        invalidateTransientExportState()
         invalidateSessionConsent()
         refreshAuditReport()
         persistToDisk()

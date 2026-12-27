@@ -6,7 +6,7 @@
 [![iOS 17+](https://img.shields.io/badge/iOS-17%2B-0B0B0D?style=flat&logo=apple&logoColor=white)](./apps/ios/README.md)
 [![Swift 6](https://img.shields.io/badge/Swift-6-F05138?style=flat&logo=swift&logoColor=white)](./apps/ios/FolioZeroKit/Package.swift)
 [![Zero Pixels Leave Device](https://img.shields.io/badge/Privacy-原图_0_字节不出手机-2E7D32?style=flat)](./docs/PRIVACY.zh-CN.md)
-[![Tests: 164 Passing](https://img.shields.io/badge/Tests-164_Passing_(128_SwiftPM)-1F6FEB?style=flat)](#快速运行与全链路校验)
+[![Tests: 182 Passing](https://img.shields.io/badge/Tests-182_Passing_(146_SwiftPM)-1F6FEB?style=flat)](#快速运行与全链路校验)
 [![License: MIT](https://img.shields.io/badge/License-MIT-6E7681?style=flat)](./LICENSE)
 
 **[English](./README.md)** · **[在线协议透视台（Live Inspector）](https://mzhujihui.github.io/foliozero/)** · **[隐私说明](./docs/PRIVACY.zh-CN.md)** · **[iOS 端架构文档](./apps/ios/README.md)** · **[ADR 架构决策](./docs/ADR-001-protocol-and-privacy.md)**
@@ -49,13 +49,14 @@
 - **撞色独立志**：从照片实采主色素构建撞色场 + 竖横排刊头构成
 - **王家卫暗房**：电影 2383 青橙胶片 + 35mm 片门 + 避人脸微漏光 + 角落石英发光日期
 - **日系棉纸册**：空气感清透影调 + 棉纸纤维纹理 + 美术馆留白画廊装帧
+- **本机常用胶片一键复用**：在画报与离线多页胶片面板可将当前内置胶片与精确浓度（0%–100%）记住为本机常用，下次新作品一键原子套用并支持单步撤销，绝不改动原稿版式、标题、焦点、选片与单图微调。
 
 <p align="center">
   <img src="./docs/media/five-style-packs.jpg" alt="同一组日常照片秒出 5 套电影流派对比矩阵" width="100%" />
 </p>
 
-### 3. 5–18 张离线多页画刊 · 铜框救裁切与印样跨页联页 + 物理约束求解器
-一次丢进 5 到 18 张日常照片，离线 0.5 秒自动编排成 **3–9 页 3:4 独立画刊** —— 相邻页零版式重复、自动生成跨页无缝出血大跨页；双指捏合或轻点页码拉出的 **印样总览** 自动将跨页左右半幅合并为占满整行的横向跨页联页卡（带 1px 书脊折痕），并支持随时**设为封面 / 设为尾页**与单步撤销；舞台轻点任意照片亮起暗房铜框，点击「构图」即可**单指拖动焦点**（经过自动护脸中心轻触觉吸附）或一键切换**保全图**无裁切完整展示，预览、画廊与 1200×1600 导出 100% 同源一致。每一页都经过确定性 **R1–R4 物理排版约束求解器** 兜底：
+### 3. 大卷分段选 18 张离线多页画刊 · 独立跨页试翻、铜框救裁切与物理约束求解器
+一次丢进 5 到 50+ 张日常照片，新建大卷离线自动**按段均衡选出 18 张**（单一有序入册名单、普通内页保段排版、备选换入绝不回流），0.5 秒编排成 **3–9 页 3:4 独立画刊** —— 相邻页零版式重复、自动生成跨页无缝出血大跨页；双指捏合或轻点页码拉出的 **印样总览** 自动将跨页左右半幅合并为占满整行的横向跨页联页卡（带 1px 书脊折痕），支持随时**设为封面 / 设为尾页**与单步撤销，并可一键打开**独立只读零缝隙横滑试翻**（逐页严格渲染核验、缺页明确标注、不改动原稿）；舞台轻点任意照片亮起暗房铜框，点击「构图」即可**单指拖动焦点**（经过自动护脸中心轻触觉吸附）或一键切换**保全图**无裁切完整展示，预览、画廊与 1200×1600 导出 100% 同源一致。每一页都经过确定性 **R1–R4 物理排版约束求解器** 兜底：
 - **R1（画面与人脸安全框）**：确保所有检测到的人脸与宠物脸完整落在裁切安全区内，并对微信转发低清图自动限幅防模糊放大。
 - **R2（SAT 分离轴碰撞退避）**：保证标题、旁注与画中画贴片绝不压脸、绝不糊主体。
 - **R3（CoreText 真字形测量）**：横排/竖排中英文真实字形测量，杜绝截断、重叠与乱码回退。
@@ -69,7 +70,7 @@
 - **开放图形原语协议**：`foliozero.artboard/1.0` 与 `foliozero.artboard-deck/1.0` 由 5 份 JSON Schema 严格定义，完整对齐 **AG-UI 1.0 × A2UI v1.0**。
 - **三端注册表对称校验**：`spec/` ↔ TypeScript `apps/server/` ↔ Swift `CatalogRegistry.swift` 双向差集门禁，确保零漂移。
 - **18 项混沌与隐私门禁**：覆盖 Base64 夹带、原始 GPS 泄露、PII/OCR 泄露、宿主外壳劫持、事件跳号、锁图覆盖等恶意/异常用例全部确定性拦截。
-- **164 项自动化测试全绿**：**128** 项 SwiftPM 原生单元测试（`FolioZeroKit` 零警告）+ **36** 项 Node/TypeScript 契约与服务测试（`checks` 12 + `inspector` 7 + `server` 17）。
+- **182 项自动化测试全绿**：**146** 项 SwiftPM 原生单元测试（`FolioZeroKit` 零警告）+ **36** 项 Node/TypeScript 契约与服务测试（`checks` 12 + `inspector` 7 + `server` 17）。
 - **零后端 Web 协议透视台**：直接在浏览器里拖拽体验 R1–R4 物理避让透视实验室与 AG-UI/A2UI 实时回放 👉 **[mzhujihui.github.io/foliozero](https://mzhujihui.github.io/foliozero/)**。
 
 ---
@@ -101,7 +102,7 @@ foliozero/
 ├── assets/samples/        # 12 张洁净室 35mm 开源安全样片（含人像、夜景与连拍/糊片预筛样本）
 ├── scripts/checks/        # 零依赖契约门禁、确定性调色引擎与 Spec↔Server↔Swift 三方注册表校验
 ├── apps/
-│   ├── ios/               # 原生 SwiftUI：FolioZeroKit（128 项单测）+ FolioZeroApp（零印）
+│   ├── ios/               # 原生 SwiftUI：FolioZeroKit（146 项单测）+ FolioZeroApp（零印）
 │   ├── server/            # Hono SSE 服务端、BYOK & 零 Key 策展器、隐私防火墙与 /mcp（JSON-RPC 2.0）
 │   └── inspector/         # 零后端暗房展示页与 R1–R4 物理避让透视实验室（已部署 GitHub Pages）
 └── docs/
@@ -124,7 +125,7 @@ open apps/ios/FolioZeroApp/FolioZeroApp.xcodeproj
 # 选择 iOS 17+ 模拟器（如 iPhone 17 Pro / Pro Max）按 Cmd+R 即可直接体验离线暗房冲洗与多页出刊。
 ```
 
-### 2. 运行全仓门禁与自动化测试（164 项全绿 + 18 项混沌门禁）
+### 2. 运行全仓门禁与自动化测试（182 项全绿 + 18 项混沌门禁）
 
 ```bash
 pnpm install
@@ -133,7 +134,7 @@ swift test --package-path apps/ios/FolioZeroKit
 ```
 
 - `pnpm run verify` 依次校验 `check:spec`（5 份 Schema、黄金剧本、18 项混沌拦截、三端注册表零漂移）、`check:inspector`、`test:checks`（12/12）、`test:inspector`（7/7）与 `test:server`（17/17）。
-- `swift test` 运行 **128/128** 项 `FolioZeroKit` 原生 SwiftPM 单元测试（零编译警告）。
+- `swift test` 运行 **146/146** 项 `FolioZeroKit` 原生 SwiftPM 单元测试（零编译警告）。
 
 ### 3. 打开零后端 Web 协议透视台
 

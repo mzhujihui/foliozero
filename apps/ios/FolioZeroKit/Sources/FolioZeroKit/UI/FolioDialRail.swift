@@ -241,27 +241,32 @@ public struct FolioDialRail: View {
             ?? store.snapshot.eligibleFrames.first?.assetToken
     }
 
-    private var activeFilmLUT: ArtboardFilmLUT {
-        draft.filmLUTOverride ?? activeStylePack.filmLUT
+    private var effectiveFilmSetting: (filmLUT: ArtboardFilmLUT, intensityPercent: Int) {
+        store.resolvedEffectiveFilmSetting()
     }
 
-    private var isOriginalFilmSelected: Bool {
-        if let scale = draft.filmIntensityScale, scale <= 0.005 {
-            return true
-        }
-        return false
+    private var activeFilmLUT: ArtboardFilmLUT {
+        effectiveFilmSetting.filmLUT
     }
 
     private var persistedFilmStrengthPercent: Int {
-        if isOriginalFilmSelected { return 0 }
-        if let scale = draft.filmIntensityScale {
-            return Int((max(0.0, min(1.0, scale)) * 100.0).rounded())
-        }
-        return Int((max(0.0, min(1.0, activeStylePack.defaultLutIntensity)) * 100.0).rounded())
+        effectiveFilmSetting.intensityPercent
     }
 
     private var displayedFilmStrengthPercent: Int {
         liveFilmStrengthPercent ?? persistedFilmStrengthPercent
+    }
+
+    private var isOriginalFilmSelected: Bool {
+        displayedFilmStrengthPercent <= 0
+    }
+
+    private func consumePendingFilmIntensityForSave() -> Int? {
+        filmCommitDebounceTask?.cancel()
+        filmCommitDebounceTask = nil
+        let pending = liveFilmStrengthPercent
+        liveFilmStrengthPercent = nil
+        return pending
     }
 
     private var filmReadoutText: String {
@@ -709,10 +714,203 @@ public struct FolioDialRail: View {
             )
             .frame(height: 36)
             .accessibilityIdentifier("dial_film_vernier_ruler")
+
+            // Row 4: Local-only Favorite Film Capsule (native poster & offline multi-page deck ONLY)
+            if store.supportsFavoriteFilmActions {
+                favoriteFilmCapsuleBar
+            }
         }
         .padding(.horizontal, 14)
         .padding(.top, 10)
         .padding(.bottom, 8)
+    }
+
+    @ViewBuilder
+    private var favoriteFilmCapsuleBar: some View {
+        if let fav = store.savedFavoriteFilmSetting {
+            let isAlreadyUsingFavorite =
+                activeFilmLUT.canonicalFlagshipStock == fav.filmLUT.canonicalFlagshipStock
+                && displayedFilmStrengthPercent == fav.intensityPercent
+                && draft.filmLUTOverride != nil
+                && draft.filmIntensityScale != nil
+
+            HStack(spacing: 6) {
+                Button {
+                    FolioHaptics.trigger(.detent)
+                    _ = consumePendingFilmIntensityForSave()
+                    if store.applySavedFavoriteFilm() {
+                        onShowToast("已套用常用 · \(fav.shortSummary)")
+                    } else {
+                        onShowToast("当前已是常用胶片")
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: isAlreadyUsingFavorite ? "checkmark.circle.fill" : "bookmark.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(
+                            isAlreadyUsingFavorite
+                                ? "已用常用 · \(fav.filmLUT.dialShortName) \(fav.intensityPercent)%"
+                                : "套用常用 · \(fav.filmLUT.dialShortName) \(fav.intensityPercent)%"
+                        )
+                        .font(FolioType.labelSemibold)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.84)
+                    }
+                    .foregroundStyle(isAlreadyUsingFavorite ? palette.primaryText : palette.copperAccent)
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .background(isAlreadyUsingFavorite ? palette.surface.opacity(palette.isDark ? 0.85 : 0.94) : palette.copperFill)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule().stroke(
+                            isAlreadyUsingFavorite ? palette.border : palette.copperAccent.opacity(0.62),
+                            lineWidth: hairline
+                        )
+                    )
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    Button {
+                        let pending = consumePendingFilmIntensityForSave()
+                        if let saved = store.saveCurrentFilmAsFavorite(pendingIntensityPercent: pending) {
+                            onShowToast("已更新常用 · \(saved.shortSummary)")
+                        }
+                    } label: {
+                        Label("更新为当前胶片", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    Button(role: .destructive) {
+                        store.clearFavoriteFilmSetting()
+                        onShowToast("已清除常用胶片")
+                    } label: {
+                        Label("清除常用胶片", systemImage: "trash")
+                    }
+                }
+                .accessibilityIdentifier("dial_film_favorite_apply")
+
+                Spacer(minLength: 2)
+
+                if store.canUndoFavoriteFilmOverwrite {
+                    Button {
+                        FolioHaptics.trigger(.detent)
+                        if store.undoFavoriteFilmOverwrite(), let restored = store.savedFavoriteFilmSetting {
+                            onShowToast("已恢复常用 · \(restored.shortSummary)")
+                        }
+                    } label: {
+                        Text("撤回")
+                            .font(FolioType.labelSemibold)
+                            .foregroundStyle(palette.copperAccent)
+                            .padding(.horizontal, 10)
+                            .frame(height: 30)
+                            .background(palette.copperFill.opacity(0.8))
+                            .clipShape(Capsule())
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("dial_film_favorite_undo")
+                } else if !isAlreadyUsingFavorite {
+                    Button {
+                        FolioHaptics.trigger(.detent)
+                        let pending = consumePendingFilmIntensityForSave()
+                        if let saved = store.saveCurrentFilmAsFavorite(pendingIntensityPercent: pending) {
+                            onShowToast("已更新常用 · \(saved.shortSummary)")
+                        }
+                    } label: {
+                        Text("更新")
+                            .font(FolioType.label)
+                            .foregroundStyle(palette.primaryText)
+                            .padding(.horizontal, 10)
+                            .frame(height: 30)
+                            .background(palette.surface.opacity(palette.isDark ? 0.78 : 0.92))
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(palette.border, lineWidth: hairline))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("dial_film_favorite_update")
+                }
+
+                Button {
+                    FolioHaptics.trigger(.detent)
+                    store.clearFavoriteFilmSetting()
+                    onShowToast("已清除常用胶片")
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(width: 30, height: 30)
+                        .background(palette.surface.opacity(palette.isDark ? 0.72 : 0.90))
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(palette.border, lineWidth: hairline))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除常用胶片")
+                .accessibilityIdentifier("dial_film_favorite_clear")
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("dial_film_favorite_bar")
+        } else {
+            HStack(spacing: 8) {
+                Text("本机常用胶片")
+                    .font(FolioType.micro)
+                    .foregroundStyle(palette.secondaryText)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if store.canUndoFavoriteFilmOverwrite {
+                    Button {
+                        FolioHaptics.trigger(.detent)
+                        if store.undoFavoriteFilmOverwrite(), let restored = store.savedFavoriteFilmSetting {
+                            onShowToast("已恢复常用 · \(restored.shortSummary)")
+                        }
+                    } label: {
+                        Text("撤回清除")
+                            .font(FolioType.micro)
+                            .foregroundStyle(palette.secondaryText)
+                            .padding(.horizontal, 8)
+                            .frame(height: 30)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("dial_film_favorite_undo_clear")
+                }
+
+                Button {
+                    FolioHaptics.trigger(.detent)
+                    let pending = consumePendingFilmIntensityForSave()
+                    if let saved = store.saveCurrentFilmAsFavorite(pendingIntensityPercent: pending) {
+                        onShowToast("已记住常用 · \(saved.shortSummary)")
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "bookmark")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("记住这卷")
+                            .font(FolioType.labelSemibold)
+                    }
+                    .foregroundStyle(palette.primaryText)
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .background(palette.surface.opacity(palette.isDark ? 0.78 : 0.94))
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(palette.border, lineWidth: hairline))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("dial_film_favorite_save")
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("dial_film_favorite_bar")
+        }
     }
 
     private func filmStockCell(

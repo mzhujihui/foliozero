@@ -843,6 +843,8 @@ extension FolioZeroRootView {
         let wantsFramingFit = args.contains("--folio-framing=fit")
         let wantsPinClosing = args.contains("--folio-pin-closing=1")
         let wantsC2DemoVideo = args.contains("--folio-demo-c2-video=1")
+        let wantsD3FilmShot = args.contains("--folio-d3-film-shot=1")
+        let wantsD3TrilogyVideo = args.contains("--folio-demo-d3-trilogy=1")
         let wantsDaylightWall = args.contains("--folio-seed-daylight-wall=1")
         let wantsD1LargeRoll = args.contains("--folio-seed-d1-large-roll=1")
         let wantsPoolSheet = args.contains("--folio-sheet=pool")
@@ -856,6 +858,171 @@ extension FolioZeroRootView {
         }
 
         #if DEBUG
+        if wantsD3FilmShot {
+            let allSamples = LocalAssetStore.shared.builtInCuratedSampleTokens()
+            let items: [(data: Data, fileExtension: String)] = Array(allSamples.prefix(4)).compactMap { tok in
+                guard let url = LocalAssetStore.shared.builtInSampleURL(for: tok),
+                      let d = try? Data(contentsOf: url)
+                else { return nil }
+                return (d, "jpg")
+            }
+            if !items.isEmpty {
+                Task {
+                    await store.importStreamingPhotoBatch(items: items, createNewProject: true)
+                    await MainActor.run {
+                        store.setPublishMode(.artboardPoster)
+                        store.setStylePack(explicitPackArg ?? .fujiCover)
+                        _ = store.setNarrativeAnchor("晴日街角")
+                        store.saveFavoriteFilmSetting(
+                            SavedFavoriteFilmSetting(filmLUT: .cinema2383TealAmber, intensityPercent: 70)
+                        )
+                        if let explicitThemePref {
+                            store.setThemePreference(explicitThemePref)
+                        }
+                        store.setStatusBanner(nil)
+                        activeDialTab = .film
+                    }
+                }
+            }
+            return
+        }
+
+        if wantsD3TrilogyVideo {
+            let allSamples = LocalAssetStore.shared.builtInCuratedSampleTokens()
+            let projectBItems: [(data: Data, fileExtension: String)] = Array(allSamples.dropFirst(4).prefix(4)).compactMap { tok in
+                guard let url = LocalAssetStore.shared.builtInSampleURL(for: tok),
+                      let d = try? Data(contentsOf: url)
+                else { return nil }
+                return (d, "jpg")
+            }
+            let baseTokensA = Array(allSamples.prefix(6))
+            var projectAItems: [(data: Data, fileExtension: String)] = []
+            for (idx, token) in baseTokensA.enumerated() {
+                guard let url = LocalAssetStore.shared.builtInSampleURL(for: token),
+                      let data = try? Data(contentsOf: url)
+                else { continue }
+                if idx == 2, let wideData = Self.makeWideLandscapeJPEGData(from: data, targetSize: CGSize(width: 1600, height: 1000)) {
+                    projectAItems.append((wideData, "jpg"))
+                } else {
+                    projectAItems.append((data, "jpg"))
+                }
+            }
+            if !projectAItems.isEmpty && !projectBItems.isEmpty {
+                Task {
+                    // Prepare Project B (Kinfolk Cotton Book single poster) in archive first
+                    await store.importStreamingPhotoBatch(items: projectBItems, createNewProject: true)
+                    let projectBId = await MainActor.run { () -> String in
+                        store.setPublishMode(.artboardPoster)
+                        store.setStylePack(.kinfolkCottonBook)
+                        _ = store.setNarrativeAnchor("午后微光")
+                        store.setStatusBanner(nil)
+                        return store.snapshot.tripId
+                    }
+
+                    // Prepare Project A (Multi-page deck with seamless cross-spread)
+                    await store.importStreamingPhotoBatch(items: projectAItems, createNewProject: true)
+                    await MainActor.run {
+                        store.clearFavoriteFilmSetting()
+                        store.previousFavoriteFilmSettingForUndo = nil
+                        store.setPublishMode(.xiaohongshuCarousel)
+                        store.setStylePack(.fujiCover)
+                        if let first = store.snapshot.eligibleFrames.first {
+                            store.pinArtboardHero(assetToken: first.assetToken)
+                        }
+                        store.setStatusBanner(nil)
+                        if let explicitThemePref {
+                            store.setThemePreference(explicitThemePref)
+                        }
+                        isShowingContactSheet = true
+                    }
+
+                    // Wait for multi-page deck strict render to settle while Contact Sheet is visible (~2.4s)
+                    try? await Task.sleep(nanoseconds: 2_600_000_000)
+                    guard !Task.isCancelled else { return }
+
+                    // 2.6–6.0s: Open read-only Seamless Flip Preview -> start on page 1 -> glide across zero-seam cross-spread -> end
+                    await MainActor.run {
+                        NotificationCenter.default.post(
+                            name: Notification.Name("FolioZeroDebugToggleSeamlessFlip"),
+                            object: nil,
+                            userInfo: ["open": true, "focusSpread": false]
+                        )
+                    }
+                    try? await Task.sleep(nanoseconds: 900_000_000)
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        NotificationCenter.default.post(
+                            name: DeckSeamlessFlipPreviewView.debugScrollToTargetNotification,
+                            object: nil,
+                            userInfo: ["target": "spread"]
+                        )
+                    }
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        NotificationCenter.default.post(
+                            name: DeckSeamlessFlipPreviewView.debugScrollToTargetNotification,
+                            object: nil,
+                            userInfo: ["target": "last"]
+                        )
+                    }
+                    try? await Task.sleep(nanoseconds: 1_100_000_000)
+                    guard !Task.isCancelled else { return }
+
+                    // 6.1–9.1s: Close flip -> return to stage -> open Film Dial -> pick Cinema 2383 @ 70% -> save favorite
+                    await MainActor.run {
+                        NotificationCenter.default.post(
+                            name: Notification.Name("FolioZeroDebugToggleSeamlessFlip"),
+                            object: nil,
+                            userInfo: ["open": false]
+                        )
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                            isShowingContactSheet = false
+                            activeDialTab = .film
+                        }
+                    }
+                    try? await Task.sleep(nanoseconds: 900_000_000)
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        store.setFilmLUTOverride(.cinema2383TealAmber)
+                        store.setFilmIntensityScale(0.70)
+                    }
+                    try? await Task.sleep(nanoseconds: 900_000_000)
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        _ = store.saveCurrentFilmAsFavorite()
+                    }
+                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    guard !Task.isCancelled else { return }
+
+                    // 9.1–12.6s: Switch to Project B (Kinfolk poster) -> open Film Dial showing saved favorite -> one-tap Apply!
+                    await MainActor.run {
+                        _ = store.switchToProject(projectId: projectBId)
+                    }
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                            activeDialTab = .film
+                        }
+                    }
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        _ = store.applySavedFavoriteFilm()
+                    }
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    guard !Task.isCancelled else { return }
+
+                    // 12.6–15.2s: Single-step Undo reverts Project B cleanly back to original Kinfolk tone
+                    await MainActor.run {
+                        _ = store.undoLastAction()
+                    }
+                }
+            }
+            return
+        }
+
         if wantsD1LargeRoll {
             let sampleTokens = LocalAssetStore.shared.builtInCuratedSampleTokens()
             let wantsWallAfter = args.contains("--folio-landing=1")

@@ -62,6 +62,10 @@ public struct DeckSeamlessFlipPreviewView: View {
     @State private var readoutText: String = ""
     @State private var didPerformInitialScroll: Bool = false
 
+    #if DEBUG
+    static let debugScrollToTargetNotification = Notification.Name("FolioZeroDebugSeamlessFlipScrollToTarget")
+    #endif
+
     public init(
         snapshot: DeckSeamlessFlipSnapshot,
         palette: DarkroomPalette,
@@ -158,6 +162,31 @@ public struct DeckSeamlessFlipPreviewView: View {
                             scrollProxy.scrollTo(targetAnchorId, anchor: .center)
                         }
                     }
+                    #if DEBUG
+                    .onReceive(NotificationCenter.default.publisher(for: Self.debugScrollToTargetNotification)) { note in
+                        guard let kind = note.userInfo?["target"] as? String else { return }
+                        let anchorId: String? = {
+                            switch kind {
+                            case "first":
+                                return "flip_page_0"
+                            case "spread":
+                                if let sp = layout.firstCrossSpread {
+                                    return "flip_seam_\(sp.leftPageIndex)_\(sp.rightPageIndex)"
+                                }
+                                return "flip_page_\(min(1, max(0, snapshot.outputs.count - 1)))"
+                            case "last":
+                                return "flip_page_\(max(0, snapshot.outputs.count - 1))"
+                            default:
+                                return nil
+                            }
+                        }()
+                        if let anchorId {
+                            withAnimation(.easeInOut(duration: 0.85)) {
+                                scrollProxy.scrollTo(anchorId, anchor: .center)
+                            }
+                        }
+                    }
+                    #endif
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

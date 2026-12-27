@@ -714,6 +714,17 @@ public struct EditorialCarouselView: View {
         .onChange(of: curatedDeckSignature) { _, _ in
             refreshCuratedDeckIfNeeded()
         }
+        #if DEBUG
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("FolioZeroDebugToggleSeamlessFlip"))) { note in
+            let open = (note.userInfo?["open"] as? Bool) ?? false
+            let focusSpread = (note.userInfo?["focusSpread"] as? Bool) ?? false
+            if open {
+                openSeamlessFlipPreview(focusCrossSpread: focusSpread)
+            } else {
+                activeFlipSnapshot = nil
+            }
+        }
+        #endif
         .fullScreenCover(item: $activeFlipSnapshot) { flipSnap in
             DeckSeamlessFlipPreviewView(
                 snapshot: flipSnap,
