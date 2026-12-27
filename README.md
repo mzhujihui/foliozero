@@ -6,7 +6,7 @@
 [![iOS 17+](https://img.shields.io/badge/iOS-17%2B-0B0B0D?style=flat&logo=apple&logoColor=white)](./apps/ios/README.md)
 [![Swift 6](https://img.shields.io/badge/Swift-6-F05138?style=flat&logo=swift&logoColor=white)](./apps/ios/FolioZeroKit/Package.swift)
 [![Zero Pixels Leave Device](https://img.shields.io/badge/Privacy-Zero_Pixels_Leave_Device-2E7D32?style=flat)](./docs/PRIVACY.md)
-[![Tests: 154 Passing](https://img.shields.io/badge/Tests-154_Passing_(118_SwiftPM)-1F6FEB?style=flat)](#quick-start--verification)
+[![Tests: 164 Passing](https://img.shields.io/badge/Tests-164_Passing_(128_SwiftPM)-1F6FEB?style=flat)](#quick-start--verification)
 [![License: MIT](https://img.shields.io/badge/License-MIT-6E7681?style=flat)](./LICENSE)
 
 **[简体中文](./README.zh-CN.md)** · **[Live Protocol Inspector](https://mzhujihui.github.io/foliozero/)** · **[Privacy Policy](./docs/PRIVACY.md)** · **[iOS Architecture](./apps/ios/README.md)** · **[ADRs](./docs/ADR-001-protocol-and-privacy.md)**
@@ -54,8 +54,8 @@ Instead of cheap flat filters, FolioZero ships five bespoke 33³ Display P3 `.cu
   <img src="./docs/media/five-style-packs.jpg" alt="Same Everyday Photos Rendered Across 5 Film Style Packs" width="100%" />
 </p>
 
-### 3. 5–18 Photo Offline Multi-Page Zines + Physical Anti-Crop/Anti-Overlap Solver
-Drop 5 to 18 everyday photos and FolioZero automatically sequences a **3–9 page 3:4 editorial zine** offline — complete with zero adjacent layout repeats, seamless cross-spread double-page bleeds, and an interactive pinch-to-overview Contact Sheet. Every single page is protected by a deterministic **R1–R4 physical constraint solver**:
+### 3. 5–18 Photo Offline Multi-Page Zines, Copper-Frame Framing Control & Physical Solver
+Drop 5 to 18 everyday photos and FolioZero automatically sequences a **3–9 page 3:4 editorial zine** offline — complete with zero adjacent layout repeats, seamless cross-spread double-page bleeds, and an interactive pinch-to-overview **Contact Sheet** that merges cross-spread halves into full-width paired spread cards and lets you pin **Cover / Closing** pages with single-step undo. Tap any photo on stage to light up its copper frame and rescue any crop with single-finger **focus dragging** or one-tap **Fit-Whole** paper-margin framing (100% unified between preview and 1200×1600 export). Every single page is protected by a deterministic **R1–R4 physical constraint solver**:
 - **R1 (Photo & Face Framing)**: protects all detected human and pet faces from slot cropping and prevents pixel upscaling on compressed photos.
 - **R2 (SAT Collision Avoidance)**: guarantees headlines, captions, and inset cards never sit on top of a face.
 - **R3 (CoreText Measurement)**: real glyph layout measurement for both horizontal and vertical CJK/Latin typography with zero silent clipping.
@@ -69,7 +69,7 @@ Drop 5 to 18 everyday photos and FolioZero automatically sequences a **3–9 pag
 - **Open Graphic Primitive Protocol**: `foliozero.artboard/1.0` & `foliozero.artboard-deck/1.0` backed by 5 JSON Schemas, aligned with **AG-UI 1.0** & **A2UI v1.0**.
 - **3-Way Cross-Stack Registry Parity**: automated symmetric diff guarantees `spec/` ↔ TypeScript `apps/server/` ↔ Swift `CatalogRegistry.swift` never drift.
 - **18 Deterministic Chaos Gates**: actively tests and blocks Base64 smuggling, raw GPS leaks, PII/OCR leaks, Host Chrome hijacks, sequence gaps, and locked-hero overwrites.
-- **154 Automated Tests Passing**: **118** SwiftPM unit tests (`FolioZeroKit`) + **36** Node/TypeScript tests (`checks` 12 + `inspector` 7 + `server` 17).
+- **164 Automated Tests Passing**: **128** SwiftPM unit tests (`FolioZeroKit`) + **36** Node/TypeScript tests (`checks` 12 + `inspector` 7 + `server` 17).
 - **Zero-Backend Web Protocol Inspector**: explore the R1–R4 Physical Solver X-Ray Lab and AG-UI/A2UI replay directly in your browser at **[mzhujihui.github.io/foliozero](https://mzhujihui.github.io/foliozero/)**.
 
 ---
@@ -101,7 +101,7 @@ foliozero/
 ├── assets/samples/        # 12 clean-room 35mm mixed sample photos (incl. portraits, night scenes & cull frames)
 ├── scripts/checks/        # Zero-dependency spec/chaos gate, grading engine & 3-way Spec↔Server↔Swift diff
 ├── apps/
-│   ├── ios/               # Native SwiftUI: FolioZeroKit (118 unit tests) + FolioZeroApp (零印)
+│   ├── ios/               # Native SwiftUI: FolioZeroKit (128 unit tests) + FolioZeroApp (零印)
 │   ├── server/            # Hono SSE server, BYOK & zero-key curators, privacy firewall & /mcp (JSON-RPC 2.0)
 │   └── inspector/         # Zero-backend Darkroom Showcase & R1–R4 Physical Solver X-Ray Lab (GitHub Pages)
 └── docs/
@@ -124,7 +124,7 @@ open apps/ios/FolioZeroApp/FolioZeroApp.xcodeproj
 # Select an iOS 17+ Simulator (e.g. iPhone 17 Pro / Pro Max) and press Cmd+R.
 ```
 
-### 2. Run the Full Cross-Stack Verification Gate (154 Tests + 18 Chaos Checks)
+### 2. Run the Full Cross-Stack Verification Gate (164 Tests + 18 Chaos Checks)
 
 ```bash
 pnpm install
@@ -133,7 +133,7 @@ swift test --package-path apps/ios/FolioZeroKit
 ```
 
 - `pnpm run verify` executes `check:spec` (5 schemas, golden sessions, 18 chaos blocks, 3-way registry diff), `check:inspector`, `test:checks` (12/12), `test:inspector` (7/7), and `test:server` (17/17).
-- `swift test` executes all **118/118** `FolioZeroKit` native SwiftPM tests (zero warnings).
+- `swift test` executes all **128/128** `FolioZeroKit` native SwiftPM tests (zero warnings).
 
 ### 3. Open the Zero-Backend Web Protocol Inspector
 
