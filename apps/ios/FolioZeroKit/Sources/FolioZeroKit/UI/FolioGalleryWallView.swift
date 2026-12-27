@@ -338,19 +338,25 @@ public struct FolioGalleryWallView: View {
             ?? project.resolvedPageCount
         let isDeckMode = project.publishMode == .xiaohongshuCarousel
         let countTag: String = {
-            let n = max(1, project.selectedPhotoCount)
+            let eligibleCount = max(1, project.selectedPhotoCount)
+            let includedCount = max(1, min(eligibleCount, project.effectiveIncludedPhotoCount))
             switch project.publishMode {
             case .xiaohongshuCarousel:
-                if let pages = realDeckPages, pages > 0 {
-                    return "\(n) 张 · \(pages) 页"
+                if eligibleCount > includedCount {
+                    return "可用 \(eligibleCount) · 入册 \(includedCount)"
                 }
-                return "\(n) 张 · 画刊"
+                if let pages = realDeckPages, pages > 0 {
+                    return "\(includedCount) 张 · \(pages) 页"
+                }
+                return "\(includedCount) 张 · 画刊"
             case .artboardPoster:
-                return "\(n) 张 · 画报"
+                return "\(eligibleCount) 张 · 画报"
             case .momentsGrid:
-                return "\(n) 张 · 九宫格"
+                return eligibleCount > includedCount
+                    ? "可用 \(eligibleCount) · 入册 \(includedCount)"
+                    : "\(includedCount) 张 · 九宫格"
             case .longFormZine:
-                return "\(n) 张 · 长图"
+                return "\(eligibleCount) 张 · 长图"
             }
         }()
         let dateStr = Self.shortDateFormatter.string(from: project.updatedAt)

@@ -844,6 +844,8 @@ extension FolioZeroRootView {
         let wantsPinClosing = args.contains("--folio-pin-closing=1")
         let wantsC2DemoVideo = args.contains("--folio-demo-c2-video=1")
         let wantsDaylightWall = args.contains("--folio-seed-daylight-wall=1")
+        let wantsD1LargeRoll = args.contains("--folio-seed-d1-large-roll=1")
+        let wantsPoolSheet = args.contains("--folio-sheet=pool")
         let explicitThemePref: FolioThemePreference? = {
             if args.contains("--folio-theme=light") { return .light }
             if args.contains("--folio-theme=dark") { return .dark }
@@ -854,6 +856,62 @@ extension FolioZeroRootView {
         }
 
         #if DEBUG
+        if wantsD1LargeRoll {
+            let sampleTokens = LocalAssetStore.shared.builtInCuratedSampleTokens()
+            let wantsWallAfter = args.contains("--folio-landing=1")
+            Task {
+                // Build 50 distinct local JPEG items (unique pixel stamp per item so SHA-256 dedup preserves all 50)
+                let baseDatas: [Data] = sampleTokens.compactMap { tok in
+                    guard let url = LocalAssetStore.shared.builtInSampleURL(for: tok),
+                          let d = try? Data(contentsOf: url)
+                    else { return nil }
+                    return d
+                }
+                if baseDatas.isEmpty { return }
+                var items: [(data: Data, fileExtension: String)] = []
+                items.reserveCapacity(50)
+                for idx in 0..<50 {
+                    let base = baseDatas[idx % baseDatas.count]
+                    let stamped = Self.makeUniqueRollSampleJPEGData(from: base, index: idx) ?? base
+                    items.append((stamped, "jpg"))
+                }
+                await store.importStreamingPhotoBatch(items: items, createNewProject: true)
+                await MainActor.run {
+                    store.setPublishMode(.xiaohongshuCarousel)
+                    store.setStylePack(explicitPackArg ?? .fujiCover)
+                    _ = store.setNarrativeAnchor("秋日环城长卷")
+                    // Ensure all 50 items are marked eligible & non-culled so exact 50 eligible -> 18 included + 32 replaceable is showcased
+                    let baseTime = Date(timeIntervalSince1970: 1_760_000_000)
+                    for idx in store.snapshot.frames.indices {
+                        store.snapshot.frames[idx].isCulled = false
+                        store.snapshot.frames[idx].cullReason = nil
+                        store.snapshot.frames[idx].sceneCategory = idx >= 47 ? .nightScene : .daylight
+                        let tok = store.snapshot.frames[idx].assetToken
+                        var meta = store.snapshot.frameLocalMetadata[tok] ?? FrameLocalMetadata()
+                        meta.cullReasonTag = nil
+                        meta.hasReliableCaptureTime = true
+                        meta.capturedTimestamp = baseTime.addingTimeInterval(Double(idx) * 600.0).timeIntervalSince1970
+                        store.snapshot.frameLocalMetadata[tok] = meta
+                    }
+                    let segOrder = RealPhotoArtboardEngine.selectInitialSegmentedCarouselOrder(
+                        eligibleFrames: store.snapshot.eligibleFrames,
+                        localMetadata: store.snapshot.frameLocalMetadata
+                    )
+                    store.snapshot.activeCarouselOrder = segOrder
+                    store.snapshot.projectRevision &+= 1
+                    store.persistToDisk()
+                    store.setStatusBanner(nil)
+                    if let explicitThemePref { store.setThemePreference(explicitThemePref) }
+                    if wantsWallAfter {
+                        store.openGalleryWall()
+                    } else if wantsPoolSheet {
+                        showUnselectedPoolSheet = true
+                    }
+                }
+            }
+            return
+        }
+
         if wantsDaylightWall {
             let allTokens = LocalAssetStore.shared.builtInCuratedSampleTokens()
             let batches: [(tokens: [String], pack: FolioStylePack, mode: PublishMode)] = [
@@ -1537,6 +1595,20 @@ private extension FolioZeroRootView {
             UIImage(cgImage: cropped).draw(in: CGRect(origin: .zero, size: targetSize))
         }
         return rendered.jpegData(compressionQuality: 0.92)
+    }
+
+    /// Injects a valid JPEG COM marker after SOI so repeated built-in sample frames get distinct SHA-256 content hashes
+    /// during simulator 50-photo large-roll QA without re-encoding or adding external assets.
+    static func makeUniqueRollSampleJPEGData(from rawData: Data, index: Int) -> Data? {
+        guard rawData.count > 2, rawData[0] == 0xFF, rawData[1] == 0xD8 else { return nil }
+        let tag = Data(String(format: "FZ-D1-SAMPLE-%03d", index).utf8)
+        let length = UInt16(tag.count + 2)
+        var out = Data()
+        out.reserveCapacity(rawData.count + tag.count + 4)
+        out.append(contentsOf: [0xFF, 0xD8, 0xFF, 0xFE, UInt8(length >> 8), UInt8(length & 0xFF)])
+        out.append(tag)
+        out.append(rawData.dropFirst(2))
+        return out
     }
 }
 #endif

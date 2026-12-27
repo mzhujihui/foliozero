@@ -342,7 +342,8 @@ public struct EditorialCarouselView: View {
 
     private var curatedDeckSignature: String {
         let draftSig = store.snapshot.resolvedArtboardDraft().draftSignature
-        let gradesSig = store.snapshot.eligibleFrames.prefix(RealPhotoArtboardEngine.offlineDeckMaxPhotoCount).map { f in
+        let activeRoster = RealPhotoArtboardEngine.resolvedCarouselFrames(for: store.snapshot)
+        let gradesSig = activeRoster.map { f in
             let g = f.manualGrade ?? .neutral
             let mono = store.snapshot.monochromeAssets.contains(f.assetToken) ? 1 : 0
             return "\(f.assetToken):\(mono):\(g.tempDeltaK):\(Int((g.contrast * 100).rounded())):\(Int((g.fade * 100).rounded())):\(Int((g.grain * 100).rounded())):\(Int(((g.exposureEv ?? 0) * 100).rounded()))"
@@ -352,8 +353,8 @@ public struct EditorialCarouselView: View {
             return "curated|\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|\(deck.id)|\(pageIds)|\(store.snapshot.userLockedCoverToken ?? "")|\(store.snapshot.userLockedClosingToken ?? "")|\(draftSig)|\(gradesSig)"
         }
         if usesOfflineNativeDeck {
-            let orderSig = store.snapshot.activeCarouselOrder.joined(separator: ",")
-            return "offline|\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|n\(store.snapshot.eligibleFrames.count)|\(store.snapshot.userLockedCoverToken ?? "")|\(store.snapshot.userLockedClosingToken ?? "")|\(draftSig)|\(orderSig)|\(gradesSig)"
+            let rosterSig = activeRoster.map(\.assetToken).joined(separator: ",")
+            return "offline|\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|n\(store.snapshot.eligibleFrames.count)|\(store.snapshot.userLockedCoverToken ?? "")|\(store.snapshot.userLockedClosingToken ?? "")|\(draftSig)|\(rosterSig)|\(gradesSig)"
         }
         return "none"
     }

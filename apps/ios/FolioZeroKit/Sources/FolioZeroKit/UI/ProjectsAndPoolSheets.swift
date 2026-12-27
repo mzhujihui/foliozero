@@ -87,7 +87,11 @@ public struct UnselectedPoolSheetView: View {
                                     .monospacedDigit()
                                     .foregroundStyle(palette.secondaryText)
                             }
-                            Text("当前预览展示前 \(activeGridTokens.count) 张；轻点下方可换入主图，或在画布点选某格原地替换。")
+                            Text(
+                                store.snapshot.publishMode == .xiaohongshuCarousel
+                                    ? "本刊用了 \(activeGridTokens.count) 张，另有 \(overflowEligible.count) 张可换；轻点下方可换入封面，或在画布点选某格原地替换。"
+                                    : "当前用了 \(activeGridTokens.count) 张，另有 \(overflowEligible.count) 张可换；轻点下方可换入主图，或在画布点选某格原地替换。"
+                            )
                                 .font(FolioType.label)
                                 .foregroundStyle(palette.secondaryText)
 
@@ -484,7 +488,11 @@ public struct ProjectsLibrarySheetView: View {
                             .font(FolioType.bodySemibold)
                             .foregroundStyle(palette.primaryText)
                             .lineLimit(1)
-                        Text("共 \(project.totalPhotoCount) 张 · 选中 \(project.selectedPhotoCount) 张 · \(Self.dateFormatter.string(from: project.updatedAt))")
+                        Text(
+                            project.selectedPhotoCount > project.effectiveIncludedPhotoCount
+                                ? "可用 \(project.selectedPhotoCount) 张 · 入册 \(project.effectiveIncludedPhotoCount) 张 · \(Self.dateFormatter.string(from: project.updatedAt))"
+                                : "共 \(project.totalPhotoCount) 张 · 可用 \(project.selectedPhotoCount) 张 · \(Self.dateFormatter.string(from: project.updatedAt))"
+                        )
                             .font(FolioType.label)
                             .foregroundStyle(palette.secondaryText)
                             .lineLimit(1)

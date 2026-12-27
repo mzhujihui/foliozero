@@ -714,6 +714,15 @@ extension SurfaceStore {
                         }
                     }
                 }
+                let initialCarouselOrder: [String] = {
+                    guard eligibleImported.count > RealPhotoArtboardEngine.offlineDeckMaxPhotoCount else {
+                        return []
+                    }
+                    return RealPhotoArtboardEngine.selectInitialSegmentedCarouselOrder(
+                        eligibleFrames: eligibleImported,
+                        localMetadata: analysis.localMetadataByToken
+                    )
+                }()
                 let newSnap = FolioSnapshot(
                     tripId: targetTripId,
                     threadId: "thread_\(targetTripId)",
@@ -729,6 +738,7 @@ extension SurfaceStore {
                     userLockedCoverToken: nil,
                     frameLocalMetadata: analysis.localMetadataByToken,
                     projectRevision: 1,
+                    activeCarouselOrder: initialCarouselOrder,
                     artboardDraft: RealPhotoArtboardDraft(
                         layoutKind: initialLayoutKind,
                         useAsCarouselCover: eligibleCount > 4,

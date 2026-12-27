@@ -193,6 +193,175 @@ extension RealPhotoArtboardEngine {
         return slides > 0 ? slides : nil
     }
 
+    /// Single source of truth for the ordered offline multi-page deck photo roster.
+    /// Rules:
+    /// 1. Filter out culled frames.
+    /// 2. Deduplicate in user's explicit carousel order (manual swap / reorder / initial segmented pick),
+    ///    then append remaining eligible candidates in order.
+    /// 3. Cap at `maxCount` (18) while guaranteeing locked cover (`userLockedCoverToken`) and locked closing
+    ///    (`userLockedClosingToken`) always occupy slots inside the active roster (conflict resolves to cover).
+    public static func resolvedActiveDeckFrames(
+        for snapshot: FolioSnapshot,
+        maxCount: Int = offlineDeckMaxPhotoCount
+    ) -> [SemanticFrame] {
+        let allEligible = snapshot.eligibleFrames
+        guard !allEligible.isEmpty, maxCount > 0 else { return [] }
+
+        let byToken = Dictionary(uniqueKeysWithValues: allEligible.map { ($0.assetToken, $0) })
+        var ordered: [SemanticFrame] = []
+        ordered.reserveCapacity(allEligible.count)
+        var seen = Set<String>()
+
+        for tok in snapshot.activeCarouselOrder {
+            if let frame = byToken[tok], seen.insert(tok).inserted {
+                ordered.append(frame)
+            }
+        }
+        for frame in allEligible where seen.insert(frame.assetToken).inserted {
+            ordered.append(frame)
+        }
+
+        let limit = min(maxCount, ordered.count)
+        var selected = Array(ordered.prefix(limit))
+
+        let lockedCover: SemanticFrame? = snapshot.userLockedCoverToken.flatMap { byToken[$0] }
+        let lockedClosing: SemanticFrame? = {
+            guard let tok = snapshot.userLockedClosingToken,
+                  tok != lockedCover?.assetToken
+            else { return nil }
+            return byToken[tok]
+        }()
+
+        if let cover = lockedCover,
+           !selected.contains(where: { $0.assetToken == cover.assetToken })
+        {
+            if selected.count >= limit {
+                if let dropIdx = selected.lastIndex(where: { $0.assetToken != lockedClosing?.assetToken }) {
+                    selected.remove(at: dropIdx)
+                } else if !selected.isEmpty {
+                    selected.removeLast()
+                }
+            }
+            selected.insert(cover, at: 0)
+        }
+
+        if let closing = lockedClosing,
+           !selected.contains(where: { $0.assetToken == closing.assetToken })
+        {
+            if selected.count >= limit {
+                if let dropIdx = selected.lastIndex(where: { $0.assetToken != lockedCover?.assetToken }) {
+                    selected.remove(at: dropIdx)
+                } else if !selected.isEmpty {
+                    selected.removeLast()
+                }
+            }
+            selected.append(closing)
+        }
+
+        return selected
+    }
+
+    /// Unified ordered carousel photo roster across curated decks (actual page nodes),
+    /// offline native decks (`resolvedActiveDeckFrames`), and <5-photo carousel slides.
+    public static func resolvedCarouselFrames(for snapshot: FolioSnapshot) -> [SemanticFrame] {
+        if let deck = snapshot.curatedArtboardDeck, !deck.pages.isEmpty {
+            let byToken = Dictionary(uniqueKeysWithValues: snapshot.frames.map { ($0.assetToken, $0) })
+            var out: [SemanticFrame] = []
+            var seen = Set<String>()
+            func collect(_ nodes: [ArtboardNode]) {
+                for n in nodes {
+                    switch n {
+                    case .photo(let p):
+                        if let frame = byToken[p.asset], seen.insert(p.asset).inserted {
+                            out.append(frame)
+                        }
+                    case .group(let g):
+                        collect(g.children)
+                    default:
+                        break
+                    }
+                }
+            }
+            for page in deck.pages { collect(page.nodes) }
+            return out
+        }
+        if shouldUseOfflineNativeDeck(for: snapshot) {
+            return resolvedActiveDeckFrames(for: snapshot)
+        }
+        var out: [SemanticFrame] = []
+        var seen = Set<String>()
+        for slide in snapshot.plannedCarouselSlides() {
+            for frame in slide.frames where seen.insert(frame.assetToken).inserted {
+                out.append(frame)
+            }
+        }
+        return out
+    }
+
+    /// Deterministic zero-weight segmented selector for newly created large rolls (> 18 eligible photos).
+    /// - When every eligible frame has a reliable EXIF capture timestamp, sorts stably by timestamp;
+    ///   otherwise strictly preserves the user's picker order without fabricating dates.
+    /// - Splits into `targetCount` (18) non-empty contiguous segments and picks 1 winner per segment
+    ///   via `candidateVisualScore` (earlier item wins ties), placing the 18 picks first and keeping
+    ///   the remaining eligible photos intact behind them as replaceable pool candidates (never culled).
+    public static func selectInitialSegmentedCarouselOrder(
+        eligibleFrames: [SemanticFrame],
+        localMetadata: [String: FrameLocalMetadata],
+        targetCount: Int = offlineDeckMaxPhotoCount
+    ) -> [String] {
+        let count = eligibleFrames.count
+        guard count > targetCount, targetCount > 0 else {
+            return eligibleFrames.map(\.assetToken)
+        }
+
+        let hasCompleteTimestamps = eligibleFrames.allSatisfy { frame in
+            guard let meta = localMetadata[frame.assetToken] else { return false }
+            return meta.hasReliableCaptureTime && meta.capturedTimestamp != nil
+        }
+
+        let baseOrdered: [SemanticFrame]
+        if hasCompleteTimestamps {
+            baseOrdered = eligibleFrames.enumerated().sorted { lhs, rhs in
+                let t0 = localMetadata[lhs.element.assetToken]?.capturedTimestamp ?? 0
+                let t1 = localMetadata[rhs.element.assetToken]?.capturedTimestamp ?? 0
+                if t0 != t1 { return t0 < t1 }
+                return lhs.offset < rhs.offset
+            }.map(\.element)
+        } else {
+            baseOrdered = eligibleFrames
+        }
+
+        var selectedTokens: [String] = []
+        selectedTokens.reserveCapacity(targetCount)
+        var selectedSet = Set<String>()
+
+        for seg in 0..<targetCount {
+            let start = (seg * count) / targetCount
+            let end = ((seg + 1) * count) / targetCount
+            guard start < end else { continue }
+            var bestFrame = baseOrdered[start]
+            var bestScore = candidateVisualScore(bestFrame, meta: localMetadata[bestFrame.assetToken])
+            if start + 1 < end {
+                for idx in (start + 1)..<end {
+                    let candidate = baseOrdered[idx]
+                    let score = candidateVisualScore(candidate, meta: localMetadata[candidate.assetToken])
+                    if score > bestScore {
+                        bestFrame = candidate
+                        bestScore = score
+                    }
+                }
+            }
+            if selectedSet.insert(bestFrame.assetToken).inserted {
+                selectedTokens.append(bestFrame.assetToken)
+            }
+        }
+
+        let remainingTokens = baseOrdered
+            .map(\.assetToken)
+            .filter { !selectedSet.contains($0) }
+        return selectedTokens + remainingTokens
+    }
+
     /// Fast O(N) set of active photo tokens included in the current Carousel / Multi-Page Deck tab.
     public static func activeCarouselTokens(for snapshot: FolioSnapshot) -> Set<String> {
         if let deck = snapshot.curatedArtboardDeck, !deck.pages.isEmpty {
@@ -210,7 +379,7 @@ extension RealPhotoArtboardEngine {
             return out
         }
         if shouldUseOfflineNativeDeck(for: snapshot) {
-            return Set(snapshot.eligibleFrames.prefix(offlineDeckMaxPhotoCount).map(\.assetToken))
+            return Set(resolvedActiveDeckFrames(for: snapshot).map(\.assetToken))
         }
         return Set(snapshot.plannedCarouselSlides().flatMap { $0.frames.map(\.assetToken) })
     }
@@ -340,25 +509,9 @@ extension RealPhotoArtboardEngine {
         let allEligible = snapshot.eligibleFrames
         guard allEligible.count >= max(1, minimumPhotoCount) else { return nil }
 
-        // Respect custom carousel order if user manually reordered slides; otherwise preserve natural order
-        let orderedEligible: [SemanticFrame] = {
-            guard !snapshot.activeCarouselOrder.isEmpty else { return allEligible }
-            let byToken = Dictionary(uniqueKeysWithValues: allEligible.map { ($0.assetToken, $0) })
-            var out: [SemanticFrame] = []
-            var seen = Set<String>()
-            for tok in snapshot.activeCarouselOrder {
-                if let f = byToken[tok], seen.insert(tok).inserted {
-                    out.append(f)
-                }
-            }
-            for f in allEligible where seen.insert(f.assetToken).inserted {
-                out.append(f)
-            }
-            return out
-        }()
-
-        // Support up to Xiaohongshu 18-photo limit with zero silent drops of normal photos
-        let deckFrames = Array(orderedEligible.prefix(offlineDeckMaxPhotoCount))
+        // Single source of truth for ordered active deck roster (respecting swaps, order, and locked cover/closing)
+        let deckFrames = resolvedActiveDeckFrames(for: snapshot, maxCount: offlineDeckMaxPhotoCount)
+        guard deckFrames.count >= max(1, minimumPhotoCount) else { return nil }
         let culledCount = snapshot.culledFrames.count
         let draft = snapshot.resolvedArtboardDraft()
         let detectedScene = detectScene(frames: deckFrames, localMetadata: snapshot.frameLocalMetadata)
@@ -410,20 +563,27 @@ extension RealPhotoArtboardEngine {
             hashPartByToken[token] = "\(token):\(cHash):\(Int(pxSize.width))x\(Int(pxSize.height)):\(gradeStr)"
         }
 
-        // 2. Choose strongest Cover Hero (honoring userLockedCoverToken)
+        // 2. Choose strongest Cover Hero (honoring userLockedCoverToken; automatic cover strictly excludes userLockedClosingToken)
         let heroFrame: SemanticFrame = {
             if let pinned = snapshot.userLockedCoverToken,
                let pinnedFrame = deckFrames.first(where: { $0.assetToken == pinned })
             {
                 return pinnedFrame
             }
+            let coverCandidates: [SemanticFrame] = {
+                if let lockedClosing = snapshot.userLockedClosingToken, deckFrames.count >= 2 {
+                    let nonClosing = deckFrames.filter { $0.assetToken != lockedClosing }
+                    if !nonClosing.isEmpty { return nonClosing }
+                }
+                return deckFrames
+            }()
             let base = MomentsGridPlanner.selectAutoCover(
-                from: deckFrames,
+                from: coverCandidates,
                 localMetadata: snapshot.frameLocalMetadata
-            ) ?? deckFrames[0]
+            ) ?? coverCandidates[0]
             let heroW = pixelWidthByToken[base.assetToken] ?? 1600
-            if heroW < 760, deckFrames.count >= 2,
-               let crisp = deckFrames
+            if heroW < 760, coverCandidates.count >= 2,
+               let crisp = coverCandidates
                    .filter({ (pixelWidthByToken[$0.assetToken] ?? 0) >= 1100 })
                    .max(by: {
                        candidateVisualScore($0, meta: snapshot.frameLocalMetadata[$0.assetToken])
@@ -1130,44 +1290,8 @@ extension RealPhotoArtboardEngine {
             }
         }
 
-        // Aspect-smart frame matching across interior pages:
-        // Route landscape/wide frames into Cinema Sequence pages & portrait/square frames into Typology/Gallery pages
-        // while keeping total frame membership 100% identical (0 drops, 0 duplicates!).
-        let interiorIndices = pages.indices.filter { pages[$0].kind == .interior }
-        let cinemaInteriorIndices = interiorIndices.filter { pages[$0].layout == .cinemaSequence }
-        if !cinemaInteriorIndices.isEmpty && interiorIndices.count >= 2 {
-            var pool = interiorIndices.flatMap { pages[$0].frames }
-            // Sort wide landscape frames first so Cinema Sequence gets true widescreen frames
-            pool.sort { a, b in
-                if abs(a.aspectRatio - b.aspectRatio) > 0.08 {
-                    return a.aspectRatio > b.aspectRatio
-                }
-                return a.aestheticsScore > b.aestheticsScore
-            }
-            var assignedByPage: [Int: [SemanticFrame]] = [:]
-            var usedStart = 0
-            // Fill Cinema Sequence pages with the widest frames first
-            for pIdx in cinemaInteriorIndices {
-                let need = pages[pIdx].frames.count
-                let slice = Array(pool[usedStart..<min(pool.count, usedStart + need)])
-                assignedByPage[pIdx] = slice
-                usedStart += slice.count
-            }
-            // Distribute remaining frames cleanly across the other interior pages
-            let otherInteriorIndices = interiorIndices.filter { pages[$0].layout != .cinemaSequence }
-            for pIdx in otherInteriorIndices {
-                let need = pages[pIdx].frames.count
-                let slice = Array(pool[usedStart..<min(pool.count, usedStart + need)])
-                assignedByPage[pIdx] = slice
-                usedStart += slice.count
-            }
-            for pIdx in interiorIndices {
-                if let reassigned = assignedByPage[pIdx], !reassigned.isEmpty {
-                    pages[pIdx] = PlannedDeckPage(kind: pages[pIdx].kind, layout: pages[pIdx].layout, frames: reassigned)
-                }
-            }
-        }
-
+        // Regular interior pages keep their original contiguous segment slices untouched so
+        // earlier and later trip segments are never reshuffled across pages by aspect ratio.
         return pages
     }
 

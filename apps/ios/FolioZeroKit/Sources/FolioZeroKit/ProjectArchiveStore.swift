@@ -24,11 +24,23 @@ public struct FolioProjectSummary: Codable, Sendable, Equatable, Identifiable {
     public var coverAssetToken: String?
     public var totalPhotoCount: Int
     public var selectedPhotoCount: Int
+    /// Actual photo count included in the active artifact (e.g. 18 in a 50-photo multi-page deck); nil in legacy indexes.
+    public var includedPhotoCount: Int?
     public var publishMode: PublishMode
     /// Authoritative rendered multi-page count once computed; `nil` when not yet rendered or not a multi-page deck.
     public var resolvedPageCount: Int?
     public var updatedAt: Date
     public var isBuiltInDemo: Bool
+
+    public var effectiveIncludedPhotoCount: Int {
+        if let includedPhotoCount {
+            return max(0, min(selectedPhotoCount, includedPhotoCount))
+        }
+        if publishMode == .xiaohongshuCarousel && selectedPhotoCount > RealPhotoArtboardEngine.offlineDeckMaxPhotoCount {
+            return RealPhotoArtboardEngine.offlineDeckMaxPhotoCount
+        }
+        return selectedPhotoCount
+    }
 
     public init(
         projectId: String,
@@ -36,6 +48,7 @@ public struct FolioProjectSummary: Codable, Sendable, Equatable, Identifiable {
         coverAssetToken: String?,
         totalPhotoCount: Int,
         selectedPhotoCount: Int,
+        includedPhotoCount: Int? = nil,
         publishMode: PublishMode,
         resolvedPageCount: Int? = nil,
         updatedAt: Date = Date(),
@@ -46,6 +59,7 @@ public struct FolioProjectSummary: Codable, Sendable, Equatable, Identifiable {
         self.coverAssetToken = coverAssetToken
         self.totalPhotoCount = totalPhotoCount
         self.selectedPhotoCount = selectedPhotoCount
+        self.includedPhotoCount = includedPhotoCount
         self.publishMode = publishMode
         self.resolvedPageCount = resolvedPageCount
         self.updatedAt = updatedAt
@@ -320,6 +334,20 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
            eligible.contains(where: { $0.assetToken == pinned })
         {
             return pinned
+        }
+        if publishMode == .xiaohongshuCarousel,
+           RealPhotoArtboardEngine.shouldUseOfflineNativeDeck(for: self)
+        {
+            let activeDeck = RealPhotoArtboardEngine.resolvedActiveDeckFrames(for: self)
+            let coverCandidates: [SemanticFrame] = {
+                if let closing = userLockedClosingToken, activeDeck.count >= 2 {
+                    let filtered = activeDeck.filter { $0.assetToken != closing }
+                    if !filtered.isEmpty { return filtered }
+                }
+                return activeDeck
+            }()
+            return MomentsGridPlanner.selectAutoCover(from: coverCandidates, localMetadata: frameLocalMetadata)?.assetToken
+                ?? coverCandidates.first?.assetToken
         }
         if let root = components[rootComponentId],
            let token = root.props["assetToken"]?.stringValue,
@@ -727,12 +755,28 @@ extension SurfaceStore {
                 renderedPageCount: existingResolvedPages
             )
         }()
+        let includedCount: Int = {
+            switch snapshot.publishMode {
+            case .xiaohongshuCarousel:
+                return RealPhotoArtboardEngine.activeCarouselTokens(for: snapshot).count
+            case .momentsGrid:
+                return snapshot.plannedMomentsCells().count
+            case .artboardPoster:
+                return RealPhotoArtboardEngine.selectPosterFrames(
+                    from: snapshot,
+                    draft: snapshot.resolvedArtboardDraft()
+                ).frames.count
+            case .longFormZine:
+                return snapshot.eligibleFrames.count
+            }
+        }()
         let summary = FolioProjectSummary(
             projectId: snapshot.tripId,
             title: displayTitleForProjectSummary(snapshot),
             coverAssetToken: snapshot.coverAssetToken ?? snapshot.frames.first?.assetToken,
             totalPhotoCount: snapshot.frames.count,
             selectedPhotoCount: snapshot.eligibleFrames.count,
+            includedPhotoCount: includedCount,
             publishMode: snapshot.publishMode,
             resolvedPageCount: resolvedPages,
             updatedAt: snapshot.updatedAt,

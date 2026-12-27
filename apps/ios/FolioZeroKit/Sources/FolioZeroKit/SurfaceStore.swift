@@ -304,7 +304,12 @@ public final class SurfaceStore: ObservableObject {
     /// pushes ONE unified undo entry, and remembers the preferred style locally by dominant scene category.
     @discardableResult
     public func applyOneTapStylePreset(_ preset: DarkroomPreset) -> Int {
-        let activeFrames = Array(snapshot.eligibleFrames.prefix(RealPhotoArtboardEngine.offlineDeckMaxPhotoCount))
+        let activeFrames: [SemanticFrame] = {
+            if snapshot.publishMode == .xiaohongshuCarousel {
+                return RealPhotoArtboardEngine.resolvedCarouselFrames(for: snapshot)
+            }
+            return Array(snapshot.eligibleFrames.prefix(RealPhotoArtboardEngine.offlineDeckMaxPhotoCount))
+        }()
         guard !activeFrames.isEmpty else { return 0 }
         let activeTokens = Set(activeFrames.map(\.assetToken))
         let refToken = snapshot.coverAssetToken ?? activeFrames[0].assetToken
@@ -691,9 +696,16 @@ public final class SurfaceStore: ObservableObject {
         var momentsOrder = working.activeMomentsOrder.isEmpty
             ? working.plannedMomentsCells().map(\.frame.assetToken)
             : working.activeMomentsOrder
-        var carouselOrder = working.activeCarouselOrder.isEmpty
-            ? working.eligibleFrames.map(\.assetToken)
-            : working.activeCarouselOrder
+        var carouselOrder: [String] = {
+            var base = working.activeCarouselOrder.isEmpty
+                ? RealPhotoArtboardEngine.resolvedActiveDeckFrames(for: working).map(\.assetToken)
+                : working.activeCarouselOrder
+            var seen = Set(base)
+            for f in working.eligibleFrames where seen.insert(f.assetToken).inserted {
+                base.append(f.assetToken)
+            }
+            return base
+        }()
 
         if let slotPos = momentsOrder.firstIndex(of: oldToken) {
             // If incoming token was somehow elsewhere in the list, swap cleanly; otherwise replace in-place

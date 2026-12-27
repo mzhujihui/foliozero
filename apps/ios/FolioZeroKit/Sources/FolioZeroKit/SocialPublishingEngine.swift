@@ -1057,6 +1057,29 @@ public enum SocialCopyGenerator {
         }
     }
 
+    /// Single source of truth for carousel/multi-page copy framing across curated decks, offline native decks, and <5-photo slides.
+    public static func resolvedCarouselCopyFrames(for snapshot: FolioSnapshot) -> [SemanticFrame] {
+        RealPhotoArtboardEngine.resolvedCarouselFrames(for: snapshot)
+    }
+
+    public static func xiaohongshuCopy(
+        for snapshot: FolioSnapshot,
+        style: MomentsCopyStyle = .minimal,
+        slideCount: Int?
+    ) -> XiaohongshuPostCopy {
+        let frames = resolvedCarouselCopyFrames(for: snapshot)
+        return xiaohongshuCopy(
+            style: style,
+            narrativeAnchor: snapshot.narrativeAnchor,
+            title: snapshot.title,
+            frames: frames,
+            slideCount: slideCount,
+            totalInputCount: snapshot.frames.count,
+            localMetadata: snapshot.frameLocalMetadata,
+            isBuiltInDemo: snapshot.isBuiltInDemo
+        )
+    }
+
     public static func xiaohongshuCopy(
         style: MomentsCopyStyle = .minimal,
         narrativeAnchor: String?,
