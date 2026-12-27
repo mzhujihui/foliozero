@@ -467,7 +467,9 @@ public struct FolioZeroRootView: View {
                 _ = LocalAssetStore.cleanupStaleExportTempDirectories(olderThan: 24 * 3600, baseDirectory: stagingDir)
             }
             // Passive status check ONLY (never triggers authorization alert on cold launch!)
-            recommendationController.handleForegroundActive()
+            if scenePhase == .active {
+                recommendationController.handleForegroundActive()
+            }
             #if DEBUG
             let configuredURL = store.snapshot.serverBaseURL
             if !FolioSnapshot.isLoopbackServerURL(configuredURL), !store.serverConnected {

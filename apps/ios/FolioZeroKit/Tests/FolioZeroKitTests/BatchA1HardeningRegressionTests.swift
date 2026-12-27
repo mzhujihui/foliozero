@@ -91,7 +91,7 @@ final class BatchA1HardeningRegressionTests: XCTestCase {
 
         func checkOriginalAvailability(localIdentifier: String) async -> PhotoOriginalAvailability {
             lock.withLock { availabilityCheckCount += 1 }
-            return originalDataById[localIdentifier] != nil ? .locallyAvailable : .unavailable
+            return originalDataById[localIdentifier] != nil ? .localReady : .unavailable
         }
 
         func fetchOriginalImageData(localIdentifier: String, allowNetwork: Bool) async -> PhotoOriginalFetchResult {

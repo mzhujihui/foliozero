@@ -13,10 +13,21 @@ final class MockPhotoRecommendationProvider: PhotoLibraryRecommendationProvider,
     var probesById: [String: PhotoThumbnailProbe]
     var originalDataById: [String: Data]
     var cloudOnlyIds: Set<String> = []
+    var errorIds: Set<String> = []
+    var cancelledIds: Set<String> = []
+    var useStagedLocalProbe: Bool = false
+    var onFetchOriginal: (@Sendable (_ localIdentifier: String, _ allowNetwork: Bool) -> Void)?
     var fetchDelayNanoseconds: UInt64 = 0
     var probeDelayNanoseconds: UInt64 = 0
 
+    struct OriginalFetchCall: Sendable, Equatable {
+        let localIdentifier: String
+        let allowNetwork: Bool
+    }
+
     private(set) var fetchCallLimits: [Int] = []
+    private(set) var originalFetchCalls: [OriginalFetchCall] = []
+    private(set) var stagedFileURLsCreated: [URL] = []
     private(set) var requestAuthorizationCallCount: Int = 0
     private(set) var observingCount: Int = 0
     private(set) var limitedPickerPresentCount: Int = 0
@@ -94,12 +105,89 @@ final class MockPhotoRecommendationProvider: PhotoLibraryRecommendationProvider,
         return PhotoThumbnailFetchResult(probe: probe, thumbnailImage: cg)
     }
 
+    func setCandidates(_ next: [PhotoCandidateAsset]) {
+        lock.lock()
+        candidates = next
+        lock.unlock()
+    }
+
+    func resetRecordedCounts() {
+        lock.lock()
+        fetchCallLimits.removeAll()
+        originalFetchCalls.removeAll()
+        stagedFileURLsCreated.removeAll()
+        lock.unlock()
+    }
+
+    func fetchCallCount() -> Int {
+        lock.withLock { fetchCallLimits.count }
+    }
+
+    func recordedOriginalFetchCalls() -> [OriginalFetchCall] {
+        lock.withLock { originalFetchCalls }
+    }
+
+    func recordedStagedFileURLs() -> [URL] {
+        lock.withLock { stagedFileURLsCreated }
+    }
+
+    func probeOriginalForImport(
+        localIdentifier: String,
+        stagingDirectory: URL
+    ) async -> PhotoOriginalProbeOutcome {
+        let shouldStage = lock.withLock { useStagedLocalProbe }
+        guard shouldStage else {
+            let availability = await checkOriginalAvailability(localIdentifier: localIdentifier)
+            return PhotoOriginalProbeOutcome(availability: availability)
+        }
+        let outcome = await probeLocalOriginalAndStage(
+            localIdentifier: localIdentifier,
+            stagingDirectory: stagingDirectory
+        )
+        if let url = outcome.stagedFileURL {
+            lock.withLock { stagedFileURLsCreated.append(url) }
+        }
+        return outcome
+    }
+
     func fetchOriginalImageData(
         localIdentifier: String,
         allowNetwork: Bool
     ) async -> PhotoOriginalFetchResult {
-        let (isCloud, data): (Bool, Data?) = lock.withLock {
-            (cloudOnlyIds.contains(localIdentifier), originalDataById[localIdentifier])
+        let (isCloud, isError, isCancelled, data, hook, currentStatus): (
+            Bool,
+            Bool,
+            Bool,
+            Data?,
+            (@Sendable (String, Bool) -> Void)?,
+            PhotoRecommendationAccessStatus
+        ) = lock.withLock {
+            originalFetchCalls.append(OriginalFetchCall(localIdentifier: localIdentifier, allowNetwork: allowNetwork))
+            return (
+                cloudOnlyIds.contains(localIdentifier),
+                errorIds.contains(localIdentifier),
+                cancelledIds.contains(localIdentifier),
+                originalDataById[localIdentifier],
+                onFetchOriginal,
+                status
+            )
+        }
+        hook?(localIdentifier, allowNetwork)
+        if !currentStatus.canReadLibrary || isCancelled {
+            return PhotoOriginalFetchResult(
+                localIdentifier: localIdentifier,
+                imageData: nil,
+                cancelled: true
+            )
+        }
+        if isError {
+            return PhotoOriginalFetchResult(
+                localIdentifier: localIdentifier,
+                imageData: nil,
+                isInCloudOnly: false,
+                cancelled: false,
+                hasError: true
+            )
         }
         if isCloud && !allowNetwork {
             return PhotoOriginalFetchResult(
@@ -602,5 +690,530 @@ final class PhotoRecommendationRegressionTests: XCTestCase {
         XCTAssertEqual(provider.fetchCallLimits, [300, 600], "Must expand from 300 to 600 only when first 300 yielded 0 clusters")
         XCTAssertEqual(controller.cards.count, 1)
         XCTAssertEqual(controller.cards[0].assetLocalIdentifiers, ["DEEP_1", "DEEP_2", "DEEP_3"])
+    }
+
+    // MARK: - Helper for Built-In Real Sample JPEG Bytes
+
+    private func loadBuiltInSampleDatas(count: Int) throws -> [Data] {
+        let tokens = Array(LocalAssetStore.shared.builtInCuratedSampleTokens().prefix(count))
+        XCTAssertEqual(tokens.count, count, "Expected \(count) built-in sample tokens")
+        return try tokens.map { token in
+            let url = try XCTUnwrap(LocalAssetStore.shared.builtInSampleURL(for: token))
+            return try Data(contentsOf: url)
+        }
+    }
+
+    private func waitUntilAwaitingCloudChoice(
+        on controller: PhotoLibraryRecommendationController,
+        timeoutNanoseconds: UInt64 = 2_000_000_000
+    ) async -> RecommendationImportProgress? {
+        let step: UInt64 = 10_000_000
+        var waited: UInt64 = 0
+        while waited < timeoutNanoseconds {
+            if let progress = controller.activeImportProgress, progress.isAwaitingCloudChoice {
+                return progress
+            }
+            try? await Task.sleep(nanoseconds: step)
+            waited += step
+        }
+        return controller.activeImportProgress
+    }
+
+    // MARK: 10. Foreground Return Without PhotoLibrary Callback Refreshes A -> B With Valid Cover Thumbnail
+
+    func testForegroundReturnWithoutLibraryCallbackRefreshesFromAToBWithValidCoverThumbnail() async throws {
+        let dir = makeTempDir("FgRefreshAtoB")
+        let prefs = RecommendationLocalPreferenceStore(fileURL: dir.appendingPathComponent("prefs.json"), defaultEnabled: true)
+        let now = Date()
+
+        let groupA = [
+            PhotoCandidateAsset(localIdentifier: "A1", creationDate: now.addingTimeInterval(-7200), pixelWidth: 3024, pixelHeight: 4032, isFavorite: true),
+            PhotoCandidateAsset(localIdentifier: "A2", creationDate: now.addingTimeInterval(-6900), pixelWidth: 3024, pixelHeight: 4032),
+            PhotoCandidateAsset(localIdentifier: "A3", creationDate: now.addingTimeInterval(-6600), pixelWidth: 4032, pixelHeight: 3024),
+        ]
+        let groupB = [
+            PhotoCandidateAsset(localIdentifier: "B1", creationDate: now.addingTimeInterval(-600), pixelWidth: 3024, pixelHeight: 4032, isFavorite: true),
+            PhotoCandidateAsset(localIdentifier: "B2", creationDate: now.addingTimeInterval(-420), pixelWidth: 3024, pixelHeight: 4032, isFavorite: true),
+            PhotoCandidateAsset(localIdentifier: "B3", creationDate: now.addingTimeInterval(-240), pixelWidth: 4032, pixelHeight: 3024),
+            PhotoCandidateAsset(localIdentifier: "B4", creationDate: now.addingTimeInterval(-120), pixelWidth: 3024, pixelHeight: 4032),
+        ]
+
+        let provider = MockPhotoRecommendationProvider(status: .authorized, candidates: groupA)
+        let controller = PhotoLibraryRecommendationController(
+            provider: provider,
+            prefStore: prefs,
+            foregroundRefreshDebounceNanoseconds: 30_000_000
+        )
+
+        // Initial foreground scan loads group A with valid cover thumbnail
+        await controller.performRecommendationScan()
+        let cardA = try XCTUnwrap(controller.cards.first)
+        XCTAssertEqual(cardA.assetLocalIdentifiers, ["A1", "A2", "A3"])
+        XCTAssertNotNil(controller.cachedThumbnail(for: cardA.coverLocalIdentifier))
+
+        // Background the app: stale cards AND thumbnails must both be invalidated
+        controller.handleSceneBackgrounded()
+        XCTAssertTrue(controller.isMaskedInBackground)
+        XCTAssertTrue(controller.cards.isEmpty, "Leaving foreground must invalidate stale cards so old cards never show blank covers")
+        XCTAssertEqual(controller.cachedThumbnailCount, 0)
+
+        // User shoots new group B while backgrounded; NO PHPhotoLibraryChangeObserver callback fires
+        provider.setCandidates(groupB)
+
+        // Return to active foreground -> must NOT display stale card A before refresh completes,
+        // and once refresh completes must show fresh group B with a non-nil cover thumbnail
+        controller.handleForegroundActive()
+        XCTAssertTrue(controller.cards.isEmpty, "Stale card A must not be shown before fresh foreground scan completes")
+
+        await controller.waitForForegroundRefreshIdle()
+
+        XCTAssertEqual(controller.cards.count, 1)
+        let cardB = try XCTUnwrap(controller.cards.first)
+        XCTAssertEqual(cardB.assetLocalIdentifiers, ["B1", "B2", "B3", "B4"])
+        XCTAssertNotEqual(cardB.id, cardA.id)
+        XCTAssertNotNil(
+            controller.cachedThumbnail(for: cardB.coverLocalIdentifier),
+            "Refreshed card B must have a valid cover thumbnail on foreground return"
+        )
+    }
+
+    // MARK: 11. Permission Downgrade (.authorized -> .limited Where A Is No Longer Visible) Never Shows Stale A
+
+    func testForegroundReturnAfterPermissionDowngradeNeverShowsStaleCardA() async throws {
+        let dir = makeTempDir("PermDowngrade")
+        let prefs = RecommendationLocalPreferenceStore(fileURL: dir.appendingPathComponent("prefs.json"), defaultEnabled: true)
+        let now = Date()
+
+        let groupA = [
+            PhotoCandidateAsset(localIdentifier: "FULL_A1", creationDate: now.addingTimeInterval(-3600), pixelWidth: 3024, pixelHeight: 4032, isFavorite: true),
+            PhotoCandidateAsset(localIdentifier: "FULL_A2", creationDate: now.addingTimeInterval(-3300), pixelWidth: 3024, pixelHeight: 4032),
+            PhotoCandidateAsset(localIdentifier: "FULL_A3", creationDate: now.addingTimeInterval(-3000), pixelWidth: 4032, pixelHeight: 3024),
+        ]
+        let limitedGroupC = [
+            PhotoCandidateAsset(localIdentifier: "LIM_C1", creationDate: now.addingTimeInterval(-900), pixelWidth: 3024, pixelHeight: 4032),
+            PhotoCandidateAsset(localIdentifier: "LIM_C2", creationDate: now.addingTimeInterval(-600), pixelWidth: 3024, pixelHeight: 4032),
+            PhotoCandidateAsset(localIdentifier: "LIM_C3", creationDate: now.addingTimeInterval(-300), pixelWidth: 4032, pixelHeight: 3024),
+        ]
+
+        let provider = MockPhotoRecommendationProvider(status: .authorized, candidates: groupA)
+        let controller = PhotoLibraryRecommendationController(
+            provider: provider,
+            prefStore: prefs,
+            foregroundRefreshDebounceNanoseconds: 30_000_000
+        )
+
+        await controller.performRecommendationScan()
+        XCTAssertEqual(controller.cards.first?.assetLocalIdentifiers, ["FULL_A1", "FULL_A2", "FULL_A3"])
+
+        // 1) Background -> downgrade from .authorized to .limited with 0 visible assets (A no longer accessible)
+        controller.handleSceneBackgrounded()
+        provider.setStatus(.limited)
+        provider.setCandidates([])
+
+        controller.handleForegroundActive()
+        XCTAssertEqual(controller.accessStatus, .limited)
+        XCTAssertTrue(controller.cards.isEmpty, "Old card A must be absent immediately upon foreground re-entry")
+
+        await controller.waitForForegroundRefreshIdle()
+        XCTAssertEqual(controller.accessStatus, .limited)
+        XCTAssertTrue(controller.cards.isEmpty, "Downgraded .limited scope without A must NEVER show stale card A")
+        XCTAssertEqual(controller.cachedThumbnailCount, 0)
+
+        // 2) Even if status downgrades directly without a background transition, stale cards are purged immediately
+        provider.setStatus(.authorized)
+        provider.setCandidates(groupA)
+        await controller.performRecommendationScan()
+        XCTAssertEqual(controller.cards.first?.assetLocalIdentifiers, ["FULL_A1", "FULL_A2", "FULL_A3"])
+
+        provider.setStatus(.limited)
+        provider.setCandidates(limitedGroupC)
+        controller.handleForegroundActive()
+        XCTAssertTrue(controller.cards.isEmpty, "Direct tier downgrade must immediately clear pre-downgrade card A")
+
+        await controller.waitForForegroundRefreshIdle()
+        XCTAssertEqual(controller.cards.count, 1)
+        let cardC = try XCTUnwrap(controller.cards.first)
+        XCTAssertEqual(cardC.assetLocalIdentifiers, ["LIM_C1", "LIM_C2", "LIM_C3"])
+        XCTAssertNotNil(controller.cachedThumbnail(for: cardC.coverLocalIdentifier))
+    }
+
+    // MARK: 12. Rapid Consecutive Foreground Returns Coalesce Into a Single Bounded Scan
+
+    func testRapidConsecutiveForegroundReturnsCoalesceIntoSingleBoundedScan() async throws {
+        let dir = makeTempDir("FgCoalesce")
+        let prefs = RecommendationLocalPreferenceStore(fileURL: dir.appendingPathComponent("prefs.json"), defaultEnabled: true)
+        let now = Date()
+
+        let group = [
+            PhotoCandidateAsset(localIdentifier: "R1", creationDate: now.addingTimeInterval(-1800), pixelWidth: 3024, pixelHeight: 4032),
+            PhotoCandidateAsset(localIdentifier: "R2", creationDate: now.addingTimeInterval(-1500), pixelWidth: 3024, pixelHeight: 4032),
+            PhotoCandidateAsset(localIdentifier: "R3", creationDate: now.addingTimeInterval(-1200), pixelWidth: 4032, pixelHeight: 3024),
+        ]
+
+        let provider = MockPhotoRecommendationProvider(status: .authorized, candidates: group)
+        let controller = PhotoLibraryRecommendationController(
+            provider: provider,
+            prefStore: prefs,
+            foregroundRefreshDebounceNanoseconds: 60_000_000
+        )
+
+        // Simulate rapid back-to-back foreground / inactive bounces within the debounce window
+        controller.handleSceneBackgrounded()
+        controller.handleForegroundActive()
+        try? await Task.sleep(nanoseconds: 15_000_000)
+        controller.handleForegroundActive()
+        try? await Task.sleep(nanoseconds: 15_000_000)
+        controller.handleSceneBackgrounded()
+        controller.handleForegroundActive()
+        controller.handleForegroundActive()
+
+        await controller.waitForForegroundRefreshIdle()
+
+        XCTAssertEqual(
+            provider.fetchCallCount(),
+            1,
+            "Rapid consecutive foreground bounces must coalesce into a single bounded scan"
+        )
+        XCTAssertEqual(controller.cards.count, 1)
+        let card = try XCTUnwrap(controller.cards.first)
+        XCTAssertNotNil(controller.cachedThumbnail(for: card.coverLocalIdentifier))
+
+        // Repeated view re-appearances while staying active with valid cards & covers must NOT trigger extra full scans
+        controller.handleForegroundActive()
+        controller.handleForegroundActive()
+        controller.handleForegroundActive()
+        await controller.waitForForegroundRefreshIdle()
+
+        XCTAssertEqual(
+            provider.fetchCallCount(),
+            1,
+            "Repeated foreground appearances without invalidation must NOT re-scan redundantly"
+        )
+    }
+
+    // MARK: 13. Public-API Original Probe: All-Local Originals Reuse Staged Bytes With Zero Network
+
+    func testPublicOriginalProbeAllLocalImportsWithoutNetworkAndReusesStagedBytes() async throws {
+        let dir = makeTempDir("ProbeAllLocal")
+        let prefs = RecommendationLocalPreferenceStore(fileURL: dir.appendingPathComponent("prefs.json"), defaultEnabled: true)
+        let now = Date()
+        let sampleDatas = try loadBuiltInSampleDatas(count: 3)
+
+        let assets = [
+            PhotoCandidateAsset(localIdentifier: "LOC_1", creationDate: now.addingTimeInterval(-2400), pixelWidth: 3024, pixelHeight: 4032, isFavorite: true),
+            PhotoCandidateAsset(localIdentifier: "LOC_2", creationDate: now.addingTimeInterval(-2100), pixelWidth: 3024, pixelHeight: 4032),
+            PhotoCandidateAsset(localIdentifier: "LOC_3", creationDate: now.addingTimeInterval(-1800), pixelWidth: 4032, pixelHeight: 3024),
+        ]
+
+        let provider = MockPhotoRecommendationProvider(
+            status: .authorized,
+            candidates: assets,
+            originalDataById: [
+                "LOC_1": sampleDatas[0],
+                "LOC_2": sampleDatas[1],
+                "LOC_3": sampleDatas[2],
+            ]
+        )
+        provider.useStagedLocalProbe = true
+
+        let controller = PhotoLibraryRecommendationController(provider: provider, prefStore: prefs)
+        await controller.performRecommendationScan()
+        let card = try XCTUnwrap(controller.cards.first)
+
+        let assetStore = LocalAssetStore(baseDirectory: dir.appendingPathComponent("Assets", isDirectory: true))
+        let store = SurfaceStore(
+            storageURL: dir.appendingPathComponent("snapshot.json"),
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false,
+            startWithEmptyLandingWhenNoUserProject: true
+        )
+
+        let ok = await controller.openOrImportRecommendation(card, into: store)
+        XCTAssertTrue(ok)
+        XCTAssertEqual(store.snapshot.frames.count, 3)
+        XCTAssertNil(controller.activeImportProgress)
+
+        let calls = provider.recordedOriginalFetchCalls()
+        XCTAssertTrue(calls.allSatisfy { !$0.allowNetwork }, "All-local originals must NEVER request network access")
+        XCTAssertEqual(
+            calls.count,
+            3,
+            "Stage 3C must reuse staged local bytes from Stage 3A instead of fetching each original twice"
+        )
+        for stagedURL in provider.recordedStagedFileURLs() {
+            XCTAssertFalse(
+                FileManager.default.fileExists(atPath: stagedURL.path),
+                "Temporary staged original file must be cleaned up immediately after import"
+            )
+        }
+    }
+
+    // MARK: 14. Public-API Original Probe: Mixed Local + iCloud Assets Never Fetch Network Until User Confirms
+
+    func testPublicOriginalProbeMixedCloudSeparatesCountsAndHonorsUserChoice() async throws {
+        let dir = makeTempDir("ProbeMixedCloud")
+        let prefs = RecommendationLocalPreferenceStore(fileURL: dir.appendingPathComponent("prefs.json"), defaultEnabled: true)
+        let now = Date()
+        let sampleDatas = try loadBuiltInSampleDatas(count: 4)
+
+        let assets = [
+            PhotoCandidateAsset(localIdentifier: "MIX_L1", creationDate: now.addingTimeInterval(-3600), pixelWidth: 3024, pixelHeight: 4032, isFavorite: true),
+            PhotoCandidateAsset(localIdentifier: "MIX_C1", creationDate: now.addingTimeInterval(-3300), pixelWidth: 3024, pixelHeight: 4032),
+            PhotoCandidateAsset(localIdentifier: "MIX_L2", creationDate: now.addingTimeInterval(-3000), pixelWidth: 4032, pixelHeight: 3024),
+            PhotoCandidateAsset(localIdentifier: "MIX_C2", creationDate: now.addingTimeInterval(-2700), pixelWidth: 3024, pixelHeight: 4032),
+        ]
+
+        let provider = MockPhotoRecommendationProvider(
+            status: .authorized,
+            candidates: assets,
+            originalDataById: [
+                "MIX_L1": sampleDatas[0],
+                "MIX_C1": sampleDatas[1],
+                "MIX_L2": sampleDatas[2],
+                "MIX_C2": sampleDatas[3],
+            ]
+        )
+        provider.cloudOnlyIds = ["MIX_C1", "MIX_C2"]
+        provider.useStagedLocalProbe = true
+
+        let controller = PhotoLibraryRecommendationController(provider: provider, prefStore: prefs)
+        await controller.performRecommendationScan()
+        let card = try XCTUnwrap(controller.cards.first)
+
+        // Sub-case A: User chooses local-only -> zero network fetches, only the 2 local originals are imported
+        let localOnlyStore = SurfaceStore(
+            storageURL: dir.appendingPathComponent("snapshot-local-only.json"),
+            assetStore: LocalAssetStore(baseDirectory: dir.appendingPathComponent("AssetsLocalOnly", isDirectory: true)),
+            autoLoadBuiltInIfEmpty: false,
+            startWithEmptyLandingWhenNoUserProject: true
+        )
+        let localOnlyTask = Task {
+            await controller.openOrImportRecommendation(card, into: localOnlyStore)
+        }
+        let awaitingA = await waitUntilAwaitingCloudChoice(on: controller)
+        XCTAssertEqual(awaitingA?.isAwaitingCloudChoice, true)
+        XCTAssertEqual(awaitingA?.localReadyCount, 2)
+        XCTAssertEqual(awaitingA?.pendingCloudCount, 2)
+        XCTAssertTrue(
+            provider.recordedOriginalFetchCalls().allSatisfy { !$0.allowNetwork },
+            "Pre-check MUST NOT allow network access before explicit user confirmation"
+        )
+
+        controller.resolveCloudImportChoice(.localOnly)
+        let okLocalOnly = await localOnlyTask.value
+        XCTAssertTrue(okLocalOnly)
+        XCTAssertEqual(localOnlyStore.snapshot.frames.count, 2)
+        XCTAssertTrue(
+            provider.recordedOriginalFetchCalls().allSatisfy { !$0.allowNetwork },
+            "Choosing local-only must keep allowNetwork == false for every asset"
+        )
+
+        // Sub-case B: User explicitly confirms cloud download -> only cloud-only assets use allowNetwork == true
+        provider.resetRecordedCounts()
+        controller.clearProjectMapping(projectId: localOnlyStore.snapshot.tripId)
+        let cloudStore = SurfaceStore(
+            storageURL: dir.appendingPathComponent("snapshot-cloud.json"),
+            assetStore: LocalAssetStore(baseDirectory: dir.appendingPathComponent("AssetsCloud", isDirectory: true)),
+            autoLoadBuiltInIfEmpty: false,
+            startWithEmptyLandingWhenNoUserProject: true
+        )
+        let cloudTask = Task {
+            await controller.openOrImportRecommendation(card, into: cloudStore)
+        }
+        let awaitingB = await waitUntilAwaitingCloudChoice(on: controller)
+        XCTAssertEqual(awaitingB?.isAwaitingCloudChoice, true)
+        XCTAssertEqual(awaitingB?.localReadyCount, 2)
+        XCTAssertEqual(awaitingB?.pendingCloudCount, 2)
+        XCTAssertTrue(
+            provider.recordedOriginalFetchCalls().allSatisfy { !$0.allowNetwork },
+            "No network download may start prior to user approval"
+        )
+
+        controller.resolveCloudImportChoice(.downloadFromCloud)
+        let okCloud = await cloudTask.value
+        XCTAssertTrue(okCloud)
+        XCTAssertEqual(cloudStore.snapshot.frames.count, 4)
+
+        let networkCalls = provider.recordedOriginalFetchCalls().filter(\.allowNetwork)
+        XCTAssertEqual(
+            Set(networkCalls.map(\.localIdentifier)),
+            ["MIX_C1", "MIX_C2"],
+            "Only cloud-only assets should trigger allowNetwork == true after user approval"
+        )
+        XCTAssertEqual(networkCalls.count, 2)
+        for stagedURL in provider.recordedStagedFileURLs() {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: stagedURL.path))
+        }
+    }
+
+    // MARK: 15. Public-API Original Probe: All Unavailable / Offline Cloud Categorizes Cleanly Without Crash
+
+    func testPublicOriginalProbeAllUnavailableOrOfflineCloudHandlesCleanlyWithoutCrash() async throws {
+        let dir = makeTempDir("ProbeAllUnavailable")
+        let prefs = RecommendationLocalPreferenceStore(fileURL: dir.appendingPathComponent("prefs.json"), defaultEnabled: true)
+        let now = Date()
+        let existingSample = try loadBuiltInSampleDatas(count: 2)
+
+        // Seed store with an existing user project to verify it stays 100% untouched on failure
+        let store = SurfaceStore(
+            storageURL: dir.appendingPathComponent("snapshot.json"),
+            assetStore: LocalAssetStore(baseDirectory: dir.appendingPathComponent("Assets", isDirectory: true)),
+            autoLoadBuiltInIfEmpty: false,
+            startWithEmptyLandingWhenNoUserProject: true
+        )
+        await store.importPhotoDataBatch([(existingSample[0], "jpg"), (existingSample[1], "jpg")], createNewProject: true)
+        let existingProjectId = store.snapshot.tripId
+        let existingFrameCount = store.snapshot.frames.count
+
+        let assets = [
+            PhotoCandidateAsset(localIdentifier: "ERR_1", creationDate: now.addingTimeInterval(-3600), pixelWidth: 3024, pixelHeight: 4032),
+            PhotoCandidateAsset(localIdentifier: "ERR_2", creationDate: now.addingTimeInterval(-3300), pixelWidth: 3024, pixelHeight: 4032),
+            PhotoCandidateAsset(localIdentifier: "ERR_3", creationDate: now.addingTimeInterval(-3000), pixelWidth: 4032, pixelHeight: 3024),
+        ]
+
+        // Sub-case A: All assets fail to read (unavailable / error)
+        let errorProvider = MockPhotoRecommendationProvider(status: .authorized, candidates: assets)
+        errorProvider.errorIds = ["ERR_1", "ERR_2", "ERR_3"]
+        errorProvider.useStagedLocalProbe = true
+
+        let errorController = PhotoLibraryRecommendationController(provider: errorProvider, prefStore: prefs)
+        await errorController.performRecommendationScan()
+        let errorCard = try XCTUnwrap(errorController.cards.first)
+
+        let errorResult = await errorController.openOrImportRecommendation(errorCard, into: store)
+        XCTAssertFalse(errorResult)
+        XCTAssertNil(errorController.activeImportProgress)
+        XCTAssertEqual(store.snapshot.tripId, existingProjectId, "Existing project must remain untouched when all originals are unavailable")
+        XCTAssertEqual(store.snapshot.frames.count, existingFrameCount)
+        XCTAssertTrue(errorProvider.recordedOriginalFetchCalls().allSatisfy { !$0.allowNetwork })
+
+        // Sub-case B: All assets are iCloud-only (no local copies) and user declines cloud download
+        let cloudOnlyProvider = MockPhotoRecommendationProvider(status: .authorized, candidates: assets)
+        cloudOnlyProvider.cloudOnlyIds = ["ERR_1", "ERR_2", "ERR_3"]
+        cloudOnlyProvider.useStagedLocalProbe = true
+
+        let cloudController = PhotoLibraryRecommendationController(provider: cloudOnlyProvider, prefStore: prefs)
+        await cloudController.performRecommendationScan()
+        let cloudCard = try XCTUnwrap(cloudController.cards.first)
+
+        let offlineTask = Task {
+            await cloudController.openOrImportRecommendation(cloudCard, into: store)
+        }
+        let awaiting = await waitUntilAwaitingCloudChoice(on: cloudController)
+        XCTAssertEqual(awaiting?.isAwaitingCloudChoice, true)
+        XCTAssertEqual(awaiting?.localReadyCount, 0)
+        XCTAssertEqual(awaiting?.pendingCloudCount, 3)
+
+        cloudController.resolveCloudImportChoice(.localOnly)
+        let offlineResult = await offlineTask.value
+        XCTAssertFalse(offlineResult)
+        XCTAssertNil(cloudController.activeImportProgress)
+        XCTAssertEqual(store.snapshot.tripId, existingProjectId)
+        XCTAssertEqual(store.snapshot.frames.count, existingFrameCount)
+        XCTAssertTrue(cloudOnlyProvider.recordedOriginalFetchCalls().allSatisfy { !$0.allowNetwork })
+    }
+
+    // MARK: 16. Public-API Original Probe: Midway Revocation and User Cancellation Abort Safely & Clean State
+
+    func testPublicOriginalProbeMidwayRevocationAndCancellationAbortSafelyAndCleanState() async throws {
+        let dir = makeTempDir("ProbeMidwayRevokeCancel")
+        let prefs = RecommendationLocalPreferenceStore(fileURL: dir.appendingPathComponent("prefs.json"), defaultEnabled: true)
+        let now = Date()
+        let sampleDatas = try loadBuiltInSampleDatas(count: 3)
+
+        let assets = [
+            PhotoCandidateAsset(localIdentifier: "REV_1", creationDate: now.addingTimeInterval(-3600), pixelWidth: 3024, pixelHeight: 4032, isFavorite: true),
+            PhotoCandidateAsset(localIdentifier: "REV_2", creationDate: now.addingTimeInterval(-3300), pixelWidth: 3024, pixelHeight: 4032),
+            PhotoCandidateAsset(localIdentifier: "REV_3", creationDate: now.addingTimeInterval(-3000), pixelWidth: 4032, pixelHeight: 3024),
+        ]
+
+        // Sub-case A: Permission revoked mid-probe after asset #1 has already been staged to disk
+        let revokeProvider = MockPhotoRecommendationProvider(
+            status: .authorized,
+            candidates: assets,
+            originalDataById: [
+                "REV_1": sampleDatas[0],
+                "REV_2": sampleDatas[1],
+                "REV_3": sampleDatas[2],
+            ]
+        )
+        revokeProvider.useStagedLocalProbe = true
+
+        let revokeController = PhotoLibraryRecommendationController(provider: revokeProvider, prefStore: prefs)
+        await revokeController.performRecommendationScan()
+        let revokeCard = try XCTUnwrap(revokeController.cards.first)
+
+        revokeProvider.onFetchOriginal = { [weak revokeProvider] localId, _ in
+            if localId == "REV_2" {
+                revokeProvider?.setStatus(.denied)
+            }
+        }
+
+        let revokeStore = SurfaceStore(
+            storageURL: dir.appendingPathComponent("snapshot-revoke.json"),
+            assetStore: LocalAssetStore(baseDirectory: dir.appendingPathComponent("AssetsRevoke", isDirectory: true)),
+            autoLoadBuiltInIfEmpty: false,
+            startWithEmptyLandingWhenNoUserProject: true
+        )
+
+        let revokeResult = await revokeController.openOrImportRecommendation(revokeCard, into: revokeStore)
+        XCTAssertFalse(revokeResult, "Import must safely abort when photo library permission is revoked mid-probe")
+        XCTAssertEqual(revokeController.accessStatus, .denied)
+        XCTAssertTrue(revokeController.cards.isEmpty, "Revocation during import must purge cached recommendations")
+        XCTAssertNil(revokeController.activeImportProgress)
+        XCTAssertTrue(revokeStore.projectSummaries.isEmpty, "Aborted import must not create a partial project")
+        XCTAssertFalse(revokeProvider.recordedStagedFileURLs().isEmpty, "REV_1 should have been staged before REV_2 revoked")
+        for stagedURL in revokeProvider.recordedStagedFileURLs() {
+            XCTAssertFalse(
+                FileManager.default.fileExists(atPath: stagedURL.path),
+                "Staged temporary file must be deleted when import aborts due to revocation"
+            )
+        }
+
+        // Sub-case B: User cancels while awaiting cloud confirmation after local asset #1 was staged
+        let cancelProvider = MockPhotoRecommendationProvider(
+            status: .authorized,
+            candidates: assets,
+            originalDataById: [
+                "REV_1": sampleDatas[0],
+                "REV_2": sampleDatas[1],
+                "REV_3": sampleDatas[2],
+            ]
+        )
+        cancelProvider.cloudOnlyIds = ["REV_2", "REV_3"]
+        cancelProvider.useStagedLocalProbe = true
+
+        let cancelController = PhotoLibraryRecommendationController(provider: cancelProvider, prefStore: prefs)
+        await cancelController.performRecommendationScan()
+        let cancelCard = try XCTUnwrap(cancelController.cards.first)
+
+        let cancelStore = SurfaceStore(
+            storageURL: dir.appendingPathComponent("snapshot-cancel.json"),
+            assetStore: LocalAssetStore(baseDirectory: dir.appendingPathComponent("AssetsCancel", isDirectory: true)),
+            autoLoadBuiltInIfEmpty: false,
+            startWithEmptyLandingWhenNoUserProject: true
+        )
+
+        let cancelTask = Task {
+            await cancelController.openOrImportRecommendation(cancelCard, into: cancelStore)
+        }
+        let awaiting = await waitUntilAwaitingCloudChoice(on: cancelController)
+        XCTAssertEqual(awaiting?.isAwaitingCloudChoice, true)
+        XCTAssertEqual(awaiting?.localReadyCount, 1)
+        XCTAssertEqual(awaiting?.pendingCloudCount, 2)
+
+        cancelController.cancelActiveImport()
+        let cancelResult = await cancelTask.value
+        XCTAssertFalse(cancelResult)
+        XCTAssertNil(cancelController.activeImportProgress)
+        XCTAssertTrue(cancelStore.projectSummaries.isEmpty)
+        XCTAssertTrue(cancelProvider.recordedOriginalFetchCalls().allSatisfy { !$0.allowNetwork })
+        XCTAssertEqual(cancelProvider.recordedStagedFileURLs().count, 1)
+        for stagedURL in cancelProvider.recordedStagedFileURLs() {
+            XCTAssertFalse(
+                FileManager.default.fileExists(atPath: stagedURL.path),
+                "Staged temporary file must be deleted when user cancels cloud confirmation"
+            )
+        }
     }
 }

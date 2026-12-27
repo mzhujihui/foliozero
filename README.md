@@ -6,7 +6,7 @@
 [![iOS 17+](https://img.shields.io/badge/iOS-17%2B-0B0B0D?style=flat&logo=apple&logoColor=white)](./apps/ios/README.md)
 [![Swift 6](https://img.shields.io/badge/Swift-6-F05138?style=flat&logo=swift&logoColor=white)](./apps/ios/FolioZeroKit/Package.swift)
 [![Zero Pixels Leave Device](https://img.shields.io/badge/Privacy-Zero_Pixels_Leave_Device-2E7D32?style=flat)](./docs/PRIVACY.md)
-[![Tests: 182 Passing](https://img.shields.io/badge/Tests-182_Passing_(146_SwiftPM)-1F6FEB?style=flat)](#quick-start--verification)
+[![Tests: 189 Passing](https://img.shields.io/badge/Tests-189_Passing_(153_SwiftPM)-1F6FEB?style=flat)](#quick-start--verification)
 [![License: MIT](https://img.shields.io/badge/License-MIT-6E7681?style=flat)](./LICENSE)
 
 **[简体中文](./README.zh-CN.md)** · **[Live Protocol Inspector](https://mzhujihui.github.io/foliozero/)** · **[Privacy Policy](./docs/PRIVACY.md)** · **[iOS Architecture](./apps/ios/README.md)** · **[ADRs](./docs/ADR-001-protocol-and-privacy.md)**
@@ -70,7 +70,7 @@ Drop 5 to 50+ everyday photos and FolioZero automatically segments large rolls i
 - **Open Graphic Primitive Protocol**: `foliozero.artboard/1.0` & `foliozero.artboard-deck/1.0` backed by 5 JSON Schemas, aligned with **AG-UI 1.0** & **A2UI v1.0**.
 - **3-Way Cross-Stack Registry Parity**: automated symmetric diff guarantees `spec/` ↔ TypeScript `apps/server/` ↔ Swift `CatalogRegistry.swift` never drift.
 - **18 Deterministic Chaos Gates**: actively tests and blocks Base64 smuggling, raw GPS leaks, PII/OCR leaks, Host Chrome hijacks, sequence gaps, and locked-hero overwrites.
-- **182 Automated Tests Passing**: **146** SwiftPM unit tests (`FolioZeroKit`) + **36** Node/TypeScript tests (`checks` 12 + `inspector` 7 + `server` 17).
+- **189 Automated Tests Passing**: **153** SwiftPM unit tests (`FolioZeroKit`) + **36** Node/TypeScript tests (`checks` 12 + `inspector` 7 + `server` 17).
 - **Zero-Backend Web Protocol Inspector**: explore the R1–R4 Physical Solver X-Ray Lab and AG-UI/A2UI replay directly in your browser at **[mzhujihui.github.io/foliozero](https://mzhujihui.github.io/foliozero/)**.
 
 ---
@@ -102,7 +102,7 @@ foliozero/
 ├── assets/samples/        # 12 clean-room 35mm mixed sample photos (incl. portraits, night scenes & cull frames)
 ├── scripts/checks/        # Zero-dependency spec/chaos gate, grading engine & 3-way Spec↔Server↔Swift diff
 ├── apps/
-│   ├── ios/               # Native SwiftUI: FolioZeroKit (146 unit tests) + FolioZeroApp (零印)
+│   ├── ios/               # Native SwiftUI: FolioZeroKit (153 unit tests) + FolioZeroApp (零印)
 │   ├── server/            # Hono SSE server, BYOK & zero-key curators, privacy firewall & /mcp (JSON-RPC 2.0)
 │   └── inspector/         # Zero-backend Darkroom Showcase & R1–R4 Physical Solver X-Ray Lab (GitHub Pages)
 └── docs/
@@ -125,7 +125,7 @@ open apps/ios/FolioZeroApp/FolioZeroApp.xcodeproj
 # Select an iOS 17+ Simulator (e.g. iPhone 17 Pro / Pro Max) and press Cmd+R.
 ```
 
-### 2. Run the Full Cross-Stack Verification Gate (182 Tests + 18 Chaos Checks)
+### 2. Run the Full Cross-Stack Verification Gate (189 Tests + 18 Chaos Checks)
 
 ```bash
 pnpm install
@@ -134,7 +134,7 @@ swift test --package-path apps/ios/FolioZeroKit
 ```
 
 - `pnpm run verify` executes `check:spec` (5 schemas, golden sessions, 18 chaos blocks, 3-way registry diff), `check:inspector`, `test:checks` (12/12), `test:inspector` (7/7), and `test:server` (17/17).
-- `swift test` executes all **146/146** `FolioZeroKit` native SwiftPM tests (zero warnings).
+- `swift test` executes all **153/153** `FolioZeroKit` native SwiftPM tests (zero warnings).
 
 ### 3. Open the Zero-Backend Web Protocol Inspector
 

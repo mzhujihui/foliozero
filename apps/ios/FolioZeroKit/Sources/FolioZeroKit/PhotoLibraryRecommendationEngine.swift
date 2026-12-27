@@ -170,19 +170,22 @@ public struct PhotoOriginalFetchResult: Sendable {
     public let fileExtension: String
     public let isInCloudOnly: Bool
     public let cancelled: Bool
+    public let hasError: Bool
 
     public init(
         localIdentifier: String,
         imageData: Data?,
         fileExtension: String = "jpg",
         isInCloudOnly: Bool = false,
-        cancelled: Bool = false
+        cancelled: Bool = false,
+        hasError: Bool = false
     ) {
         self.localIdentifier = localIdentifier
         self.imageData = imageData
         self.fileExtension = fileExtension
         self.isInCloudOnly = isInCloudOnly
         self.cancelled = cancelled
+        self.hasError = hasError
     }
 }
 
@@ -491,10 +494,30 @@ public final class RecommendationLocalPreferenceStore: @unchecked Sendable {
 // MARK: - Provider Protocol (Cross-Platform Abstraction for macOS SwiftPM Tests & iOS PhotoKit)
 
 public enum PhotoOriginalAvailability: Sendable, Equatable {
-    case locallyAvailable
+    case localReady
     case cloudOnly
     case unavailable
     case cancelled
+}
+
+/// Result of Stage 3A local-only original probing.
+/// When a local original is already retrieved via Apple's public non-network API,
+/// it may be staged to a temporary file so Stage 3C reuses those bytes without
+/// a redundant PhotoKit read or hoarding full originals in RAM.
+public struct PhotoOriginalProbeOutcome: Sendable, Equatable {
+    public let availability: PhotoOriginalAvailability
+    public let stagedFileURL: URL?
+    public let fileExtension: String
+
+    public init(
+        availability: PhotoOriginalAvailability,
+        stagedFileURL: URL? = nil,
+        fileExtension: String = "jpg"
+    ) {
+        self.availability = availability
+        self.stagedFileURL = stagedFileURL
+        self.fileExtension = fileExtension
+    }
 }
 
 public protocol PhotoLibraryRecommendationProvider: AnyObject, Sendable {
@@ -509,6 +532,11 @@ public protocol PhotoLibraryRecommendationProvider: AnyObject, Sendable {
     ) async -> PhotoThumbnailFetchResult
     /// Lightweight availability check (zero full-image buffer retention) to separate local originals vs iCloud-only assets.
     func checkOriginalAvailability(localIdentifier: String) async -> PhotoOriginalAvailability
+    /// Probes local original availability and optionally stages already-read local bytes to disk for Stage 3C reuse.
+    func probeOriginalForImport(
+        localIdentifier: String,
+        stagingDirectory: URL
+    ) async -> PhotoOriginalProbeOutcome
     /// Fetches original image bytes for Stage 3 import. `allowNetwork` is false during fast local pre-check.
     func fetchOriginalImageData(
         localIdentifier: String,
@@ -523,9 +551,55 @@ public extension PhotoLibraryRecommendationProvider {
     func checkOriginalAvailability(localIdentifier: String) async -> PhotoOriginalAvailability {
         let res = await fetchOriginalImageData(localIdentifier: localIdentifier, allowNetwork: false)
         if res.cancelled { return .cancelled }
-        if let data = res.imageData, !data.isEmpty { return .locallyAvailable }
+        if let data = res.imageData, !data.isEmpty { return .localReady }
         if res.isInCloudOnly { return .cloudOnly }
         return .unavailable
+    }
+
+    func probeOriginalForImport(
+        localIdentifier: String,
+        stagingDirectory: URL
+    ) async -> PhotoOriginalProbeOutcome {
+        let availability = await checkOriginalAvailability(localIdentifier: localIdentifier)
+        return PhotoOriginalProbeOutcome(availability: availability)
+    }
+
+    /// Public-API local-only probe that writes fetched compressed bytes directly to a temporary staging file
+    /// (zero pixel decoding, zero RAM retention across batch items) so Stage 3C can reuse the staged file.
+    func probeLocalOriginalAndStage(
+        localIdentifier: String,
+        stagingDirectory: URL
+    ) async -> PhotoOriginalProbeOutcome {
+        let res = await fetchOriginalImageData(localIdentifier: localIdentifier, allowNetwork: false)
+        if res.cancelled {
+            return PhotoOriginalProbeOutcome(availability: .cancelled)
+        }
+        if let data = res.imageData, !data.isEmpty {
+            let safeExt = res.fileExtension.isEmpty ? "jpg" : res.fileExtension
+            do {
+                try FileManager.default.createDirectory(
+                    at: stagingDirectory,
+                    withIntermediateDirectories: true
+                )
+                let stagedURL = stagingDirectory.appendingPathComponent("\(UUID().uuidString).\(safeExt)")
+                try data.write(to: stagedURL, options: [.atomic])
+                return PhotoOriginalProbeOutcome(
+                    availability: .localReady,
+                    stagedFileURL: stagedURL,
+                    fileExtension: safeExt
+                )
+            } catch {
+                return PhotoOriginalProbeOutcome(
+                    availability: .localReady,
+                    stagedFileURL: nil,
+                    fileExtension: safeExt
+                )
+            }
+        }
+        if res.isInCloudOnly {
+            return PhotoOriginalProbeOutcome(availability: .cloudOnly)
+        }
+        return PhotoOriginalProbeOutcome(availability: .unavailable)
     }
 }
 
@@ -1259,9 +1333,15 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
     private var importGeneration: UInt64 = 0
 
     private var activeScanTask: Task<Void, Never>?
+    private var activeScanTaskToken: UUID?
+    private var pendingForegroundRefreshTask: Task<Void, Never>?
+    private var pendingForegroundRefreshToken: UUID?
     private var activeImportTask: Task<Void, Never>?
     private var cloudChoiceContinuation: CheckedContinuation<CloudImportDecision, Never>?
     private var isObservingChanges: Bool = false
+    private var hasValidatedCurrentForegroundSession: Bool = false
+    private var activeScanStartStatus: PhotoRecommendationAccessStatus?
+    private let foregroundRefreshDebounceNanoseconds: UInt64
 
     public enum CloudImportDecision: Sendable {
         case downloadFromCloud
@@ -1272,7 +1352,8 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
     public init(
         provider: PhotoLibraryRecommendationProvider? = nil,
         selfExportLedger: SelfExportLedger = .shared,
-        prefStore: RecommendationLocalPreferenceStore = .shared
+        prefStore: RecommendationLocalPreferenceStore = .shared,
+        foregroundRefreshDebounceNanoseconds: UInt64 = 150_000_000
     ) {
         let resolvedProvider: PhotoLibraryRecommendationProvider
         if let provider {
@@ -1287,6 +1368,7 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
         self.provider = resolvedProvider
         self.selfExportLedger = selfExportLedger
         self.prefStore = prefStore
+        self.foregroundRefreshDebounceNanoseconds = foregroundRefreshDebounceNanoseconds
 
         // Read current status passively WITHOUT EVER prompting on cold start!
         let initialStatus = resolvedProvider.currentAuthorizationStatus()
@@ -1306,42 +1388,132 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
         return thumbnailCache[localIdentifier]
     }
 
-    // MARK: - Lifecycle & Foreground/Background Privacy Masking
+    private var hasMissingCoverThumbnail: Bool {
+        cards.contains { thumbnailCache[$0.coverLocalIdentifier] == nil }
+    }
 
-    /// Called on app appear / return to foreground. NEVER prompts for authorization.
-    public func handleForegroundActive() {
-        isMaskedInBackground = false
-        let freshStatus = provider.currentAuthorizationStatus()
-        let wasReadable = accessStatus.canReadLibrary
-        accessStatus = freshStatus
-
-        if !freshStatus.canReadLibrary {
-            // Permission revoked or denied externally: immediately purge all cached recommendations & thumbnails
-            if wasReadable || !cards.isEmpty || !thumbnailCache.isEmpty {
-                permissionGeneration &+= 1
-                purgeInMemoryRecommendations(disablePreference: false)
+    /// Awaits any coalesced foreground refresh and active scan task until idle (used by deterministic tests).
+    internal func waitForForegroundRefreshIdle() async {
+        while pendingForegroundRefreshTask != nil || activeScanTask != nil {
+            if let pending = pendingForegroundRefreshTask {
+                await pending.value
             }
-            stopObservingLibraryIfNeeded()
-            return
-        }
-
-        if isFeatureEnabled {
-            startObservingLibraryIfNeeded()
-            if cards.isEmpty && !isScanning {
-                refreshRecommendations()
+            if let scan = activeScanTask {
+                await scan.value
             }
         }
     }
 
-    /// Masks private recommendation cards & purges volatile thumbnails when entering background/inactive.
+    // MARK: - Lifecycle & Foreground/Background Privacy Masking
+
+    /// Called on app appear / return to active foreground. NEVER prompts for authorization.
+    public func handleForegroundActive() {
+        let wasMasked = isMaskedInBackground
+        isMaskedInBackground = false
+        let previousStatus = accessStatus
+        let freshStatus = provider.currentAuthorizationStatus()
+        let statusChanged = (freshStatus != previousStatus)
+        accessStatus = freshStatus
+
+        if !freshStatus.canReadLibrary {
+            // Permission revoked or denied externally: immediately purge all cached recommendations & thumbnails
+            if previousStatus.canReadLibrary || !cards.isEmpty || !thumbnailCache.isEmpty || statusChanged {
+                permissionGeneration &+= 1
+                purgeInMemoryRecommendations(disablePreference: false)
+            }
+            hasValidatedCurrentForegroundSession = false
+            stopObservingLibraryIfNeeded()
+            return
+        }
+
+        if statusChanged {
+            // Authorization tier changed (e.g. .authorized -> .limited downgrade):
+            // invalidate any previously scanned cards before re-validating visible assets.
+            permissionGeneration &+= 1
+            invalidateRecommendationsForRevalidation()
+        } else if wasMasked {
+            // Returning from background/inactive: never show pre-background stale cards or blank covers.
+            hasValidatedCurrentForegroundSession = false
+            if !cards.isEmpty || hasMissingCoverThumbnail {
+                cards = []
+                thumbnailCache.removeAll()
+                emptyStateMessage = nil
+            }
+        }
+
+        guard isFeatureEnabled else { return }
+        startObservingLibraryIfNeeded()
+
+        let needsRefresh = !hasValidatedCurrentForegroundSession || hasMissingCoverThumbnail
+        guard needsRefresh else { return }
+
+        // If a scan for the current authorization status is already in flight and no fresh invalidation happened,
+        // let it finish instead of cancelling and rescanning redundantly.
+        if isScanning && activeScanStartStatus == freshStatus && !statusChanged && !wasMasked {
+            return
+        }
+        scheduleCoalescedForegroundRefresh()
+    }
+
+    /// Masks private recommendation cards & invalidates stale recommendations + volatile thumbnails when leaving foreground.
     public func handleSceneBackgrounded() {
         isMaskedInBackground = true
-        // Cancel any in-flight scan so background CPU/memory stays 0
+        hasValidatedCurrentForegroundSession = false
+        // Cancel any in-flight scan or coalesced foreground refresh so background CPU/memory stays 0
         scanGeneration &+= 1
+        pendingForegroundRefreshTask?.cancel()
+        pendingForegroundRefreshTask = nil
+        pendingForegroundRefreshToken = nil
         activeScanTask?.cancel()
         activeScanTask = nil
+        activeScanTaskToken = nil
+        activeScanStartStatus = nil
         isScanning = false
+        cards = []
         thumbnailCache.removeAll()
+        emptyStateMessage = nil
+    }
+
+    private func invalidateRecommendationsForRevalidation() {
+        hasValidatedCurrentForegroundSession = false
+        scanGeneration &+= 1
+        pendingForegroundRefreshTask?.cancel()
+        pendingForegroundRefreshTask = nil
+        pendingForegroundRefreshToken = nil
+        activeScanTask?.cancel()
+        activeScanTask = nil
+        activeScanTaskToken = nil
+        activeScanStartStatus = nil
+        isScanning = false
+        cards = []
+        thumbnailCache.removeAll()
+        emptyStateMessage = nil
+    }
+
+    private func scheduleCoalescedForegroundRefresh() {
+        pendingForegroundRefreshTask?.cancel()
+        let debounceNanos = foregroundRefreshDebounceNanoseconds
+        let myPermGen = permissionGeneration
+        let token = UUID()
+        pendingForegroundRefreshToken = token
+        pendingForegroundRefreshTask = Task { [weak self] in
+            if debounceNanos > 0 {
+                try? await Task.sleep(nanoseconds: debounceNanos)
+            }
+            guard let self else { return }
+            if self.pendingForegroundRefreshToken == token {
+                self.pendingForegroundRefreshTask = nil
+                self.pendingForegroundRefreshToken = nil
+            }
+            guard !Task.isCancelled,
+                  !self.isMaskedInBackground,
+                  self.isFeatureEnabled,
+                  myPermGen == self.permissionGeneration
+            else {
+                return
+            }
+            self.refreshRecommendations()
+        }
     }
 
     // MARK: - Explicit User-Initiated Authorization (Never Called on Cold Launch)
@@ -1417,26 +1589,49 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
     // MARK: - Stage 1 + Stage 2 Foreground Scan (Bounded 300 -> Max 900, Concurrency 2, Zero Network)
 
     public func refreshRecommendations() {
+        pendingForegroundRefreshTask?.cancel()
+        pendingForegroundRefreshTask = nil
+        pendingForegroundRefreshToken = nil
         activeScanTask?.cancel()
+        let token = UUID()
+        activeScanTaskToken = token
         activeScanTask = Task { [weak self] in
             await self?.performRecommendationScan()
+            guard let self, self.activeScanTaskToken == token else { return }
+            self.activeScanTask = nil
+            self.activeScanTaskToken = nil
         }
     }
 
     public func performRecommendationScan() async {
+        pendingForegroundRefreshTask?.cancel()
+        pendingForegroundRefreshTask = nil
+        pendingForegroundRefreshToken = nil
+
         let freshStatus = provider.currentAuthorizationStatus()
         accessStatus = freshStatus
 
-        guard freshStatus.canReadLibrary, isFeatureEnabled else {
-            purgeInMemoryRecommendations(disablePreference: false)
+        guard freshStatus.canReadLibrary, isFeatureEnabled, !isMaskedInBackground else {
+            if !freshStatus.canReadLibrary || !isFeatureEnabled {
+                purgeInMemoryRecommendations(disablePreference: false)
+            }
             return
         }
 
         scanGeneration &+= 1
         let myScanGen = scanGeneration
         let myPermGen = permissionGeneration
+        let startStatus = freshStatus
+        activeScanStartStatus = startStatus
         isScanning = true
         emptyStateMessage = nil
+
+        defer {
+            if myScanGen == scanGeneration {
+                isScanning = false
+                activeScanStartStatus = nil
+            }
+        }
 
         let exportedIds = selfExportLedger.allExportedIdentifiers()
         let dismissedIds = prefStore.dismissedClusterIds()
@@ -1523,16 +1718,28 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
               myScanGen == scanGeneration,
               myPermGen == permissionGeneration,
               isFeatureEnabled,
+              !isMaskedInBackground,
               postStatus.canReadLibrary
         else {
-            if myScanGen == scanGeneration { isScanning = false }
+            return
+        }
+
+        if postStatus != startStatus {
+            // Authorization tier changed mid-scan (e.g. .authorized -> .limited downgrade):
+            // discard results scanned under the previous tier and re-validate cleanly.
+            accessStatus = postStatus
+            permissionGeneration &+= 1
+            invalidateRecommendationsForRevalidation()
+            scheduleCoalescedForegroundRefresh()
             return
         }
 
         accessStatus = postStatus
         cards = verifiedCards
         thumbnailCache = newThumbCache
+        hasValidatedCurrentForegroundSession = true
         isScanning = false
+        activeScanStartStatus = nil
 
         if verifiedCards.isEmpty {
             if postStatus == .limited && totalFetchedRawCount == 0 {
@@ -1624,6 +1831,28 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
         let targetIds = Array(card.assetLocalIdentifiers.prefix(PhotoRecommendationClusterer.maxImportSelectionCount))
         guard !targetIds.isEmpty else { return false }
 
+        let probeStagingDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZeroImportStaging", isDirectory: true)
+            .appendingPathComponent("rec-probe-\(UUID().uuidString)", isDirectory: true)
+        var stagedFilesByAssetId: [String: (url: URL, fileExtension: String)] = [:]
+        var handedOffStagedURLs: Set<URL> = []
+
+        let cleanupUnclaimedStagingFiles: () -> Void = {
+            for (_, staged) in stagedFilesByAssetId where !handedOffStagedURLs.contains(staged.url) {
+                try? FileManager.default.removeItem(at: staged.url)
+            }
+            if handedOffStagedURLs.isEmpty {
+                try? FileManager.default.removeItem(at: probeStagingDir)
+            }
+        }
+
+        let handleRevokedDuringImport: (PhotoRecommendationAccessStatus) -> Void = { revokedStatus in
+            self.accessStatus = revokedStatus
+            self.permissionGeneration &+= 1
+            self.purgeInMemoryRecommendations(disablePreference: false)
+            self.stopObservingLibraryIfNeeded()
+        }
+
         activeImportProgress = RecommendationImportProgress(
             cardId: card.id,
             cardTitle: card.title,
@@ -1633,22 +1862,27 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
         )
 
         defer {
+            cleanupUnclaimedStagingFiles()
             if myImportGen == importGeneration {
                 activeImportProgress = nil
             }
         }
 
-        // Phase 3A: Zero-buffer availability pass (0 network, 0 retained raw image bytes)
-        // to separate local originals vs iCloud-only assets without hoarding up to 18 full originals in RAM.
+        // Phase 3A: Public-API local-only availability pass (0 network, 0 retained raw image bytes in RAM)
+        // to separate local originals vs iCloud-only assets while optionally staging already-read local bytes to disk.
         var localReadyIds: [String] = []
         var cloudOnlyIds: [String] = []
         var unavailableCount = 0
 
         for (idx, assetId) in targetIds.enumerated() {
+            let liveStatus = provider.currentAuthorizationStatus()
+            if !liveStatus.canReadLibrary {
+                handleRevokedDuringImport(liveStatus)
+                return false
+            }
             guard !Task.isCancelled,
                   myImportGen == importGeneration,
-                  myPermGen == permissionGeneration,
-                  provider.currentAuthorizationStatus().canReadLibrary
+                  myPermGen == permissionGeneration
             else {
                 return false
             }
@@ -1663,12 +1897,29 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
                 pendingCloudCount: cloudOnlyIds.count
             )
 
-            let availability = await provider.checkOriginalAvailability(localIdentifier: assetId)
-            switch availability {
-            case .cancelled:
+            let probeOutcome = await provider.probeOriginalForImport(
+                localIdentifier: assetId,
+                stagingDirectory: probeStagingDir
+            )
+            let postProbeStatus = provider.currentAuthorizationStatus()
+            if !postProbeStatus.canReadLibrary {
+                if let stagedURL = probeOutcome.stagedFileURL {
+                    try? FileManager.default.removeItem(at: stagedURL)
+                }
+                handleRevokedDuringImport(postProbeStatus)
                 return false
-            case .locallyAvailable:
+            }
+            switch probeOutcome.availability {
+            case .cancelled:
+                if let stagedURL = probeOutcome.stagedFileURL {
+                    try? FileManager.default.removeItem(at: stagedURL)
+                }
+                return false
+            case .localReady:
                 localReadyIds.append(assetId)
+                if let stagedURL = probeOutcome.stagedFileURL {
+                    stagedFilesByAssetId[assetId] = (stagedURL, probeOutcome.fileExtension)
+                }
             case .cloudOnly:
                 cloudOnlyIds.append(assetId)
             case .unavailable:
@@ -1676,10 +1927,14 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
             }
         }
 
+        let preChoiceStatus = provider.currentAuthorizationStatus()
+        if !preChoiceStatus.canReadLibrary {
+            handleRevokedDuringImport(preChoiceStatus)
+            return false
+        }
         guard !Task.isCancelled,
               myImportGen == importGeneration,
-              myPermGen == permissionGeneration,
-              provider.currentAuthorizationStatus().canReadLibrary
+              myPermGen == permissionGeneration
         else {
             return false
         }
@@ -1700,14 +1955,28 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
                 isAwaitingCloudChoice: true
             )
 
-            let decision: CloudImportDecision = await withCheckedContinuation { cont in
-                self.cloudChoiceContinuation = cont
+            let decision: CloudImportDecision = await withTaskCancellationHandler {
+                await withCheckedContinuation { cont in
+                    if Task.isCancelled || myImportGen != self.importGeneration || myPermGen != self.permissionGeneration {
+                        cont.resume(returning: .cancel)
+                        return
+                    }
+                    self.cloudChoiceContinuation = cont
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    self?.resolveCloudImportChoice(.cancel)
+                }
             }
 
+            let postChoiceStatus = provider.currentAuthorizationStatus()
+            if !postChoiceStatus.canReadLibrary {
+                handleRevokedDuringImport(postChoiceStatus)
+                return false
+            }
             guard !Task.isCancelled,
                   myImportGen == importGeneration,
-                  myPermGen == permissionGeneration,
-                  provider.currentAuthorizationStatus().canReadLibrary
+                  myPermGen == permissionGeneration
             else {
                 return false
             }
@@ -1722,10 +1991,14 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
             }
         }
 
+        let preStreamStatus = provider.currentAuthorizationStatus()
+        if !preStreamStatus.canReadLibrary {
+            handleRevokedDuringImport(preStreamStatus)
+            return false
+        }
         guard !Task.isCancelled,
               myImportGen == importGeneration,
-              myPermGen == permissionGeneration,
-              provider.currentAuthorizationStatus().canReadLibrary
+              myPermGen == permissionGeneration
         else {
             return false
         }
@@ -1754,13 +2027,31 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
         }
 
         // Phase 3C: True bounded-concurrency streaming import (<= 2 concurrent originals in flight).
-        // Each photo is fetched on demand, downsampled to a <=2048px Display P3 working copy, written to disk,
-        // and its raw buffer released immediately — NEVER hoarding all 18 originals in memory!
+        // Local originals already staged during Phase 3A are reused directly via `.file(..., removeAfterUse: true)`
+        // without re-reading from PhotoKit or hoarding raw buffers in RAM.
         let providerRef = self.provider
         let streamingSources: [StreamingImportItemSource] = scheduledTargets.enumerated().map { idx, target in
             let cachedThumb = self.cachedThumbnail(for: target.localIdentifier)
             let fastPreview: (@Sendable () async -> CGImage?)? = cachedThumb.map { thumb in
                 { @Sendable in thumb }
+            }
+            if let staged = stagedFilesByAssetId[target.localIdentifier] {
+                handedOffStagedURLs.insert(staged.url)
+                let stagedURL = staged.url
+                return StreamingImportItemSource(
+                    originalIndex: idx,
+                    fileExtension: staged.fileExtension,
+                    loadItem: {
+                        guard !Task.isCancelled,
+                              providerRef.currentAuthorizationStatus().canReadLibrary
+                        else {
+                            try? FileManager.default.removeItem(at: stagedURL)
+                            return .failed
+                        }
+                        return .file(stagedURL, removeAfterUse: true)
+                    },
+                    loadFastLocalPreview: fastPreview
+                )
             }
             return StreamingImportItemSource(
                 originalIndex: idx,
@@ -1797,6 +2088,7 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
             externalFailedCount: unavailableCount
         )
         await importTask.value
+        try? FileManager.default.removeItem(at: probeStagingDir)
 
         guard !Task.isCancelled,
               myImportGen == importGeneration,
@@ -1821,8 +2113,14 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
     // MARK: - Helpers
 
     private func purgeInMemoryRecommendations(disablePreference: Bool) {
+        hasValidatedCurrentForegroundSession = false
+        pendingForegroundRefreshTask?.cancel()
+        pendingForegroundRefreshTask = nil
+        pendingForegroundRefreshToken = nil
         activeScanTask?.cancel()
         activeScanTask = nil
+        activeScanTaskToken = nil
+        activeScanStartStatus = nil
         isScanning = false
         cards = []
         thumbnailCache.removeAll()
@@ -1838,10 +2136,14 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
         isObservingChanges = true
         provider.startObservingLibraryChanges { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self, self.isFeatureEnabled, !self.isMaskedInBackground else { return }
-                self.handleForegroundActive()
-                if self.accessStatus.canReadLibrary && self.isFeatureEnabled {
-                    self.refreshRecommendations()
+                guard let self, self.isFeatureEnabled else { return }
+                self.hasValidatedCurrentForegroundSession = false
+                guard !self.isMaskedInBackground else { return }
+                let freshStatus = self.provider.currentAuthorizationStatus()
+                if freshStatus != self.accessStatus || !freshStatus.canReadLibrary {
+                    self.handleForegroundActive()
+                } else {
+                    self.scheduleCoalescedForegroundRefresh()
                 }
             }
         }
@@ -2037,36 +2339,35 @@ public final class SystemPhotoLibraryRecommendationProvider: NSObject, PhotoLibr
     }
 
     public func checkOriginalAvailability(localIdentifier: String) async -> PhotoOriginalAvailability {
-        guard currentAuthorizationStatus().canReadLibrary else {
+        guard !Task.isCancelled, currentAuthorizationStatus().canReadLibrary else {
             return .cancelled
         }
-        let assets = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
-        guard let asset = assets.firstObject else {
-            return .unavailable
-        }
-        // Zero-byte metadata probe via PHAssetResource so checking 18 items never allocates raw image buffers.
-        let resources = PHAssetResource.assetResources(for: asset)
-        let primaryResource = resources.first(where: { $0.type == .fullSizePhoto })
-            ?? resources.first(where: { $0.type == .photo })
-            ?? resources.first
-        if let primaryResource,
-           let locallyAvailable = primaryResource.value(forKey: "locallyAvailable") as? Bool
-        {
-            return locallyAvailable ? .locallyAvailable : .cloudOnly
-        }
-        // Fallback when OS omits KVC flag: lightweight local-only check without retaining bytes
+        // Strictly public PhotoKit API (isNetworkAccessAllowed = false); never uses private KVC keys.
         let probe = await fetchOriginalImageData(localIdentifier: localIdentifier, allowNetwork: false)
         if probe.cancelled { return .cancelled }
-        if let data = probe.imageData, !data.isEmpty { return .locallyAvailable }
+        if let data = probe.imageData, !data.isEmpty { return .localReady }
         if probe.isInCloudOnly { return .cloudOnly }
         return .unavailable
+    }
+
+    public func probeOriginalForImport(
+        localIdentifier: String,
+        stagingDirectory: URL
+    ) async -> PhotoOriginalProbeOutcome {
+        guard !Task.isCancelled, currentAuthorizationStatus().canReadLibrary else {
+            return PhotoOriginalProbeOutcome(availability: .cancelled)
+        }
+        return await probeLocalOriginalAndStage(
+            localIdentifier: localIdentifier,
+            stagingDirectory: stagingDirectory
+        )
     }
 
     public func fetchOriginalImageData(
         localIdentifier: String,
         allowNetwork: Bool
     ) async -> PhotoOriginalFetchResult {
-        guard currentAuthorizationStatus().canReadLibrary else {
+        guard !Task.isCancelled, currentAuthorizationStatus().canReadLibrary else {
             return PhotoOriginalFetchResult(localIdentifier: localIdentifier, imageData: nil, cancelled: true)
         }
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
@@ -2080,35 +2381,106 @@ public final class SystemPhotoLibraryRecommendationProvider: NSObject, PhotoLibr
         options.isNetworkAccessAllowed = allowNetwork
         options.isSynchronous = false
 
-        return await withCheckedContinuation { continuation in
+        final class RequestState: @unchecked Sendable {
+            let lock = NSLock()
             var resumed = false
-            let resumeLock = NSLock()
-            imageManager.requestImageDataAndOrientation(for: asset, options: options) { data, dataUTI, _, info in
-                resumeLock.lock()
-                defer { resumeLock.unlock() }
-                guard !resumed else { return }
-                resumed = true
+            var requestID: PHImageRequestID = PHInvalidImageRequestID
+            var continuation: CheckedContinuation<PhotoOriginalFetchResult, Never>?
+        }
 
-                let cancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
-                let inCloud = (info?[PHImageResultIsInCloudKey] as? Bool) ?? false
-                let ext: String = {
-                    if let uti = dataUTI?.lowercased() {
-                        if uti.contains("heic") || uti.contains("heif") { return "heic" }
-                        if uti.contains("png") { return "png" }
-                    }
-                    return "jpg"
-                }()
+        let state = RequestState()
+        let imageManagerRef = self.imageManager
 
-                continuation.resume(
-                    returning: PhotoOriginalFetchResult(
-                        localIdentifier: localIdentifier,
-                        imageData: cancelled ? nil : data,
-                        fileExtension: ext,
-                        isInCloudOnly: (data == nil) && inCloud,
-                        cancelled: cancelled
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                state.lock.lock()
+                if Task.isCancelled {
+                    state.resumed = true
+                    state.lock.unlock()
+                    continuation.resume(
+                        returning: PhotoOriginalFetchResult(
+                            localIdentifier: localIdentifier,
+                            imageData: nil,
+                            cancelled: true
+                        )
                     )
-                )
+                    return
+                }
+                state.continuation = continuation
+                state.lock.unlock()
+
+                let reqID = imageManagerRef.requestImageDataAndOrientation(for: asset, options: options) { data, dataUTI, _, info in
+                    state.lock.lock()
+                    guard !state.resumed else {
+                        state.lock.unlock()
+                        return
+                    }
+                    state.resumed = true
+                    let cont = state.continuation
+                    state.continuation = nil
+                    state.lock.unlock()
+
+                    let cancelledFlag = (info?[PHImageCancelledKey] as? Bool) ?? false
+                    let inCloudFlag = (info?[PHImageResultIsInCloudKey] as? Bool) ?? false
+                    let error = info?[PHImageErrorKey] as? NSError
+                    let isCancelledError = (error?.domain == NSCocoaErrorDomain && error?.code == NSUserCancelledError)
+                        || (error?.domain == PHPhotosErrorDomain && error?.code == PHPhotosError.userCancelled.rawValue)
+                    let cancelled = cancelledFlag || isCancelledError
+                    let isNetworkRequiredError = (error?.domain == PHPhotosErrorDomain
+                        && error?.code == PHPhotosError.networkAccessRequired.rawValue)
+
+                    let usableData: Data? = (!cancelled && error == nil && (data?.isEmpty == false)) ? data : nil
+                    let isCloudOnly = (usableData == nil) && !cancelled && (inCloudFlag || isNetworkRequiredError)
+                    let ext: String = {
+                        if let uti = dataUTI?.lowercased() {
+                            if uti.contains("heic") || uti.contains("heif") { return "heic" }
+                            if uti.contains("png") { return "png" }
+                        }
+                        return "jpg"
+                    }()
+
+                    cont?.resume(
+                        returning: PhotoOriginalFetchResult(
+                            localIdentifier: localIdentifier,
+                            imageData: usableData,
+                            fileExtension: ext,
+                            isInCloudOnly: isCloudOnly,
+                            cancelled: cancelled,
+                            hasError: error != nil && !cancelled && !isCloudOnly
+                        )
+                    )
+                }
+
+                state.lock.lock()
+                state.requestID = reqID
+                let shouldCancelNow = state.resumed
+                state.lock.unlock()
+                if shouldCancelNow && reqID != PHInvalidImageRequestID {
+                    imageManagerRef.cancelImageRequest(reqID)
+                }
             }
+        } onCancel: {
+            state.lock.lock()
+            let reqID = state.requestID
+            let cont: CheckedContinuation<PhotoOriginalFetchResult, Never>?
+            if !state.resumed {
+                state.resumed = true
+                cont = state.continuation
+                state.continuation = nil
+            } else {
+                cont = nil
+            }
+            state.lock.unlock()
+            if reqID != PHInvalidImageRequestID {
+                imageManagerRef.cancelImageRequest(reqID)
+            }
+            cont?.resume(
+                returning: PhotoOriginalFetchResult(
+                    localIdentifier: localIdentifier,
+                    imageData: nil,
+                    cancelled: true
+                )
+            )
         }
     }
 

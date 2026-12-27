@@ -164,7 +164,10 @@ public struct FolioGalleryWallView: View {
                         savedWorksStaggeredWall
                     } else {
                         freshInstallShowcaseWall
-                        if recommendationController.accessStatus.canReadLibrary && recommendationController.isFeatureEnabled && !recommendationController.cards.isEmpty {
+                        if recommendationController.accessStatus.canReadLibrary
+                            && recommendationController.isFeatureEnabled
+                            && !recommendationController.isMaskedInBackground
+                            && !recommendationController.cards.isEmpty {
                             filmCanisterRecommendationSection
                         }
                     }
@@ -565,7 +568,9 @@ public struct FolioGalleryWallView: View {
 
     @ViewBuilder
     private var filmCanisterRecommendationSection: some View {
-        let canRead = recommendationController.accessStatus.canReadLibrary && recommendationController.isFeatureEnabled
+        let canRead = recommendationController.accessStatus.canReadLibrary
+            && recommendationController.isFeatureEnabled
+            && !recommendationController.isMaskedInBackground
         if canRead && !recommendationController.cards.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
