@@ -216,6 +216,56 @@ public struct DeckSeamlessFlipAnchor: Equatable, Hashable, Sendable, Identifiabl
     }
 }
 
+/// One-shot share-whole-book request emitted from read-only Flip Preview, carrying exact artifact identity & generation.
+/// Root view MUST wait for `fullScreenCover(onDismiss:)` before validating identity and opening the system share sheet.
+public struct DeckFlipShareRequest: Equatable, Sendable {
+    public let id: UUID
+    public let projectId: String
+    public let outputIdentity: String
+    public let generation: UInt64
+
+    public init(
+        id: UUID = UUID(),
+        projectId: String,
+        outputIdentity: String,
+        generation: UInt64
+    ) {
+        self.id = id
+        self.projectId = projectId
+        self.outputIdentity = outputIdentity
+        self.generation = generation
+    }
+}
+
+/// Pure validation helper confirming whether a `DeckFlipShareRequest` still matches the live project & output identity.
+public enum DeckFlipShareValidator {
+    public enum ValidationResult: Equatable, Sendable {
+        case valid
+        case stale(message: String)
+        case forbiddenDemo
+    }
+
+    public static func validate(
+        request: DeckFlipShareRequest,
+        currentProjectId: String,
+        currentPublishMode: PublishMode,
+        currentOutputIdentity: String,
+        isReadOnlyDemo: Bool
+    ) -> ValidationResult {
+        guard !isReadOnlyDemo else {
+            return .forbiddenDemo
+        }
+        guard request.projectId == currentProjectId,
+              currentPublishMode == .xiaohongshuCarousel,
+              !request.outputIdentity.isEmpty,
+              request.outputIdentity == currentOutputIdentity
+        else {
+            return .stale(message: "作品已更新，请重新试翻")
+        }
+        return .valid
+    }
+}
+
 /// Pure pixel-aligned horizontal geometry for the read-only seamless flip preview.
 /// Cross-spread halves always share exact 0pt seam spacing on integer physical pixel boundaries;
 /// non-spread pages are separated by a restrained 8pt darkroom breathing gap.
@@ -277,6 +327,147 @@ public struct DeckSeamlessFlipLayout: Equatable, Sendable {
             segments: segments,
             totalPages: outputs.count
         )
+    }
+
+    /// Builds a read-only flip layout directly from precomputed segments (used by legacy multi-page decks without cross-spread semantics).
+    public static func build(
+        segments: [DeckSeamlessFlipSegment],
+        totalPages: Int,
+        viewportSize: CGSize,
+        displayScale: CGFloat
+    ) -> DeckSeamlessFlipLayout {
+        let safeScale = max(1.0, displayScale)
+        let availW = max(160.0, viewportSize.width)
+        let availH = max(160.0, viewportSize.height)
+        let rawW = min(max(120.0, availW - minHorizontalMargin * 2.0), availH * 0.75)
+        let pxWMultipleOf3 = max(120.0 * safeScale, floor((rawW * safeScale) / 3.0) * 3.0)
+        let alignedW = pxWMultipleOf3 / safeScale
+        let pxH = (pxWMultipleOf3 / 3.0) * 4.0
+        let alignedH = pxH / safeScale
+        return DeckSeamlessFlipLayout(
+            pageWidth: alignedW,
+            pageHeight: alignedH,
+            displayScale: safeScale,
+            segments: segments,
+            totalPages: totalPages
+        )
+    }
+
+    /// Physical scrubber segment representation:
+    /// Ordinary page has physical weight 1.0 (1 anchor); cross-spread has physical weight 2.0 divided into 3 sub-zones (left/seam/right).
+    public struct ScrubberSegmentSpec: Equatable, Sendable, Identifiable {
+        public let id: String
+        public let isSpread: Bool
+        public let weight: CGFloat
+        public let anchorIndices: [Int]
+        public let normalizedRange: ClosedRange<CGFloat>
+    }
+
+    /// Maps segments to normalized physical track ranges `[0...1]` (cross-spread wide bar = 2× ordinary bar, split into 3 anchor zones).
+    public var scrubberSegments: [ScrubberSegmentSpec] {
+        guard !segments.isEmpty else { return [] }
+        let totalWeight: CGFloat = segments.reduce(0) { acc, seg in
+            switch seg {
+            case .single: return acc + 1.0
+            case .crossSpread: return acc + 2.0
+            }
+        }
+        guard totalWeight > 0 else { return [] }
+        var specs: [ScrubberSegmentSpec] = []
+        var cursorWeight: CGFloat = 0
+        var anchorCursor = 0
+        for seg in segments {
+            switch seg {
+            case .single(let pIdx):
+                let start = cursorWeight / totalWeight
+                let end = (cursorWeight + 1.0) / totalWeight
+                specs.append(ScrubberSegmentSpec(
+                    id: "scrub_single_\(pIdx)",
+                    isSpread: false,
+                    weight: 1.0,
+                    anchorIndices: [anchorCursor],
+                    normalizedRange: start...end
+                ))
+                cursorWeight += 1.0
+                anchorCursor += 1
+            case .crossSpread(let l, let r, _):
+                let start = cursorWeight / totalWeight
+                let end = (cursorWeight + 2.0) / totalWeight
+                specs.append(ScrubberSegmentSpec(
+                    id: "scrub_spread_\(l)_\(r)",
+                    isSpread: true,
+                    weight: 2.0,
+                    anchorIndices: [anchorCursor, anchorCursor + 1, anchorCursor + 2],
+                    normalizedRange: start...end
+                ))
+                cursorWeight += 2.0
+                anchorCursor += 3
+            }
+        }
+        return specs
+    }
+
+    /// Maps an anchor index to its physical normalized position `0...1` along the scrubber track.
+    public func scrubberProgress(forAnchorIndex anchorIndex: Int) -> CGFloat {
+        for spec in scrubberSegments {
+            if let localPos = spec.anchorIndices.firstIndex(of: anchorIndex) {
+                let lo = spec.normalizedRange.lowerBound
+                let span = spec.normalizedRange.upperBound - lo
+                if spec.anchorIndices.count == 1 {
+                    return lo + span * 0.5
+                }
+                // Cross-spread 3 zones: left = 1/6, seam = 3/6, right = 5/6
+                let frac = (CGFloat(localPos) + 0.5) / CGFloat(spec.anchorIndices.count)
+                return lo + span * frac
+            }
+        }
+        return 0
+    }
+
+    /// Maps a normalized finger x-fraction `0...1` on the scrubber rail back to the exact physical anchor index.
+    public func anchorIndex(forScrubberProgress progress: CGFloat) -> Int {
+        let specs = scrubberSegments
+        guard !specs.isEmpty else { return 0 }
+        let clamped = min(1.0, max(0.0, progress))
+        for (idx, spec) in specs.enumerated() {
+            let isLast = (idx == specs.count - 1)
+            if clamped < spec.normalizedRange.upperBound || isLast {
+                if spec.anchorIndices.count == 1 {
+                    return spec.anchorIndices[0]
+                }
+                let span = max(0.0001, spec.normalizedRange.upperBound - spec.normalizedRange.lowerBound)
+                let local = min(0.9999, max(0.0, (clamped - spec.normalizedRange.lowerBound) / span))
+                let bucket = min(spec.anchorIndices.count - 1, Int(floor(local * CGFloat(spec.anchorIndices.count))))
+                return spec.anchorIndices[bucket]
+            }
+        }
+        return max(0, anchors.count - 1)
+    }
+
+    /// Normalized `[0...1]` visible window over a 2-page cross-spread for the HUD whole-spread minimap indicator.
+    public func spreadVisibleWindow(
+        contentOffsetX: CGFloat,
+        viewportWidth: CGFloat,
+        leftPageIndex: Int,
+        rightPageIndex: Int
+    ) -> ClosedRange<CGFloat>? {
+        guard let leftRange = xRange(forPageIndex: leftPageIndex),
+              let rightRange = xRange(forPageIndex: rightPageIndex)
+        else { return nil }
+        let spreadStart = leftRange.lowerBound
+        let spreadEnd = rightRange.upperBound
+        let spreadW = max(1.0, spreadEnd - spreadStart)
+        let l = leadingMargin(forViewportWidth: viewportWidth)
+        let visLeft = contentOffsetX - l
+        let visRight = visLeft + viewportWidth
+        let normStart = min(1.0, max(0.0, (visLeft - spreadStart) / spreadW))
+        let normEnd = min(1.0, max(normStart + 0.05, (visRight - spreadStart) / spreadW))
+        return normStart...min(1.0, normEnd)
+    }
+
+    /// Whether a viewport is wide enough to default cross-spreads into whole-spread panoramic fit.
+    public static func prefersPanoramicSpreadFit(for viewportSize: CGSize) -> Bool {
+        viewportSize.width > viewportSize.height * 1.15
     }
 
     /// Leading & trailing margin L = (V - W) / 2 counted into total scroll content width (contentInset = 0).

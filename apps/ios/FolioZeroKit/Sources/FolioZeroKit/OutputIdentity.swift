@@ -259,12 +259,25 @@ public final class FolioMemoryCoverCache {
             Task { @MainActor [weak self] in
                 self?.evictAll()
             }
+            Task {
+                await FolioRenderScheduler.shared.pausePrefetch(reason: .memoryWarning)
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                await FolioRenderScheduler.shared.resumePrefetch(reason: .memoryWarning)
+            }
         }
     }
 
     deinit {
         if let obs = memoryWarningObserver {
             NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    /// Trims off-screen entries under soft pressure while preserving currently visible gallery cards.
+    public func trimPreserving(projectIds: Set<String>) {
+        guard totalByteCost > (maxByteBudget * 3) / 4 else { return }
+        for key in Array(entriesByProject.keys) where !projectIds.contains(key) {
+            entriesByProject.removeValue(forKey: key)
         }
     }
 

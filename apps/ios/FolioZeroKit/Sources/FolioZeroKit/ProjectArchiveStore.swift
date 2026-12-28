@@ -1114,6 +1114,7 @@ extension SurfaceStore {
         #if canImport(UIKit)
         FolioMemoryCoverCache.shared.invalidate(projectId: projectId)
         #endif
+        FolioDiskCoverCache.shared.invalidate(projectId: projectId)
         if activeGalleryQuickShareRequest?.projectId == projectId {
             activeGalleryQuickShareRequest = nil
         }
@@ -1153,6 +1154,7 @@ extension SurfaceStore {
 
         let fm = FileManager.default
         if projectSummaries.isEmpty {
+            FolioDiskCoverCache.shared.clearAll()
             // All user projects deleted: remove legacy compatibility snapshot & backup so cold relaunch
             // stays cleanly at 0 projects and can NEVER resurrect a deleted project.
             if fm.fileExists(atPath: storageURL.path) {

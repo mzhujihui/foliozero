@@ -1614,6 +1614,264 @@ public final class DarkroomRenderer: @unchecked Sendable {
         }
     }
 
+    // MARK: - Fileless Single-Page EditorialPageSpec Renderer & Strict Legacy Multi-Page Audit
+
+    public struct LegacyCarouselStrictResult: Sendable {
+        public let imagesByIndex: [Int: CGImage]
+        public let pageAudits: [Int: DeckPageRenderAudit]
+        public let totalPages: Int
+
+        public var allStrictPassed: Bool {
+            totalPages >= 2
+                && imagesByIndex.count == totalPages
+                && (0..<totalPages).allSatisfy { pageAudits[$0]?.isStrictVerified == true }
+        }
+
+        public var firstAttentionPageIndex: Int? {
+            (0..<totalPages).first { pageAudits[$0]?.needsAttention == true }
+        }
+    }
+
+    /// Renders a single `EditorialPageSpec` directly to an in-memory `CGImage` without writing any files to disk.
+    /// Shares 100% of the exact layout, typography, frame backdrop, and photo drawing logic with `exportEditorialCarouselBatch`.
+    public func renderEditorialPageSpecImage(
+        spec: EditorialPageSpec,
+        monochromeAssets: Set<String> = [],
+        scale: CGFloat = 1.0,
+        tier: AssetRenderTier = .display,
+        assetStore: LocalAssetStore = .shared
+    ) throws -> CGImage {
+        let clampedScale = max(0.25, min(1.0, scale))
+        let cardW = max(120, Int((EditorialPageSpec.canonicalSize.width * clampedScale).rounded()))
+        let cardH = max(160, Int((EditorialPageSpec.canonicalSize.height * clampedScale).rounded()))
+        let canvasSize = EditorialPageSpec.canonicalSize
+
+        for slot in spec.photoSlots {
+            guard assetStore.hasAsset(for: slot.frame.assetToken) else {
+                throw ExportError.missingAsset(slot.frame.assetToken)
+            }
+        }
+
+        let paper = spec.paperTheme
+        let bgColor = Self.cgColor(fromHex: paper.canvasHex)
+        let primaryInk = Self.cgColor(fromHex: paper.primaryInkHex)
+        let secondaryInk = Self.cgColor(fromHex: paper.secondaryInkHex)
+        let accentInk = Self.cgColor(fromHex: paper.accentHex)
+        let borderCG = Self.cgColor(fromHex: paper.borderHex)
+        let surfaceCG = Self.cgColor(fromHex: paper.surfaceHex)
+
+        guard let ctx = CGContext(
+            data: nil,
+            width: cardW,
+            height: cardH,
+            bitsPerComponent: 8,
+            bytesPerRow: cardW * 4,
+            space: Self.displayP3ColorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            throw ExportError.contextAllocationFailed
+        }
+
+        ctx.translateBy(x: 0, y: CGFloat(cardH))
+        ctx.scaleBy(x: CGFloat(cardW) / canvasSize.width, y: -(CGFloat(cardH) / canvasSize.height))
+
+        ctx.setFillColor(bgColor)
+        ctx.fill(CGRect(origin: .zero, size: canvasSize))
+
+        switch spec.frameStyle {
+        case .polaroidCard:
+            let cardRect = CGRect(
+                x: canvasSize.width * 0.065,
+                y: canvasSize.height * 0.06,
+                width: canvasSize.width * 0.87,
+                height: canvasSize.height * 0.895
+            )
+            ctx.setFillColor(surfaceCG)
+            ctx.fill(cardRect)
+            ctx.setStrokeColor(borderCG)
+            ctx.setLineWidth(2.0)
+            ctx.stroke(cardRect)
+        case .newsprintRule:
+            let topRuleY = canvasSize.height * 0.165
+            let bottomRuleY = canvasSize.height * 0.85
+            ctx.setStrokeColor(primaryInk)
+            ctx.setLineWidth(3.0)
+            ctx.move(to: CGPoint(x: canvasSize.width * 0.065, y: topRuleY))
+            ctx.addLine(to: CGPoint(x: canvasSize.width * 0.935, y: topRuleY))
+            ctx.strokePath()
+            ctx.setLineWidth(1.5)
+            ctx.move(to: CGPoint(x: canvasSize.width * 0.065, y: topRuleY + 7))
+            ctx.addLine(to: CGPoint(x: canvasSize.width * 0.935, y: topRuleY + 7))
+            ctx.strokePath()
+            ctx.move(to: CGPoint(x: canvasSize.width * 0.065, y: bottomRuleY))
+            ctx.addLine(to: CGPoint(x: canvasSize.width * 0.935, y: bottomRuleY))
+            ctx.strokePath()
+        case .celadonJournal, .galleryMat, .walnutDarkroom:
+            let insetRect = CGRect(
+                x: canvasSize.width * 0.032,
+                y: canvasSize.height * 0.025,
+                width: canvasSize.width * 0.936,
+                height: canvasSize.height * 0.95
+            )
+            ctx.setStrokeColor(borderCG)
+            ctx.setLineWidth(1.5)
+            ctx.stroke(insetRect)
+        case .clean, .cinemaLetterbox:
+            break
+        }
+
+        for slot in spec.photoSlots {
+            let pixelRect = slot.normalizedRect.resolvedRect(in: canvasSize)
+            let item = PrintFrameItem(
+                frame: slot.frame,
+                isMonochrome: monochromeAssets.contains(slot.frame.assetToken)
+            )
+            try drawPrintImage(
+                in: ctx,
+                rect: pixelRect,
+                item: item,
+                tier: tier,
+                assetStore: assetStore,
+                contentFit: slot.contentFit
+            )
+        }
+
+        for textSlot in spec.textSlots where !textSlot.text.isEmpty {
+            let pixelRect = textSlot.normalizedRect.resolvedRect(in: canvasSize)
+            let ink: CGColor = textSlot.usesAccentColor
+                ? accentInk
+                : (textSlot.usesSecondaryColor ? secondaryInk : primaryInk)
+            let fontStyle: PrintFontStyle = textSlot.isMonospaced
+                ? .monospaced
+                : (textSlot.isSerif ? .chineseSerifPreferred : .body)
+            let align: CTTextAlignment = switch textSlot.alignment {
+            case .leading: .left
+            case .center: .center
+            case .trailing: .right
+            }
+            let attr = makeEditorialAttributedString(
+                textSlot.text,
+                fontSize: CGFloat(textSlot.fontSizeAt1200),
+                lineHeight: CGFloat(textSlot.lineHeightAt1200),
+                tracking: CGFloat(textSlot.trackingAt1200),
+                color: ink,
+                style: fontStyle,
+                alignment: align
+            )
+            drawCoreText(attr, in: ctx, rect: pixelRect)
+        }
+
+        if let bar = spec.paletteBar, !bar.hexes.isEmpty {
+            let barRect = bar.normalizedRect.resolvedRect(in: canvasSize)
+            let count = min(5, bar.hexes.count)
+            let gap: CGFloat = 6
+            let segW = (barRect.width - gap * CGFloat(max(0, count - 1))) / CGFloat(max(1, count))
+            for (i, hex) in bar.hexes.prefix(5).enumerated() {
+                let segRect = CGRect(
+                    x: barRect.minX + CGFloat(i) * (segW + gap),
+                    y: barRect.minY,
+                    width: segW,
+                    height: barRect.height
+                )
+                ctx.setFillColor(Self.cgColor(fromHex: hex))
+                ctx.fill(segRect)
+            }
+        }
+
+        guard let cardCG = ctx.makeImage() else {
+            throw ExportError.contextAllocationFailed
+        }
+        return cardCG
+    }
+
+    /// Fileless strict verification & in-memory rendering for genuine multi-slide legacy `EditorialPageSpec` decks (2+ slides).
+    /// Honors `useAsCarouselCover` on page 0, validates every asset strictly, and NEVER fabricates cross-spread semantics.
+    public func renderLegacyCarouselPagesStrict(
+        for snapshot: FolioSnapshot,
+        scale: CGFloat = 0.78,
+        assetStore: LocalAssetStore = .shared
+    ) -> LegacyCarouselStrictResult {
+        let slides = snapshot.plannedCarouselSlides()
+        guard slides.count >= 2 else {
+            return LegacyCarouselStrictResult(imagesByIndex: [:], pageAudits: [:], totalPages: slides.count)
+        }
+
+        let dna = snapshot.computedStyleDNA()
+        let useArtboardCover = snapshot.resolvedArtboardDraft().useAsCarouselCover && !snapshot.eligibleFrames.isEmpty
+        var images: [Int: CGImage] = [:]
+        var audits: [Int: DeckPageRenderAudit] = [:]
+
+        for (idx, slide) in slides.enumerated() {
+            if idx == 0 && useArtboardCover {
+                if let artOut = RealPhotoArtboardEngine.buildArtboard(from: snapshot, assetStore: assetStore) {
+                    let (strictCG, strictReport) = RealPhotoArtboardEngine.render(
+                        output: artOut,
+                        scale: Double(scale),
+                        strict: true,
+                        assetStore: assetStore
+                    )
+                    let audit = DeckPageRenderAudit.evaluate(
+                        pageIndex: 0,
+                        strictImage: strictCG,
+                        strictReport: strictReport,
+                        fallbackImage: nil
+                    )
+                    audits[0] = audit
+                    if let strictCG, audit.isStrictVerified {
+                        images[0] = strictCG
+                        continue
+                    }
+                    continue
+                }
+            }
+
+            let spec = EditorialPageSpec.build(for: slide, dna: dna)
+            var rendered: CGImage?
+            var missing = false
+            autoreleasepool {
+                do {
+                    rendered = try renderEditorialPageSpecImage(
+                        spec: spec,
+                        monochromeAssets: snapshot.monochromeAssets,
+                        scale: scale,
+                        tier: .display,
+                        assetStore: assetStore
+                    )
+                } catch ExportError.missingAsset {
+                    missing = true
+                } catch {
+                    missing = false
+                }
+            }
+            if let rendered {
+                images[idx] = rendered
+                audits[idx] = DeckPageRenderAudit(
+                    pageIndex: idx,
+                    strictPassed: true,
+                    fallbackUsed: false,
+                    missingImage: false,
+                    unresolvedCount: 0,
+                    hasRenderedImage: true
+                )
+            } else {
+                audits[idx] = DeckPageRenderAudit(
+                    pageIndex: idx,
+                    strictPassed: false,
+                    fallbackUsed: false,
+                    missingImage: missing,
+                    unresolvedCount: 1,
+                    hasRenderedImage: false
+                )
+            }
+        }
+
+        return LegacyCarouselStrictResult(
+            imagesByIndex: images,
+            pageAudits: audits,
+            totalPages: slides.count
+        )
+    }
+
     public func exportEditorialCarouselBatch(
         slides: [EditorialCarouselSlide],
         monochromeAssets: Set<String> = [],
@@ -1638,7 +1896,6 @@ public final class DarkroomRenderer: @unchecked Sendable {
 
         let cardW = Int(EditorialPageSpec.canonicalSize.width) // 1200
         let cardH = Int(EditorialPageSpec.canonicalSize.height) // 1600
-        let canvasSize = EditorialPageSpec.canonicalSize
 
         let resolvedDNA: CollectionStyleDNA = styleDNA ?? {
             let allFrames = slides.flatMap(\.frames)
@@ -1656,12 +1913,6 @@ public final class DarkroomRenderer: @unchecked Sendable {
         }()
 
         let paper = resolvedDNA.paperTheme
-        let bgColor = Self.cgColor(fromHex: paper.canvasHex)
-        let primaryInk = Self.cgColor(fromHex: paper.primaryInkHex)
-        let secondaryInk = Self.cgColor(fromHex: paper.secondaryInkHex)
-        let accentInk = Self.cgColor(fromHex: paper.accentHex)
-
-        let colorSpace = Self.displayP3ColorSpace
 
         let exportDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("FolioZeroExports", isDirectory: true)
@@ -1670,10 +1921,9 @@ public final class DarkroomRenderer: @unchecked Sendable {
 
         var renderedSlides: [BatchRenderedTile] = []
 
-        // Render each 3:4 slide from the SAME EditorialPageSpec shared with SwiftUI preview,
+        // Render each 3:4 slide from the SAME EditorialPageSpec shared with SwiftUI preview & fileless flip,
         // flush Display P3 JPEG immediately, and release bitmap inside autoreleasepool.
         for (slideIdx, slide) in slides.enumerated() {
-            // Optional unified cover linkage: reuse the strictly rendered 1200x1600 Display P3 Artboard Poster as Slide 1!
             if slideIdx == 0, let overrideCG = coverOverrideCGImage {
                 let fileName = String(format: "FolioZero-Carousel-3x4-%02d.jpg", slide.pageIndex)
                 let fileURL = exportDir.appendingPathComponent(fileName)
@@ -1700,135 +1950,13 @@ public final class DarkroomRenderer: @unchecked Sendable {
 
             autoreleasepool {
                 do {
-                    guard let ctx = CGContext(
-                        data: nil,
-                        width: cardW,
-                        height: cardH,
-                        bitsPerComponent: 8,
-                        bytesPerRow: cardW * 4,
-                        space: colorSpace,
-                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                    ) else {
-                        caughtError = ExportError.contextAllocationFailed
-                        return
-                    }
-
-                    ctx.translateBy(x: 0, y: CGFloat(cardH))
-                    ctx.scaleBy(x: 1, y: -1)
-
-                    ctx.setFillColor(bgColor)
-                    ctx.fill(CGRect(x: 0, y: 0, width: cardW, height: cardH))
-
-                    // 0. Optional archetype-specific graphic frame backdrop (matches SwiftUI EditorialPageSpecCardView 1:1)
-                    let borderCG = Self.cgColor(fromHex: paper.borderHex)
-                    let surfaceCG = Self.cgColor(fromHex: paper.surfaceHex)
-                    switch spec.frameStyle {
-                    case .polaroidCard:
-                        let cardRect = CGRect(
-                            x: canvasSize.width * 0.065,
-                            y: canvasSize.height * 0.06,
-                            width: canvasSize.width * 0.87,
-                            height: canvasSize.height * 0.895
-                        )
-                        ctx.setFillColor(surfaceCG)
-                        ctx.fill(cardRect)
-                        ctx.setStrokeColor(borderCG)
-                        ctx.setLineWidth(2.0)
-                        ctx.stroke(cardRect)
-                    case .newsprintRule:
-                        let topRuleY = canvasSize.height * 0.165
-                        let bottomRuleY = canvasSize.height * 0.85
-                        ctx.setStrokeColor(primaryInk)
-                        ctx.setLineWidth(3.0)
-                        ctx.move(to: CGPoint(x: canvasSize.width * 0.065, y: topRuleY))
-                        ctx.addLine(to: CGPoint(x: canvasSize.width * 0.935, y: topRuleY))
-                        ctx.strokePath()
-                        ctx.setLineWidth(1.5)
-                        ctx.move(to: CGPoint(x: canvasSize.width * 0.065, y: topRuleY + 7))
-                        ctx.addLine(to: CGPoint(x: canvasSize.width * 0.935, y: topRuleY + 7))
-                        ctx.strokePath()
-                        ctx.move(to: CGPoint(x: canvasSize.width * 0.065, y: bottomRuleY))
-                        ctx.addLine(to: CGPoint(x: canvasSize.width * 0.935, y: bottomRuleY))
-                        ctx.strokePath()
-                    case .celadonJournal, .galleryMat, .walnutDarkroom:
-                        let insetRect = CGRect(
-                            x: canvasSize.width * 0.032,
-                            y: canvasSize.height * 0.025,
-                            width: canvasSize.width * 0.936,
-                            height: canvasSize.height * 0.95
-                        )
-                        ctx.setStrokeColor(borderCG)
-                        ctx.setLineWidth(1.5)
-                        ctx.stroke(insetRect)
-                    case .clean, .cinemaLetterbox:
-                        break
-                    }
-
-                    // 1. Draw every photo slot at exact PageSpec normalized coordinates
-                    for slot in spec.photoSlots {
-                        let pixelRect = slot.normalizedRect.resolvedRect(in: canvasSize)
-                        let item = PrintFrameItem(
-                            frame: slot.frame,
-                            isMonochrome: monochromeAssets.contains(slot.frame.assetToken)
-                        )
-                        try drawPrintImage(
-                            in: ctx,
-                            rect: pixelRect,
-                            item: item,
-                            tier: .export,
-                            assetStore: assetStore,
-                            contentFit: slot.contentFit
-                        )
-                    }
-
-                    // 2. Draw every text slot at exact PageSpec normalized coordinates
-                    for textSlot in spec.textSlots where !textSlot.text.isEmpty {
-                        let pixelRect = textSlot.normalizedRect.resolvedRect(in: canvasSize)
-                        let ink: CGColor = textSlot.usesAccentColor
-                            ? accentInk
-                            : (textSlot.usesSecondaryColor ? secondaryInk : primaryInk)
-                        let fontStyle: PrintFontStyle = textSlot.isMonospaced
-                            ? .monospaced
-                            : (textSlot.isSerif ? .chineseSerifPreferred : .body)
-                        let align: CTTextAlignment = switch textSlot.alignment {
-                        case .leading: .left
-                        case .center: .center
-                        case .trailing: .right
-                        }
-                        let attr = makeEditorialAttributedString(
-                            textSlot.text,
-                            fontSize: CGFloat(textSlot.fontSizeAt1200),
-                            lineHeight: CGFloat(textSlot.lineHeightAt1200),
-                            tracking: CGFloat(textSlot.trackingAt1200),
-                            color: ink,
-                            style: fontStyle,
-                            alignment: align
-                        )
-                        drawCoreText(attr, in: ctx, rect: pixelRect)
-                    }
-
-                    // 3. Draw single curated 5-color palette ribbon ONLY where PageSpec places it (cover / triptych)
-                    if let bar = spec.paletteBar, !bar.hexes.isEmpty {
-                        let barRect = bar.normalizedRect.resolvedRect(in: canvasSize)
-                        let count = min(5, bar.hexes.count)
-                        let gap: CGFloat = 6
-                        let segW = (barRect.width - gap * CGFloat(max(0, count - 1))) / CGFloat(max(1, count))
-                        for (i, hex) in bar.hexes.prefix(5).enumerated() {
-                            let segRect = CGRect(
-                                x: barRect.minX + CGFloat(i) * (segW + gap),
-                                y: barRect.minY,
-                                width: segW,
-                                height: barRect.height
-                            )
-                            ctx.setFillColor(Self.cgColor(fromHex: hex))
-                            ctx.fill(segRect)
-                        }
-                    }
-
-                    guard let cardCG = ctx.makeImage() else {
-                        caughtError = ExportError.contextAllocationFailed
-                        return
-                    }
+                    let cardCG = try renderEditorialPageSpecImage(
+                        spec: spec,
+                        monochromeAssets: monochromeAssets,
+                        scale: 1.0,
+                        tier: .export,
+                        assetStore: assetStore
+                    )
                     let jpegData = try encodeDisplayP3JPEGData(from: cardCG, quality: 0.92)
                     let fileName = String(format: "FolioZero-Carousel-3x4-%02d.jpg", slide.pageIndex)
                     let url = exportDir.appendingPathComponent(fileName)
