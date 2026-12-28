@@ -74,6 +74,8 @@ public final class SurfaceStore: ObservableObject {
     @Published public internal(set) var projectSummaries: [FolioProjectSummary] = []
     /// Authoritative rendered multi-page deck counts keyed by projectId (shared by Top Bar, Export Copy, and Gallery Wall).
     @Published public internal(set) var resolvedDeckPageCountByProject: [String: Int] = [:]
+    /// Identity-bound deck page counts (`projectId` -> `(layoutIdentity, pageCount)`) preventing stale counts after edits/switches.
+    var resolvedDeckPageIdentityByProject: [String: String] = [:]
     @Published public internal(set) var isViewingEmptyLanding: Bool = false
     /// Phase 2B: Both returning users (with saved works) and fresh users land on the Gallery Wall Home on cold launch.
     @Published public internal(set) var isViewingGalleryWall: Bool = false
@@ -84,6 +86,7 @@ public final class SurfaceStore: ObservableObject {
     @Published public internal(set) var lastSavedExport: SavedExportRecord?
     // Batch 0 Anti-Cross-Contamination Export Session State (strictly separated from lastSavedExport)
     @Published public internal(set) var activeExportTaskID: UUID?
+    @Published public internal(set) var activeGalleryQuickShareRequest: GalleryQuickShareRequest?
     @Published public internal(set) var pendingShareBundle: RenderedExportBundle?
     @Published public internal(set) var exportFailureMessage: String?
     @Published public internal(set) var exportPermissionDenied: Bool = false
@@ -272,18 +275,31 @@ public final class SurfaceStore: ObservableObject {
     }
 
     /// Commits a darkroom edit for a single frame. Passing `grade == nil` and `isMonochrome == false` keeps the frame ungraded.
+    /// Truly unchanged normalized values neither bump revision nor persist to disk.
     public func commitDarkroomGrade(
         for assetToken: String,
         grade: ManualGrade?,
         isMonochrome: Bool,
         recordUndo: Bool = true
     ) {
+        guard let idx = snapshot.frames.firstIndex(where: { $0.assetToken == assetToken }) else { return }
+        let normalizedGrade: ManualGrade? = grade.map {
+            let clamped = GradingEngine.clampGrade($0)
+            return clamped.isNeutral ? nil : clamped
+        } ?? nil
+        let existingNormalized: ManualGrade? = snapshot.frames[idx].manualGrade.map {
+            let clamped = GradingEngine.clampGrade($0)
+            return clamped.isNeutral ? nil : clamped
+        } ?? nil
+        let existingMono = snapshot.monochromeAssets.contains(assetToken)
+        if existingNormalized == normalizedGrade && existingMono == isMonochrome {
+            return
+        }
+
         if recordUndo {
             pushUndoSnapshot(kind: .singleGrade, label: "撤销调色")
         }
         var updated = snapshot
-        guard let idx = updated.frames.firstIndex(where: { $0.assetToken == assetToken }) else { return }
-        let normalizedGrade: ManualGrade? = grade.map { GradingEngine.clampGrade($0) }
         updated.frames[idx].manualGrade = normalizedGrade
         if isMonochrome {
             updated.monochromeAssets.insert(assetToken)
@@ -298,27 +314,29 @@ public final class SurfaceStore: ObservableObject {
         updated.projectRevision &+= 1
         snapshot = updated
         mutationGeneration += 1
+        invalidateTransientExportState()
         invalidateSessionConsent()
         recomputeGradeStrategy(referenceToken: assetToken)
         refreshAuditReport()
         persistToDisk()
     }
 
+    /// Single source of truth for whole-group grading scope across all 4 publish modes.
+    /// Uses the exact active ordered roster of the current mode (never truncating Moments locked 19th frame or Long-Form >18 frames).
+    public static func resolvedGroupGradeScopeFrames(for snapshot: FolioSnapshot) -> [SemanticFrame] {
+        FolioOutputIdentity.resolvedActiveOrderedFrames(for: snapshot)
+    }
+
     /// One-tap whole-group style capsule from the main canvas (`原图 / 清透 / 暖阳 / 柔雾 / 黑白`).
-    /// Covers ALL active photos across 1–18 frames (both Moments 9-grid and Multi-Page Deck!)
-    /// using skin-tone & night-glow damping instead of skipping non-hero portraits or night frames,
-    /// pushes ONE unified undo entry, and remembers the preferred style locally by dominant scene category.
+    /// Uses the current mode's exact active photo roster and order (no blind 18-photo truncation in Moments/Long-Form),
+    /// protects portrait skin tones & night highlights via gentle damping, pushes ONE unified undo entry,
+    /// and never wipes artboard/deck film settings when applying Original in Moments or Long-Form modes.
     @discardableResult
     public func applyOneTapStylePreset(_ preset: DarkroomPreset) -> Int {
-        let activeFrames: [SemanticFrame] = {
-            if snapshot.publishMode == .xiaohongshuCarousel {
-                return RealPhotoArtboardEngine.resolvedCarouselFrames(for: snapshot)
-            }
-            return Array(snapshot.eligibleFrames.prefix(RealPhotoArtboardEngine.offlineDeckMaxPhotoCount))
-        }()
+        let activeFrames = Self.resolvedGroupGradeScopeFrames(for: snapshot)
         guard !activeFrames.isEmpty else { return 0 }
         let activeTokens = Set(activeFrames.map(\.assetToken))
-        let refToken = snapshot.coverAssetToken ?? activeFrames[0].assetToken
+        let refToken = (snapshot.coverAssetToken.flatMap { activeTokens.contains($0) ? $0 : nil }) ?? activeFrames[0].assetToken
 
         pushUndoSnapshot(kind: .groupGrade, label: "撤销整组效果")
         gradeUndoStack.removeAll()
@@ -338,15 +356,19 @@ public final class SurfaceStore: ObservableObject {
                 }
                 if hadGrade { clearedCount += 1 }
             }
-            var draft = working.resolvedArtboardDraft()
-            draft.filmLUTOverride = nil
-            draft.filmIntensityScale = nil
-            working.artboardDraft = draft
+            // Only clear artboard/deck film override when actually in artboard or multi-page mode
+            if working.publishMode == .artboardPoster || working.publishMode == .xiaohongshuCarousel {
+                var draft = working.resolvedArtboardDraft()
+                draft.filmLUTOverride = nil
+                draft.filmIntensityScale = nil
+                working.artboardDraft = draft
+            }
             working.gradeStrategy = nil
             working.dataModel = working.dataModel.setting(value: nil, atPointer: "/gradeStrategy")
             working.projectRevision &+= 1
             snapshot = working
             mutationGeneration += 1
+            invalidateTransientExportState()
             invalidateSessionConsent()
             refreshAuditReport()
             persistToDisk()
@@ -365,8 +387,7 @@ public final class SurfaceStore: ObservableObject {
             let token = frame.assetToken
             let isRef = (token == refToken)
 
-            // Apply unified film look to ALL 1–18 frames; protect portrait skin tones & night highlights via gentle damping
-            // rather than skipping frames completely!
+            // Apply unified film look to ALL active frames; protect portrait skin tones & night highlights via gentle damping
             let isPortrait = frame.sceneCategory == .portrait || frame.containsPortrait == true
             let isNight = frame.sceneCategory == .nightScene
             let sceneDamping: Double = (isRef || frame.sceneCategory == refScene) ? 1.0 : 0.85
@@ -398,6 +419,7 @@ public final class SurfaceStore: ObservableObject {
         working.projectRevision &+= 1
         snapshot = working
         mutationGeneration += 1
+        invalidateTransientExportState()
         invalidateSessionConsent()
         recomputeGradeStrategy(referenceToken: refToken, overrideGrade: targetGrade)
         recordPreferredStyle(preset, for: activeFrames)
@@ -465,7 +487,9 @@ public final class SurfaceStore: ObservableObject {
     }
 
     /// Single atomic transaction: saves the edited reference frame (including lock record & monochrome flag)
-    /// and syncs all eligible targets using deterministic cross-lighting damping. Records a single grade undo entry.
+    /// and syncs all eligible targets within the current mode's active scope using deterministic cross-lighting damping.
+    /// When there are 0 other sync targets, delegates to single-frame commit semantics (bumps revision, pushes undo,
+    /// invalidates consent & stale exports, skips disk write if truly unchanged) and still returns 0.
     @discardableResult
     public func commitDarkroomGradeAndSync(
         referenceToken: String,
@@ -474,34 +498,51 @@ public final class SurfaceStore: ObservableObject {
         excludedTargetTokens: Set<String> = []
     ) -> Int {
         let clampedRef = GradingEngine.clampGrade(grade)
-        var working = snapshot
-        guard let refIdx = working.frames.firstIndex(where: { $0.assetToken == referenceToken }) else { return 0 }
+        let normalizedRef: ManualGrade? = clampedRef.isNeutral ? nil : clampedRef
+        guard let refIdx = snapshot.frames.firstIndex(where: { $0.assetToken == referenceToken }) else { return 0 }
 
-        working.frames[refIdx].manualGrade = clampedRef
+        // Scope group grading to the active ordered roster of the current mode (always retaining referenceToken)
+        let activeScopeTokens = Set(Self.resolvedGroupGradeScopeFrames(for: snapshot).map(\.assetToken))
+        let scopedFrames = snapshot.frames.filter {
+            $0.assetToken == referenceToken || activeScopeTokens.contains($0.assetToken)
+        }
+
+        let plan: GroupGradePlan
+        do {
+            plan = try GradingEngine.computeGroupGradePlan(
+                frames: scopedFrames,
+                referenceAssetToken: referenceToken,
+                options: .init(
+                    referenceGrade: clampedRef,
+                    userExcludedAssetTokens: Array(excludedTargetTokens)
+                )
+            )
+        } catch {
+            statusBanner = "整组调色计算失败，原照片未改动"
+            return 0
+        }
+
+        // No other sync targets -> single-frame commit semantics (bumps revision, undo, invalidates export & consent)
+        if plan.targets.isEmpty {
+            commitDarkroomGrade(
+                for: referenceToken,
+                grade: normalizedRef,
+                isMonochrome: isMonochrome,
+                recordUndo: true
+            )
+            return 0
+        }
+
+        var working = snapshot
+        working.frames[refIdx].manualGrade = normalizedRef
         if isMonochrome {
             working.monochromeAssets.insert(referenceToken)
         } else {
             working.monochromeAssets.remove(referenceToken)
         }
         if var lockRec = working.lockedAssets[referenceToken] {
-            lockRec.manualGrade = clampedRef
+            lockRec.manualGrade = normalizedRef
             working.lockedAssets[referenceToken] = lockRec
-        }
-
-        guard let plan = try? GradingEngine.computeGroupGradePlan(
-            frames: working.frames,
-            referenceAssetToken: referenceToken,
-            options: .init(
-                referenceGrade: clampedRef,
-                userExcludedAssetTokens: Array(excludedTargetTokens)
-            )
-        ), !plan.targets.isEmpty else {
-            snapshot = working
-            mutationGeneration += 1
-            recomputeGradeStrategy(referenceToken: referenceToken)
-            refreshAuditReport()
-            persistToDisk()
-            return 0
         }
 
         var prevMono: [String: Bool] = [:]
@@ -521,6 +562,7 @@ public final class SurfaceStore: ObservableObject {
             working.dataModel = working.dataModel.setting(value: encoded, atPointer: "/gradeStrategy")
         }
 
+        pushUndoSnapshot(kind: .groupGrade, label: "撤销整组调色")
         working.projectRevision &+= 1
         snapshot = working
         mutationGeneration += 1
@@ -529,6 +571,7 @@ public final class SurfaceStore: ObservableObject {
             previousMonochrome: prevMono,
             tripId: working.tripId
         ))
+        invalidateTransientExportState()
         invalidateSessionConsent()
         refreshAuditReport()
         persistToDisk()
@@ -861,27 +904,95 @@ public final class SurfaceStore: ObservableObject {
     public func setPublishMode(_ mode: PublishMode) {
         guard snapshot.publishMode != mode else { return }
         snapshot.publishMode = mode
+        invalidateResolvedDeckPageCount(forProjectId: snapshot.tripId)
         invalidateTransientExportState()
         persistToDisk()
     }
 
-    /// Persists the genuine rendered multi-page deck count so Top Bar, Export Caption, and Gallery Wall never disagree.
-    public func recordResolvedDeckPageCount(_ count: Int?, forProjectId projectId: String) {
-        if let count, count > 0 {
-            if resolvedDeckPageCountByProject[projectId] == count,
-               projectSummaries.first(where: { $0.projectId == projectId })?.resolvedPageCount == count
+    /// Invalidates cached multi-page count for a project when mode, layout, roster, or undo changes identity.
+    public func invalidateResolvedDeckPageCount(forProjectId projectId: String) {
+        resolvedDeckPageCountByProject.removeValue(forKey: projectId)
+        resolvedDeckPageIdentityByProject.removeValue(forKey: projectId)
+    }
+
+    /// Returns the authoritative rendered multi-page deck count ONLY when it matches `expectedIdentity` (if provided).
+    public func resolvedDeckPageCount(
+        forProjectId projectId: String,
+        expectedIdentity: String? = nil
+    ) -> Int? {
+        if let expectedIdentity, !expectedIdentity.isEmpty {
+            if let recordedIdentity = resolvedDeckPageIdentityByProject[projectId] {
+                guard recordedIdentity == expectedIdentity else { return nil }
+                return resolvedDeckPageCountByProject[projectId]
+            }
+            if let summary = projectSummaries.first(where: { $0.projectId == projectId }),
+               let summaryIdentity = summary.outputIdentity,
+               summaryIdentity == expectedIdentity
             {
+                return summary.resolvedPageCount
+            }
+            return nil
+        }
+        return resolvedDeckPageCountByProject[projectId]
+            ?? projectSummaries.first(where: { $0.projectId == projectId })?.resolvedPageCount
+    }
+
+    /// Persists the genuine rendered multi-page deck count so Top Bar, Export Caption, and Gallery Wall never disagree.
+    /// Rejects stale writes when `expectedIdentity` does not match the project's current identity, and NEVER mutates `updatedAt` sort order.
+    public func recordResolvedDeckPageCount(
+        _ count: Int?,
+        forProjectId projectId: String,
+        expectedIdentity: String? = nil
+    ) {
+        // Guard against stale async callbacks from an older generation overwriting a newer identity
+        let currentIdentity: String? = {
+            if !isViewingEmptyLanding && !isReadOnlyDemoSession && snapshot.tripId == projectId {
+                return FolioOutputIdentity.compute(from: snapshot, assetStore: assetStore).layoutIdentity
+            }
+            if let summaryIdentity = projectSummaries.first(where: { $0.projectId == projectId })?.outputIdentity,
+               !summaryIdentity.isEmpty
+            {
+                return summaryIdentity
+            }
+            if let persisted = loadPersistedSnapshot(projectId: projectId) {
+                return FolioOutputIdentity.compute(from: persisted, assetStore: assetStore).layoutIdentity
+            }
+            return nil
+        }()
+        if let expectedIdentity, !expectedIdentity.isEmpty,
+           let currentIdentity, !currentIdentity.isEmpty,
+           expectedIdentity != currentIdentity
+        {
+            return
+        }
+
+        let effectiveIdentity = expectedIdentity ?? currentIdentity
+        if let count, count > 0 {
+            let sameMem = resolvedDeckPageCountByProject[projectId] == count
+                && (effectiveIdentity == nil || resolvedDeckPageIdentityByProject[projectId] == effectiveIdentity)
+            let sameSummary = projectSummaries.first(where: { $0.projectId == projectId }).map {
+                $0.resolvedPageCount == count && (effectiveIdentity == nil || $0.outputIdentity == effectiveIdentity)
+            } ?? true
+            if sameMem && sameSummary {
                 return
             }
             resolvedDeckPageCountByProject[projectId] = count
+            if let effectiveIdentity {
+                resolvedDeckPageIdentityByProject[projectId] = effectiveIdentity
+            }
         } else {
+            // Never allow a nil/cancel write from a mismatched generation to wipe a valid newer count
             resolvedDeckPageCountByProject.removeValue(forKey: projectId)
+            resolvedDeckPageIdentityByProject.removeValue(forKey: projectId)
         }
         if let idx = projectSummaries.firstIndex(where: { $0.projectId == projectId }) {
             var updated = projectSummaries[idx]
             let nextCount = (updated.publishMode == .xiaohongshuCarousel) ? count : nil
-            if updated.resolvedPageCount != nextCount {
+            let nextIdentity = effectiveIdentity ?? updated.outputIdentity
+            if updated.resolvedPageCount != nextCount || updated.outputIdentity != nextIdentity {
                 updated.resolvedPageCount = nextCount
+                updated.outputIdentity = nextIdentity
+                // CRITICAL: Preserve `updated.updatedAt` untouched so reading/recording page count never reorders projects!
                 projectSummaries[idx] = updated
                 let index = ProjectsIndex(
                     version: 1,

@@ -153,12 +153,77 @@ public enum DeckSeamlessFlipSegment: Equatable, Sendable, Identifiable {
     }
 }
 
+/// Semantic anchor position within a single page or a 3-anchor cross-spread.
+public enum DeckSeamlessFlipAnchorPosition: String, Equatable, Hashable, Sendable {
+    case single
+    case spreadLeft
+    case spreadSeam
+    case spreadRight
+
+    public var isSpread: Bool {
+        self != .single
+    }
+
+    public var shortSuffix: String? {
+        switch self {
+        case .single: return nil
+        case .spreadLeft: return "左"
+        case .spreadSeam: return "中"
+        case .spreadRight: return "右"
+        }
+    }
+}
+
+/// Unified physical coordinate anchor for the single-engine horizontal flip scroll view.
+/// Ordinary pages yield 1 anchor (page center); cross-spreads yield 3 anchors (left center, seam center, right center).
+public struct DeckSeamlessFlipAnchor: Equatable, Hashable, Sendable, Identifiable {
+    public let index: Int
+    public let pageIndex: Int
+    public let pairedRightPageIndex: Int?
+    public let position: DeckSeamlessFlipAnchorPosition
+    /// Center coordinate inside `layout.contentWidth` (before leading viewport margin `L`).
+    public let contentX: CGFloat
+
+    public var id: String {
+        "\(index)_\(pageIndex)_\(position.rawValue)"
+    }
+
+    public var isSpread: Bool {
+        position.isSpread
+    }
+
+    public init(
+        index: Int,
+        pageIndex: Int,
+        pairedRightPageIndex: Int?,
+        position: DeckSeamlessFlipAnchorPosition,
+        contentX: CGFloat
+    ) {
+        self.index = index
+        self.pageIndex = pageIndex
+        self.pairedRightPageIndex = pairedRightPageIndex
+        self.position = position
+        self.contentX = contentX
+    }
+
+    /// Dynamic HUD readout string with accurate page index and spread sub-position (01 / 06, 03–04 / 06 · 左/中/右).
+    public func hudReadout(totalPages: Int) -> String {
+        guard totalPages > 0 else { return "00 / 00" }
+        if let rightIdx = pairedRightPageIndex, let suffix = position.shortSuffix {
+            return String(format: "%02d–%02d / %02d · %@", pageIndex + 1, rightIdx + 1, totalPages, suffix)
+        }
+        return String(format: "%02d / %02d", pageIndex + 1, totalPages)
+    }
+}
+
 /// Pure pixel-aligned horizontal geometry for the read-only seamless flip preview.
 /// Cross-spread halves always share exact 0pt seam spacing on integer physical pixel boundaries;
 /// non-spread pages are separated by a restrained 8pt darkroom breathing gap.
 public struct DeckSeamlessFlipLayout: Equatable, Sendable {
     public static let normalPageSpacing: CGFloat = 8.0
     public static let crossSpreadSeamSpacing: CGFloat = 0.0
+    public static let minHorizontalMargin: CGFloat = 12.0
+    public static let defaultHysteresis: CGFloat = 2.0
 
     public let pageWidth: CGFloat
     public let pageHeight: CGFloat
@@ -197,13 +262,13 @@ public struct DeckSeamlessFlipLayout: Equatable, Sendable {
         let safeScale = max(1.0, displayScale)
         let availW = max(160.0, viewportSize.width)
         let availH = max(160.0, viewportSize.height)
-        // Reserve clean horizontal breathing on single pages while keeping cross-spread halves wide and crisp.
-        let rawW = min(availW * 0.86, availH * 0.75)
-        // Align to whole points (integer physical pixels across 1x/2x/3x) and snap to 1/scale as safety guard.
-        let wholePtW = max(120.0, floor(rawW))
-        let alignedW = floor(wholePtW * safeScale) / safeScale
-        let wholePtH = max(160.0, floor(alignedW * (4.0 / 3.0)))
-        let alignedH = floor(wholePtH * safeScale) / safeScale
+        // Single page width: min(availW - 2*12pt, availH * 0.75), snapped to a multiple of 3 physical pixels
+        // so both width and 3:4 height land on exact integer physical pixels across 1x/2x/3x scales.
+        let rawW = min(max(120.0, availW - minHorizontalMargin * 2.0), availH * 0.75)
+        let pxWMultipleOf3 = max(120.0 * safeScale, floor((rawW * safeScale) / 3.0) * 3.0)
+        let alignedW = pxWMultipleOf3 / safeScale
+        let pxH = (pxWMultipleOf3 / 3.0) * 4.0
+        let alignedH = pxH / safeScale
 
         return DeckSeamlessFlipLayout(
             pageWidth: alignedW,
@@ -212,6 +277,179 @@ public struct DeckSeamlessFlipLayout: Equatable, Sendable {
             segments: segments,
             totalPages: outputs.count
         )
+    }
+
+    /// Leading & trailing margin L = (V - W) / 2 counted into total scroll content width (contentInset = 0).
+    public func leadingMargin(forViewportWidth viewportWidth: CGFloat) -> CGFloat {
+        let raw = max(0, (viewportWidth - pageWidth) * 0.5)
+        return floor(raw * displayScale) / displayScale
+    }
+
+    /// Total scrollable content width = L + contentWidth + L (with contentInset = 0).
+    public func actualContentWidth(forViewportWidth viewportWidth: CGFloat) -> CGFloat {
+        let l = leadingMargin(forViewportWidth: viewportWidth)
+        return l + contentWidth + l
+    }
+
+    /// Unified coordinate anchor table: 1 anchor per single page, 3 anchors (left / seam / right) per cross-spread.
+    public var anchors: [DeckSeamlessFlipAnchor] {
+        var result: [DeckSeamlessFlipAnchor] = []
+        var cursor: CGFloat = 0
+        for (idx, seg) in segments.enumerated() {
+            if idx > 0 { cursor += Self.normalPageSpacing }
+            switch seg {
+            case .single(let pageIdx):
+                let center = cursor + pageWidth * 0.5
+                result.append(DeckSeamlessFlipAnchor(
+                    index: result.count,
+                    pageIndex: pageIdx,
+                    pairedRightPageIndex: nil,
+                    position: .single,
+                    contentX: center
+                ))
+                cursor += pageWidth
+            case .crossSpread(let leftIdx, let rightIdx, _):
+                let leftCenter = cursor + pageWidth * 0.5
+                let seamX = cursor + pageWidth
+                let rightCenter = seamX + Self.crossSpreadSeamSpacing + pageWidth * 0.5
+                result.append(DeckSeamlessFlipAnchor(
+                    index: result.count,
+                    pageIndex: leftIdx,
+                    pairedRightPageIndex: rightIdx,
+                    position: .spreadLeft,
+                    contentX: leftCenter
+                ))
+                result.append(DeckSeamlessFlipAnchor(
+                    index: result.count,
+                    pageIndex: leftIdx,
+                    pairedRightPageIndex: rightIdx,
+                    position: .spreadSeam,
+                    contentX: seamX
+                ))
+                result.append(DeckSeamlessFlipAnchor(
+                    index: result.count,
+                    pageIndex: leftIdx,
+                    pairedRightPageIndex: rightIdx,
+                    position: .spreadRight,
+                    contentX: rightCenter
+                ))
+                cursor += pageWidth * 2.0 + Self.crossSpreadSeamSpacing
+            }
+        }
+        return result
+    }
+
+    /// Target contentOffset.x for a given anchor index, pixel-aligned and clamped to `[0, actualContentWidth - V]`.
+    public func targetOffsetX(forAnchorIndex anchorIndex: Int, viewportWidth: CGFloat) -> CGFloat {
+        let list = anchors
+        guard !list.isEmpty else { return 0 }
+        let clampedIdx = min(max(0, anchorIndex), list.count - 1)
+        let l = leadingMargin(forViewportWidth: viewportWidth)
+        let totalW = l + contentWidth + l
+        let maxOffset = max(0, totalW - viewportWidth)
+        let raw = l + list[clampedIdx].contentX - viewportWidth * 0.5
+        let aligned = (raw * displayScale).rounded() / displayScale
+        return min(max(0, aligned), maxOffset)
+    }
+
+    /// Initial anchor index for entering flip preview:
+    /// - Ordinary entry from spread left page lands on `.spreadLeft`; from spread right page lands on `.spreadRight`.
+    /// - Only explicit `focusCrossSpread == true` lands directly on `.spreadSeam`.
+    public func initialAnchorIndex(forPageIndex pageIndex: Int, focusCrossSpread: Bool) -> Int {
+        let list = anchors
+        guard !list.isEmpty else { return 0 }
+        if focusCrossSpread, let seamAnchor = list.first(where: { $0.position == .spreadSeam }) {
+            return seamAnchor.index
+        }
+        // Check if pageIndex is a single page
+        if let single = list.first(where: { $0.position == .single && $0.pageIndex == pageIndex }) {
+            return single.index
+        }
+        // Check if pageIndex is the left half of a cross-spread
+        if let spreadLeft = list.first(where: { $0.position == .spreadLeft && $0.pageIndex == pageIndex }) {
+            return spreadLeft.index
+        }
+        // Check if pageIndex is the right half of a cross-spread
+        if let spreadRight = list.first(where: { $0.position == .spreadRight && $0.pairedRightPageIndex == pageIndex }) {
+            return spreadRight.index
+        }
+        return 0
+    }
+
+    /// Re-anchors to the same semantic `(pageIndex, position)` after rotation or viewport size change.
+    public func anchorIndex(matchingPageIndex pageIndex: Int, position: DeckSeamlessFlipAnchorPosition) -> Int {
+        let list = anchors
+        if let exact = list.first(where: { $0.pageIndex == pageIndex && $0.position == position }) {
+            return exact.index
+        }
+        return initialAnchorIndex(forPageIndex: pageIndex, focusCrossSpread: false)
+    }
+
+    /// Computes nearest anchor index for current scroll offset, applying `hysteresis` (default 2pt) around boundaries.
+    public func nearestAnchorIndex(
+        forContentOffsetX offsetX: CGFloat,
+        viewportWidth: CGFloat,
+        currentAnchorIndex: Int? = nil,
+        hysteresis: CGFloat = defaultHysteresis
+    ) -> Int {
+        let list = anchors
+        guard !list.isEmpty else { return 0 }
+        let l = leadingMargin(forViewportWidth: viewportWidth)
+        let visibleMidX = offsetX + viewportWidth * 0.5 - l
+
+        var bestIdx = 0
+        var bestDist = CGFloat.greatestFiniteMagnitude
+        for anchor in list {
+            let d = abs(visibleMidX - anchor.contentX)
+            if d < bestDist {
+                bestDist = d
+                bestIdx = anchor.index
+            }
+        }
+
+        if let cur = currentAnchorIndex, cur >= 0, cur < list.count, cur != bestIdx {
+            let curDist = abs(visibleMidX - list[cur].contentX)
+            if curDist <= bestDist + hysteresis {
+                return cur
+            }
+        }
+        return bestIdx
+    }
+
+    /// Predicts landing anchor on drag release: takes nearest anchor at release `k`,
+    /// projects nearest anchor at UIKit's proposed inertial target, and clamps within `[k - 1, k + 1]`
+    /// so single-flick inertia advances at most one extra anchor without erasing multi-page manual drags.
+    public func predictedTargetAnchorIndex(
+        currentOffsetX: CGFloat,
+        proposedOffsetX: CGFloat,
+        velocityX: CGFloat,
+        viewportWidth: CGFloat
+    ) -> Int {
+        let list = anchors
+        guard !list.isEmpty else { return 0 }
+        let k = nearestAnchorIndex(
+            forContentOffsetX: currentOffsetX,
+            viewportWidth: viewportWidth,
+            currentAnchorIndex: nil,
+            hysteresis: 0
+        )
+        var predicted = nearestAnchorIndex(
+            forContentOffsetX: proposedOffsetX,
+            viewportWidth: viewportWidth,
+            currentAnchorIndex: nil,
+            hysteresis: 0
+        )
+        // Assist decisive short flicks even when UIKit's fast deceleration projection barely falls short of midpoint
+        if predicted == k {
+            if velocityX > 0.35 {
+                predicted = min(list.count - 1, k + 1)
+            } else if velocityX < -0.35 {
+                predicted = max(0, k - 1)
+            }
+        }
+        let lowerBound = max(0, k - 1)
+        let upperBound = min(list.count - 1, k + 1)
+        return min(max(predicted, lowerBound), upperBound)
     }
 
     public var firstCrossSpread: (leftPageIndex: Int, rightPageIndex: Int)? {
@@ -323,8 +561,12 @@ public struct DeckSeamlessFlipLayout: Equatable, Sendable {
 
 /// Strict signature & generation guard preventing stale multi-page deck async callbacks from overwriting
 /// newer style packs' page count, page images, per-page strict audits, or cover thumbnails.
+/// Also prevents A -> B (partial) -> A same-signature re-entry from reusing stale B pixels.
 public struct DeckRenderRevisionGuard: Sendable, Equatable {
     public private(set) var activeSignature: String = ""
+    public private(set) var completedSignature: String? = nil
+    public private(set) var inFlightSignature: String? = nil
+    public private(set) var isFailed: Bool = false
     public private(set) var activeGeneration: UInt64 = 0
     public private(set) var activePack: FolioStylePack = .fujiCover
     public private(set) var committedPageCount: Int?
@@ -333,10 +575,34 @@ public struct DeckRenderRevisionGuard: Sendable, Equatable {
 
     public init() {}
 
+    /// True when the exact signature is already actively rendering in-flight and can be coalesced.
+    public func shouldCoalesceInFlight(signature: String) -> Bool {
+        !signature.isEmpty && inFlightSignature == signature && activeSignature == signature
+    }
+
+    /// True ONLY when the exact signature finished rendering in the active generation AND every page image is present.
+    public func shouldReuseCompleted(signature: String, availableImageIndices: Set<Int>) -> Bool {
+        guard !signature.isEmpty,
+              completedSignature == signature,
+              activeSignature == signature,
+              !isFailed,
+              isRenderComplete,
+              let total = committedPageCount,
+              total > 0
+        else {
+            return false
+        }
+        return (0..<total).allSatisfy { availableImageIndices.contains($0) }
+    }
+
     @discardableResult
     public mutating func beginRender(signature: String, pack: FolioStylePack) -> UInt64 {
         activeGeneration &+= 1
         activeSignature = signature
+        // CRITICAL: Immediately clear completedSignature so rapid A -> B(partial) -> A NEVER falsely reuses B's state!
+        completedSignature = nil
+        inFlightSignature = signature
+        isFailed = false
         activePack = pack
         committedPageCount = nil
         committedPageVersions = [:]
@@ -344,9 +610,34 @@ public struct DeckRenderRevisionGuard: Sendable, Equatable {
         return activeGeneration
     }
 
+    @discardableResult
+    public mutating func markRenderComplete(signature: String, generation: UInt64) -> Bool {
+        guard canCommit(signature: signature, generation: generation), isRenderComplete else {
+            return false
+        }
+        completedSignature = signature
+        inFlightSignature = nil
+        isFailed = false
+        return true
+    }
+
+    @discardableResult
+    public mutating func markRenderFailed(signature: String, generation: UInt64) -> Bool {
+        guard canCommit(signature: signature, generation: generation) else {
+            return false
+        }
+        completedSignature = nil
+        inFlightSignature = nil
+        isFailed = true
+        return true
+    }
+
     public mutating func reset() {
         activeGeneration &+= 1
         activeSignature = ""
+        completedSignature = nil
+        inFlightSignature = nil
+        isFailed = false
         committedPageCount = nil
         committedPageVersions = [:]
         pageAudits = [:]

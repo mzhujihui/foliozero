@@ -118,6 +118,8 @@ public struct FolioProjectSummary: Codable, Sendable, Equatable, Identifiable {
     public var publishMode: PublishMode
     /// Authoritative rendered multi-page count once computed; `nil` when not yet rendered or not a multi-page deck.
     public var resolvedPageCount: Int?
+    /// Deterministic output identity matching the last persisted snapshot (optional for backward compatibility).
+    public var outputIdentity: String?
     public var updatedAt: Date
     public var isBuiltInDemo: Bool
 
@@ -140,6 +142,7 @@ public struct FolioProjectSummary: Codable, Sendable, Equatable, Identifiable {
         includedPhotoCount: Int? = nil,
         publishMode: PublishMode,
         resolvedPageCount: Int? = nil,
+        outputIdentity: String? = nil,
         updatedAt: Date = Date(),
         isBuiltInDemo: Bool = false
     ) {
@@ -151,6 +154,7 @@ public struct FolioProjectSummary: Codable, Sendable, Equatable, Identifiable {
         self.includedPhotoCount = includedPhotoCount
         self.publishMode = publishMode
         self.resolvedPageCount = resolvedPageCount
+        self.outputIdentity = outputIdentity
         self.updatedAt = updatedAt
         self.isBuiltInDemo = isBuiltInDemo
     }
@@ -835,8 +839,20 @@ extension SurfaceStore {
 
     func syncSnapshotIntoMultiProjectIndex() {
         guard !snapshot.isBuiltInDemo else { return }
-        let existingResolvedPages = resolvedDeckPageCountByProject[snapshot.tripId]
-            ?? projectSummaries.first(where: { $0.projectId == snapshot.tripId })?.resolvedPageCount
+        let currentIdentity = FolioOutputIdentity.compute(from: snapshot, assetStore: assetStore).layoutIdentity
+        // Invalidate mismatched cached page counts immediately when output identity changed
+        if let cachedId = resolvedDeckPageIdentityByProject[snapshot.tripId], cachedId != currentIdentity {
+            resolvedDeckPageCountByProject.removeValue(forKey: snapshot.tripId)
+            resolvedDeckPageIdentityByProject.removeValue(forKey: snapshot.tripId)
+        }
+        let matchingSummaryCount: Int? = {
+            guard let prev = projectSummaries.first(where: { $0.projectId == snapshot.tripId }),
+                  prev.outputIdentity == currentIdentity
+            else { return nil }
+            return prev.resolvedPageCount
+        }()
+        let existingResolvedPages = resolvedDeckPageCount(forProjectId: snapshot.tripId, expectedIdentity: currentIdentity)
+            ?? matchingSummaryCount
         let resolvedPages: Int? = {
             guard snapshot.publishMode == .xiaohongshuCarousel else { return nil }
             return RealPhotoArtboardEngine.resolvedDeckPageCount(
@@ -868,6 +884,7 @@ extension SurfaceStore {
             includedPhotoCount: includedCount,
             publishMode: snapshot.publishMode,
             resolvedPageCount: resolvedPages,
+            outputIdentity: currentIdentity,
             updatedAt: snapshot.updatedAt,
             isBuiltInDemo: false
         )
@@ -1092,6 +1109,14 @@ extension SurfaceStore {
         }
 
         projectSummaries.removeAll { $0.projectId == projectId }
+        resolvedDeckPageCountByProject.removeValue(forKey: projectId)
+        resolvedDeckPageIdentityByProject.removeValue(forKey: projectId)
+        #if canImport(UIKit)
+        FolioMemoryCoverCache.shared.invalidate(projectId: projectId)
+        #endif
+        if activeGalleryQuickShareRequest?.projectId == projectId {
+            activeGalleryQuickShareRequest = nil
+        }
         if projectIdBeforeDemo == projectId {
             projectIdBeforeDemo = nil
         }

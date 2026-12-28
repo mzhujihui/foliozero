@@ -29,19 +29,22 @@ public struct ExportBindingKey: Sendable, Equatable, Hashable {
     public let publishMode: PublishMode
     public let adaptiveArchetype: AdaptivePresentationArchetype
     public let paperThemeHash: String
+    public let outputIdentity: String
 
     public init(
         projectId: String,
         projectRevision: UInt64,
         publishMode: PublishMode,
         adaptiveArchetype: AdaptivePresentationArchetype,
-        paperThemeHash: String
+        paperThemeHash: String,
+        outputIdentity: String = ""
     ) {
         self.projectId = projectId
         self.projectRevision = projectRevision
         self.publishMode = publishMode
         self.adaptiveArchetype = adaptiveArchetype
         self.paperThemeHash = paperThemeHash
+        self.outputIdentity = outputIdentity
     }
 }
 
@@ -82,6 +85,7 @@ public struct SavedExportRecord: Sendable, Equatable {
     public let publishMode: PublishMode
     public let adaptiveArchetype: AdaptivePresentationArchetype
     public let paperThemeHash: String
+    public let outputIdentity: String
     public let fileURLs: [URL]
     public let savedCount: Int
     public let savedAt: Date
@@ -92,6 +96,7 @@ public struct SavedExportRecord: Sendable, Equatable {
         publishMode: PublishMode,
         adaptiveArchetype: AdaptivePresentationArchetype = .editorialZineDeck,
         paperThemeHash: String = AmbientPaperTheme.warmRicePaper.themeHash,
+        outputIdentity: String = "",
         fileURLs: [URL],
         savedCount: Int,
         savedAt: Date = Date()
@@ -101,9 +106,33 @@ public struct SavedExportRecord: Sendable, Equatable {
         self.publishMode = publishMode
         self.adaptiveArchetype = adaptiveArchetype
         self.paperThemeHash = paperThemeHash
+        self.outputIdentity = outputIdentity
         self.fileURLs = fileURLs
         self.savedCount = savedCount
         self.savedAt = savedAt
+    }
+}
+
+/// Separates "already saved to Photos library" from "temporary share files still exist on disk".
+public enum SaveExportDecision: Sendable, Equatable {
+    /// Already saved and temporary files are still intact on disk -> show completion / share directly without writing Photos again.
+    case alreadySavedWithFiles
+    /// Already saved to Photos, but temp share files were cleaned up -> regenerate temp share files ONLY (zero extra Photos write).
+    case alreadySavedRegenerateShareFilesOnly
+    /// Not yet saved for current output identity, or user explicitly tapped "再存一份" -> render and write to Photos.
+    case writeToPhotos
+}
+
+/// Independent request token guarding Gallery Wall quick-share without switching active project.
+public struct GalleryQuickShareRequest: Sendable, Equatable {
+    public let requestID: UUID
+    public let projectId: String
+    public let expectedOutputIdentity: String
+
+    public init(requestID: UUID = UUID(), projectId: String, expectedOutputIdentity: String) {
+        self.requestID = requestID
+        self.projectId = projectId
+        self.expectedOutputIdentity = expectedOutputIdentity
     }
 }
 
@@ -155,12 +184,18 @@ extension SurfaceStore {
             }
             return dna.paperTheme.themeHash
         }()
+        let identity = FolioOutputIdentity.compute(
+            from: snapshot,
+            modeOverride: mode,
+            assetStore: assetStore
+        ).layoutIdentity
         return ExportBindingKey(
             projectId: snapshot.tripId,
             projectRevision: snapshot.projectRevision,
             publishMode: mode,
             adaptiveArchetype: dna.archetype,
-            paperThemeHash: effectiveHash
+            paperThemeHash: effectiveHash,
+            outputIdentity: identity
         )
     }
 
@@ -234,6 +269,7 @@ extension SurfaceStore {
            saved.publishMode == current.publishMode,
            saved.adaptiveArchetype == current.adaptiveArchetype,
            saved.paperThemeHash == current.paperThemeHash,
+           (saved.outputIdentity.isEmpty || saved.outputIdentity == current.outputIdentity),
            !saved.fileURLs.isEmpty,
            saved.fileURLs.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) })
         {
@@ -251,6 +287,99 @@ extension SurfaceStore {
             && record.publishMode == targetBinding.publishMode
             && record.adaptiveArchetype == targetBinding.adaptiveArchetype
             && record.paperThemeHash == targetBinding.paperThemeHash
+            && (record.outputIdentity.isEmpty || record.outputIdentity == targetBinding.outputIdentity)
+    }
+
+    /// Evaluates whether tapping Save should reuse existing files, regenerate temp share files ONLY
+    /// (never double-writing Photos), or execute a genuine Photos write.
+    public func saveExportDecision(forceRepeatWrite: Bool, for mode: PublishMode? = nil) -> SaveExportDecision {
+        if forceRepeatWrite {
+            return .writeToPhotos
+        }
+        guard hasAlreadySavedCurrentExport(for: mode) else {
+            return .writeToPhotos
+        }
+        let targetMode = mode ?? snapshot.publishMode
+        if targetMode == snapshot.publishMode, let urls = validatedShareableFileURLs(), !urls.isEmpty {
+            return .alreadySavedWithFiles
+        }
+        return .alreadySavedRegenerateShareFilesOnly
+    }
+
+    /// Refreshes temporary share file URLs on the matching `SavedExportRecord` without incrementing Photos writes.
+    public func refreshSavedExportTemporaryFiles(_ fileURLs: [URL], expectedBinding: ExportBindingKey) {
+        guard let existing = lastSavedExport,
+              existing.projectId == expectedBinding.projectId,
+              existing.projectRevision == expectedBinding.projectRevision,
+              existing.publishMode == expectedBinding.publishMode,
+              existing.adaptiveArchetype == expectedBinding.adaptiveArchetype,
+              existing.paperThemeHash == expectedBinding.paperThemeHash,
+              (existing.outputIdentity.isEmpty || existing.outputIdentity == expectedBinding.outputIdentity),
+              !fileURLs.isEmpty,
+              fileURLs.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) })
+        else {
+            return
+        }
+        lastSavedExport = SavedExportRecord(
+            projectId: existing.projectId,
+            projectRevision: existing.projectRevision,
+            publishMode: existing.publishMode,
+            adaptiveArchetype: existing.adaptiveArchetype,
+            paperThemeHash: existing.paperThemeHash,
+            outputIdentity: expectedBinding.outputIdentity,
+            fileURLs: fileURLs,
+            savedCount: existing.savedCount,
+            savedAt: existing.savedAt
+        )
+    }
+
+    // MARK: - Gallery Wall Quick-Share Guard (Independent Request ID, Zero Active-Project Switch)
+
+    public func beginGalleryQuickShare(for projectId: String) -> (request: GalleryQuickShareRequest, snapshot: FolioSnapshot)? {
+        guard isViewingGalleryWall,
+              projectSummaries.contains(where: { $0.projectId == projectId }),
+              let snap = loadPersistedSnapshot(projectId: projectId),
+              !snap.eligibleFrames.isEmpty
+        else {
+            return nil
+        }
+        let identity = FolioOutputIdentity.compute(from: snap, assetStore: assetStore).layoutIdentity
+        let request = GalleryQuickShareRequest(
+            requestID: UUID(),
+            projectId: projectId,
+            expectedOutputIdentity: identity
+        )
+        activeGalleryQuickShareRequest = request
+        return (request, snap)
+    }
+
+    public func cancelGalleryQuickShare() {
+        activeGalleryQuickShareRequest = nil
+    }
+
+    /// Verifies that the quick-share completion still matches the active request ID, user is still on Gallery Wall,
+    /// target project still exists with identical output identity, and all rendered files exist on disk.
+    /// NEVER switches `store.snapshot` to the target project.
+    public func validateGalleryQuickShareCompletion(
+        request: GalleryQuickShareRequest,
+        fileURLs: [URL],
+        fileManager: FileManager = .default
+    ) -> Bool {
+        guard activeGalleryQuickShareRequest == request,
+              isViewingGalleryWall,
+              projectSummaries.contains(where: { $0.projectId == request.projectId }),
+              !fileURLs.isEmpty,
+              fileURLs.allSatisfy({ fileManager.fileExists(atPath: $0.path) }),
+              let latestSnap = loadPersistedSnapshot(projectId: request.projectId)
+        else {
+            return false
+        }
+        let currentIdentity = FolioOutputIdentity.compute(from: latestSnap, assetStore: assetStore).layoutIdentity
+        guard currentIdentity == request.expectedOutputIdentity else {
+            return false
+        }
+        activeGalleryQuickShareRequest = nil
+        return true
     }
 
     public func markExportSavedToPhotos(
@@ -274,6 +403,7 @@ extension SurfaceStore {
             publishMode: targetBinding.publishMode,
             adaptiveArchetype: targetBinding.adaptiveArchetype,
             paperThemeHash: targetBinding.paperThemeHash,
+            outputIdentity: targetBinding.outputIdentity,
             fileURLs: fileURLs,
             savedCount: count
         )
