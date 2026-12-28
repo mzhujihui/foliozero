@@ -355,7 +355,7 @@ public struct DarkroomGradingDeckView: View {
         }
     }
 
-    // MARK: - Top Bar (52pt Symmetrical: Cancel/Close | 01 / 04 | Copper Done)
+    // MARK: - Top Bar (52pt: Cancel/Close on Left | Optically Centered 01 / 04 Readout; "好了" Moved to Thumb Row!)
 
     private var darkroomTopBar: some View {
         let studioDark = DarkroomPalette(isDark: true)
@@ -378,7 +378,6 @@ public struct DarkroomGradingDeckView: View {
 
             HStack {
                 Button {
-                    FolioHaptics.trigger(.detent)
                     requestCloseOrDiscard()
                 } label: {
                     Text(didCommitAnyChange ? "关闭" : "取消")
@@ -399,26 +398,6 @@ public struct DarkroomGradingDeckView: View {
                 .accessibilityIdentifier("darkroom_topbar_cancel")
 
                 Spacer()
-
-                Button {
-                    commitAndDismiss()
-                } label: {
-                    Text("好了")
-                        .font(FolioType.bodySemibold)
-                        .foregroundStyle(copperInk)
-                        .padding(.horizontal, 15)
-                        .frame(height: 34)
-                        .background(studioDark.copperFill)
-                        .clipShape(Capsule())
-                        .overlay(
-                            Capsule()
-                                .stroke(studioDark.copperStroke, lineWidth: 1.0)
-                        )
-                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("darkroom_topbar_done")
             }
         }
     }
@@ -619,12 +598,12 @@ public struct DarkroomGradingDeckView: View {
         }
     }
 
-    // MARK: - Viewport Toolbar ([分屏] | 按住/切换原图 | [铺满])
+    // MARK: - Thumb-Reachable Viewport Toolbar ([分屏] | [原图] | [铺满] | Copper [好了])
 
     private func viewportToolbar(compact: Bool) -> some View {
-        HStack(spacing: 12) {
+        let studioDark = DarkroomPalette(isDark: true)
+        return HStack(spacing: compact ? 8 : 10) {
             Button {
-                FolioHaptics.selection()
                 manualShowOriginal = false
                 withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) {
                     splitEnabled.toggle()
@@ -634,10 +613,10 @@ public struct DarkroomGradingDeckView: View {
                     Image(systemName: "rectangle.split.2x1")
                         .font(.system(size: 13, weight: .semibold))
                     Text("分屏")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(FolioType.labelSemibold)
                 }
                 .foregroundStyle(splitEnabled ? copperInk : deckInk)
-                .frame(minWidth: 52, minHeight: 44, alignment: .leading)
+                .frame(minWidth: 48, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -645,41 +624,55 @@ public struct DarkroomGradingDeckView: View {
             .opacity(originalImage == nil ? 0.4 : 1.0)
             .accessibilityLabel(splitEnabled ? "关闭分屏对比" : "开启分屏对比")
 
-            Spacer()
-
             // Accessible toggle + hint for hold-to-compare
             Button {
-                FolioHaptics.selection()
                 manualShowOriginal.toggle()
             } label: {
-                Text(manualShowOriginal ? "当前显示原图 · 点按切回" : (compact ? "原图对比" : "按住照片看原图"))
-                    .font(.system(size: 12, weight: .medium))
+                Text(manualShowOriginal ? "看调整后" : (compact ? "原图" : "原图对比"))
+                    .font(FolioType.label)
                     .foregroundStyle(manualShowOriginal ? copperInk : deckSecondary)
-                    .frame(minHeight: 44)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(manualShowOriginal ? "切回调整后画面" : "查看原图")
 
-            Spacer()
-
             Button {
-                FolioHaptics.selection()
                 withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.2)) {
                     fillViewport.toggle()
                 }
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 3) {
                     Image(systemName: fillViewport ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                     Text(fillViewport ? "适应" : "铺满")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(FolioType.labelSemibold)
                 }
                 .foregroundStyle(fillViewport ? copperInk : deckInk)
-                .frame(minWidth: 52, minHeight: 44, alignment: .trailing)
+                .frame(minWidth: 48, minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+
+            Spacer(minLength: 4)
+
+            // Primary commit CTA positioned directly in the thumb-reachable tool row (Wave 2 ADA ergonomics)
+            Button {
+                commitAndDismiss()
+            } label: {
+                Text("好了")
+                    .font(FolioType.bodySemibold)
+                    .foregroundStyle(studioDark.studioButtonFg)
+                    .padding(.horizontal, 16)
+                    .frame(height: 34)
+                    .background(copperInk)
+                    .clipShape(Capsule())
+                    .frame(minWidth: 56, minHeight: 44, alignment: .trailing)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("完成调色并保存")
+            .accessibilityIdentifier("darkroom_thumb_done")
         }
     }
 

@@ -8,20 +8,27 @@ import UIKit
 /// and holds no `SurfaceStore` reference so flipping can never mutate the draft or append undo entries.
 public struct DeckSeamlessFlipSnapshot: Identifiable {
     public let id: UUID
+    public let projectId: String
     public let generation: UInt64
     public let outputIdentity: String
     public let outputs: [RealPhotoArtboardOutput]
+    public let segments: [DeckSeamlessFlipSegment]
     public let orderedImages: [UIImage]
     public let initialPageIndex: Int
     public let focusCrossSpreadOnAppear: Bool
+    public let isLegacyDeck: Bool
+    public let isReadOnlyDemo: Bool
 
+    /// Native multi-page deck initializer (supports cross-spread 3-anchor segments & on-demand HD zoom upgrade).
     public init?(
+        projectId: String = "",
         generation: UInt64,
         outputIdentity: String = "",
         outputs: [RealPhotoArtboardOutput],
         imagesByIndex: [Int: UIImage],
         initialPageIndex: Int,
-        focusCrossSpreadOnAppear: Bool = false
+        focusCrossSpreadOnAppear: Bool = false,
+        isReadOnlyDemo: Bool = false
     ) {
         let total = outputs.count
         guard total > 1 else { return nil }
@@ -31,33 +38,99 @@ public struct DeckSeamlessFlipSnapshot: Identifiable {
             guard let img = imagesByIndex[idx] else { return nil }
             ordered.append(img)
         }
+        let items = RealPhotoArtboardEngine.buildContactSheetItems(from: outputs)
+        let builtSegments: [DeckSeamlessFlipSegment] = items.map { item in
+            switch item {
+            case .singlePage(let idx, _, _, _):
+                return .single(pageIndex: idx)
+            case .crossSpreadPair(let l, let r, let tok):
+                return .crossSpread(leftPageIndex: l, rightPageIndex: r, assetToken: tok)
+            }
+        }
         self.id = UUID()
+        self.projectId = projectId
         self.generation = generation
         self.outputIdentity = outputIdentity
         self.outputs = outputs
+        self.segments = builtSegments
         self.orderedImages = ordered
         self.initialPageIndex = min(max(0, initialPageIndex), total - 1)
         self.focusCrossSpreadOnAppear = focusCrossSpreadOnAppear
+        self.isLegacyDeck = false
+        self.isReadOnlyDemo = isReadOnlyDemo
+    }
+
+    /// Verified legacy multi-page (`EditorialPageSpec`) initializer: strictly single-page segments (no fabricated cross-spreads).
+    public init?(
+        legacyProjectId: String,
+        generation: UInt64,
+        outputIdentity: String,
+        orderedImages: [UIImage],
+        initialPageIndex: Int,
+        isReadOnlyDemo: Bool = false
+    ) {
+        let total = orderedImages.count
+        guard total > 1 else { return nil }
+        self.id = UUID()
+        self.projectId = legacyProjectId
+        self.generation = generation
+        self.outputIdentity = outputIdentity
+        self.outputs = []
+        self.segments = (0..<total).map { .single(pageIndex: $0) }
+        self.orderedImages = orderedImages
+        self.initialPageIndex = min(max(0, initialPageIndex), total - 1)
+        self.focusCrossSpreadOnAppear = false
+        self.isLegacyDeck = true
+        self.isReadOnlyDemo = isReadOnlyDemo
+    }
+
+    public var totalPages: Int {
+        orderedImages.count
+    }
+
+    public func buildLayout(viewportSize: CGSize, displayScale: CGFloat) -> DeckSeamlessFlipLayout {
+        if !isLegacyDeck && !outputs.isEmpty {
+            return DeckSeamlessFlipLayout.build(
+                outputs: outputs,
+                viewportSize: viewportSize,
+                displayScale: displayScale
+            )
+        }
+        return DeckSeamlessFlipLayout.build(
+            segments: segments,
+            totalPages: totalPages,
+            viewportSize: viewportSize,
+            displayScale: displayScale
+        )
     }
 }
 
-/// One-shot navigation request driven by VoiceOver step buttons or DEBUG automation.
+/// One-shot navigation request driven by scrubber, VoiceOver step buttons, or DEBUG automation.
 private struct FlipNavigationCommand: Equatable {
     let id: UUID
     let targetAnchorIndex: Int
     let animated: Bool
+    let isScrubberDrag: Bool
+}
+
+/// Active zoom inspection target (reuses exact single-page or cross-spread `UIImage` references; zero combined bitmap stitching).
+private struct DeckZoomInspectionTarget: Equatable {
+    let anchor: DeckSeamlessFlipAnchor
+    let isFromPanoramic: Bool
+    let initialScale: CGFloat
 }
 
 /// Dedicated full-screen read-only horizontal flip preview powered by a single UIKit `UIScrollView` engine.
-/// - Single unified coordinate anchor table: ordinary page = 1 anchor; cross-spread = 3 anchors (left / seam / right).
-/// - Zero system equal-width paging (`isPagingEnabled = false`), `contentInset = .zero` (margin L baked into contentWidth), `.fast` deceleration.
-/// - Exact 0pt seamless join on cross-spread halves drawn inside one shared container (zero gutter shadow / zero spine overlay).
-/// - Mutually exclusive Wave 1 gestures: single-finger horizontal flip + pull-down dismiss (`dy > 1.4*|dx|`, scroll pan waits for pull-down failure) + single-tap HUD toggle.
-/// - Closing always returns losslessly to the entry stage page or contact sheet position with ZERO mutations to draft or undo history.
+/// Wave 2 upgrades:
+/// - Physical anchor scrubber track (proportional widths: single = 1x, cross-spread = 2x split into 3 anchor zones; <=1 update/frame; zero continuous buzz)
+/// - HUD whole-spread minimap with live visible-window indicator + explicit「看整幅 / 返回阅读」panoramic spread mode (wide viewports prefer panoramic fit)
+/// - Up to 3x pinch-to-zoom inspection layer (installed on stable scroll parent; freezes outer scroll; double-tap reset; on-demand synchronized HD upgrade)
+/// - One-shot「分享整本」emits `DeckFlipShareRequest` and dismisses flip FIRST so root view validates identity after `fullScreenCover(onDismiss:)`
 public struct DeckSeamlessFlipPreviewView: View {
     public let snapshot: DeckSeamlessFlipSnapshot
     public let palette: DarkroomPalette
     public let onClose: () -> Void
+    public let onRequestShareWholeBook: ((DeckFlipShareRequest) -> Void)?
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -67,11 +140,28 @@ public struct DeckSeamlessFlipPreviewView: View {
     @State private var activeAnchorIndex: Int = 0
     @State private var activeAnchor: DeckSeamlessFlipAnchor? = nil
     @State private var totalAnchorsCount: Int = 0
+    @State private var currentScrollOffsetX: CGFloat = 0
+    @State private var currentLayout: DeckSeamlessFlipLayout? = nil
+    @State private var currentViewportSize: CGSize = .zero
+
     @State private var isHUDVisible: Bool = true
+    @State private var hudAutoFadeTask: Task<Void, Never>? = nil
+    @State private var isScrubbingTrack: Bool = false
+    @State private var scrubberLastFrameTime: CFTimeInterval = 0
+    @State private var scrubberPreviewAnchorIndex: Int? = nil
+
+    @State private var isPanoramicMode: Bool = false
+    @State private var didAutoEnableWidePanorama: Bool = false
+    @State private var zoomTarget: DeckZoomInspectionTarget? = nil
+    @State private var upgradedHDImagesByPage: [Int: UIImage] = [:]
+    @State private var hdUpgradeTask: Task<Void, Never>? = nil
+
     @State private var pullDownOffsetY: CGFloat = 0
     @State private var pullDownBackdropAlpha: Double = 1.0
     @State private var navCommand: FlipNavigationCommand? = nil
     @State private var didCommitClose: Bool = false
+    @State private var isSubmittingShare: Bool = false
+    @State private var coverFadeInOpacity: Double = 1.0
 
     #if DEBUG
     static let debugScrollToTargetNotification = Notification.Name("FolioZeroDebugSeamlessFlipScrollToTarget")
@@ -80,38 +170,178 @@ public struct DeckSeamlessFlipPreviewView: View {
     public init(
         snapshot: DeckSeamlessFlipSnapshot,
         palette: DarkroomPalette,
-        onClose: @escaping () -> Void
+        onClose: @escaping () -> Void,
+        onRequestShareWholeBook: ((DeckFlipShareRequest) -> Void)? = nil
     ) {
         self.snapshot = snapshot
         self.palette = palette
         self.onClose = onClose
+        self.onRequestShareWholeBook = onRequestShareWholeBook
     }
 
     private var studioBg: Color { palette.studioStageBg }
-    private var hudSurface: Color { palette.studioOverlaySurface.opacity(0.90) }
+    private var hudSurface: Color { palette.studioOverlaySurface.opacity(0.92) }
     private var hudPrimaryInk: Color { palette.studioPrimaryInk }
+    private var hudSecondaryInk: Color { palette.studioSecondaryInk }
     private var hudCopper: Color { palette.studioCopperInk }
     private var hudBorder: Color { Color.white.opacity(0.14) }
 
     private var effectiveHUDVisible: Bool {
-        voiceOverEnabled || isHUDVisible
+        voiceOverEnabled || isHUDVisible || isScrubbingTrack || isPanoramicMode || isSubmittingShare
+    }
+
+    private var canShareWholeBook: Bool {
+        !snapshot.isReadOnlyDemo && onRequestShareWholeBook != nil && !snapshot.outputIdentity.isEmpty
     }
 
     private var displayReadout: String {
         if let anchor = activeAnchor {
-            return anchor.hudReadout(totalPages: snapshot.outputs.count)
+            if isPanoramicMode, let rightIdx = anchor.pairedRightPageIndex {
+                return String(format: "%02d–%02d/%02d · 整幅", anchor.pageIndex + 1, rightIdx + 1, snapshot.totalPages)
+            }
+            if let rightIdx = anchor.pairedRightPageIndex, let suffix = anchor.position.shortSuffix {
+                return String(format: "%02d–%02d/%02d · %@", anchor.pageIndex + 1, rightIdx + 1, snapshot.totalPages, suffix)
+            }
+            return anchor.hudReadout(totalPages: snapshot.totalPages)
         }
-        return String(format: "%02d / %02d", snapshot.initialPageIndex + 1, snapshot.outputs.count)
+        return String(format: "%02d / %02d", snapshot.initialPageIndex + 1, snapshot.totalPages)
+    }
+
+    private var activeSpreadPair: (left: Int, right: Int)? {
+        guard let anchor = activeAnchor, let rightIdx = anchor.pairedRightPageIndex else { return nil }
+        return (anchor.pageIndex, rightIdx)
     }
 
     private var isSpreadActive: Bool {
-        activeAnchor?.isSpread == true
+        activeSpreadPair != nil
     }
 
     private func triggerSingleClose() {
         guard !didCommitClose else { return }
         didCommitClose = true
+        hudAutoFadeTask?.cancel()
+        hdUpgradeTask?.cancel()
         onClose()
+    }
+
+    private func triggerShareWholeBook() {
+        guard canShareWholeBook, !isSubmittingShare, !didCommitClose else { return }
+        isSubmittingShare = true
+        hudAutoFadeTask?.cancel()
+        let request = DeckFlipShareRequest(
+            projectId: snapshot.projectId,
+            outputIdentity: snapshot.outputIdentity,
+            generation: snapshot.generation
+        )
+        onRequestShareWholeBook?(request)
+        triggerSingleClose()
+    }
+
+    private func scheduleHUDAutoFade() {
+        hudAutoFadeTask?.cancel()
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--folio-flip-keep-hud=1") {
+            return
+        }
+        #endif
+        guard !voiceOverEnabled,
+              !isScrubbingTrack,
+              !isPanoramicMode,
+              zoomTarget == nil,
+              !isSubmittingShare,
+              isHUDVisible
+        else { return }
+        hudAutoFadeTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_600_000_000)
+            guard !Task.isCancelled,
+                  !self.voiceOverEnabled,
+                  !self.isScrubbingTrack,
+                  !self.isPanoramicMode,
+                  self.zoomTarget == nil,
+                  !self.isSubmittingShare
+            else { return }
+            withAnimation(self.reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.24)) {
+                self.isHUDVisible = false
+            }
+        }
+    }
+
+    private func revealHUDAndResetTimer() {
+        if !isHUDVisible {
+            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.20)) {
+                isHUDVisible = true
+            }
+        }
+        scheduleHUDAutoFade()
+    }
+
+    private func enterZoomInspection(initialScale: CGFloat = 1.0) {
+        guard let anchor = activeAnchor ?? currentLayout?.anchors.first else { return }
+        hudAutoFadeTask?.cancel()
+        zoomTarget = DeckZoomInspectionTarget(
+            anchor: anchor,
+            isFromPanoramic: isPanoramicMode,
+            initialScale: max(1.0, min(3.0, initialScale))
+        )
+    }
+
+    private func exitZoomInspection() {
+        hdUpgradeTask?.cancel()
+        hdUpgradeTask = nil
+        zoomTarget = nil
+        scheduleHUDAutoFade()
+    }
+
+    private func requestOnDemandHDUpgradeIfNeeded(for anchor: DeckSeamlessFlipAnchor, zoomScale: CGFloat) {
+        guard !snapshot.isLegacyDeck, zoomScale >= 1.35 else { return }
+        let neededPages: [Int] = {
+            if let rightIdx = anchor.pairedRightPageIndex {
+                return [anchor.pageIndex, rightIdx]
+            }
+            return [anchor.pageIndex]
+        }()
+        guard neededPages.contains(where: { upgradedHDImagesByPage[$0] == nil }) else { return }
+        guard hdUpgradeTask == nil else { return }
+
+        let targetGen = snapshot.generation
+        let targetOutputs = snapshot.outputs
+        hdUpgradeTask = Task {
+            // Render all required pages (both halves simultaneously for a cross-spread before swapping!)
+            var renderedPair: [Int: UIImage] = [:]
+            for idx in neededPages {
+                guard !Task.isCancelled, idx < targetOutputs.count else { return }
+                let pageOut = targetOutputs[idx]
+                let cg: CGImage? = await FolioRenderScheduler.shared.schedule(
+                    dedupeKey: "flip_hd_zoom|\(snapshot.outputIdentity)|g\(targetGen)|p\(idx)",
+                    priority: .stageHero,
+                    lane: .heavy
+                ) {
+                    let (strictCG, report) = RealPhotoArtboardEngine.render(
+                        output: pageOut,
+                        scale: 1.0,
+                        strict: true
+                    )
+                    guard let strictCG, report.unresolvedViolations.isEmpty else { return nil }
+                    return strictCG
+                }
+                guard let cg, !Task.isCancelled else {
+                    await MainActor.run { self.hdUpgradeTask = nil }
+                    return
+                }
+                renderedPair[idx] = UIImage(cgImage: cg)
+            }
+            await MainActor.run {
+                self.hdUpgradeTask = nil
+                guard !Task.isCancelled,
+                      self.snapshot.generation == targetGen,
+                      self.zoomTarget != nil
+                else { return }
+                // Atomic swap for both spread halves simultaneously
+                for (k, v) in renderedPair {
+                    self.upgradedHDImagesByPage[k] = v
+                }
+            }
+        }
     }
 
     public var body: some View {
@@ -120,25 +350,46 @@ public struct DeckSeamlessFlipPreviewView: View {
             let pullScale = max(0.86, 1.0 - (pullDownOffsetY / max(620, safeSize.height)) * 0.14)
 
             ZStack {
-                // Neutral darkroom backdrop; fades smoothly during pull-down without claiming transparency to underlying view
+                // Unified neutral darkroom backdrop (localized .dark scheme)
                 studioBg
                     .opacity(pullDownBackdropAlpha)
                     .ignoresSafeArea()
 
-                // Single UIKit horizontal scroll engine + mutually exclusive pull-down & tap gestures
+                // 1. Primary UIKit single-engine horizontal scroll view (frozen when panoramic or zoomed)
                 DeckSeamlessFlipScrollViewRepresentable(
                     snapshot: snapshot,
                     displayScale: displayScale,
                     reduceMotion: reduceMotion,
                     navCommand: navCommand,
                     isActiveScene: scenePhase == .active,
+                    isOuterScrollFrozen: zoomTarget != nil || isPanoramicMode,
+                    onLayoutUpdated: { layout, vpSize in
+                        currentLayout = layout
+                        currentViewportSize = vpSize
+                        if DeckSeamlessFlipLayout.prefersPanoramicSpreadFit(for: vpSize),
+                           isSpreadActive,
+                           !didAutoEnableWidePanorama
+                        {
+                            didAutoEnableWidePanorama = true
+                            isPanoramicMode = true
+                        }
+                    },
+                    onScrollOffsetChanged: { offsetX in
+                        currentScrollOffsetX = offsetX
+                    },
                     onAnchorChanged: { anchor, totalAnchors, shouldHaptic in
                         let changed = (activeAnchor?.id != anchor.id)
                         activeAnchor = anchor
                         activeAnchorIndex = anchor.index
                         totalAnchorsCount = totalAnchors
-                        if changed && shouldHaptic {
+                        if !anchor.isSpread && isPanoramicMode {
+                            isPanoramicMode = false
+                        }
+                        if changed && shouldHaptic && !isScrubbingTrack {
                             FolioHaptics.trigger(.detent)
+                        }
+                        if changed && !isScrubbingTrack {
+                            scheduleHUDAutoFade()
                         }
                     },
                     onToggleHUD: {
@@ -146,49 +397,128 @@ public struct DeckSeamlessFlipPreviewView: View {
                         withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.20)) {
                             isHUDVisible.toggle()
                         }
+                        if isHUDVisible {
+                            scheduleHUDAutoFade()
+                        } else {
+                            hudAutoFadeTask?.cancel()
+                        }
+                    },
+                    onPinchBegan: { initialScale in
+                        guard zoomTarget == nil else { return }
+                        enterZoomInspection(initialScale: initialScale)
                     },
                     onPullDownProgress: { offsetY, alpha in
                         pullDownOffsetY = offsetY
                         pullDownBackdropAlpha = alpha
                     },
                     onPullDownCommit: {
-                        FolioHaptics.trigger(.detent)
                         triggerSingleClose()
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .opacity((isPanoramicMode || zoomTarget != nil) ? 0.0 : coverFadeInOpacity)
                 .offset(y: pullDownOffsetY)
                 .scaleEffect(pullScale)
 
-                // Floating Top HUD inside Safe Area (hiding HUD NEVER shifts page layout or viewport size!)
-                VStack(spacing: 0) {
-                    topHUD
-                        .padding(.horizontal, FolioChromeLayout.horizontalPadding)
-                        .padding(.top, 8)
-                        .opacity(effectiveHUDVisible ? 1.0 : 0.0)
-                        .allowsHitTesting(effectiveHUDVisible)
-                        .accessibilityHidden(!effectiveHUDVisible)
+                // 2. Explicit Whole-Spread Panoramic Mode (reuses the exact same two UIImage references at 0pt seam, zero stitched bitmap)
+                if isPanoramicMode, zoomTarget == nil, let pair = activeSpreadPair,
+                   pair.left < snapshot.orderedImages.count,
+                   pair.right < snapshot.orderedImages.count
+                {
+                    panoramicSpreadView(
+                        leftImage: snapshot.orderedImages[pair.left],
+                        rightImage: snapshot.orderedImages[pair.right],
+                        viewportSize: safeSize
+                    )
+                    .transition(.opacity)
+                }
 
-                    Spacer(minLength: 0)
+                // 3. Up to 3x Pinch-to-Zoom Inspection Overlay (blocks pull-down, scrubber, and page flip)
+                if let target = zoomTarget {
+                    zoomInspectionOverlay(target: target, viewportSize: safeSize)
+                        .transition(.opacity)
+                }
 
-                    // VoiceOver accessible page steppers (hidden visually to keep full immersion)
-                    if voiceOverEnabled && totalAnchorsCount > 1 {
-                        voiceOverStepperBar
+                // 4. Floating Top & Bottom HUD inside Safe Area (hiding HUD NEVER shifts page layout!)
+                if zoomTarget == nil {
+                    VStack(spacing: 0) {
+                        topHUD
                             .padding(.horizontal, FolioChromeLayout.horizontalPadding)
-                            .padding(.bottom, 12)
+                            .padding(.top, 8)
+                            .opacity(effectiveHUDVisible ? 1.0 : 0.0)
+                            .allowsHitTesting(effectiveHUDVisible)
+                            .accessibilityHidden(!effectiveHUDVisible)
+
+                        Spacer(minLength: 0)
+
+                        if effectiveHUDVisible {
+                            bottomHUDDeck(viewportSize: safeSize)
+                                .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+                                .padding(.bottom, 12)
+                                .transition(.opacity)
+                        }
+                    }
+                    .animation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.20), value: effectiveHUDVisible)
+                }
+            }
+            .onAppear {
+                // Gentle brief fade-in ONLY when entering from cover page (never forces auto-flip!)
+                if snapshot.initialPageIndex == 0 && !reduceMotion {
+                    coverFadeInOpacity = 0.0
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        coverFadeInOpacity = 1.0
                     }
                 }
-                .animation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.20), value: effectiveHUDVisible)
+                scheduleHUDAutoFade()
+            }
+            .onDisappear {
+                hudAutoFadeTask?.cancel()
+                hdUpgradeTask?.cancel()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                upgradedHDImagesByPage.removeAll()
+                hdUpgradeTask?.cancel()
+                hdUpgradeTask = nil
+                if zoomTarget != nil {
+                    exitZoomInspection()
+                }
             }
             #if DEBUG
             .onReceive(NotificationCenter.default.publisher(for: Self.debugScrollToTargetNotification)) { note in
-                let layout = DeckSeamlessFlipLayout.build(
-                    outputs: snapshot.outputs,
-                    viewportSize: safeSize,
-                    displayScale: displayScale
-                )
+                let layout = snapshot.buildLayout(viewportSize: safeSize, displayScale: displayScale)
                 let anchors = layout.anchors
                 guard !anchors.isEmpty else { return }
+                if let mode = note.userInfo?["mode"] as? String {
+                    switch mode {
+                    case "panorama":
+                        if let seam = anchors.first(where: { $0.position == .spreadSeam }) {
+                            navCommand = FlipNavigationCommand(id: UUID(), targetAnchorIndex: seam.index, animated: false, isScrubberDrag: false)
+                            activeAnchor = seam
+                            activeAnchorIndex = seam.index
+                            isPanoramicMode = true
+                            zoomTarget = nil
+                            isHUDVisible = true
+                            hudAutoFadeTask?.cancel()
+                        }
+                        return
+                    case "zoom":
+                        let desiredScale = (note.userInfo?["scale"] as? CGFloat) ?? 2.2
+                        if let seam = anchors.first(where: { $0.position == .spreadSeam }) {
+                            activeAnchor = seam
+                            activeAnchorIndex = seam.index
+                        }
+                        isPanoramicMode = false
+                        enterZoomInspection(initialScale: desiredScale)
+                        return
+                    case "reading":
+                        zoomTarget = nil
+                        isPanoramicMode = false
+                        isHUDVisible = true
+                        return
+                    default:
+                        break
+                    }
+                }
                 let targetIdx: Int? = {
                     if let explicitIdx = note.userInfo?["anchorIndex"] as? Int {
                         return min(max(0, explicitIdx), anchors.count - 1)
@@ -212,37 +542,48 @@ public struct DeckSeamlessFlipPreviewView: View {
                 }()
                 if let targetIdx {
                     let animated = (note.userInfo?["animated"] as? Bool) ?? true
-                    navCommand = FlipNavigationCommand(id: UUID(), targetAnchorIndex: targetIdx, animated: animated)
+                    isPanoramicMode = false
+                    zoomTarget = nil
+                    isHUDVisible = true
+                    hudAutoFadeTask?.cancel()
+                    navCommand = FlipNavigationCommand(id: UUID(), targetAnchorIndex: targetIdx, animated: animated, isScrubberDrag: false)
                 }
             }
             #endif
         }
         .preferredColorScheme(.dark)
         .accessibilityAction(.escape) {
-            triggerSingleClose()
+            if zoomTarget != nil {
+                exitZoomInspection()
+            } else if isPanoramicMode {
+                isPanoramicMode = false
+                scheduleHUDAutoFade()
+            } else {
+                triggerSingleClose()
+            }
         }
         .accessibilityIdentifier("deck_seamless_flip_preview")
     }
 
-    // MARK: - Floating Top HUD (Dynamic Readout + Discoverable Close Button)
+    // MARK: - Top HUD (Dynamic Readout + Explicit Panorama Toggle + Share Whole Book + Close)
 
     private var topHUD: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 6) {
+        HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 if isSpreadActive {
                     Circle()
                         .fill(hudCopper)
-                        .frame(width: 6, height: 6)
+                        .frame(width: 5, height: 5)
                 }
                 Text(displayReadout)
-                    .font(FolioType.labelMono)
-                    .tracking(0.8)
+                    .font(FolioType.monoSemibold)
+                    .tracking(0.3)
                     .monospacedDigit()
                     .foregroundStyle(isSpreadActive ? hudCopper : hudPrimaryInk)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.78)
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            .padding(.horizontal, 13)
+            .padding(.horizontal, 10)
             .frame(minHeight: 34)
             .background(isSpreadActive ? hudCopper.opacity(0.16) : hudSurface)
             .clipShape(Capsule())
@@ -253,30 +594,82 @@ public struct DeckSeamlessFlipPreviewView: View {
             .accessibilityLabel("当前页 \(displayReadout)")
             .accessibilityIdentifier("seamless_flip_page_readout")
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 2)
+
+            if isSpreadActive {
+                Button {
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.20)) {
+                        isPanoramicMode.toggle()
+                    }
+                    if isPanoramicMode {
+                        hudAutoFadeTask?.cancel()
+                    } else {
+                        scheduleHUDAutoFade()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: isPanoramicMode ? "book.closed" : "rectangle.split.2x1")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(isPanoramicMode ? "返回阅读" : "看整幅")
+                            .font(FolioType.labelSemibold)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .foregroundStyle(isPanoramicMode ? hudCopper : hudPrimaryInk)
+                    .padding(.horizontal, 10)
+                    .frame(height: 34)
+                    .background(isPanoramicMode ? hudCopper.opacity(0.18) : hudSurface)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(isPanoramicMode ? hudCopper.opacity(0.55) : hudBorder, lineWidth: 0.75)
+                    )
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("seamless_flip_panorama_toggle")
+            }
+
+            if canShareWholeBook {
+                Button {
+                    triggerShareWholeBook()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("分享整本")
+                            .font(FolioType.labelSemibold)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .foregroundStyle(hudPrimaryInk)
+                    .padding(.horizontal, 10)
+                    .frame(height: 34)
+                    .background(hudSurface)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(hudBorder, lineWidth: 0.75))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isSubmittingShare)
+                .accessibilityLabel("分享整本画刊成片")
+                .accessibilityIdentifier("seamless_flip_share_whole_book")
+            }
 
             Button {
-                FolioHaptics.trigger(.detent)
                 triggerSingleClose()
             } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .semibold))
-                    Text("关闭")
-                        .font(FolioType.labelSemibold)
-                        .lineLimit(1)
-                }
-                .foregroundStyle(hudPrimaryInk)
-                .padding(.horizontal, 14)
-                .frame(minHeight: 34)
-                .background(hudSurface)
-                .clipShape(Capsule())
-                .overlay(
-                    Capsule()
-                        .stroke(hudBorder, lineWidth: 0.75)
-                )
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(hudPrimaryInk)
+                    .frame(width: 34, height: 34)
+                    .background(hudSurface)
+                    .clipShape(Circle())
+                    .overlay(Circle().stroke(hudBorder, lineWidth: 0.75))
+                    .frame(minWidth: 40, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("关闭只读试翻，返回原页")
@@ -284,11 +677,361 @@ public struct DeckSeamlessFlipPreviewView: View {
         }
     }
 
+    // MARK: - Bottom HUD Deck (Whole-Spread Minimap + Physical Anchor Scrubber Rail + VoiceOver Steppers)
+
+    @ViewBuilder
+    private func bottomHUDDeck(viewportSize: CGSize) -> some View {
+        VStack(spacing: 10) {
+            // Whole-spread minimap with live visible-window reticle (lets portrait viewers see the right wing at a glance!)
+            if let pair = activeSpreadPair,
+               pair.left < snapshot.orderedImages.count,
+               pair.right < snapshot.orderedImages.count,
+               !isPanoramicMode
+            {
+                spreadMinimapCard(
+                    leftImage: snapshot.orderedImages[pair.left],
+                    rightImage: snapshot.orderedImages[pair.right],
+                    leftIndex: pair.left,
+                    rightIndex: pair.right,
+                    viewportWidth: viewportSize.width
+                )
+            }
+
+            // Physical Anchor Scrubber Track (cross-spread wide bar = 2x single page, divided into 3 zones)
+            if let layout = currentLayout, layout.anchors.count > 1, !isPanoramicMode {
+                physicalAnchorScrubberRail(layout: layout)
+            }
+
+            // VoiceOver accessible page steppers
+            if voiceOverEnabled && totalAnchorsCount > 1 && !isPanoramicMode {
+                voiceOverStepperBar
+            }
+        }
+    }
+
+    private func spreadMinimapCard(
+        leftImage: UIImage,
+        rightImage: UIImage,
+        leftIndex: Int,
+        rightIndex: Int,
+        viewportWidth: CGFloat
+    ) -> some View {
+        let halfW: CGFloat = 42
+        let mapH: CGFloat = 56
+        let totalW = halfW * 2
+        let visibleRange: ClosedRange<CGFloat> = currentLayout?.spreadVisibleWindow(
+            contentOffsetX: currentScrollOffsetX,
+            viewportWidth: viewportWidth,
+            leftPageIndex: leftIndex,
+            rightPageIndex: rightIndex
+        ) ?? (0.0...0.5)
+        let winX = visibleRange.lowerBound * totalW
+        let winW = max(14, (visibleRange.upperBound - visibleRange.lowerBound) * totalW)
+
+        return Button {
+            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.20)) {
+                isPanoramicMode = true
+            }
+            hudAutoFadeTask?.cancel()
+        } label: {
+            HStack(spacing: 10) {
+                ZStack(alignment: .leading) {
+                    HStack(spacing: 0) {
+                        Image(uiImage: leftImage)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: halfW, height: mapH)
+                            .clipped()
+                        Image(uiImage: rightImage)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: halfW, height: mapH)
+                            .clipped()
+                    }
+                    .frame(width: totalW, height: mapH)
+                    .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .stroke(Color.white.opacity(0.24), lineWidth: 0.75)
+                    )
+
+                    // Dim outside visible viewport and highlight active visible slice with Developing Copper frame
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .stroke(hudCopper, lineWidth: 1.8)
+                        .background(hudCopper.opacity(0.12))
+                        .frame(width: min(totalW, winW), height: mapH)
+                        .offset(x: max(0, min(totalW - min(totalW, winW), winX)))
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("跨页整幅小样")
+                        .font(FolioType.labelSemibold)
+                        .foregroundStyle(hudPrimaryInk)
+                    Text("轻点看整幅全貌")
+                        .font(FolioType.micro)
+                        .foregroundStyle(hudCopper)
+                }
+
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(hudCopper)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(hudSurface)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(hudBorder, lineWidth: 0.75)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("跨页整幅小样，轻点查看整幅全貌")
+        .accessibilityIdentifier("seamless_flip_spread_minimap")
+    }
+
+    private func physicalAnchorScrubberRail(layout: DeckSeamlessFlipLayout) -> some View {
+        let specs = layout.scrubberSegments
+        let totalWeight = max(1.0, specs.reduce(0) { $0 + $1.weight })
+        let displayedAnchorIdx = scrubberPreviewAnchorIndex ?? activeAnchorIndex
+        let indicatorProgress = layout.scrubberProgress(forAnchorIndex: displayedAnchorIdx)
+
+        return GeometryReader { geo in
+            let trackW = max(120, geo.size.width)
+            let gap: CGFloat = 4
+            let usableW = max(60, trackW - gap * CGFloat(max(0, specs.count - 1)))
+
+            ZStack(alignment: .leading) {
+                HStack(spacing: gap) {
+                    ForEach(specs) { spec in
+                        let segW = max(10, usableW * (spec.weight / totalWeight))
+                        let isActiveSeg = spec.anchorIndices.contains(displayedAnchorIdx)
+                        ZStack {
+                            Capsule()
+                                .fill(isActiveSeg ? hudCopper.opacity(0.42) : Color.white.opacity(0.20))
+                                .frame(width: segW, height: spec.isSpread ? 8 : 6)
+
+                            // Cross-spread wide bar shows 3 subtle anchor ticks (left / seam / right)
+                            if spec.isSpread {
+                                HStack(spacing: 0) {
+                                    ForEach(spec.anchorIndices, id: \.self) { aIdx in
+                                        let isDotActive = (aIdx == displayedAnchorIdx)
+                                        Circle()
+                                            .fill(isDotActive ? hudCopper : Color.white.opacity(0.55))
+                                            .frame(width: isDotActive ? 5 : 3, height: isDotActive ? 5 : 3)
+                                            .frame(maxWidth: .infinity)
+                                    }
+                                }
+                                .frame(width: segW)
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: .infinity)
+
+                // Active position thumb knob
+                Circle()
+                    .fill(hudCopper)
+                    .frame(width: isScrubbingTrack ? 14 : 10, height: isScrubbingTrack ? 14 : 10)
+                    .shadow(color: Color.black.opacity(0.5), radius: 3, y: 1)
+                    .offset(x: max(0, min(trackW - 14, indicatorProgress * trackW - 7)))
+                    .animation(.easeOut(duration: 0.12), value: isScrubbingTrack)
+            }
+            .frame(height: 44)
+            .contentShape(Rectangle())
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        isScrubbingTrack = true
+                        hudAutoFadeTask?.cancel()
+                        let progress = max(0, min(1, value.location.x / max(1, trackW)))
+                        let targetIdx = layout.anchorIndex(forScrubberProgress: progress)
+                        scrubberPreviewAnchorIndex = targetIdx
+                        // Throttle scroll updates to at most once per refresh frame (~16ms), ZERO continuous haptics
+                        let now = CACurrentMediaTime()
+                        if (now - scrubberLastFrameTime) >= 0.016 {
+                            scrubberLastFrameTime = now
+                            navCommand = FlipNavigationCommand(
+                                id: UUID(),
+                                targetAnchorIndex: targetIdx,
+                                animated: false,
+                                isScrubberDrag: true
+                            )
+                        }
+                    }
+                    .onEnded { value in
+                        let progress = max(0, min(1, value.location.x / max(1, trackW)))
+                        let finalIdx = layout.anchorIndex(forScrubberProgress: progress)
+                        isScrubbingTrack = false
+                        scrubberPreviewAnchorIndex = nil
+                        navCommand = FlipNavigationCommand(
+                            id: UUID(),
+                            targetAnchorIndex: finalIdx,
+                            animated: !reduceMotion,
+                            isScrubberDrag: false
+                        )
+                        scheduleHUDAutoFade()
+                    }
+            )
+        }
+        .frame(height: 44)
+        .padding(.horizontal, 14)
+        .background(hudSurface)
+        .clipShape(Capsule())
+        .overlay(Capsule().stroke(hudBorder, lineWidth: 0.75))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("整本物理锚点扫阅轨")
+        .accessibilityValue(displayReadout)
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                let next = min(max(0, totalAnchorsCount - 1), activeAnchorIndex + 1)
+                navCommand = FlipNavigationCommand(id: UUID(), targetAnchorIndex: next, animated: !reduceMotion, isScrubberDrag: false)
+            case .decrement:
+                let prev = max(0, activeAnchorIndex - 1)
+                navCommand = FlipNavigationCommand(id: UUID(), targetAnchorIndex: prev, animated: !reduceMotion, isScrubberDrag: false)
+            @unknown default:
+                break
+            }
+        }
+        .accessibilityIdentifier("seamless_flip_scrubber_rail")
+    }
+
+    // MARK: - Whole-Spread Panoramic Mode (Unified 0pt Coordinates, Same 2 UIImage References)
+
+    private func panoramicSpreadView(
+        leftImage: UIImage,
+        rightImage: UIImage,
+        viewportSize: CGSize
+    ) -> some View {
+        let scale = max(1.0, displayScale)
+        let availW = max(160, viewportSize.width - 24)
+        let availH = max(160, viewportSize.height - 140)
+        // Two 3:4 pages side by side => combined aspect ratio 6:4 = 1.5
+        let halfWFromWidth = floor(((availW * 0.5) * scale) / 3.0) * 3.0 / scale
+        let halfWFromHeight = floor(((availH * 0.75) * scale) / 3.0) * 3.0 / scale
+        let halfW = max(60, min(halfWFromWidth, halfWFromHeight))
+        let pageH = (halfW / 3.0) * 4.0
+
+        return ZStack {
+            HStack(spacing: 0) {
+                Image(uiImage: leftImage)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+                    .frame(width: halfW, height: pageH)
+                    .clipped()
+
+                Image(uiImage: rightImage)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+                    .frame(width: halfW, height: pageH)
+                    .clipped()
+            }
+            .frame(width: halfW * 2, height: pageH)
+            .clipped()
+            .overlay(
+                Rectangle()
+                    .stroke(Color.white.opacity(0.14), lineWidth: 1.0 / scale)
+            )
+            .simultaneousGesture(
+                MagnificationGesture()
+                    .onChanged { val in
+                        if val > 1.06 && zoomTarget == nil {
+                            enterZoomInspection(initialScale: min(3.0, val))
+                        }
+                    }
+            )
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("seamless_flip_panoramic_spread")
+    }
+
+    // MARK: - Up to 3x Zoom Inspection Overlay (Double-Tap Reset, Pan, On-Demand Synced HD Upgrade)
+
+    private func zoomInspectionOverlay(
+        target: DeckZoomInspectionTarget,
+        viewportSize: CGSize
+    ) -> some View {
+        let isSpread = (target.anchor.pairedRightPageIndex != nil)
+        let leftIdx = target.anchor.pageIndex
+        let rightIdx = target.anchor.pairedRightPageIndex
+        let leftImg: UIImage = upgradedHDImagesByPage[leftIdx] ?? snapshot.orderedImages[min(leftIdx, snapshot.orderedImages.count - 1)]
+        let rightImg: UIImage? = rightIdx.map { rIdx in
+            upgradedHDImagesByPage[rIdx] ?? snapshot.orderedImages[min(rIdx, snapshot.orderedImages.count - 1)]
+        }
+
+        return ZStack(alignment: .top) {
+            studioBg.ignoresSafeArea()
+
+            DeckZoomInspectionScrollRepresentable(
+                leftImage: leftImg,
+                rightImage: isSpread ? rightImg : nil,
+                initialScale: target.initialScale,
+                displayScale: displayScale,
+                onZoomScaleChanged: { currentScale in
+                    requestOnDemandHDUpgradeIfNeeded(for: target.anchor, zoomScale: currentScale)
+                },
+                onSingleTap: {
+                    // Single tap waits for double-tap failure; keep controls responsive
+                },
+                onRequestExitZoom: {
+                    exitZoomInspection()
+                }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onAppear {
+                if target.initialScale >= 1.35 {
+                    requestOnDemandHDUpgradeIfNeeded(for: target.anchor, zoomScale: target.initialScale)
+                }
+            }
+
+            HStack(spacing: 10) {
+                HStack(spacing: 5) {
+                    Image(systemName: "plus.magnifyingglass")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(hudCopper)
+                    Text("放大检视 · 双击还原")
+                        .font(FolioType.labelSemibold)
+                        .foregroundStyle(hudPrimaryInk)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 34)
+                .background(hudSurface)
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(hudBorder, lineWidth: 0.75))
+
+                Spacer()
+
+                Button {
+                    exitZoomInspection()
+                } label: {
+                    Text(target.isFromPanoramic ? "返回整幅" : "退出放大")
+                        .font(FolioType.labelSemibold)
+                        .foregroundStyle(hudCopper)
+                        .padding(.horizontal, 13)
+                        .frame(height: 34)
+                        .background(hudSurface)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(hudCopper.opacity(0.45), lineWidth: 0.75))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("seamless_flip_exit_zoom_button")
+            }
+            .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+            .padding(.top, 8)
+        }
+        .accessibilityIdentifier("seamless_flip_zoom_inspection")
+    }
+
     private var voiceOverStepperBar: some View {
         HStack(spacing: 12) {
             Button("上一页") {
                 let prev = max(0, activeAnchorIndex - 1)
-                navCommand = FlipNavigationCommand(id: UUID(), targetAnchorIndex: prev, animated: !reduceMotion)
+                navCommand = FlipNavigationCommand(id: UUID(), targetAnchorIndex: prev, animated: !reduceMotion, isScrubberDrag: false)
             }
             .font(FolioType.labelSemibold)
             .foregroundStyle(hudPrimaryInk)
@@ -302,7 +1045,7 @@ public struct DeckSeamlessFlipPreviewView: View {
 
             Button("下一页") {
                 let next = min(max(0, totalAnchorsCount - 1), activeAnchorIndex + 1)
-                navCommand = FlipNavigationCommand(id: UUID(), targetAnchorIndex: next, animated: !reduceMotion)
+                navCommand = FlipNavigationCommand(id: UUID(), targetAnchorIndex: next, animated: !reduceMotion, isScrubberDrag: false)
             }
             .font(FolioType.labelSemibold)
             .foregroundStyle(hudPrimaryInk)
@@ -315,6 +1058,203 @@ public struct DeckSeamlessFlipPreviewView: View {
     }
 }
 
+// MARK: - Dedicated 1x–3x UIKit Zoom Inspection Container (Blocks Pull-Down/Scrubber/Page Flip; Double-Tap Resets)
+
+private struct DeckZoomInspectionScrollRepresentable: UIViewRepresentable {
+    let leftImage: UIImage
+    let rightImage: UIImage?
+    let initialScale: CGFloat
+    let displayScale: CGFloat
+    let onZoomScaleChanged: (CGFloat) -> Void
+    let onSingleTap: () -> Void
+    let onRequestExitZoom: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> ZoomHostView {
+        let host = ZoomHostView()
+        host.backgroundColor = .clear
+
+        let scroll = UIScrollView(frame: .zero)
+        scroll.backgroundColor = .clear
+        scroll.minimumZoomScale = 1.0
+        scroll.maximumZoomScale = 3.0
+        scroll.bouncesZoom = true
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsVerticalScrollIndicator = false
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.delegate = context.coordinator
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+
+        let contentPlate = UIView(frame: .zero)
+        contentPlate.backgroundColor = .clear
+        contentPlate.clipsToBounds = true
+
+        let leftIV = UIImageView(image: leftImage)
+        leftIV.contentMode = .scaleAspectFill
+        leftIV.clipsToBounds = true
+        contentPlate.addSubview(leftIV)
+
+        var rightIV: UIImageView?
+        if let rightImage {
+            let riv = UIImageView(image: rightImage)
+            riv.contentMode = .scaleAspectFill
+            riv.clipsToBounds = true
+            contentPlate.addSubview(riv)
+            rightIV = riv
+        }
+
+        scroll.addSubview(contentPlate)
+        host.addSubview(scroll)
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: host.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+        ])
+
+        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        scroll.addGestureRecognizer(doubleTap)
+
+        let singleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleSingleTap(_:)))
+        singleTap.numberOfTapsRequired = 1
+        singleTap.require(toFail: doubleTap)
+        scroll.addGestureRecognizer(singleTap)
+
+        context.coordinator.scrollView = scroll
+        context.coordinator.contentPlate = contentPlate
+        context.coordinator.leftImageView = leftIV
+        context.coordinator.rightImageView = rightIV
+
+        host.onBoundsDidChange = { [weak coordinator = context.coordinator] size in
+            coordinator?.layoutPlate(for: size)
+        }
+        return host
+    }
+
+    func updateUIView(_ uiView: ZoomHostView, context: Context) {
+        context.coordinator.parent = self
+        // Synchronized in-place image upgrade (preserves exact current zoomScale & contentOffset!)
+        if context.coordinator.leftImageView?.image !== leftImage {
+            context.coordinator.leftImageView?.image = leftImage
+        }
+        if let rightImage, context.coordinator.rightImageView?.image !== rightImage {
+            context.coordinator.rightImageView?.image = rightImage
+        }
+    }
+
+    static func dismantleUIView(_ uiView: ZoomHostView, coordinator: Coordinator) {
+        coordinator.scrollView?.delegate = nil
+    }
+
+    final class ZoomHostView: UIView {
+        var onBoundsDidChange: ((CGSize) -> Void)?
+        private var lastSize: CGSize = .zero
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if bounds.size.width > 1 && bounds.size.height > 1 && bounds.size != lastSize {
+                lastSize = bounds.size
+                onBoundsDidChange?(bounds.size)
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        var parent: DeckZoomInspectionScrollRepresentable
+        weak var scrollView: UIScrollView?
+        weak var contentPlate: UIView?
+        weak var leftImageView: UIImageView?
+        weak var rightImageView: UIImageView?
+        private var didApplyInitialScale: Bool = false
+
+        init(parent: DeckZoomInspectionScrollRepresentable) {
+            self.parent = parent
+        }
+
+        func layoutPlate(for viewportSize: CGSize) {
+            guard let scrollView, let contentPlate, let leftImageView else { return }
+            let scale = max(1.0, parent.displayScale)
+            let isSpread = (rightImageView != nil)
+            let availW = max(120, viewportSize.width - 16)
+            let availH = max(160, viewportSize.height - 96)
+
+            let plateW: CGFloat
+            let plateH: CGFloat
+            if isSpread {
+                let halfWFromW = floor(((availW * 0.5) * scale) / 3.0) * 3.0 / scale
+                let halfWFromH = floor(((availH * 0.75) * scale) / 3.0) * 3.0 / scale
+                let halfW = max(60, min(halfWFromW, halfWFromH))
+                plateW = halfW * 2.0
+                plateH = (halfW / 3.0) * 4.0
+                leftImageView.frame = CGRect(x: 0, y: 0, width: halfW, height: plateH)
+                rightImageView?.frame = CGRect(x: halfW, y: 0, width: halfW, height: plateH)
+            } else {
+                let wFromW = floor((availW * scale) / 3.0) * 3.0 / scale
+                let wFromH = floor(((availH * 0.75) * scale) / 3.0) * 3.0 / scale
+                plateW = max(120, min(wFromW, wFromH))
+                plateH = (plateW / 3.0) * 4.0
+                leftImageView.frame = CGRect(x: 0, y: 0, width: plateW, height: plateH)
+            }
+
+            let savedZoom = scrollView.zoomScale
+            scrollView.zoomScale = 1.0
+            contentPlate.frame = CGRect(x: 0, y: 0, width: plateW, height: plateH)
+            scrollView.contentSize = CGSize(width: plateW, height: plateH)
+
+            let targetZoom: CGFloat
+            if !didApplyInitialScale {
+                didApplyInitialScale = true
+                targetZoom = max(1.0, min(3.0, parent.initialScale))
+            } else {
+                targetZoom = max(1.0, min(3.0, savedZoom))
+            }
+            scrollView.zoomScale = targetZoom
+            centerContent(in: scrollView)
+        }
+
+        private func centerContent(in scrollView: UIScrollView) {
+            let boundsSize = scrollView.bounds.size
+            let contentSize = scrollView.contentSize
+            let insetX = max(0, (boundsSize.width - contentSize.width) * 0.5)
+            let insetY = max(0, (boundsSize.height - contentSize.height) * 0.5)
+            scrollView.contentInset = UIEdgeInsets(top: insetY, left: insetX, bottom: insetY, right: insetX)
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+            contentPlate
+        }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            centerContent(in: scrollView)
+            parent.onZoomScaleChanged(scrollView.zoomScale)
+        }
+
+        func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+            centerContent(in: scrollView)
+            if scale <= 1.02 {
+                parent.onRequestExitZoom()
+            }
+        }
+
+        @objc func handleDoubleTap(_ tap: UITapGestureRecognizer) {
+            guard let scrollView else { return }
+            if scrollView.zoomScale > 1.05 {
+                scrollView.setZoomScale(1.0, animated: true)
+            } else {
+                parent.onRequestExitZoom()
+            }
+        }
+
+        @objc func handleSingleTap(_ tap: UITapGestureRecognizer) {
+            parent.onSingleTap()
+        }
+    }
+}
+
 // MARK: - Single UIKit UIScrollView Engine & Mutually-Exclusive Gesture Coordinator
 
 private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
@@ -323,8 +1263,12 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
     let reduceMotion: Bool
     let navCommand: FlipNavigationCommand?
     let isActiveScene: Bool
+    let isOuterScrollFrozen: Bool
+    let onLayoutUpdated: (DeckSeamlessFlipLayout, CGSize) -> Void
+    let onScrollOffsetChanged: (CGFloat) -> Void
     let onAnchorChanged: (DeckSeamlessFlipAnchor, Int, Bool) -> Void
     let onToggleHUD: () -> Void
+    let onPinchBegan: (CGFloat) -> Void
     let onPullDownProgress: (CGFloat, Double) -> Void
     let onPullDownCommit: () -> Void
 
@@ -367,21 +1311,28 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
         pullDownPan.delegate = context.coordinator
         host.addGestureRecognizer(pullDownPan)
 
-        // Horizontal scroll pan waits for pull-down pan to fail (strict one-way dependency, never replaces scrollView.pan delegate)
+        // Horizontal scroll pan waits for pull-down pan to fail (strict one-way dependency, NEVER waits for pinch!)
         scrollView.panGestureRecognizer.require(toFail: pullDownPan)
 
-        // Single-tap recognizer for toggling HUD (never fires after drag or pull-down)
+        // Pinch-to-zoom recognizer installed on stable parent container (ONLY begins when idle/not dragging/not pulling down)
+        let pinch = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePinch(_:)))
+        pinch.delegate = context.coordinator
+        host.addGestureRecognizer(pinch)
+
+        // Single-tap recognizer for toggling HUD (never fires after drag, pull-down, or pinch)
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
         tap.numberOfTapsRequired = 1
         tap.numberOfTouchesRequired = 1
         tap.require(toFail: pullDownPan)
         tap.require(toFail: scrollView.panGestureRecognizer)
+        tap.require(toFail: pinch)
         tap.delegate = context.coordinator
         host.addGestureRecognizer(tap)
 
         context.coordinator.hostView = host
         context.coordinator.scrollView = scrollView
         context.coordinator.pullDownPan = pullDownPan
+        context.coordinator.pinchRecognizer = pinch
         context.coordinator.tapRecognizer = tap
 
         host.onBoundsDidChange = { [weak coordinator = context.coordinator] size in
@@ -396,6 +1347,10 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
         let oldSnapshotId = coordinator.parent.snapshot.id
         coordinator.parent = self
 
+        coordinator.scrollView?.isScrollEnabled = !isOuterScrollFrozen && !coordinator.isPullingDown
+        coordinator.pullDownPan?.isEnabled = !isOuterScrollFrozen
+        coordinator.pinchRecognizer?.isEnabled = !isOuterScrollFrozen
+
         if !isActiveScene {
             coordinator.cancelActivePullDownIfNeeded()
         }
@@ -406,7 +1361,7 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
 
         if let cmd = navCommand, cmd.id != coordinator.lastHandledCommandId {
             coordinator.lastHandledCommandId = cmd.id
-            coordinator.scrollToAnchor(index: cmd.targetAnchorIndex, animated: cmd.animated)
+            coordinator.scrollToAnchor(index: cmd.targetAnchorIndex, animated: cmd.animated, isScrubber: cmd.isScrubberDrag)
         }
     }
 
@@ -430,13 +1385,14 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
         }
     }
 
-    // MARK: - Single Source Coordinator (Anchors, Hysteresis, k±1 Prediction, Re-Anchoring, Pull-Down)
+    // MARK: - Single Source Coordinator (Anchors, Hysteresis, k±1 Prediction, Re-Anchoring, Pull-Down, Pinch)
 
     final class Coordinator: NSObject, UIScrollViewDelegate, UIGestureRecognizerDelegate {
         var parent: DeckSeamlessFlipScrollViewRepresentable
         weak var hostView: FlipHostContainerView?
         weak var scrollView: UIScrollView?
         weak var pullDownPan: UIPanGestureRecognizer?
+        weak var pinchRecognizer: UIPinchGestureRecognizer?
         weak var tapRecognizer: UITapGestureRecognizer?
 
         private var layout: DeckSeamlessFlipLayout?
@@ -444,7 +1400,7 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
         private var currentAnchorIndex: Int = 0
         private var currentAnchorSemantic: (pageIndex: Int, position: DeckSeamlessFlipAnchorPosition)?
         private var didPerformInitialAnchor: Bool = false
-        private var isPullingDown: Bool = false
+        var isPullingDown: Bool = false
         private var frozenHorizontalOffsetX: CGFloat = 0
         private var isUserActivelyDraggingOrDecelerating: Bool = false
         private var pageViewsContainer: UIView?
@@ -458,6 +1414,7 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
         func teardown() {
             scrollView?.delegate = nil
             pullDownPan?.delegate = nil
+            pinchRecognizer?.delegate = nil
             tapRecognizer?.delegate = nil
             hostView?.onBoundsDidChange = nil
         }
@@ -479,8 +1436,7 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
         private func rebuildPages(for viewportSize: CGSize) {
             guard let scrollView else { return }
             let scale = max(1.0, parent.displayScale)
-            let newLayout = DeckSeamlessFlipLayout.build(
-                outputs: parent.snapshot.outputs,
+            let newLayout = parent.snapshot.buildLayout(
                 viewportSize: viewportSize,
                 displayScale: scale
             )
@@ -509,7 +1465,7 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
                     imgView.contentMode = .scaleAspectFill
                     imgView.clipsToBounds = true
                     imgView.layer.borderWidth = 1.0 / scale
-                    imgView.layer.borderColor = UIColor.white.withAlphaComponent(0.10).cgColor
+                    imgView.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
                     container.addSubview(imgView)
                     cursorX += pageW
 
@@ -523,7 +1479,7 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
                     spreadContainer.clipsToBounds = true
                     spreadContainer.backgroundColor = .clear
                     spreadContainer.layer.borderWidth = 1.0 / scale
-                    spreadContainer.layer.borderColor = UIColor.white.withAlphaComponent(0.10).cgColor
+                    spreadContainer.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
 
                     let leftView = UIImageView(image: parent.snapshot.orderedImages[leftIdx])
                     leftView.frame = CGRect(x: 0, y: 0, width: pageW, height: pageH)
@@ -551,7 +1507,6 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
             pageViewsContainer = container
             scrollView.contentSize = CGSize(width: actualContentW, height: viewportSize.height)
 
-            // Position to initial entry page on first non-zero layout, or re-anchor by (pageIndex, position) on size change
             let targetAnchorIdx: Int
             if let pending = pendingAnchorIndex {
                 pendingAnchorIndex = nil
@@ -574,10 +1529,14 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
 
             let offsetX = newLayout.targetOffsetX(forAnchorIndex: targetAnchorIdx, viewportWidth: viewportSize.width)
             scrollView.setContentOffset(CGPoint(x: offsetX, y: 0), animated: false)
+            DispatchQueue.main.async { [weak self] in
+                self?.parent.onLayoutUpdated(newLayout, viewportSize)
+                self?.parent.onScrollOffsetChanged(offsetX)
+            }
             publishAnchor(index: targetAnchorIdx, in: newLayout, allowHaptic: false, force: true)
         }
 
-        func scrollToAnchor(index: Int, animated: Bool) {
+        func scrollToAnchor(index: Int, animated: Bool, isScrubber: Bool) {
             guard let scrollView, let layout, currentViewportSize.width > 1 else {
                 pendingAnchorIndex = index
                 return
@@ -587,8 +1546,11 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
             let clamped = min(max(0, index), anchors.count - 1)
             let targetX = layout.targetOffsetX(forAnchorIndex: clamped, viewportWidth: currentViewportSize.width)
             scrollView.setContentOffset(CGPoint(x: targetX, y: 0), animated: animated && !parent.reduceMotion)
-            if !animated || parent.reduceMotion {
+            if !animated || parent.reduceMotion || isScrubber {
                 publishAnchor(index: clamped, in: layout, allowHaptic: false, force: true)
+                DispatchQueue.main.async { [weak self] in
+                    self?.parent.onScrollOffsetChanged(targetX)
+                }
             }
         }
 
@@ -607,7 +1569,7 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
             }
         }
 
-        // MARK: - UIScrollViewDelegate (2pt Hysteresis, k±1 Target Prediction, Unified Settle Calibration)
+        // MARK: - UIScrollViewDelegate
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             isUserActivelyDraggingOrDecelerating = true
@@ -615,15 +1577,18 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             guard !isPullingDown else {
-                // Freeze horizontal offset while pull-down dismiss drag is active
                 if abs(scrollView.contentOffset.x - frozenHorizontalOffsetX) > 0.5 {
                     scrollView.contentOffset.x = frozenHorizontalOffsetX
                 }
                 return
             }
             guard let layout, currentViewportSize.width > 1 else { return }
+            let offX = scrollView.contentOffset.x
+            DispatchQueue.main.async { [weak self] in
+                self?.parent.onScrollOffsetChanged(offX)
+            }
             let nextIdx = layout.nearestAnchorIndex(
-                forContentOffsetX: scrollView.contentOffset.x,
+                forContentOffsetX: offX,
                 viewportWidth: currentViewportSize.width,
                 currentAnchorIndex: currentAnchorIndex,
                 hysteresis: DeckSeamlessFlipLayout.defaultHysteresis
@@ -680,18 +1645,27 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
             publishAnchor(index: nearest, in: layout, allowHaptic: false)
         }
 
-        // MARK: - Mutually Exclusive Pull-Down Dismiss & Single-Tap HUD Toggle
+        // MARK: - Mutually Exclusive Pull-Down, Pinch-to-Zoom & Single-Tap HUD Toggle
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if parent.isOuterScrollFrozen { return false }
+
             if gestureRecognizer === pullDownPan, let pan = gestureRecognizer as? UIPanGestureRecognizer {
                 guard let scrollView else { return false }
-                // First touch while decelerating brakes & settles horizontal scroll instead of triggering dismiss!
-                if scrollView.isDecelerating {
-                    return false
-                }
+                if scrollView.isDecelerating { return false }
                 guard pan.numberOfTouches <= 1 else { return false }
                 let vel = pan.velocity(in: hostView)
                 return FolioGesturePolicy.shouldBeginPullDown(dx: vel.x, dy: vel.y)
+            }
+            if gestureRecognizer === pinchRecognizer {
+                guard let scrollView else { return false }
+                // Second finger arriving AFTER flip or pull-down claimed the touch cancels & settles instead of zooming!
+                if isPullingDown || scrollView.isDragging || scrollView.isDecelerating {
+                    cancelActivePullDownIfNeeded()
+                    settleToNearestAnchor(in: scrollView)
+                    return false
+                }
+                return true
             }
             if gestureRecognizer === tapRecognizer {
                 if isPullingDown { return false }
@@ -711,7 +1685,7 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
         func cancelActivePullDownIfNeeded() {
             guard isPullingDown else { return }
             isPullingDown = false
-            scrollView?.isScrollEnabled = true
+            scrollView?.isScrollEnabled = !parent.isOuterScrollFrozen
             DispatchQueue.main.async { [weak self] in
                 withAnimation(.easeOut(duration: 0.22)) {
                     self?.parent.onPullDownProgress(0, 1.0)
@@ -719,10 +1693,21 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
             }
         }
 
+        @objc func handlePinch(_ pinch: UIPinchGestureRecognizer) {
+            guard !parent.isOuterScrollFrozen else { return }
+            if pinch.state == .began || (pinch.state == .changed && pinch.scale > 1.04) {
+                let s = max(1.0, min(3.0, pinch.scale))
+                pinch.isEnabled = false
+                pinch.isEnabled = true
+                parent.onPinchBegan(s)
+            }
+        }
+
         @objc func handlePullDownPan(_ pan: UIPanGestureRecognizer) {
             guard let hostView, let scrollView else { return }
             if pan.numberOfTouches > 1 {
                 cancelActivePullDownIfNeeded()
+                settleToNearestAnchor(in: scrollView)
                 return
             }
             let t = pan.translation(in: hostView)
@@ -744,7 +1729,7 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
             case .ended:
                 guard isPullingDown else { return }
                 isPullingDown = false
-                scrollView.isScrollEnabled = true
+                scrollView.isScrollEnabled = !parent.isOuterScrollFrozen
                 if FolioGesturePolicy.shouldCommitPullDown(
                     translationY: t.y,
                     velocityY: v.y,
@@ -768,7 +1753,7 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
         }
 
         @objc func handleTap(_ tap: UITapGestureRecognizer) {
-            guard tap.state == .ended, !isPullingDown else { return }
+            guard tap.state == .ended, !isPullingDown, !parent.isOuterScrollFrozen else { return }
             parent.onToggleHUD()
         }
     }

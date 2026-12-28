@@ -32,6 +32,7 @@ public struct FolioZeroRootView: View {
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.displayScale) var displayScale
     @Namespace var modePillNamespace
+    @Namespace var sampleZoomNamespace
 
     // Photo picker & streaming import state (up to 100 photos, cancellable)
     @State var showPhotoPicker: Bool = false
@@ -63,6 +64,10 @@ public struct FolioZeroRootView: View {
     @State var pendingShowcasePreferredPack: FolioStylePack? = nil
     @State var shouldOpenPickerAfterSampleDismiss: Bool = false
     @State var activeHonestSample: FolioHonestFirstLaunchSample? = nil
+    @State var activeHonestSampleUsesNativeZoom: Bool = false
+    @State var lastOpenedGalleryProjectId: String? = nil
+    @State var galleryOrderSnapshotBeforeOpen: [FolioProjectSummary]? = nil
+    @State var frozenGalleryOrderDuringReturn: [FolioProjectSummary]? = nil
     @State var inlineTextSlot: FolioInlineTextSlot? = nil
     @State var inlineTextDraft: String = ""
     @State var inlineTextOriginProjectId: String = ""
@@ -203,9 +208,13 @@ public struct FolioZeroRootView: View {
         DarkroomPalette(isDark: resolvedIsDark)
     }
 
-    /// Unified gallery wall background strictly aligned with Paper Day (#F3F0E9) & Gallery Night (#0B0B0C).
+    /// Gallery Wall keeps warm paper (#F3F0E9 light / #0B0B0C dark);
+    /// Stage switches to near-neutral light gray-white (#F5F5F3 light / #0B0B0C dark) for accurate color judging!
     var workspaceCanvasColor: Color {
-        palette.canvas
+        if (store.isViewingGalleryWall || store.isViewingEmptyLanding) && store.streamingImportPreview == nil {
+            return palette.canvas
+        }
+        return palette.stageCanvas
     }
 
     /// Chrome palette used inside workspace (respects user light/dark choice consistently).
@@ -286,10 +295,11 @@ public struct FolioZeroRootView: View {
 
     /// Single exit-to-gallery-wall path invoked by top-bar back button, left-edge swipe commit, and accessibility escape.
     func exitToGalleryWall() {
-        // Warm cover memory cache for Moments / Long-Form before leaving stage (Artboard / Deck already hand off on render)
+        // Warm cover memory + 64MiB disk cache for Moments / Long-Form before leaving stage (Artboard / Deck already hand off on render)
         if !store.isReadOnlyDemoSession && !store.snapshot.isBuiltInDemo && !store.snapshot.eligibleFrames.isEmpty {
             let snap = store.snapshot
             if snap.publishMode == .momentsGrid || snap.publishMode == .longFormZine {
+                let writeToken = FolioDiskCoverCache.shared.captureWriteToken(forProjectId: snap.tripId)
                 Task.detached(priority: .userInitiated) {
                     let cover = FolioWallCoverRenderer.renderCover(for: snap, maxPixelEdge: 600)
                     if let cg = cover.cgImage {
@@ -304,12 +314,59 @@ public struct FolioZeroRootView: View {
                                 isLongFormOverflow: cover.isLongFormOverflow
                             )
                         }
+                        if FolioDiskCoverCache.isEligibleForDiskCache(snapshot: snap) {
+                            FolioDiskCoverCache.shared.storeCoverAsync(
+                                cgImage: cg,
+                                projectId: snap.tripId,
+                                layoutIdentity: cover.layoutIdentity,
+                                coverIdentity: cover.coverIdentity,
+                                resolvedPageCount: cover.resolvedPageCount,
+                                isLongFormOverflow: cover.isLongFormOverflow,
+                                writeToken: writeToken
+                            )
+                        }
                     }
                 }
             }
         }
+        // Freeze prior gallery layout order briefly during return if edits shifted sort order/columns,
+        // while still showing updated cover images; release after transition so gallery scrolls smoothly to new slot!
+        let priorOrder = galleryOrderSnapshotBeforeOpen
+        let shouldFreeze = (lastOpenedGalleryProjectId != nil && priorOrder != nil && !store.isReadOnlyDemoSession)
+        if shouldFreeze {
+            frozenGalleryOrderDuringReturn = priorOrder
+        } else {
+            frozenGalleryOrderDuringReturn = nil
+        }
         resetStageTransientState()
         store.openGalleryWall()
+        if shouldFreeze {
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: reduceMotion ? 60_000_000 : 260_000_000)
+                withAnimation(reduceMotion ? .none : .easeInOut(duration: 0.24)) {
+                    frozenGalleryOrderDuringReturn = nil
+                }
+            }
+        }
+    }
+
+    /// Validates a one-shot whole-book share request AFTER Flip Preview `fullScreenCover(onDismiss:)` has settled.
+    func handleWholeBookShareRequest(_ request: DeckFlipShareRequest) {
+        let liveIdentity = FolioOutputIdentity.compute(from: store.snapshot).layoutIdentity
+        switch DeckFlipShareValidator.validate(
+            request: request,
+            currentProjectId: store.snapshot.tripId,
+            currentPublishMode: store.snapshot.publishMode,
+            currentOutputIdentity: liveIdentity,
+            isReadOnlyDemo: store.isReadOnlyDemoSession || store.snapshot.isBuiltInDemo
+        ) {
+        case .valid:
+            handleDialDirectShareTap()
+        case .stale(let msg):
+            presentToast(msg)
+        case .forbiddenDemo:
+            break
+        }
     }
 
     var isImportInProgress: Bool {
@@ -386,7 +443,13 @@ public struct FolioZeroRootView: View {
                         palette: palette,
                         metrics: metrics,
                         hairline: hairline,
+                        sampleZoomNamespace: sampleZoomNamespace,
+                        lastOpenedProjectId: lastOpenedGalleryProjectId,
+                        frozenOrderDuringReturn: frozenGalleryOrderDuringReturn,
                         onOpenProject: { projectId in
+                            lastOpenedGalleryProjectId = projectId
+                            galleryOrderSnapshotBeforeOpen = store.projectSummaries
+                            frozenGalleryOrderDuringReturn = nil
                             resetStageTransientState()
                             _ = store.switchToProject(projectId: projectId)
                         },
@@ -394,13 +457,21 @@ public struct FolioZeroRootView: View {
                             sharePersistedProjectFromWall(projectId: projectId)
                         },
                         onDeleteProject: { projectId in
+                            if lastOpenedGalleryProjectId == projectId {
+                                lastOpenedGalleryProjectId = nil
+                                galleryOrderSnapshotBeforeOpen = nil
+                            }
                             _ = store.deleteProject(projectId: projectId)
                         },
                         onOpenNewPhotoPicker: {
+                            lastOpenedGalleryProjectId = nil
+                            galleryOrderSnapshotBeforeOpen = nil
                             pendingShowcasePreferredPack = nil
                             openPhotoPicker(createNewProject: true)
                         },
                         onSelectRecommendation: { card in
+                            lastOpenedGalleryProjectId = nil
+                            galleryOrderSnapshotBeforeOpen = nil
                             triggerRecommendationImport(card)
                         },
                         onRequestEnableRecommendation: {
@@ -409,10 +480,17 @@ public struct FolioZeroRootView: View {
                         onInspectShowcasePack: { pack in
                             activeArtboardPack = pack
                         },
-                        onInspectHonestSample: { sample in
+                        onInspectHonestSample: { sample, useNativeZoom in
+                            if #available(iOS 18.0, *) {
+                                activeHonestSampleUsesNativeZoom = useNativeZoom && !reduceMotion
+                            } else {
+                                activeHonestSampleUsesNativeZoom = false
+                            }
                             activeHonestSample = sample
                         },
                         onUseHonestSampleStyle: { sample, entry in
+                            lastOpenedGalleryProjectId = nil
+                            galleryOrderSnapshotBeforeOpen = nil
                             pendingShowcasePreferredPack = FolioHonestFirstLaunchSample.resolvedStylePack(
                                 for: sample,
                                 entry: entry
@@ -428,6 +506,8 @@ public struct FolioZeroRootView: View {
                             showPrivacySheet = true
                         },
                         onOpenDemoShowcase: {
+                            lastOpenedGalleryProjectId = nil
+                            galleryOrderSnapshotBeforeOpen = nil
                             isShowingContactSheet = false
                             store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk)
                         }
@@ -623,6 +703,7 @@ public struct FolioZeroRootView: View {
             startManualPhotoImport(itemsSnapshot, createNewProject: createNew)
         }
         .fullScreenCover(item: $activeHonestSample, onDismiss: {
+            activeHonestSampleUsesNativeZoom = false
             if shouldOpenPickerAfterSampleDismiss {
                 shouldOpenPickerAfterSampleDismiss = false
                 openPhotoPicker(createNewProject: true)
@@ -631,6 +712,7 @@ public struct FolioZeroRootView: View {
             HonestFlagshipSampleDetailView(
                 sample: sample,
                 palette: palette,
+                useNativeZoomTransition: activeHonestSampleUsesNativeZoom,
                 onUseThisStyle: { chosenSample, entry in
                     pendingShowcasePreferredPack = FolioHonestFirstLaunchSample.resolvedStylePack(
                         for: chosenSample,
@@ -639,6 +721,7 @@ public struct FolioZeroRootView: View {
                     shouldOpenPickerAfterSampleDismiss = true
                 }
             )
+            .sampleDestination(sample.id, in: sampleZoomNamespace, enabled: activeHonestSampleUsesNativeZoom)
         }
         .fullScreenCover(item: $activeArtboardPack) { pack in
             // Concept Gallery ("灵感展 · 概念预览"): intentionally omits "用这种冲我的照片" CTA to prevent expectation mismatch.

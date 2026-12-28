@@ -589,4 +589,56 @@ public struct FolioIMESafeTextField: UIViewRepresentable {
         }
     }
 }
+
+// MARK: - Strict iOS 17.0 / iOS 18+ Availability-Gated Transition & Scroll Observation Helpers
+
+public extension View {
+    /// Marks a stable first-launch flagship sample card as a native zoom transition source on iOS 18+.
+    @ViewBuilder
+    func sampleSource(_ id: String, in ns: Namespace.ID, enabled: Bool) -> some View {
+        if #available(iOS 18.0, *), enabled {
+            self.matchedTransitionSource(id: id, in: ns)
+        } else {
+            self
+        }
+    }
+
+    /// Applies native interactive `.navigationTransition(.zoom(...))` on iOS 18+ when enabled.
+    @ViewBuilder
+    func sampleDestination(_ id: String, in ns: Namespace.ID, enabled: Bool) -> some View {
+        if #available(iOS 18.0, *), enabled {
+            self.navigationTransition(.zoom(sourceID: id, in: ns))
+        } else {
+            self
+        }
+    }
+
+    /// Discrete top-of-scroll observation on iOS 18+ (never publishes per-frame offsets to root).
+    @ViewBuilder
+    func observeListTopIfAvailable(_ report: @escaping (Bool) -> Void) -> some View {
+        if #available(iOS 18.0, *) {
+            self.onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentOffset.y <= -geometry.contentInsets.top + 0.5
+            } action: { _, atTop in
+                report(atTop)
+            }
+        } else {
+            self
+        }
+    }
+
+    /// Invokes `onIdle` whenever a ScrollView transitions back to `.idle` on iOS 18+ (no-op on iOS 17).
+    @ViewBuilder
+    func observeScrollIdleIfAvailable(_ onIdle: @escaping () -> Void) -> some View {
+        if #available(iOS 18.0, *) {
+            self.onScrollPhaseChange { oldPhase, newPhase in
+                if oldPhase != .idle && newPhase == .idle {
+                    onIdle()
+                }
+            }
+        } else {
+            self
+        }
+    }
+}
 #endif

@@ -246,6 +246,7 @@ public struct EditorialCarouselView: View {
     public let onUpdateSuggestedTitles: (([String]) -> Void)?
     public let onUpdatePackThumbnails: (([FolioStylePack: UIImage]) -> Void)?
     public let onRequestArtboardDeckAIDirect: ((String?) -> Void)?
+    public let onRequestShareWholeBook: ((DeckFlipShareRequest) -> Void)?
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -262,13 +263,21 @@ public struct EditorialCarouselView: View {
     @State private var deckRenderGuard = DeckRenderRevisionGuard()
     @State private var deckRenderTask: Task<Void, Never>?
     @State private var failedDeckPageIndices: Set<Int> = []
+    @State private var legacyVerifiedImages: [Int: UIImage] = [:]
+    @State private var legacyVerifySignature: String? = nil
+    @State private var legacyVerifyGeneration: UInt64 = 0
+    @State private var legacyVerifyFirstBadIndex: Int? = nil
+    @State private var isLegacyVerifying: Bool = false
+    @State private var legacyVerifyTask: Task<Void, Never>?
     @State private var pendingLocatePhotoToken: String? = nil
     @State private var activeFlipSnapshot: DeckSeamlessFlipSnapshot? = nil
+    @State private var pendingWholeBookShareRequest: DeckFlipShareRequest? = nil
     @State private var didAutoOpenDebugFlip: Bool = false
     @State private var isPeekingOriginal: Bool = false
     @State private var pinchScale: CGFloat = 1.0
     @State private var packSwipeOffsetX: CGFloat = 0
     @State private var packCoverThumbs: [FolioStylePack: UIImage] = [:]
+    @State private var strictPackCoverThumbs: Set<FolioStylePack> = []
     @State private var packCoverThumbsSig: String?
 
     public init(
@@ -295,7 +304,8 @@ public struct EditorialCarouselView: View {
         onFlipEntryStateChanged: ((DeckFlipEntryState) -> Void)? = nil,
         onUpdateSuggestedTitles: (([String]) -> Void)? = nil,
         onUpdatePackThumbnails: (([FolioStylePack: UIImage]) -> Void)? = nil,
-        onRequestArtboardDeckAIDirect: ((String?) -> Void)? = nil
+        onRequestArtboardDeckAIDirect: ((String?) -> Void)? = nil,
+        onRequestShareWholeBook: ((DeckFlipShareRequest) -> Void)? = nil
     ) {
         self.store = store
         self.palette = palette
@@ -321,6 +331,7 @@ public struct EditorialCarouselView: View {
         self.onUpdateSuggestedTitles = onUpdateSuggestedTitles
         self.onUpdatePackThumbnails = onUpdatePackThumbnails
         self.onRequestArtboardDeckAIDirect = onRequestArtboardDeckAIDirect
+        self.onRequestShareWholeBook = onRequestShareWholeBook
     }
 
     private var hairline: CGFloat {
@@ -420,27 +431,119 @@ public struct EditorialCarouselView: View {
         }
     }
 
+    private var legacyDeckSignature: String {
+        guard !usesArtboardDeckStage else { return "none" }
+        let slideIds = slides.map { s in
+            let toks = s.frames.map(\.assetToken).joined(separator: ",")
+            return "\(s.id):\(toks)"
+        }.joined(separator: ";")
+        return "legacy|\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|\(usesArtboardCover ? 1 : 0)|\(dna.archetype.rawValue)|\(slideIds)"
+    }
+
+    private func refreshLegacyFlipVerificationIfNeeded() {
+        guard !usesArtboardDeckStage else {
+            legacyVerifyTask?.cancel()
+            legacyVerifyTask = nil
+            legacyVerifiedImages = [:]
+            legacyVerifySignature = nil
+            legacyVerifyFirstBadIndex = nil
+            isLegacyVerifying = false
+            return
+        }
+        let currentSlides = slides
+        guard currentSlides.count >= 2 else {
+            legacyVerifyTask?.cancel()
+            legacyVerifyTask = nil
+            legacyVerifiedImages = [:]
+            legacyVerifySignature = nil
+            legacyVerifyFirstBadIndex = nil
+            isLegacyVerifying = false
+            publishFlipEntryState()
+            return
+        }
+        let sig = legacyDeckSignature
+        if legacyVerifySignature == sig && !isLegacyVerifying && legacyVerifiedImages.count == currentSlides.count {
+            publishFlipEntryState()
+            return
+        }
+        legacyVerifyTask?.cancel()
+        legacyVerifyGeneration &+= 1
+        let gen = legacyVerifyGeneration
+        legacyVerifySignature = sig
+        legacyVerifiedImages = [:]
+        legacyVerifyFirstBadIndex = nil
+        isLegacyVerifying = true
+        publishFlipEntryState()
+
+        let snap = store.snapshot
+        legacyVerifyTask = Task {
+            let result: DarkroomRenderer.LegacyCarouselStrictResult? = await FolioRenderScheduler.shared.schedule(
+                dedupeKey: "legacy_flip|\(sig)",
+                priority: .selectedOrVisibleThumb,
+                lane: .heavy
+            ) {
+                DarkroomRenderer.shared.renderLegacyCarouselPagesStrict(for: snap, scale: 0.78)
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard self.legacyVerifySignature == sig, self.legacyVerifyGeneration == gen else { return }
+                self.isLegacyVerifying = false
+                if let result, result.allStrictPassed {
+                    var mapped: [Int: UIImage] = [:]
+                    for (idx, cg) in result.imagesByIndex {
+                        mapped[idx] = UIImage(cgImage: cg)
+                    }
+                    self.legacyVerifiedImages = mapped
+                    self.legacyVerifyFirstBadIndex = nil
+                } else {
+                    self.legacyVerifiedImages = [:]
+                    self.legacyVerifyFirstBadIndex = result?.firstAttentionPageIndex
+                }
+                self.publishFlipEntryState()
+            }
+        }
+    }
+
     private var currentFlipEntryState: DeckFlipEntryState {
-        // Wave 1: hide whole-book flip for legacy non-native multi-page & single-page triptych plates
-        guard usesArtboardDeckStage else { return .hidden }
-        let count = max(deckRenderGuard.committedPageCount ?? 0, curatedDeckOutputs.count)
-        guard count > 1 else { return .hidden }
+        if usesArtboardDeckStage {
+            let count = max(deckRenderGuard.committedPageCount ?? 0, curatedDeckOutputs.count)
+            guard count > 1 else { return .hidden }
+            if isFramingPhoto || isInlineTextActive {
+                return .blockedByFraming
+            }
+            if !deckRenderGuard.isRenderComplete {
+                return .preparing(completed: deckRenderGuard.completedPageCount, total: count)
+            }
+            if let firstBad = deckRenderGuard.attentionPageIndices.first {
+                return .attention(firstBadPageIndex: firstBad)
+            }
+            if deckRenderGuard.canOpenSeamlessFlip(
+                isFramingPhoto: isFramingPhoto,
+                availableImageIndices: Set(curatedDeckImages.keys)
+            ) {
+                return .ready(totalPages: count)
+            }
+            return .preparing(completed: deckRenderGuard.completedPageCount, total: count)
+        }
+
+        // Wave 2: verified genuine multi-slide legacy deck (2+ slides, strict asset verification, zero cross-spread semantics)
+        let slideCount = slides.count
+        guard slideCount >= 2 else { return .hidden }
         if isFramingPhoto || isInlineTextActive {
             return .blockedByFraming
         }
-        if !deckRenderGuard.isRenderComplete {
-            return .preparing(completed: deckRenderGuard.completedPageCount, total: count)
+        if isLegacyVerifying {
+            return .preparing(completed: legacyVerifiedImages.count, total: slideCount)
         }
-        if let firstBad = deckRenderGuard.attentionPageIndices.first {
-            return .attention(firstBadPageIndex: firstBad)
+        if let badIdx = legacyVerifyFirstBadIndex {
+            return .attention(firstBadPageIndex: badIdx)
         }
-        if deckRenderGuard.canOpenSeamlessFlip(
-            isFramingPhoto: isFramingPhoto,
-            availableImageIndices: Set(curatedDeckImages.keys)
-        ) {
-            return .ready(totalPages: count)
+        if legacyVerifySignature == legacyDeckSignature,
+           legacyVerifiedImages.count == slideCount
+        {
+            return .ready(totalPages: slideCount)
         }
-        return .preparing(completed: deckRenderGuard.completedPageCount, total: count)
+        return .hidden
     }
 
     private func publishFlipEntryState() {
@@ -448,25 +551,49 @@ public struct EditorialCarouselView: View {
     }
 
     private func openSeamlessFlipPreview(focusCrossSpread: Bool = false) {
-        guard usesArtboardDeckStage,
-              !isInlineTextActive,
-              deckRenderGuard.canOpenSeamlessFlip(
-                  isFramingPhoto: isFramingPhoto,
-                  availableImageIndices: Set(curatedDeckImages.keys)
-              ),
-              let snap = DeckSeamlessFlipSnapshot(
-                  generation: deckRenderGuard.activeGeneration,
-                  outputIdentity: FolioOutputIdentity.compute(from: store.snapshot).layoutIdentity,
-                  outputs: curatedDeckOutputs,
-                  imagesByIndex: curatedDeckImages,
-                  initialPageIndex: activeSlideIndex ?? 0,
-                  focusCrossSpreadOnAppear: focusCrossSpread
-              )
-        else {
+        guard !isInlineTextActive, !isFramingPhoto else { return }
+        let identity = FolioOutputIdentity.compute(from: store.snapshot).layoutIdentity
+        let isDemo = store.isReadOnlyDemoSession || store.snapshot.isBuiltInDemo
+
+        if usesArtboardDeckStage {
+            guard deckRenderGuard.canOpenSeamlessFlip(
+                isFramingPhoto: isFramingPhoto,
+                availableImageIndices: Set(curatedDeckImages.keys)
+            ),
+            let snap = DeckSeamlessFlipSnapshot(
+                projectId: store.snapshot.tripId,
+                generation: deckRenderGuard.activeGeneration,
+                outputIdentity: identity,
+                outputs: curatedDeckOutputs,
+                imagesByIndex: curatedDeckImages,
+                initialPageIndex: activeSlideIndex ?? 0,
+                focusCrossSpreadOnAppear: focusCrossSpread,
+                isReadOnlyDemo: isDemo
+            ) else {
+                return
+            }
+            activeFlipSnapshot = snap
             return
         }
-        FolioHaptics.trigger(.detent)
-        activeFlipSnapshot = snap
+
+        // Verified legacy multi-page deck
+        let slideCount = slides.count
+        guard slideCount >= 2,
+              legacyVerifySignature == legacyDeckSignature,
+              legacyVerifiedImages.count == slideCount
+        else { return }
+        let ordered = (0..<slideCount).compactMap { legacyVerifiedImages[$0] }
+        guard ordered.count == slideCount,
+              let legacySnap = DeckSeamlessFlipSnapshot(
+                  legacyProjectId: store.snapshot.tripId,
+                  generation: legacyVerifyGeneration,
+                  outputIdentity: identity,
+                  orderedImages: ordered,
+                  initialPageIndex: activeSlideIndex ?? 0,
+                  isReadOnlyDemo: isDemo
+              )
+        else { return }
+        activeFlipSnapshot = legacySnap
     }
 
     private func refreshCuratedDeckIfNeeded() {
@@ -551,23 +678,40 @@ public struct EditorialCarouselView: View {
             }
             guard canProceed else { return }
 
-            // Stream each page onto the stage & Contact Sheet with full strict render audit preservation!
-            for (idx, pageOut) in outputs.enumerated() {
-                guard !Task.isCancelled else { return }
-                let (strictCG, strictReport) = RealPhotoArtboardEngine.render(output: pageOut, scale: 0.78, strict: true)
-                let fallbackResult: (image: CGImage?, report: ArtboardSolverResult)? = (strictCG == nil)
-                    ? RealPhotoArtboardEngine.render(output: pageOut, scale: 0.78, strict: false)
-                    : nil
-                let fallbackCG = fallbackResult?.image
-                let effectiveReport = (strictCG != nil) ? strictReport : (fallbackResult?.report ?? strictReport)
-                let audit = DeckPageRenderAudit.evaluate(
-                    pageIndex: idx,
-                    strictImage: strictCG,
-                    strictReport: strictReport,
-                    fallbackImage: fallbackCG
-                )
-                let displayCG = strictCG ?? fallbackCG
-                guard !Task.isCancelled else { return }
+            // Wave 2 prioritized page rendering: current visible page -> cross-spread partner -> cover page 0 -> rest.
+            // Each page commits strictly by its original index `idx` with full strict audit preserved.
+            let startVisibleIdx = await MainActor.run { self.activeSlideIndex ?? 0 }
+            let prioritizedIndices = RealPhotoArtboardEngine.prioritizedDeckRenderIndices(
+                outputs: outputs,
+                currentPageIndex: startVisibleIdx
+            )
+            let isDemoSnap = await MainActor.run { self.store.isReadOnlyDemoSession || snap.isBuiltInDemo }
+            let diskWriteToken = isDemoSnap ? nil : FolioDiskCoverCache.shared.captureWriteToken(forProjectId: targetTripId)
+
+            for (orderPos, idx) in prioritizedIndices.enumerated() {
+                guard !Task.isCancelled, idx < outputs.count else { return }
+                let pageOut = outputs[idx]
+                let lanePriority: FolioRenderPriority = (orderPos == 0 || idx == 0) ? .stageHero : .selectedOrVisibleThumb
+                let renderTuple: (CGImage?, ArtboardSolverResult, DeckPageRenderAudit)? = await FolioRenderScheduler.shared.schedule(
+                    dedupeKey: "deck_page|\(expectedOutputIdentity)|g\(generation)|p\(idx)",
+                    priority: lanePriority,
+                    lane: .heavy
+                ) {
+                    let (strictCG, strictReport) = RealPhotoArtboardEngine.render(output: pageOut, scale: 0.78, strict: true)
+                    let fallbackResult: (image: CGImage?, report: ArtboardSolverResult)? = (strictCG == nil)
+                        ? RealPhotoArtboardEngine.render(output: pageOut, scale: 0.78, strict: false)
+                        : nil
+                    let fallbackCG = fallbackResult?.image
+                    let effectiveReport = (strictCG != nil) ? strictReport : (fallbackResult?.report ?? strictReport)
+                    let audit = DeckPageRenderAudit.evaluate(
+                        pageIndex: idx,
+                        strictImage: strictCG,
+                        strictReport: strictReport,
+                        fallbackImage: fallbackCG
+                    )
+                    return (strictCG ?? fallbackCG, effectiveReport, audit)
+                }
+                guard !Task.isCancelled, let (displayCG, effectiveReport, audit) = renderTuple else { return }
                 let stillCurrent = await MainActor.run { () -> Bool in
                     guard !Task.isCancelled,
                           self.curatedDeckSignature == sig,
@@ -581,7 +725,10 @@ public struct EditorialCarouselView: View {
                         self.curatedDeckImages[idx] = pageUI
                         self.previousDeckImages.removeValue(forKey: idx)
                         if idx == 0 && audit.isStrictVerified {
-                            self.packCoverThumbs[targetPack] = pageUI
+                            // Strict page 0 upgrades pack dial thumbnail & prevents late low-res thumb overwrite!
+                            let smallThumb = LocalAssetStore.scaleDownCGImage(displayCG, maxPixelSize: 220).map(UIImage.init(cgImage:)) ?? pageUI
+                            self.strictPackCoverThumbs.insert(targetPack)
+                            self.packCoverThumbs[targetPack] = smallThumb
                             self.onUpdatePackThumbnails?(self.packCoverThumbs)
                             if !self.store.isReadOnlyDemoSession && !snap.isBuiltInDemo {
                                 let coverId = FolioOutputIdentity(
@@ -601,6 +748,16 @@ public struct EditorialCarouselView: View {
                                             layoutIdentity: expectedOutputIdentity,
                                             coverIdentity: coverId,
                                             resolvedPageCount: totalPagesCount
+                                        )
+                                    }
+                                    if FolioDiskCoverCache.isEligibleForDiskCache(snapshot: snap) {
+                                        FolioDiskCoverCache.shared.storeCoverAsync(
+                                            cgImage: scaled,
+                                            projectId: targetTripId,
+                                            layoutIdentity: expectedOutputIdentity,
+                                            coverIdentity: coverId,
+                                            resolvedPageCount: totalPagesCount,
+                                            writeToken: diskWriteToken
                                         )
                                     }
                                 }
@@ -629,6 +786,8 @@ public struct EditorialCarouselView: View {
                     self.openSeamlessFlipPreview(focusCrossSpread: false)
                     if let targetArg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--folio-flip-target=") }) {
                         let target = String(targetArg.dropFirst("--folio-flip-target=".count))
+                        let modeArg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--folio-flip-mode=") })
+                            .map { String($0.dropFirst("--folio-flip-mode=".count)) }
                         Task { @MainActor in
                             try? await Task.sleep(nanoseconds: 900_000_000)
                             NotificationCenter.default.post(
@@ -636,6 +795,14 @@ public struct EditorialCarouselView: View {
                                 object: nil,
                                 userInfo: ["target": target, "animated": false]
                             )
+                            if let modeArg {
+                                try? await Task.sleep(nanoseconds: 450_000_000)
+                                NotificationCenter.default.post(
+                                    name: DeckSeamlessFlipPreviewView.debugScrollToTargetNotification,
+                                    object: nil,
+                                    userInfo: ["mode": modeArg, "scale": CGFloat(2.2)]
+                                )
+                            }
                         }
                     }
                 }
@@ -645,32 +812,47 @@ public struct EditorialCarouselView: View {
     }
 
     private func refreshPackCoverThumbnailsIfNeeded() {
-        let baseSig = "\(store.snapshot.tripId)|\(store.snapshot.userLockedCoverToken ?? "")|\(store.snapshot.eligibleFrames.count)"
+        let baseSig = "\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|\(store.snapshot.userLockedCoverToken ?? "")|\(store.snapshot.eligibleFrames.count)"
         guard packCoverThumbsSig != baseSig else { return }
         packCoverThumbsSig = baseSig
+        strictPackCoverThumbs = []
         let baseSnap = store.snapshot
-        Task.detached(priority: .utility) {
-            var thumbs: [FolioStylePack: UIImage] = [:]
+        let currentPack = activePack
+        Task {
             for pack in FolioStylePack.allCases {
                 guard !Task.isCancelled else { return }
-                var s = baseSnap
-                var d = s.resolvedArtboardDraft()
-                d.stylePack = pack
-                d.layoutKind = pack.primaryLayout
-                d.toneVariantIndex = pack.defaultToneVariant
-                s.artboardDraft = d
-                s.curatedArtboardDocument = nil
-                if let out = RealPhotoArtboardEngine.buildArtboard(from: s) {
-                    let (cg, _) = RealPhotoArtboardEngine.render(output: out, scale: 0.28, strict: false, preferAnalysisTier: true)
-                    if let cg {
-                        thumbs[pack] = UIImage(cgImage: cg)
+                let isSelected = (pack == currentPack)
+                let candidateSnap = RealPhotoArtboardEngine.applyingStylePackDraftTransform(
+                    to: baseSnap,
+                    pack: pack,
+                    isCurrentSelectedPack: isSelected
+                )
+                let cg: CGImage? = await FolioRenderScheduler.shared.schedule(
+                    dedupeKey: "deck_pack_thumb|\(baseSig)|\(pack.rawValue)",
+                    priority: isSelected ? .selectedOrVisibleThumb : .adjacentPrefetch,
+                    lane: .light
+                ) {
+                    // Multi-page thumbnail MUST come from the target deck's real page 0, NEVER a single-page poster!
+                    guard let firstPageOut = RealPhotoArtboardEngine.buildDeckOutputs(from: candidateSnap)?.first else {
+                        return nil
                     }
+                    let (rawCG, _) = RealPhotoArtboardEngine.render(
+                        output: firstPageOut,
+                        scale: 0.24,
+                        strict: false,
+                        preferAnalysisTier: true
+                    )
+                    return rawCG
                 }
-            }
-            await MainActor.run {
-                guard self.packCoverThumbsSig == baseSig else { return }
-                self.packCoverThumbs = thumbs
-                self.onUpdatePackThumbnails?(thumbs)
+                guard let cg, !Task.isCancelled else { continue }
+                let thumbUI = UIImage(cgImage: cg)
+                await MainActor.run {
+                    guard self.packCoverThumbsSig == baseSig else { return }
+                    // Late low-res thumb MUST NEVER overwrite an already-verified strict page 0!
+                    if self.strictPackCoverThumbs.contains(pack) { return }
+                    self.packCoverThumbs[pack] = thumbUI
+                    self.onUpdatePackThumbnails?(self.packCoverThumbs)
+                }
             }
         }
     }
@@ -848,6 +1030,7 @@ public struct EditorialCarouselView: View {
         .onAppear {
             refreshArtboardCoverIfNeeded()
             refreshCuratedDeckIfNeeded()
+            refreshLegacyFlipVerificationIfNeeded()
             refreshPackCoverThumbnailsIfNeeded()
             onPageCounterChanged?(currentDisplayPage, resolvedRealPageCount)
             publishFlipEntryState()
@@ -855,23 +1038,33 @@ public struct EditorialCarouselView: View {
         .onDisappear {
             deckRenderTask?.cancel()
             artboardCoverTask?.cancel()
+            legacyVerifyTask?.cancel()
         }
         .onReceive(NotificationCenter.default.publisher(for: .folioZeroArtboardFontsDidUpdate)) { _ in
             ArtboardNativeRenderer.shared.clearCaches()
             artboardCoverKey = nil
             activeFlipSnapshot = nil
+            pendingWholeBookShareRequest = nil
             deckRenderGuard.reset()
             curatedDeckImages = [:]
             curatedDeckReports = [:]
             failedDeckPageIndices = []
+            legacyVerifySignature = nil
+            legacyVerifiedImages = [:]
             refreshArtboardCoverIfNeeded()
             refreshCuratedDeckIfNeeded()
+            refreshLegacyFlipVerificationIfNeeded()
         }
         .onChange(of: artboardCoverSignature) { _, _ in
             refreshArtboardCoverIfNeeded()
         }
         .onChange(of: curatedDeckSignature) { _, _ in
+            pendingWholeBookShareRequest = nil
             refreshCuratedDeckIfNeeded()
+        }
+        .onChange(of: legacyDeckSignature) { _, _ in
+            pendingWholeBookShareRequest = nil
+            refreshLegacyFlipVerificationIfNeeded()
         }
         .onChange(of: isFramingPhoto) { _, _ in
             publishFlipEntryState()
@@ -915,12 +1108,20 @@ public struct EditorialCarouselView: View {
             }
         }
         #endif
-        .fullScreenCover(item: $activeFlipSnapshot) { flipSnap in
+        .fullScreenCover(item: $activeFlipSnapshot, onDismiss: {
+            if let req = pendingWholeBookShareRequest {
+                pendingWholeBookShareRequest = nil
+                onRequestShareWholeBook?(req)
+            }
+        }) { flipSnap in
             DeckSeamlessFlipPreviewView(
                 snapshot: flipSnap,
                 palette: palette,
                 onClose: {
                     activeFlipSnapshot = nil
+                },
+                onRequestShareWholeBook: { req in
+                    pendingWholeBookShareRequest = req
                 }
             )
             .preferredColorScheme(.dark)
@@ -1754,13 +1955,16 @@ public struct EditorialCarouselView: View {
             .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .stroke(palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.04), lineWidth: 0.5)
+                    .stroke(
+                        palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.05),
+                        lineWidth: 1.0 / max(1.0, displayScale)
+                    )
             )
             .shadow(
-                color: Color.black.opacity(palette.isDark ? 0.50 : 0.16),
+                color: Color.black.opacity(palette.isDark ? 0.46 : 0.14),
                 radius: 14,
                 x: 0,
-                y: 9
+                y: 8
             )
         } else if let staleBg = previousDeckImages[idx] {
             // Non-interactive temporary backdrop while new generation renders (cannot trigger taps/flip/page count)

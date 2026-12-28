@@ -6,7 +6,7 @@
 [![iOS 17+](https://img.shields.io/badge/iOS-17%2B-0B0B0D?style=flat&logo=apple&logoColor=white)](./apps/ios/README.md)
 [![Swift 6](https://img.shields.io/badge/Swift-6-F05138?style=flat&logo=swift&logoColor=white)](./apps/ios/FolioZeroKit/Package.swift)
 [![Zero Pixels Leave Device](https://img.shields.io/badge/Privacy-原图_0_字节不出手机-2E7D32?style=flat)](./docs/PRIVACY.zh-CN.md)
-[![Tests: 189 Passing](https://img.shields.io/badge/Tests-189_Passing_(153_SwiftPM)-1F6FEB?style=flat)](#快速运行与全链路校验)
+[![Tests: 208 Passing](https://img.shields.io/badge/Tests-208_Passing_(172_SwiftPM)-1F6FEB?style=flat)](#快速运行与全链路校验)
 [![License: MIT](https://img.shields.io/badge/License-MIT-6E7681?style=flat)](./LICENSE)
 
 **[English](./README.md)** · **[在线协议透视台（Live Inspector）](https://mzhujihui.github.io/foliozero/)** · **[隐私说明](./docs/PRIVACY.zh-CN.md)** · **[iOS 端架构文档](./apps/ios/README.md)** · **[ADR 架构决策](./docs/ADR-001-protocol-and-privacy.md)**
@@ -70,7 +70,7 @@
 - **开放图形原语协议**：`foliozero.artboard/1.0` 与 `foliozero.artboard-deck/1.0` 由 5 份 JSON Schema 严格定义，完整对齐 **AG-UI 1.0 × A2UI v1.0**。
 - **三端注册表对称校验**：`spec/` ↔ TypeScript `apps/server/` ↔ Swift `CatalogRegistry.swift` 双向差集门禁，确保零漂移。
 - **18 项混沌与隐私门禁**：覆盖 Base64 夹带、原始 GPS 泄露、PII/OCR 泄露、宿主外壳劫持、事件跳号、锁图覆盖等恶意/异常用例全部确定性拦截。
-- **189 项自动化测试全绿**：**153** 项 SwiftPM 原生单元测试（`FolioZeroKit` 零警告）+ **36** 项 Node/TypeScript 契约与服务测试（`checks` 12 + `inspector` 7 + `server` 17）。
+- **208 项自动化测试全绿**：**172** 项 SwiftPM 原生单元测试（`FolioZeroKit` 零警告）+ **36** 项 Node/TypeScript 契约与服务测试（`checks` 12 + `inspector` 7 + `server` 17）。
 - **零后端 Web 协议透视台**：直接在浏览器里拖拽体验 R1–R4 物理避让透视实验室与 AG-UI/A2UI 实时回放 👉 **[mzhujihui.github.io/foliozero](https://mzhujihui.github.io/foliozero/)**。
 
 ---
@@ -102,7 +102,7 @@ foliozero/
 ├── assets/samples/        # 12 张洁净室 35mm 开源安全样片（含人像、夜景与连拍/糊片预筛样本）
 ├── scripts/checks/        # 零依赖契约门禁、确定性调色引擎与 Spec↔Server↔Swift 三方注册表校验
 ├── apps/
-│   ├── ios/               # 原生 SwiftUI：FolioZeroKit（153 项单测）+ FolioZeroApp（零印）
+│   ├── ios/               # 原生 SwiftUI：FolioZeroKit（172 项单测）+ FolioZeroApp（零印）
 │   ├── server/            # Hono SSE 服务端、BYOK & 零 Key 策展器、隐私防火墙与 /mcp（JSON-RPC 2.0）
 │   └── inspector/         # 零后端暗房展示页与 R1–R4 物理避让透视实验室（已部署 GitHub Pages）
 └── docs/
@@ -125,7 +125,7 @@ open apps/ios/FolioZeroApp/FolioZeroApp.xcodeproj
 # 选择 iOS 17+ 模拟器（如 iPhone 17 Pro / Pro Max）按 Cmd+R 即可直接体验离线暗房冲洗与多页出刊。
 ```
 
-### 2. 运行全仓门禁与自动化测试（189 项全绿 + 18 项混沌门禁）
+### 2. 运行全仓门禁与自动化测试（208 项全绿 + 18 项混沌门禁）
 
 ```bash
 pnpm install
@@ -134,7 +134,7 @@ swift test --package-path apps/ios/FolioZeroKit
 ```
 
 - `pnpm run verify` 依次校验 `check:spec`（5 份 Schema、黄金剧本、18 项混沌拦截、三端注册表零漂移）、`check:inspector`、`test:checks`（12/12）、`test:inspector`（7/7）与 `test:server`（17/17）。
-- `swift test` 运行 **153/153** 项 `FolioZeroKit` 原生 SwiftPM 单元测试（零编译警告）。
+- `swift test` 运行 **172/172** 项 `FolioZeroKit` 原生 SwiftPM 单元测试（零编译警告）。
 
 ### 3. 打开零后端 Web 协议透视台
 

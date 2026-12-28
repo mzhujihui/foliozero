@@ -1293,6 +1293,7 @@ public struct HonestFlagshipSampleDetailView: View {
 
     public let sample: FolioHonestFirstLaunchSample
     public let palette: DarkroomPalette
+    public let useNativeZoomTransition: Bool
     public let onUseThisStyle: (FolioHonestFirstLaunchSample, FirstLaunchSampleEntry) -> Void
 
     @State private var renderedImage: UIImage?
@@ -1302,10 +1303,12 @@ public struct HonestFlagshipSampleDetailView: View {
     public init(
         sample: FolioHonestFirstLaunchSample,
         palette: DarkroomPalette,
+        useNativeZoomTransition: Bool = false,
         onUseThisStyle: @escaping (FolioHonestFirstLaunchSample, FirstLaunchSampleEntry) -> Void
     ) {
         self.sample = sample
         self.palette = palette
+        self.useNativeZoomTransition = useNativeZoomTransition
         self.onUseThisStyle = onUseThisStyle
     }
 
@@ -1318,7 +1321,6 @@ public struct HonestFlagshipSampleDetailView: View {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
                     Button {
-                        FolioHaptics.trigger(.detent)
                         dismiss()
                     } label: {
                         FolioTopBarCircleGlyph(
@@ -1383,7 +1385,7 @@ public struct HonestFlagshipSampleDetailView: View {
                     .frame(width: geo.size.width, height: geo.size.height)
                     .background(
                         FolioPullDownPanSurface(
-                            isEnabled: true,
+                            isEnabled: !useNativeZoomTransition,
                             availableHeight: rootGeo.size.height,
                             onOffsetChanged: { dy in
                                 pullDownOffsetY = dy
@@ -1394,7 +1396,6 @@ public struct HonestFlagshipSampleDetailView: View {
                                 }
                             },
                             onCommit: {
-                                FolioHaptics.trigger(.detent)
                                 dismiss()
                             }
                         )

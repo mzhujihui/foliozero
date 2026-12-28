@@ -46,10 +46,14 @@ public struct RealPhotoArtboardStageView: View {
     public let onUpdateIncludedTokens: ([String]) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
 
     // Flagship 5-pack swipe carousel cache & state
     @State private var scrolledPack: FolioStylePack?
+    @State private var isProgrammaticPackSync: Bool = false
+    @State private var pendingPackSettleTask: Task<Void, Never>?
     @State private var renderedByPack: [FolioStylePack: UIImage] = [:]
+    @State private var dialThumbByPack: [FolioStylePack: UIImage] = [:]
     @State private var lowResByPack: [FolioStylePack: UIImage] = [:]
     @State private var previousRenderedByPack: [FolioStylePack: UIImage] = [:]
     @State private var outputByPack: [FolioStylePack: RealPhotoArtboardOutput] = [:]
@@ -279,8 +283,17 @@ public struct RealPhotoArtboardStageView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
+            isProgrammaticPackSync = true
             scrolledPack = activeStylePack
+            DispatchQueue.main.async {
+                isProgrammaticPackSync = false
+            }
             scheduleStageRender(triggerHeroGuardFeedback: false)
+        }
+        .onDisappear {
+            pendingPackSettleTask?.cancel()
+            packRenderTask?.cancel()
+            singleRenderTask?.cancel()
         }
         .onChange(of: sharedPackInputSignature) { _, _ in
             scheduleStageRender(triggerHeroGuardFeedback: false)
@@ -292,8 +305,12 @@ public struct RealPhotoArtboardStageView: View {
         }
         .onChange(of: activeStylePack) { _, newPack in
             if isFlagshipPackMode && scrolledPack != newPack {
+                isProgrammaticPackSync = true
                 withAnimation(reduceMotion ? .none : .spring(response: 0.32, dampingFraction: 0.86)) {
                     scrolledPack = newPack
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) {
+                    isProgrammaticPackSync = false
                 }
             }
             if isFlagshipPackMode {
@@ -303,16 +320,16 @@ public struct RealPhotoArtboardStageView: View {
         }
         .onChange(of: scrolledPack) { _, landedPack in
             guard isFlagshipPackMode, let landedPack else { return }
-            if landedPack != activeStylePack {
-                let hadPinned = (store.snapshot.userLockedCoverToken != nil)
-                FolioHaptics.trigger(.detent)
-                store.setStylePack(landedPack)
-                if hadPinned {
-                    triggerHeroGuardPulse()
-                }
-            }
             syncCallbacks(for: landedPack)
             scheduleFlagshipPackRenders(priorityPack: landedPack)
+            guard !isProgrammaticPackSync else { return }
+            // On iOS 17 (or as fallback), commit ONLY after carousel stays continuously settled on target pack
+            pendingPackSettleTask?.cancel()
+            pendingPackSettleTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 140_000_000)
+                guard !Task.isCancelled, self.scrolledPack == landedPack else { return }
+                self.commitSettledStylePack(landedPack)
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .folioZeroArtboardFontsDidUpdate)) { _ in
             ArtboardNativeRenderer.shared.clearCaches()
@@ -364,9 +381,24 @@ public struct RealPhotoArtboardStageView: View {
         }
         .scrollTargetBehavior(.viewAligned)
         .scrollPosition(id: $scrolledPack)
+        .observeScrollIdleIfAvailable {
+            guard isFlagshipPackMode, !isProgrammaticPackSync, let landed = scrolledPack else { return }
+            pendingPackSettleTask?.cancel()
+            commitSettledStylePack(landed)
+        }
         .scrollDisabled(isFramingPhoto)
         .frame(width: viewportW, height: cardSize.height + shadowHeadroom)
         .accessibilityIdentifier("flagship_style_pack_carousel")
+    }
+
+    private func commitSettledStylePack(_ landedPack: FolioStylePack) {
+        guard landedPack != activeStylePack else { return }
+        let hadPinned = (store.snapshot.userLockedCoverToken != nil)
+        FolioHaptics.trigger(.detent)
+        store.setStylePack(landedPack)
+        if hadPinned {
+            triggerHeroGuardPulse()
+        }
     }
 
     // MARK: - Minimal Single-Line Label Below Canvas (Style Name & Index, or Genuine Layout Title)
@@ -800,13 +832,16 @@ public struct RealPhotoArtboardStageView: View {
         .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 2, style: .continuous)
-                .stroke(palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.04), lineWidth: 0.5)
+                .stroke(
+                    palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.05),
+                    lineWidth: 1.0 / max(1.0, displayScale)
+                )
         )
         .shadow(
-            color: showDropShadow ? Color.black.opacity(palette.isDark ? 0.50 : 0.16) : Color.clear,
+            color: showDropShadow ? Color.black.opacity(palette.isDark ? 0.46 : 0.14) : Color.clear,
             radius: showDropShadow ? 14 : 0,
             x: 0,
-            y: showDropShadow ? 9 : 0
+            y: showDropShadow ? 8 : 0
         )
     }
 
@@ -875,7 +910,6 @@ public struct RealPhotoArtboardStageView: View {
             in: solvedDoc,
             bindingMap: output.textNodeBindingMap
         ) {
-            FolioHaptics.trigger(.detent)
             selectedAssetToken = nil
             onTapEditableText(textHit.target, textHit.currentText)
             return
@@ -887,7 +921,6 @@ public struct RealPhotoArtboardStageView: View {
             in: solvedDoc,
             tokenMap: output.photoNodeTokenMap
         ) {
-            FolioHaptics.trigger(.detent)
             withAnimation(reduceMotion ? .none : .easeOut(duration: 0.18)) {
                 selectedAssetToken = (selectedAssetToken == photoToken) ? nil : photoToken
             }
@@ -937,7 +970,15 @@ public struct RealPhotoArtboardStageView: View {
 
         let all = FolioStylePack.allCases
         let centerIdx = all.firstIndex(of: priorityPack) ?? 0
-        // Priority order: active pack -> immediate right & left neighbors -> remaining packs
+        // Trim HD cache to retain ONLY current pack + immediate left/right neighbors (prevents holding all 5 HD sheets)
+        let retainedPacks = Set(all.enumerated().compactMap { idx, p in
+            abs(idx - centerIdx) <= 1 ? p : nil
+        })
+        for key in Array(renderedByPack.keys) where !retainedPacks.contains(key) {
+            renderedByPack.removeValue(forKey: key)
+        }
+
+        // Priority order: active pack -> immediate right & left neighbors -> remaining packs (dial thumb only)
         var ordered: [FolioStylePack] = [all[centerIdx]]
         for offset in 1..<all.count {
             let right = centerIdx + offset
@@ -945,7 +986,9 @@ public struct RealPhotoArtboardStageView: View {
             if right < all.count { ordered.append(all[right]) }
             if left >= 0 { ordered.append(all[left]) }
         }
-        let missing = ordered.filter { renderedByPack[$0] == nil }
+        let missing = ordered.filter { pack in
+            retainedPacks.contains(pack) ? (renderedByPack[pack] == nil) : (dialThumbByPack[pack] == nil)
+        }
         guard !missing.isEmpty else {
             syncCallbacks(for: priorityPack)
             return
@@ -953,32 +996,40 @@ public struct RealPhotoArtboardStageView: View {
 
         let needsFirstFrameDeveloping = (previousRenderedByPack[priorityPack] == nil && lowResByPack[priorityPack] == nil)
         let baseSnapshot = store.snapshot
+        let currentSelectedPack = activeStylePack
+        let isDemo = store.isReadOnlyDemoSession || baseSnapshot.isBuiltInDemo
+        let diskWriteToken = isDemo ? nil : FolioDiskCoverCache.shared.captureWriteToken(forProjectId: baseSnapshot.tripId)
+
         packRenderTask?.cancel()
-        packRenderTask = Task.detached(priority: .userInitiated) {
+        packRenderTask = Task {
             for pack in missing {
                 guard !Task.isCancelled else { return }
-                var packSnap = baseSnapshot
-                var packDraft = packSnap.resolvedArtboardDraft()
-                packDraft.stylePack = pack
-                packDraft.layoutKind = pack.primaryLayout
-                // Preserve user's explicit paper tone when rendering the active pack; use each pack's signature backdrop for blind-box neighbors
-                if pack != priorityPack {
-                    packDraft.toneVariantIndex = pack.defaultToneVariant
-                }
-                packSnap.artboardDraft = packDraft
-                packSnap.curatedArtboardDocument = nil
-
-                guard let output = RealPhotoArtboardEngine.buildArtboard(from: packSnap) else { continue }
+                let isCurrentSelected = (pack == currentSelectedPack)
+                let needsHD = retainedPacks.contains(pack)
+                let packSnap = RealPhotoArtboardEngine.applyingStylePackDraftTransform(
+                    to: baseSnapshot,
+                    pack: pack,
+                    isCurrentSelectedPack: isCurrentSelected
+                )
 
                 // Stage 1 (Active pack cold start): ultra-fast 0.34x analysis-tier developing first frame (<=0.5s)
                 if pack == priorityPack && needsFirstFrameDeveloping {
-                    let (fastCG, fastReport) = RealPhotoArtboardEngine.render(
-                        output: output,
-                        scale: 0.34,
-                        strict: false,
-                        preferAnalysisTier: true
-                    )
-                    if let fastCG, !Task.isCancelled {
+                    let fastResult: (RealPhotoArtboardOutput, CGImage, ArtboardSolverResult)? = await FolioRenderScheduler.shared.schedule(
+                        dedupeKey: "stage_fast|\(baseSig)|\(pack.rawValue)",
+                        priority: .stageHero,
+                        lane: .light
+                    ) {
+                        guard let output = RealPhotoArtboardEngine.buildArtboard(from: packSnap) else { return nil }
+                        let (fastCG, fastReport) = RealPhotoArtboardEngine.render(
+                            output: output,
+                            scale: 0.34,
+                            strict: false,
+                            preferAnalysisTier: true
+                        )
+                        guard let fastCG else { return nil }
+                        return (output, fastCG, fastReport)
+                    }
+                    if let (output, fastCG, fastReport) = fastResult, !Task.isCancelled {
                         let fastUI = UIImage(cgImage: fastCG)
                         await MainActor.run {
                             guard self.packCacheSignature == baseSig else { return }
@@ -991,39 +1042,73 @@ public struct RealPhotoArtboardStageView: View {
                     }
                 }
 
-                // Stage 2: crisp 0.85x Display P3 HD print cross-dissolves seamlessly over low-res / previous frame
-                var (cgOpt, report) = RealPhotoArtboardEngine.render(
-                    output: output,
-                    scale: 0.85,
-                    strict: true
-                )
-                if cgOpt == nil {
-                    let fallback = RealPhotoArtboardEngine.render(output: output, scale: 0.85, strict: false)
-                    cgOpt = fallback.image
-                    report = fallback.report
+                // Stage 2: Active & immediate neighbors get crisp 0.85x HD; distant packs render lightweight 0.24x dial thumb only
+                if !needsHD {
+                    let thumbCG: CGImage? = await FolioRenderScheduler.shared.schedule(
+                        dedupeKey: "dial_thumb|\(baseSig)|\(pack.rawValue)",
+                        priority: .adjacentPrefetch,
+                        lane: .light
+                    ) {
+                        guard let output = RealPhotoArtboardEngine.buildArtboard(from: packSnap) else { return nil }
+                        return RealPhotoArtboardEngine.render(output: output, scale: 0.24, strict: false, preferAnalysisTier: true).image
+                    }
+                    if let thumbCG, !Task.isCancelled {
+                        let thumbUI = UIImage(cgImage: thumbCG)
+                        await MainActor.run {
+                            guard self.packCacheSignature == baseSig else { return }
+                            self.dialThumbByPack[pack] = thumbUI
+                            self.onUpdatePackThumbnails(self.dialThumbByPack)
+                        }
+                    }
+                    continue
                 }
-                guard let cg = cgOpt, !Task.isCancelled else { continue }
+
+                let hdResult: (RealPhotoArtboardOutput, CGImage, ArtboardSolverResult, CGImage)? = await FolioRenderScheduler.shared.schedule(
+                    dedupeKey: "stage_hd|\(baseSig)|\(pack.rawValue)",
+                    priority: pack == priorityPack ? .stageHero : .adjacentPrefetch,
+                    lane: .heavy
+                ) {
+                    guard let output = RealPhotoArtboardEngine.buildArtboard(from: packSnap) else { return nil }
+                    var (cgOpt, report) = RealPhotoArtboardEngine.render(
+                        output: output,
+                        scale: 0.85,
+                        strict: true
+                    )
+                    if cgOpt == nil {
+                        let fallback = RealPhotoArtboardEngine.render(output: output, scale: 0.85, strict: false)
+                        cgOpt = fallback.image
+                        report = fallback.report
+                    }
+                    guard let cg = cgOpt else { return nil }
+                    let dialSmall = LocalAssetStore.scaleDownCGImage(cg, maxPixelSize: 220) ?? cg
+                    return (output, cg, report, dialSmall)
+                }
+
+                guard let (output, cg, report, dialSmall) = hdResult, !Task.isCancelled else { continue }
                 let uiImg = UIImage(cgImage: cg)
+                let dialThumbUI = UIImage(cgImage: dialSmall)
 
                 await MainActor.run {
                     guard self.packCacheSignature == baseSig else { return }
-                    let fadeDur: Double = self.reduceMotion ? 0.15 : 0.22
+                    let fadeDur: Double = self.reduceMotion ? 0.14 : 0.16
                     withAnimation(.easeInOut(duration: fadeDur)) {
                         self.renderedByPack[pack] = uiImg
                     }
+                    self.dialThumbByPack[pack] = dialThumbUI
                     self.lowResByPack[pack] = nil
                     self.previousRenderedByPack[pack] = nil
                     self.outputByPack[pack] = output
                     self.reportByPack[pack] = report
-                    self.onUpdatePackThumbnails(self.renderedByPack)
+                    self.onUpdatePackThumbnails(self.dialThumbByPack)
 
                     if pack == (self.scrolledPack ?? self.activeStylePack) {
                         self.store.clearImportedPreviewSeed()
                         self.syncCallbacks(for: pack)
-                        // Hand off bounded 600px cover to root memory cache for 0ms raw-flash-free return to Gallery Wall
+                        // Hand off bounded 600px cover to root memory cache + serial 64MiB disk cache
                         if !self.store.isReadOnlyDemoSession && !self.store.snapshot.isBuiltInDemo && report.unresolvedViolations.isEmpty {
                             let snapForCache = self.store.snapshot
                             let cgForCache = cg
+                            let tokenForDisk = diskWriteToken
                             Task.detached(priority: .utility) {
                                 let identity = FolioOutputIdentity.compute(from: snapForCache)
                                 let coverId = identity.coverIdentity(maxPixelEdge: 600)
@@ -1035,6 +1120,15 @@ public struct RealPhotoArtboardStageView: View {
                                         projectId: snapForCache.tripId,
                                         layoutIdentity: identity.layoutIdentity,
                                         coverIdentity: coverId
+                                    )
+                                }
+                                if FolioDiskCoverCache.isEligibleForDiskCache(snapshot: snapForCache) {
+                                    FolioDiskCoverCache.shared.storeCoverAsync(
+                                        cgImage: scaled,
+                                        projectId: snapForCache.tripId,
+                                        layoutIdentity: identity.layoutIdentity,
+                                        coverIdentity: coverId,
+                                        writeToken: tokenForDisk
                                     )
                                 }
                             }
@@ -1121,6 +1215,7 @@ public struct RealPhotoArtboardStageView: View {
                        let cgForCache = cgOpt, report.unresolvedViolations.isEmpty
                     {
                         let snapForCache = self.store.snapshot
+                        let writeToken = FolioDiskCoverCache.shared.captureWriteToken(forProjectId: snapForCache.tripId)
                         Task.detached(priority: .utility) {
                             let identity = FolioOutputIdentity.compute(from: snapForCache)
                             let coverId = identity.coverIdentity(maxPixelEdge: 600)
@@ -1132,6 +1227,15 @@ public struct RealPhotoArtboardStageView: View {
                                     projectId: snapForCache.tripId,
                                     layoutIdentity: identity.layoutIdentity,
                                     coverIdentity: coverId
+                                )
+                            }
+                            if FolioDiskCoverCache.isEligibleForDiskCache(snapshot: snapForCache) {
+                                FolioDiskCoverCache.shared.storeCoverAsync(
+                                    cgImage: scaled,
+                                    projectId: snapForCache.tripId,
+                                    layoutIdentity: identity.layoutIdentity,
+                                    coverIdentity: coverId,
+                                    writeToken: writeToken
                                 )
                             }
                         }

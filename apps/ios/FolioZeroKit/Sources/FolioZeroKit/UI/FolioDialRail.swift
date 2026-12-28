@@ -142,10 +142,12 @@ public struct FolioDialRail: View {
     public let onOpenUnselectedPool: () -> Void
     public let onShowToast: (String) -> Void
     public let resolvedMultiPageTotal: Int?
+    public let containerWidth: CGFloat
     @Binding public var isShowingPhotoSwapStrip: Bool
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Namespace private var tabIndicatorNamespace
 
     @State private var isInlineFieldFocused: Bool = false
@@ -176,6 +178,7 @@ public struct FolioDialRail: View {
         currentCaption: String,
         activeCopyStyle: MomentsCopyStyle = .minimal,
         resolvedMultiPageTotal: Int? = nil,
+        containerWidth: CGFloat = 400,
         isSavingExport: Bool,
         exportProgressMessage: String,
         hasSavedCurrentExport: Bool,
@@ -215,6 +218,7 @@ public struct FolioDialRail: View {
         self.currentCaption = currentCaption
         self.activeCopyStyle = activeCopyStyle
         self.resolvedMultiPageTotal = resolvedMultiPageTotal
+        self.containerWidth = containerWidth
         self.isSavingExport = isSavingExport
         self.exportProgressMessage = exportProgressMessage
         self.hasSavedCurrentExport = hasSavedCurrentExport
@@ -801,18 +805,25 @@ public struct FolioDialRail: View {
     }
 
     private var nativeFilmDialPanel: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            // Row 1: Monospaced precision readout (e.g. `FUJI · 88`) + Fine-Tune entry
-            HStack(spacing: 8) {
+        let isCompactLayout = dynamicTypeSize.isAccessibilitySize || containerWidth < 385
+        let isWideForSixEqual = !dynamicTypeSize.isAccessibilitySize && containerWidth >= 390
+
+        return VStack(alignment: .leading, spacing: 8) {
+            // Row 1: Width-adaptive header (`FUJI · 88` + Quartz Date / Favorite / Fine-Tune; narrow screens fold into labeled menu)
+            HStack(spacing: 6) {
                 Text(filmReadoutText)
                     .font(FolioType.monoSemibold)
                     .monospacedDigit()
                     .foregroundStyle(isOriginalFilmSelected ? palette.secondaryText : palette.copperAccent)
+                    .lineLimit(1)
                     .accessibilityIdentifier("dial_film_readout")
 
-                Text(isOriginalFilmSelected ? "数码原片" : activeFilmLUT.dialShortName)
-                    .font(FolioType.micro)
-                    .foregroundStyle(palette.secondaryText)
+                if !isCompactLayout {
+                    Text(isOriginalFilmSelected ? "数码原片" : activeFilmLUT.dialShortName)
+                        .font(FolioType.micro)
+                        .foregroundStyle(palette.secondaryText)
+                        .lineLimit(1)
+                }
 
                 Spacer(minLength: 4)
 
@@ -826,11 +837,83 @@ public struct FolioDialRail: View {
                     .foregroundStyle(palette.copperAccent)
                 }
 
-                // Phase 2A: Authentic EXIF quartz date imprint toggle (ONLY shown in darkroom/film packs when real EXIF exists!)
-                if shouldShowQuartzDateToggle {
+                if isCompactLayout && (shouldShowQuartzDateToggle || store.supportsFavoriteFilmActions) {
+                    // Narrow-screen / large Dynamic Type labeled menu preserving all favorite + quartz actions visibly
+                    Menu {
+                        if shouldShowQuartzDateToggle {
+                            let isDateOn = draft.isQuartzDateImprintEnabled
+                            Button {
+                                store.setQuartzDateImprintEnabled(!isDateOn)
+                            } label: {
+                                Label(isDateOn ? "关闭角落印日期" : "开启角落印日期", systemImage: isDateOn ? "calendar.badge.checkmark" : "calendar")
+                            }
+                        }
+
+                        if store.supportsFavoriteFilmActions {
+                            if let fav = store.savedFavoriteFilmSetting {
+                                Button {
+                                    _ = consumePendingFilmIntensityForSave()
+                                    if store.applySavedFavoriteFilm() {
+                                        onShowToast("已套用常用 · \(fav.shortSummary)")
+                                    } else {
+                                        onShowToast("当前已是常用胶片")
+                                    }
+                                } label: {
+                                    Label("套用常用 · \(fav.shortSummary)", systemImage: "bookmark.fill")
+                                }
+                                Button {
+                                    let pending = consumePendingFilmIntensityForSave()
+                                    if let saved = store.saveCurrentFilmAsFavorite(pendingIntensityPercent: pending) {
+                                        onShowToast("已更新常用 · \(saved.shortSummary)")
+                                    }
+                                } label: {
+                                    Label("更新常用胶片", systemImage: "arrow.triangle.2.circlepath")
+                                }
+                                Button(role: .destructive) {
+                                    store.clearFavoriteFilmSetting()
+                                    onShowToast("已清除常用胶片")
+                                } label: {
+                                    Label("清除常用胶片", systemImage: "trash")
+                                }
+                            } else {
+                                Button {
+                                    let pending = consumePendingFilmIntensityForSave()
+                                    if let saved = store.saveCurrentFilmAsFavorite(pendingIntensityPercent: pending) {
+                                        onShowToast("已记住常用 · \(saved.shortSummary)")
+                                    }
+                                } label: {
+                                    Label("记住这卷为常用", systemImage: "bookmark")
+                                }
+                            }
+                            if store.canUndoFavoriteFilmOverwrite {
+                                Button {
+                                    if store.undoFavoriteFilmOverwrite(), let restored = store.savedFavoriteFilmSetting {
+                                        onShowToast("已恢复常用 · \(restored.shortSummary)")
+                                    }
+                                } label: {
+                                    Label("撤回常用更改", systemImage: "arrow.uturn.backward")
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "bookmark")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("常用与日期")
+                                .font(FolioType.micro)
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(palette.primaryText)
+                        .padding(.horizontal, 9)
+                        .frame(minHeight: 28)
+                        .background(palette.surface.opacity(0.85))
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(palette.border, lineWidth: hairline))
+                    }
+                    .accessibilityIdentifier("dial_film_compact_menu")
+                } else if shouldShowQuartzDateToggle {
                     let isDateOn = draft.isQuartzDateImprintEnabled
                     Button {
-                        FolioHaptics.trigger(.detent)
                         store.setQuartzDateImprintEnabled(!isDateOn)
                     } label: {
                         HStack(spacing: 3) {
@@ -875,14 +958,15 @@ public struct FolioDialRail: View {
                 .accessibilityIdentifier("dial_film_finetune_button")
             }
 
-            // Row 2: Horizontal Film Roll (Original + 5 True Film Stocks with Progressive Live Cover Thumbnails)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+            // Row 2: 6 Film Cells (equal 6-column distribution when wide enough, horizontal scroll on compact widths)
+            if isWideForSixEqual {
+                HStack(spacing: 6) {
                     filmStockCell(
                         id: "raw",
                         title: "原图",
                         isSelected: isOriginalFilmSelected,
-                        thumb: filmThumbnails["raw"]
+                        thumb: filmThumbnails["raw"],
+                        flexibleWidth: true
                     ) {
                         FolioHaptics.trigger(.detent)
                         filmCommitDebounceTask?.cancel()
@@ -897,7 +981,8 @@ public struct FolioDialRail: View {
                             id: lut.rawValue,
                             title: lut.dialShortName,
                             isSelected: isSelected,
-                            thumb: filmThumbnails[lut.rawValue]
+                            thumb: filmThumbnails[lut.rawValue],
+                            flexibleWidth: true
                         ) {
                             FolioHaptics.trigger(.detent)
                             filmCommitDebounceTask?.cancel()
@@ -907,6 +992,43 @@ public struct FolioDialRail: View {
                                 liveFilmStrengthPercent = targetPct
                                 liveFilmTargetTripId = store.snapshot.tripId
                                 store.setFilmIntensityScale(Double(targetPct) / 100.0)
+                            }
+                        }
+                    }
+                }
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        filmStockCell(
+                            id: "raw",
+                            title: "原图",
+                            isSelected: isOriginalFilmSelected,
+                            thumb: filmThumbnails["raw"]
+                        ) {
+                            FolioHaptics.trigger(.detent)
+                            filmCommitDebounceTask?.cancel()
+                            liveFilmStrengthPercent = 0
+                            liveFilmTargetTripId = store.snapshot.tripId
+                            store.setFilmIntensityScale(0.0)
+                        }
+
+                        ForEach(ArtboardFilmLUT.flagshipStocks, id: \.rawValue) { lut in
+                            let isSelected = !isOriginalFilmSelected && (activeFilmLUT == lut)
+                            filmStockCell(
+                                id: lut.rawValue,
+                                title: lut.dialShortName,
+                                isSelected: isSelected,
+                                thumb: filmThumbnails[lut.rawValue]
+                            ) {
+                                FolioHaptics.trigger(.detent)
+                                filmCommitDebounceTask?.cancel()
+                                store.setFilmLUTOverride(lut)
+                                if isOriginalFilmSelected || (draft.filmIntensityScale ?? 1.0) <= 0.05 {
+                                    let targetPct = Int((activeStylePack.defaultLutIntensity * 100.0).rounded())
+                                    liveFilmStrengthPercent = targetPct
+                                    liveFilmTargetTripId = store.snapshot.tripId
+                                    store.setFilmIntensityScale(Double(targetPct) / 100.0)
+                                }
                             }
                         }
                     }
@@ -949,8 +1071,8 @@ public struct FolioDialRail: View {
             .frame(height: 38)
             .accessibilityIdentifier("dial_film_vernier_ruler")
 
-            // Row 4: Local-only Favorite Film Capsule (native poster & offline multi-page deck ONLY)
-            if store.supportsFavoriteFilmActions {
+            // Row 4: Local-only Favorite Film Capsule (inline on wide screens; compact screens surface it via labeled Menu above)
+            if store.supportsFavoriteFilmActions && !isCompactLayout {
                 favoriteFilmCapsuleBar
             }
         }
@@ -1152,6 +1274,7 @@ public struct FolioDialRail: View {
         title: String,
         isSelected: Bool,
         thumb: UIImage?,
+        flexibleWidth: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -1165,7 +1288,8 @@ public struct FolioDialRail: View {
                         Rectangle().fill(palette.ghostButtonBg)
                     }
                 }
-                .frame(width: 44, height: 34)
+                .frame(width: flexibleWidth ? nil : 44, height: 34)
+                .frame(maxWidth: flexibleWidth ? .infinity : nil)
                 .clipped()
                 .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                 .overlay(
@@ -1177,8 +1301,10 @@ public struct FolioDialRail: View {
                     .font(FolioType.micro)
                     .foregroundStyle(isSelected ? palette.copperAccent : palette.secondaryText)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.82)
             }
-            .frame(width: 52)
+            .frame(width: flexibleWidth ? nil : 52)
+            .frame(maxWidth: flexibleWidth ? .infinity : nil)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("dial_film_stock_\(id)")

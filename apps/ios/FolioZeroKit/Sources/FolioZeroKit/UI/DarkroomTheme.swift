@@ -12,8 +12,9 @@ public struct DarkroomPalette: Sendable {
         self.isDark = isDark
     }
 
-    // Paper & Gallery Wall
+    // Paper & Gallery Wall (warm cotton paper #F3F0E9 on Gallery Wall; near-neutral #F5F5F3 on Light Stage for accurate color judging!)
     public var canvas: Color { isDark ? Color(hex: "#0B0B0C") : Color(hex: "#F3F0E9") }
+    public var stageCanvas: Color { isDark ? Color(hex: "#0B0B0C") : Color(hex: "#F5F5F3") }
     public var surface: Color { isDark ? Color(hex: "#141416") : Color(hex: "#FFFEFA") }
     public var surfaceElevated: Color { isDark ? Color(hex: "#1C1C20") : Color(hex: "#FFFEFA") }
     public var dockSurface: Color { isDark ? Color(hex: "#18181B") : Color(hex: "#FAF8F3") }
@@ -156,7 +157,27 @@ public enum FolioType {
         }
         return nil
     }()
+
+    private static let resolvedBrandHeavySerifName: String? = {
+        _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
+        for candidate in ["SourceHanSerifSC-Heavy", "SongtiSC-Black", "SongtiSC-Bold", "STSongti-SC-Bold"] {
+            if UIFont(name: candidate, size: 22) != nil {
+                return candidate
+            }
+        }
+        return nil
+    }()
     #endif
+
+    /// Brand-only heavy Songti wordmark (`零印`), gracefully falling back to system serif if font missing.
+    public static var brandWordmark: Font {
+        #if canImport(UIKit)
+        if let name = resolvedBrandHeavySerifName {
+            return .custom(name, size: 22, relativeTo: .title2)
+        }
+        #endif
+        return .system(.title2, design: .serif, weight: .bold)
+    }
 
     public static var display: Font {
         #if canImport(UIKit)
@@ -164,47 +185,47 @@ public enum FolioType {
             return .custom(name, size: displaySize, relativeTo: .largeTitle)
         }
         #endif
-        return .system(size: displaySize, weight: .regular, design: .serif)
+        return .system(.largeTitle, design: .serif, weight: .regular)
     }
 
     public static var title: Font {
-        .system(size: titleSize, weight: .semibold, design: .default)
+        .system(.title3, design: .default, weight: .semibold)
     }
 
     public static var body: Font {
-        .system(size: bodySize, weight: .regular, design: .default)
+        .system(.subheadline, design: .default, weight: .regular)
     }
 
     public static var bodySemibold: Font {
-        .system(size: bodySize, weight: .semibold, design: .default)
+        .system(.subheadline, design: .default, weight: .semibold)
     }
 
     public static var label: Font {
-        .system(size: labelSize, weight: .medium, design: .default)
+        .system(.footnote, design: .default, weight: .medium)
     }
 
     public static var labelSemibold: Font {
-        .system(size: labelSize, weight: .semibold, design: .default)
+        .system(.footnote, design: .default, weight: .semibold)
     }
 
     public static var labelMono: Font {
-        .system(size: labelSize, weight: .semibold, design: .monospaced)
+        .system(.footnote, design: .monospaced, weight: .semibold)
     }
 
     public static var displayMono: Font {
-        .system(size: displaySize, weight: .semibold, design: .rounded)
+        .system(.largeTitle, design: .rounded, weight: .semibold)
     }
 
     public static var mono: Font {
-        .system(size: monoSize, weight: .medium, design: .monospaced)
+        .system(.caption2, design: .monospaced, weight: .medium)
     }
 
     public static var monoSemibold: Font {
-        .system(size: monoSize, weight: .semibold, design: .monospaced)
+        .system(.caption2, design: .monospaced, weight: .semibold)
     }
 
     public static var micro: Font {
-        .system(size: microSize, weight: .semibold, design: .default)
+        .system(.caption2, design: .default, weight: .semibold)
     }
 
     public static let microTracking: CGFloat = 1.2

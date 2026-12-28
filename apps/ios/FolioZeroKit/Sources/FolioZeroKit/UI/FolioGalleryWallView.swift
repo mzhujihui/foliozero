@@ -37,6 +37,9 @@ public struct FolioGalleryWallView: View {
     public let palette: DarkroomPalette
     public let metrics: FolioMetrics
     public let hairline: CGFloat
+    public let sampleZoomNamespace: Namespace.ID
+    public let lastOpenedProjectId: String?
+    public let frozenOrderDuringReturn: [FolioProjectSummary]?
 
     public let onOpenProject: (String) -> Void
     public let onShareProject: (String) -> Void
@@ -45,18 +48,21 @@ public struct FolioGalleryWallView: View {
     public let onSelectRecommendation: (RecommendedAlbumCard) -> Void
     public let onRequestEnableRecommendation: () -> Void
     public let onInspectShowcasePack: (ArtboardPack) -> Void
-    public let onInspectHonestSample: (FolioHonestFirstLaunchSample) -> Void
+    public let onInspectHonestSample: (FolioHonestFirstLaunchSample, Bool) -> Void
     public let onUseHonestSampleStyle: (FolioHonestFirstLaunchSample, FirstLaunchSampleEntry) -> Void
     public let onOpenConceptGallery: () -> Void
     public let onOpenPrivacy: () -> Void
     public let onOpenDemoShowcase: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
     @State private var renderedWallThumbnails: [String: (summarySig: String, coverId: String, image: UIImage)] = [:]
     @State private var liveLayoutIdentityByProject: [String: (summarySig: String, layoutId: String)] = [:]
     @State private var longFormOverflowByProject: [String: Bool] = [:]
     @State private var resolvedWallPageCounts: [String: (layoutId: String, count: Int)] = [:]
     @State private var renderingCoverKeys: Set<String> = []
+    @State private var visibleProjectIds: Set<String> = []
+    @State private var isScrolledToTop: Bool = true
     @State private var fontRefreshGeneration: Int = ArtboardFontRegistry.fontGeneration
     @State private var renderedSampleThumbnails: [String: UIImage] = [:]
     @State private var renderingSampleIds: Set<String> = []
@@ -68,6 +74,9 @@ public struct FolioGalleryWallView: View {
         palette: DarkroomPalette,
         metrics: FolioMetrics,
         hairline: CGFloat,
+        sampleZoomNamespace: Namespace.ID,
+        lastOpenedProjectId: String? = nil,
+        frozenOrderDuringReturn: [FolioProjectSummary]? = nil,
         onOpenProject: @escaping (String) -> Void,
         onShareProject: @escaping (String) -> Void,
         onDeleteProject: @escaping (String) -> Void,
@@ -75,7 +84,7 @@ public struct FolioGalleryWallView: View {
         onSelectRecommendation: @escaping (RecommendedAlbumCard) -> Void,
         onRequestEnableRecommendation: @escaping () -> Void,
         onInspectShowcasePack: @escaping (ArtboardPack) -> Void = { _ in },
-        onInspectHonestSample: @escaping (FolioHonestFirstLaunchSample) -> Void = { _ in },
+        onInspectHonestSample: @escaping (FolioHonestFirstLaunchSample, Bool) -> Void = { _, _ in },
         onUseHonestSampleStyle: @escaping (FolioHonestFirstLaunchSample, FirstLaunchSampleEntry) -> Void = { _, _ in },
         onOpenConceptGallery: @escaping () -> Void = {},
         onOpenPrivacy: @escaping () -> Void,
@@ -86,6 +95,9 @@ public struct FolioGalleryWallView: View {
         self.palette = palette
         self.metrics = metrics
         self.hairline = hairline
+        self.sampleZoomNamespace = sampleZoomNamespace
+        self.lastOpenedProjectId = lastOpenedProjectId
+        self.frozenOrderDuringReturn = frozenOrderDuringReturn
         self.onOpenProject = onOpenProject
         self.onShareProject = onShareProject
         self.onDeleteProject = onDeleteProject
@@ -150,33 +162,55 @@ public struct FolioGalleryWallView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            galleryTopBar
-                .frame(height: FolioChromeLayout.topBarHeight)
-                .padding(.horizontal, wallHorizontalPadding)
+        ZStack(alignment: .bottom) {
+            VStack(spacing: 0) {
+                galleryTopBar
+                    .frame(height: FolioChromeLayout.topBarHeight)
+                    .padding(.horizontal, wallHorizontalPadding)
 
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 20) {
-                    if let banner = store.statusBanner {
-                        quietNoticeStrip(banner)
-                            .padding(.horizontal, wallHorizontalPadding)
+                ScrollViewReader { scrollProxy in
+                    ScrollView(showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 20) {
+                            if let banner = store.statusBanner {
+                                quietNoticeStrip(banner)
+                                    .padding(.horizontal, wallHorizontalPadding)
+                            }
+
+                            if hasSavedProjects {
+                                filmCanisterRecommendationSection
+                                savedWorksStaggeredWall
+                            } else {
+                                freshInstallShowcaseWall
+                                if recommendationController.accessStatus.canReadLibrary
+                                    && recommendationController.isFeatureEnabled
+                                    && !recommendationController.isMaskedInBackground
+                                    && !recommendationController.cards.isEmpty {
+                                    filmCanisterRecommendationSection
+                                }
+                            }
+                        }
+                        .padding(.top, 8)
+                        // Generous bottom clearance covering the floating fading shutter + privacy footnote + safe area
+                        // so the last card's title, quick share & privacy entry scroll completely into clear tappable space!
+                        .padding(.bottom, 142)
                     }
-
-                    if hasSavedProjects {
-                        filmCanisterRecommendationSection
-                        savedWorksStaggeredWall
-                    } else {
-                        freshInstallShowcaseWall
-                        if recommendationController.accessStatus.canReadLibrary
-                            && recommendationController.isFeatureEnabled
-                            && !recommendationController.isMaskedInBackground
-                            && !recommendationController.cards.isEmpty {
-                            filmCanisterRecommendationSection
+                    .observeListTopIfAvailable { atTop in
+                        isScrolledToTop = atTop
+                    }
+                    .observeScrollIdleIfAvailable {
+                        FolioMemoryCoverCache.shared.trimPreserving(projectIds: visibleProjectIds)
+                        FolioDiskCoverCache.shared.trimToBudget()
+                    }
+                    .onChange(of: frozenOrderDuringReturn == nil) { _, didReleaseFreeze in
+                        guard didReleaseFreeze,
+                              let targetId = lastOpenedProjectId,
+                              store.projectSummaries.contains(where: { $0.projectId == targetId })
+                        else { return }
+                        withAnimation(reduceMotion ? .none : .easeInOut(duration: 0.28)) {
+                            scrollProxy.scrollTo(targetId, anchor: .center)
                         }
                     }
                 }
-                .padding(.top, 8)
-                .padding(.bottom, 18)
             }
 
             bottomShutterDock
@@ -218,8 +252,8 @@ public struct FolioGalleryWallView: View {
             HStack(spacing: 9) {
                 FolioBrandMark(size: 24, color: palette.brandWord)
                 Text("零印")
-                    .font(FolioType.title)
-                    .tracking(2.0)
+                    .font(FolioType.brandWordmark)
+                    .tracking(2.2)
                     .foregroundStyle(palette.brandWord)
             }
             .accessibilityIdentifier("gallery_wall_brand_title")
@@ -295,10 +329,18 @@ public struct FolioGalleryWallView: View {
     // MARK: - Returning User: Staggered 2-Column 3:4 Gallery Wall
 
     private var savedWorksStaggeredWall: some View {
-        let projects = store.projectSummaries
+        // During return transition, freeze card layout order while showing each card's latest updated cover!
+        let liveById = Dictionary(uniqueKeysWithValues: store.projectSummaries.map { ($0.projectId, $0) })
+        let projects: [FolioProjectSummary] = {
+            if let frozen = frozenOrderDuringReturn {
+                return frozen.compactMap { liveById[$0.projectId] ?? $0 }
+            }
+            return store.projectSummaries
+        }()
         let displayTitles = Self.disambiguatedWallTitles(for: projects)
         let leftItems = projects.enumerated().filter { $0.offset % 2 == 0 }.map(\.element)
         let rightItems = projects.enumerated().filter { $0.offset % 2 == 1 }.map(\.element)
+        let indexById = Dictionary(uniqueKeysWithValues: projects.enumerated().map { ($0.element.projectId, $0.offset) })
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
@@ -321,8 +363,11 @@ public struct FolioGalleryWallView: View {
                             project: project,
                             displayTitle: displayTitles[project.projectId] ?? project.title,
                             width: wallColumnWidth,
-                            isPriority: idx < 2
+                            isPriority: idx < 2,
+                            orderedIndex: indexById[project.projectId] ?? (idx * 2),
+                            allProjects: projects
                         )
+                        .id(project.projectId)
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -333,8 +378,11 @@ public struct FolioGalleryWallView: View {
                             project: project,
                             displayTitle: displayTitles[project.projectId] ?? project.title,
                             width: wallColumnWidth,
-                            isPriority: idx < 2
+                            isPriority: idx < 2,
+                            orderedIndex: indexById[project.projectId] ?? (idx * 2 + 1),
+                            allProjects: projects
                         )
+                        .id(project.projectId)
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -345,7 +393,14 @@ public struct FolioGalleryWallView: View {
         .accessibilityIdentifier("gallery_wall_saved_works")
     }
 
-    private func savedProjectWallCard(project: FolioProjectSummary, displayTitle: String, width: CGFloat, isPriority: Bool = false) -> some View {
+    private func savedProjectWallCard(
+        project: FolioProjectSummary,
+        displayTitle: String,
+        width: CGFloat,
+        isPriority: Bool = false,
+        orderedIndex: Int = 0,
+        allProjects: [FolioProjectSummary] = []
+    ) -> some View {
         let cardH = (width * (4.0 / 3.0)).rounded()
         let summarySig = "\(project.outputIdentity ?? "")|\(project.publishMode.rawValue)|\(project.updatedAt.timeIntervalSince1970)"
         let liveLayoutId: String = {
@@ -432,7 +487,6 @@ public struct FolioGalleryWallView: View {
         return VStack(alignment: .leading, spacing: 6) {
             ZStack {
                 Button {
-                    FolioHaptics.trigger(.detent)
                     onOpenProject(project.projectId)
                 } label: {
                     Group {
@@ -462,13 +516,16 @@ public struct FolioGalleryWallView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 2, style: .continuous)
-                            .stroke(palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05), lineWidth: hairline)
+                            .stroke(
+                                palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.05),
+                                lineWidth: 1.0 / max(1.0, displayScale)
+                            )
                     )
                     .shadow(
-                        color: Color.black.opacity(palette.isDark ? 0.48 : 0.14),
-                        radius: 14,
+                        color: Color.black.opacity(palette.isDark ? 0.36 : 0.10),
+                        radius: 10,
                         x: 0,
-                        y: 8
+                        y: 6
                     )
                 }
                 .buttonStyle(FolioPhotoPressStyle())
@@ -514,7 +571,6 @@ public struct FolioGalleryWallView: View {
             // Clean metadata row below the artwork: left = title + format/date, right = 16-18pt light share glyph (44x44 hit target, zero circle chrome)
             HStack(alignment: .center, spacing: 4) {
                 Button {
-                    FolioHaptics.trigger(.detent)
                     onOpenProject(project.projectId)
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
@@ -545,7 +601,6 @@ public struct FolioGalleryWallView: View {
                 .buttonStyle(.plain)
 
                 Button {
-                    FolioHaptics.trigger(.detent)
                     onShareProject(project.projectId)
                 } label: {
                     Image(systemName: "square.and.arrow.up")
@@ -581,22 +636,62 @@ public struct FolioGalleryWallView: View {
                 Label("删除作品", systemImage: "trash")
             }
         }
+        .onAppear {
+            visibleProjectIds.insert(project.projectId)
+            prewarmAdjacentScreen(around: orderedIndex, in: allProjects)
+        }
+        .onDisappear {
+            visibleProjectIds.remove(project.projectId)
+        }
         .task(id: taskKey) {
-            await renderProjectWallThumbnailIfNeeded(projectId: project.projectId, summarySig: summarySig, isPriority: isPriority)
+            await renderProjectWallThumbnailIfNeeded(
+                projectId: project.projectId,
+                summarySig: summarySig,
+                priority: isPriority ? .stageHero : .selectedOrVisibleThumb
+            )
         }
         .accessibilityLabel("\(displayTitle)，\(countTag)")
         .accessibilityIdentifier("gallery_wall_project_\(project.projectId)")
     }
 
-    private func renderProjectWallThumbnailIfNeeded(projectId: String, summarySig: String, isPriority: Bool = false) async {
-        guard let snap = store.loadPersistedSnapshot(projectId: projectId),
-              !snap.eligibleFrames.isEmpty
-        else { return }
+    /// Prewarms ONLY the immediate next ~1 screen (up to 4 neighbor cards) at lowest prefetch priority.
+    private func prewarmAdjacentScreen(around index: Int, in allProjects: [FolioProjectSummary]) {
+        guard !allProjects.isEmpty else { return }
+        let start = max(0, index + 1)
+        let end = min(allProjects.count - 1, index + 4)
+        guard start <= end else { return }
+        for neighborIdx in start...end {
+            let neighbor = allProjects[neighborIdx]
+            let nSig = "\(neighbor.outputIdentity ?? "")|\(neighbor.publishMode.rawValue)|\(neighbor.updatedAt.timeIntervalSince1970)"
+            if renderedWallThumbnails[neighbor.projectId]?.summarySig == nSig { continue }
+            Task {
+                await renderProjectWallThumbnailIfNeeded(
+                    projectId: neighbor.projectId,
+                    summarySig: nSig,
+                    priority: .adjacentPrefetch
+                )
+            }
+        }
+    }
+
+    private func renderProjectWallThumbnailIfNeeded(
+        projectId: String,
+        summarySig: String,
+        priority: FolioRenderPriority = .selectedOrVisibleThumb
+    ) async {
+        // Load persisted snapshot off main thread so disk I/O & identity hashing never block scrolling!
+        let snapOpt: FolioSnapshot? = {
+            if !store.isReadOnlyDemoSession && !store.isViewingEmptyLanding && store.snapshot.tripId == projectId {
+                return store.snapshot
+            }
+            return store.loadPersistedSnapshot(projectId: projectId)
+        }()
+        guard let snap = snapOpt, !snap.eligibleFrames.isEmpty else { return }
 
         let identity = FolioOutputIdentity.compute(from: snap)
         let coverId = identity.coverIdentity(maxPixelEdge: 600)
 
-        // 0ms hot hit from root bounded memory cache
+        // Tier 1: 0ms hot hit from bounded 12 MiB root memory cache
         if let cached = FolioMemoryCoverCache.shared.entry(forProjectId: projectId, coverIdentity: coverId) {
             liveLayoutIdentityByProject[projectId] = (summarySig, identity.layoutIdentity)
             renderedWallThumbnails[projectId] = (summarySig, coverId, cached.image)
@@ -613,13 +708,59 @@ public struct FolioGalleryWallView: View {
         renderingCoverKeys.insert(inFlightKey)
         defer { renderingCoverKeys.remove(inFlightKey) }
 
-        let snapshotForRender = snap
-        let result = await Task.detached(priority: isPriority ? .userInitiated : .utility) { () -> FolioWallCoverResult in
-            FolioWallCoverRenderer.renderCover(for: snapshotForRender, maxPixelEdge: 600)
-        }.value
+        let writeToken = FolioDiskCoverCache.shared.captureWriteToken(forProjectId: projectId)
+        let isEligibleForDisk = FolioDiskCoverCache.isEligibleForDiskCache(
+            snapshot: snap,
+            isReadOnlyDemoSession: store.isReadOnlyDemoSession
+        )
 
-        guard !Task.isCancelled else { return }
-        // Confirm project still exists and snapshot revision/mode has not drifted before writing back
+        // Tier 2: Protected 64 MiB LRU Caches disk cover cache (strictly verified against live snapshot identity & fontGeneration!)
+        if isEligibleForDisk {
+            let diskHit: FolioDiskCoverLoadResult? = await FolioRenderScheduler.shared.schedule(
+                dedupeKey: "disk_cover|\(coverId)",
+                priority: priority,
+                lane: .light
+            ) {
+                FolioDiskCoverCache.shared.loadVerifiedCover(
+                    projectId: projectId,
+                    layoutIdentity: identity.layoutIdentity,
+                    coverIdentity: coverId
+                )
+            }
+            guard !Task.isCancelled else { return }
+            if let diskHit {
+                guard store.projectSummaries.contains(where: { $0.projectId == projectId }) else { return }
+                let uiImg = UIImage(cgImage: diskHit.cgImage)
+                FolioMemoryCoverCache.shared.store(
+                    image: uiImg,
+                    projectId: projectId,
+                    layoutIdentity: identity.layoutIdentity,
+                    coverIdentity: coverId,
+                    resolvedPageCount: diskHit.meta.resolvedPageCount,
+                    isLongFormOverflow: diskHit.meta.isLongFormOverflow
+                )
+                liveLayoutIdentityByProject[projectId] = (summarySig, identity.layoutIdentity)
+                renderedWallThumbnails[projectId] = (summarySig, coverId, uiImg)
+                longFormOverflowByProject[projectId] = diskHit.meta.isLongFormOverflow
+                if let pages = diskHit.meta.resolvedPageCount, pages > 0 {
+                    resolvedWallPageCounts[projectId] = (identity.layoutIdentity, pages)
+                    store.recordResolvedDeckPageCount(pages, forProjectId: projectId, expectedIdentity: identity.layoutIdentity)
+                }
+                return
+            }
+        }
+
+        // Tier 3: Bounded priority render via FolioRenderScheduler (max 1 light lane) -> hot memory + serial atomic disk write
+        let snapshotForRender = snap
+        let result: FolioWallCoverResult? = await FolioRenderScheduler.shared.schedule(
+            dedupeKey: "render_cover|\(coverId)",
+            priority: priority,
+            lane: .light
+        ) {
+            FolioWallCoverRenderer.renderCover(for: snapshotForRender, maxPixelEdge: 600)
+        }
+
+        guard !Task.isCancelled, let result else { return }
         guard store.projectSummaries.contains(where: { $0.projectId == projectId }) else { return }
         if let latest = store.loadPersistedSnapshot(projectId: projectId) {
             guard latest.projectRevision == snap.projectRevision,
@@ -637,6 +778,17 @@ public struct FolioGalleryWallView: View {
                 resolvedPageCount: result.resolvedPageCount,
                 isLongFormOverflow: result.isLongFormOverflow
             )
+            if isEligibleForDisk {
+                FolioDiskCoverCache.shared.storeCoverAsync(
+                    cgImage: cg,
+                    projectId: projectId,
+                    layoutIdentity: result.layoutIdentity,
+                    coverIdentity: result.coverIdentity,
+                    resolvedPageCount: result.resolvedPageCount,
+                    isLongFormOverflow: result.isLongFormOverflow,
+                    writeToken: writeToken
+                )
+            }
             liveLayoutIdentityByProject[projectId] = (summarySig, result.layoutIdentity)
             renderedWallThumbnails[projectId] = (summarySig, result.coverIdentity, uiImg)
         }
@@ -857,8 +1009,8 @@ public struct FolioGalleryWallView: View {
 
         return VStack(alignment: .leading, spacing: 8) {
             Button {
-                FolioHaptics.trigger(.detent)
-                onInspectHonestSample(sample)
+                let useZoom = !reduceMotion
+                onInspectHonestSample(sample, useZoom)
             } label: {
                 Group {
                     if let image {
@@ -876,13 +1028,21 @@ public struct FolioGalleryWallView: View {
                 .frame(width: width, height: cardH)
                 .clipped()
                 .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .stroke(
+                            palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.05),
+                            lineWidth: 1.0 / max(1.0, displayScale)
+                        )
+                )
                 .shadow(
-                    color: Color.black.opacity(palette.isDark ? 0.54 : 0.16),
-                    radius: 18,
+                    color: Color.black.opacity(palette.isDark ? 0.44 : 0.14),
+                    radius: 14,
                     x: 0,
-                    y: 10
+                    y: 8
                 )
             }
+            .sampleSource(sample.id, in: sampleZoomNamespace, enabled: !reduceMotion)
             .buttonStyle(FolioPhotoPressStyle())
             .task(id: sample.id) {
                 await renderHonestSampleThumbnailIfNeeded(sample)
@@ -1011,12 +1171,11 @@ public struct FolioGalleryWallView: View {
         }
     }
 
-    // MARK: - Bottom Sole 64pt Circular Shutter Button (`＋`) + Single-Line Offline Privacy Footnote
+    // MARK: - Bottom Floating Fading Shutter Dock (`＋`) + Single-Line Offline Privacy Footnote
 
     private var bottomShutterDock: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
             Button {
-                FolioHaptics.trigger(.detent)
                 onOpenNewPhotoPicker()
             } label: {
                 ZStack {
@@ -1040,7 +1199,7 @@ public struct FolioGalleryWallView: View {
                         .stroke(palette.copperAccent, lineWidth: 1.8)
                         .frame(width: 64, height: 64)
                         .background(
-                            Circle().fill(palette.canvas.opacity(0.92))
+                            Circle().fill(palette.canvas.opacity(0.94))
                         )
 
                     // Inner 52pt mechanical shutter plunger
@@ -1072,20 +1231,31 @@ public struct FolioGalleryWallView: View {
                     .font(FolioType.micro)
                     .tracking(FolioType.microTracking)
                     .foregroundStyle(palette.secondaryText)
-                    .frame(minHeight: 24)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 28)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("离线冲洗，原图不出手机，点此查看隐私详情")
             .accessibilityIdentifier("gallery_wall_privacy_footnote")
         }
+        .padding(.top, 26)
+        .padding(.bottom, 6)
         .frame(maxWidth: .infinity)
-        .padding(.top, 8)
-        .padding(.bottom, 8)
-        .background(palette.canvas)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(palette.border.opacity(0.45))
-                .frame(height: hairline)
+        .background(alignment: .bottom) {
+            // Soft non-hit-testing gradient veil covering full dock + bottom safe area so scrolled cards never peek under the home indicator
+            LinearGradient(
+                stops: [
+                    .init(color: palette.canvas.opacity(0.0), location: 0.0),
+                    .init(color: palette.canvas.opacity(0.86), location: 0.36),
+                    .init(color: palette.canvas.opacity(0.99), location: 0.68),
+                    .init(color: palette.canvas, location: 1.0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false)
         }
     }
 

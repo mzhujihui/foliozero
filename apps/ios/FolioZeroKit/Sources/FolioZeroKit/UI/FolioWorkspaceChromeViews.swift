@@ -179,6 +179,9 @@ extension FolioZeroRootView {
                                 },
                                 onRequestArtboardDeckAIDirect: { prompt in
                                     requestArtboardDeckAIDirect(prompt: prompt)
+                                },
+                                onRequestShareWholeBook: { req in
+                                    handleWholeBookShareRequest(req)
                                 }
                             )
                         }
@@ -342,6 +345,7 @@ extension FolioZeroRootView {
                             currentCaption: currentPreparedCaption,
                             activeCopyStyle: activeCopyStyle,
                             resolvedMultiPageTotal: resolvedCurrentMultiPageTotal,
+                            containerWidth: metrics.containerWidth,
                             isSavingExport: isSavingExport,
                             exportProgressMessage: exportProgressMessage,
                             hasSavedCurrentExport: !store.isReadOnlyDemoSession && store.hasAlreadySavedCurrentExport(),
@@ -659,7 +663,7 @@ extension FolioZeroRootView {
         triggerShutterAndSave(forceRepeatWrite: false)
     }
 
-    private func handleDialDirectShareTap() {
+    func handleDialDirectShareTap() {
         guard !isImportInProgress else { return }
         if Date() < importReturnGuardUntil { return }
         if store.isReadOnlyDemoSession {
@@ -684,7 +688,7 @@ extension FolioZeroRootView {
 
     private func triggerShutterAndSave(forceRepeatWrite: Bool) {
         guard !isImportInProgress else { return }
-        FolioHaptics.trigger(.shutter)
+        // Wave 2 restrained haptics: visual press only on tap; mechanical `.shutter` fires ONCE only when Photos write genuinely succeeds!
         if !reduceMotion {
             exportShutterBounce = true
             Task { @MainActor in
@@ -734,7 +738,6 @@ extension FolioZeroRootView {
 
             HStack(spacing: 8) {
                 Button {
-                    FolioHaptics.trigger(.detent)
                     withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.32, dampingFraction: 0.86)) {
                         isShowingContactSheet = false
                     }
@@ -784,7 +787,6 @@ extension FolioZeroRootView {
                     .accessibilityIdentifier("contact_sheet_flip_preview_button")
                 case .ready:
                     Button {
-                        FolioHaptics.trigger(.detent)
                         flipPreviewRequestToken = UUID()
                     } label: {
                         HStack(spacing: 5) {
@@ -862,7 +864,6 @@ extension FolioZeroRootView {
                 // Left: Framing mode -> "完成构图"; Plain stage -> `‹ 画廊`
                 if isFramingSelectedPhoto {
                     Button {
-                        FolioHaptics.trigger(.detent)
                         withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.26, dampingFraction: 0.88)) {
                             isFramingSelectedPhoto = false
                         }
@@ -883,7 +884,6 @@ extension FolioZeroRootView {
                     .accessibilityIdentifier("stage_topbar_finish_framing")
                 } else {
                     Button {
-                        FolioHaptics.trigger(.detent)
                         if inlineTextSlot != nil {
                             if let slot = inlineTextSlot {
                                 commitInlineDialText(slot: slot, rawText: inlineTextDraft)

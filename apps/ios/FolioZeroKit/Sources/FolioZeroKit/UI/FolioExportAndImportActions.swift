@@ -70,6 +70,10 @@ extension FolioZeroRootView {
         isSavingExport = true
         exportProgressMessage = "正在准备分享成片…"
         Task.detached(priority: .userInitiated) {
+            await FolioRenderScheduler.shared.pausePrefetch(reason: .exporting)
+            defer {
+                Task { await FolioRenderScheduler.shared.resumePrefetch(reason: .exporting) }
+            }
             let urls: [URL]? = try? RealPhotoArtboardEngine.exportArtifactForCurrentPublishMode(from: snap).fileURLs
             await MainActor.run {
                 self.isSavingExport = false
@@ -106,6 +110,10 @@ extension FolioZeroRootView {
         let snap = store.snapshot
 
         Task.detached(priority: .userInitiated) {
+            await FolioRenderScheduler.shared.pausePrefetch(reason: .exporting)
+            defer {
+                Task { await FolioRenderScheduler.shared.resumePrefetch(reason: .exporting) }
+            }
             do {
                 let artifact = try RealPhotoArtboardEngine.exportArtifactForCurrentPublishMode(from: snap)
                 let bundle = RenderedExportBundle(
@@ -205,6 +213,10 @@ extension FolioZeroRootView {
         }
 
         Task.detached(priority: .userInitiated) {
+            await FolioRenderScheduler.shared.pausePrefetch(reason: .exporting)
+            defer {
+                Task { await FolioRenderScheduler.shared.resumePrefetch(reason: .exporting) }
+            }
             do {
                 let artifact = try RealPhotoArtboardEngine.exportArtifactForCurrentPublishMode(from: snap)
                 let bundle = RenderedExportBundle(
@@ -333,6 +345,10 @@ extension FolioZeroRootView {
         let preferredPack = pendingShowcasePreferredPack
         pendingShowcasePreferredPack = nil
         photoLoadTask = Task {
+            await FolioRenderScheduler.shared.pausePrefetch(reason: .importing)
+            defer {
+                Task { await FolioRenderScheduler.shared.resumePrefetch(reason: .importing) }
+            }
             await task.value
             await MainActor.run {
                 guard store.currentImportEpoch == startedEpoch else { return }
@@ -909,6 +925,7 @@ extension FolioZeroRootView {
         let wantsC2DemoVideo = args.contains("--folio-demo-c2-video=1")
         let wantsD3FilmShot = args.contains("--folio-d3-film-shot=1")
         let wantsD3TrilogyVideo = args.contains("--folio-demo-d3-trilogy=1")
+        let wantsWave2DemoVideo = args.contains("--folio-demo-wave2-video=1")
         let wantsDaylightWall = args.contains("--folio-seed-daylight-wall=1")
         let wantsD1LargeRoll = args.contains("--folio-seed-d1-large-roll=1")
         let wantsPoolSheet = args.contains("--folio-sheet=pool")
@@ -922,6 +939,131 @@ extension FolioZeroRootView {
         }
 
         #if DEBUG
+        if wantsWave2DemoVideo {
+            let allSamples = LocalAssetStore.shared.builtInCuratedSampleTokens()
+            var deckItems: [(data: Data, fileExtension: String)] = []
+            for (idx, token) in Array(allSamples.prefix(6)).enumerated() {
+                guard let url = LocalAssetStore.shared.builtInSampleURL(for: token),
+                      let d = try? Data(contentsOf: url)
+                else { continue }
+                if idx == 2,
+                   let wideSpread = Self.makeWideLandscapeJPEGData(from: d, targetSize: CGSize(width: 1600, height: 1000))
+                {
+                    deckItems.append((wideSpread, "jpg"))
+                } else {
+                    deckItems.append((d, "jpg"))
+                }
+            }
+            if !deckItems.isEmpty {
+                Task {
+                    await store.importStreamingPhotoBatch(items: deckItems, createNewProject: true)
+                    let projId = await MainActor.run { () -> String in
+                        store.setPublishMode(.xiaohongshuCarousel)
+                        store.setStylePack(.fujiCover)
+                        _ = store.setNarrativeAnchor("暖陶午后")
+                        store.setStatusBanner(nil)
+                        return store.snapshot.tripId
+                    }
+                    // Wait for real deck build + cover warm before starting visual choreography
+                    try? await Task.sleep(nanoseconds: 2_600_000_000)
+                    // 1. Start on Gallery Wall showing floating fading shutter + heavy Songti brand wordmark
+                    await MainActor.run {
+                        exitToGalleryWall()
+                    }
+                    try? await Task.sleep(nanoseconds: 2_200_000_000)
+
+                    // 2. Open project into Neutral Light Stage
+                    await MainActor.run {
+                        lastOpenedGalleryProjectId = projId
+                        galleryOrderSnapshotBeforeOpen = store.projectSummaries
+                        resetStageTransientState()
+                        _ = store.switchToProject(projectId: projId)
+                    }
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+
+                    // 3. Demonstrate one-handed left-edge swipe back to Gallery Wall
+                    for step in 1...8 {
+                        await MainActor.run {
+                            withAnimation(.linear(duration: 0.05)) {
+                                stageEdgeBackProgress = CGFloat(step) * 0.055
+                            }
+                        }
+                        try? await Task.sleep(nanoseconds: 50_000_000)
+                    }
+                    await MainActor.run {
+                        stageEdgeBackProgress = 0
+                        exitToGalleryWall()
+                    }
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+
+                    // 4. Re-enter stage -> open Single-Row Contact Sheet
+                    await MainActor.run {
+                        lastOpenedGalleryProjectId = projId
+                        galleryOrderSnapshotBeforeOpen = store.projectSummaries
+                        resetStageTransientState()
+                        _ = store.switchToProject(projectId: projId)
+                    }
+                    try? await Task.sleep(nanoseconds: 1_600_000_000)
+                    await MainActor.run {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                            isShowingContactSheet = true
+                        }
+                    }
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+
+                    // 5. Open Seamless Flip Preview -> step through Cross-Spread 3 Anchors (Left -> Seam -> Right)
+                    await MainActor.run {
+                        flipPreviewRequestToken = UUID()
+                    }
+                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    await MainActor.run {
+                        NotificationCenter.default.post(
+                            name: DeckSeamlessFlipPreviewView.debugScrollToTargetNotification,
+                            object: nil,
+                            userInfo: ["target": "spreadLeft", "animated": true]
+                        )
+                    }
+                    try? await Task.sleep(nanoseconds: 1_300_000_000)
+                    await MainActor.run {
+                        NotificationCenter.default.post(
+                            name: DeckSeamlessFlipPreviewView.debugScrollToTargetNotification,
+                            object: nil,
+                            userInfo: ["target": "spreadSeam", "animated": true]
+                        )
+                    }
+                    try? await Task.sleep(nanoseconds: 1_400_000_000)
+                    await MainActor.run {
+                        NotificationCenter.default.post(
+                            name: DeckSeamlessFlipPreviewView.debugScrollToTargetNotification,
+                            object: nil,
+                            userInfo: ["target": "spreadRight", "animated": true]
+                        )
+                    }
+                    try? await Task.sleep(nanoseconds: 1_300_000_000)
+
+                    // 6. Enter Whole-Spread Panoramic Mode (clearly showing right terracotta "暖陶。" wing)
+                    await MainActor.run {
+                        NotificationCenter.default.post(
+                            name: DeckSeamlessFlipPreviewView.debugScrollToTargetNotification,
+                            object: nil,
+                            userInfo: ["mode": "panorama"]
+                        )
+                    }
+                    try? await Task.sleep(nanoseconds: 2_100_000_000)
+
+                    // 7. Close Flip Preview cleanly back to Contact Sheet
+                    await MainActor.run {
+                        NotificationCenter.default.post(
+                            name: Notification.Name("FolioZeroDebugToggleSeamlessFlip"),
+                            object: nil,
+                            userInfo: ["open": false]
+                        )
+                    }
+                }
+            }
+            return
+        }
+
         if wantsD3FilmShot {
             let allSamples = LocalAssetStore.shared.builtInCuratedSampleTokens()
             let items: [(data: Data, fileExtension: String)] = Array(allSamples.prefix(4)).compactMap { tok in
