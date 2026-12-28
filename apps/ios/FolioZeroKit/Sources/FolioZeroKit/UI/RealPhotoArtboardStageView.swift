@@ -34,6 +34,8 @@ public struct RealPhotoArtboardStageView: View {
     @Binding public var isFramingPhoto: Bool
     public let highlightedTextTarget: ArtboardEditableTextTarget?
     public let isComparingOriginal: Bool
+    public let suppressAmbientGlow: Bool
+    public let isDialExpanded: Bool
     public let shutterBounce: Bool
     public let hideFooterIndicator: Bool
     public let onTapEditableText: (ArtboardEditableTextTarget, String) -> Void
@@ -88,6 +90,8 @@ public struct RealPhotoArtboardStageView: View {
         isFramingPhoto: Binding<Bool> = .constant(false),
         highlightedTextTarget: ArtboardEditableTextTarget? = nil,
         isComparingOriginal: Bool = false,
+        suppressAmbientGlow: Bool = false,
+        isDialExpanded: Bool = false,
         shutterBounce: Bool = false,
         hideFooterIndicator: Bool = false,
         onTapEditableText: @escaping (ArtboardEditableTextTarget, String) -> Void,
@@ -104,6 +108,8 @@ public struct RealPhotoArtboardStageView: View {
         _isFramingPhoto = isFramingPhoto
         self.highlightedTextTarget = highlightedTextTarget
         self.isComparingOriginal = isComparingOriginal
+        self.suppressAmbientGlow = suppressAmbientGlow
+        self.isDialExpanded = isDialExpanded
         self.shutterBounce = shutterBounce
         self.hideFooterIndicator = hideFooterIndicator
         self.onTapEditableText = onTapEditableText
@@ -187,8 +193,8 @@ public struct RealPhotoArtboardStageView: View {
 
     private var stageCardSize: CGSize {
         let wallHorizontalPadding: CGFloat = 32 // 16pt breathing wall on left and right
-        // Reserve full vertical budget for carousel padding (12pt) + spacing (10pt) + indicator (18pt) + breathing (8pt)
-        let indicatorAndBreathingHeight: CGFloat = hideFooterIndicator ? 20 : 48
+        // Reserve vertical budget for shadow breathing (34pt) + spacing (10pt) + footer (22pt)
+        let indicatorAndBreathingHeight: CGFloat = hideFooterIndicator ? 38 : 68
         let maxW = max(120, availableSize.width - wallHorizontalPadding)
         let maxH = max(120, availableSize.height - indicatorAndBreathingHeight)
         let cardW = min(maxW, (maxH * 0.75).rounded(.down))
@@ -197,20 +203,23 @@ public struct RealPhotoArtboardStageView: View {
     }
 
     public var body: some View {
+        let showAmbient = !suppressAmbientGlow && !isXRayActive && !isFramingPhoto
         ZStack {
-            // Subtle 4%–6% ambient wall glow tinted by hero photo's dominant color
-            RadialGradient(
-                colors: [
-                    heroDominantColor.opacity(palette.isDark ? 0.06 : 0.045),
-                    Color.clear,
-                ],
-                center: .center,
-                startRadius: 24,
-                endRadius: max(availableSize.width * 0.75, 280)
-            )
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
-            .animation(reduceMotion ? .none : .easeInOut(duration: 0.45), value: activeStylePack)
+            // Subtle 4%–6% ambient wall glow (automatically disabled during film grading, original X-ray, and framing!)
+            if showAmbient {
+                RadialGradient(
+                    colors: [
+                        heroDominantColor.opacity(palette.isDark ? 0.06 : 0.045),
+                        Color.clear,
+                    ],
+                    center: .center,
+                    startRadius: 24,
+                    endRadius: max(availableSize.width * 0.75, 280)
+                )
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .animation(reduceMotion ? .none : .easeInOut(duration: 0.45), value: activeStylePack)
+            }
 
             if let streamingPreview = store.streamingImportPreview {
                 VStack(spacing: 10) {
@@ -318,11 +327,14 @@ public struct RealPhotoArtboardStageView: View {
 
     private var flagshipBlindBoxCarousel: some View {
         let cardSize = stageCardSize
-        let sideInset = max(16, (availableSize.width - cardSize.width) * 0.5)
+        let viewportW = max(200, availableSize.width)
+        let shadowHeadroom: CGFloat = 34
+        let currentPack = scrolledPack ?? activeStylePack
 
         return ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: 14) {
+            LazyHStack(spacing: 0) {
                 ForEach(FolioStylePack.allCases) { pack in
+                    let isCurrentPack = (pack == currentPack)
                     singleArtboardCanvas(
                         image: renderedByPack[pack],
                         lowResImage: lowResByPack[pack],
@@ -330,12 +342,15 @@ public struct RealPhotoArtboardStageView: View {
                             ?? (pack == activeStylePack ? store.latestImportedPreviewSeed.map(UIImage.init(cgImage:)) : nil),
                         output: outputByPack[pack],
                         report: reportByPack[pack],
-                        cardSize: cardSize
+                        cardSize: cardSize,
+                        showDropShadow: isCurrentPack
                     )
+                    .frame(width: viewportW, height: cardSize.height + shadowHeadroom, alignment: .center)
+                    .opacity((isDialExpanded && !isCurrentPack) ? 0.0 : 1.0)
                     .scrollTransition(.interactive, axis: .horizontal) { content, phase in
                         content
                             .scaleEffect((reduceMotion || phase.isIdentity) ? 1.0 : 0.96)
-                            .opacity((reduceMotion || phase.isIdentity) ? 1.0 : 0.84)
+                            .opacity((reduceMotion || phase.isIdentity) ? 1.0 : (isDialExpanded ? 0.0 : 0.84))
                             .rotation3DEffect(
                                 .degrees(reduceMotion ? 0 : Double(phase.value) * -4.0),
                                 axis: (x: 0, y: 1, z: 0),
@@ -346,35 +361,41 @@ public struct RealPhotoArtboardStageView: View {
                 }
             }
             .scrollTargetLayout()
-            .padding(.horizontal, sideInset)
-            .padding(.vertical, 6)
         }
         .scrollTargetBehavior(.viewAligned)
         .scrollPosition(id: $scrolledPack)
         .scrollDisabled(isFramingPhoto)
-        .frame(height: cardSize.height + 12)
+        .frame(width: viewportW, height: cardSize.height + shadowHeadroom)
         .accessibilityIdentifier("flagship_style_pack_carousel")
     }
 
-    // MARK: - Minimal Single-Line Label Below Canvas (Top Bar carries `流派 X / 5`, footer keeps style name clean)
+    // MARK: - Minimal Single-Line Label Below Canvas (Style Name & Index, or Genuine Layout Title)
 
     private var minimalStageIndicatorRow: some View {
         let currentPack = scrolledPack ?? activeStylePack
+        let packIdx = (FolioStylePack.allCases.firstIndex(of: currentPack) ?? 0) + 1
 
-        return HStack(spacing: 8) {
+        return HStack(spacing: 6) {
             if isFlagshipPackMode {
                 Text(currentPack.displayName)
                     .font(FolioType.micro)
                     .tracking(FolioType.microTracking)
                     .foregroundStyle(palette.secondaryText)
+                Text("·")
+                    .font(FolioType.micro)
+                    .foregroundStyle(palette.secondaryText.opacity(0.6))
+                Text("\(packIdx) / \(FolioStylePack.allCases.count)")
+                    .font(FolioType.mono)
+                    .monospacedDigit()
+                    .foregroundStyle(palette.secondaryText)
             } else {
-                Text("✦ \(store.snapshot.curatedArtboardDocument?.direction.concept ?? draft.layoutKind.displayTitle)")
+                Text(store.snapshot.curatedArtboardDocument?.direction.concept ?? draft.layoutKind.displayTitle)
                     .font(FolioType.micro)
                     .tracking(FolioType.microTracking)
                     .foregroundStyle(palette.secondaryText)
             }
         }
-        .frame(height: 18)
+        .frame(height: 20)
         .allowsHitTesting(false)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("stage_style_indicator")
@@ -444,11 +465,15 @@ public struct RealPhotoArtboardStageView: View {
         }
         .frame(width: cardW, height: cardH)
         .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .stroke(palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.04), lineWidth: 0.5)
+        )
         .shadow(
-            color: Color.black.opacity(palette.isDark ? 0.56 : 0.22),
-            radius: 28,
+            color: Color.black.opacity(palette.isDark ? 0.50 : 0.16),
+            radius: 14,
             x: 0,
-            y: 16
+            y: 9
         )
         .accessibilityIdentifier("stage_streaming_developing_card")
     }
@@ -473,7 +498,8 @@ public struct RealPhotoArtboardStageView: View {
         fallbackPreviousImage: UIImage? = nil,
         output: RealPhotoArtboardOutput?,
         report: ArtboardSolverResult?,
-        cardSize: CGSize
+        cardSize: CGSize,
+        showDropShadow: Bool = true
     ) -> some View {
         let cardW = cardSize.width
         let cardH = cardSize.height
@@ -636,31 +662,19 @@ public struct RealPhotoArtboardStageView: View {
                     .allowsHitTesting(false)
             }
 
-            // 5. Tapped photo subtle lift + developing-copper highlight frame
-            if !isXRayActive, let sel = selectedAssetToken, let rect = photoRects[sel] {
+            // 5. Tapped photo highlight frame (strictly mutually exclusive with framing copper overlay — zero double copper frame, zero 1.015x scale, zero 0.001 raw image)
+            if !isXRayActive, !isFramingPhoto, let sel = selectedAssetToken, let rect = photoRects[sel] {
                 let viewRect = CGRect(
                     x: rect.minX * scaleX,
                     y: rect.minY * scaleY,
                     width: rect.width * scaleX,
                     height: rect.height * scaleY
                 )
-                ZStack {
-                    if let liftedImg = LocalAssetStore.shared.loadDisplayUIImage(for: sel, tier: .display) {
-                        Image(uiImage: liftedImg)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: viewRect.width, height: viewRect.height)
-                            .clipped()
-                            .opacity(0.001) // keeps hit geometry crisp without obscuring graded pixels
-                    }
-                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .stroke(palette.copperAccent, lineWidth: 2.0)
-                        .shadow(color: Color.black.opacity(0.32), radius: 10, y: 4)
-                        .frame(width: viewRect.width, height: viewRect.height)
-                }
-                .scaleEffect(reduceMotion ? 1.0 : 1.015)
-                .position(x: viewRect.midX, y: viewRect.midY)
-                .allowsHitTesting(false)
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .stroke(palette.copperAccent, lineWidth: 2.0)
+                    .frame(width: viewRect.width, height: viewRect.height)
+                    .position(x: viewRect.midX, y: viewRect.midY)
+                    .allowsHitTesting(false)
             }
 
             // 6. Restrained Warm-Copper Pin on Pinned Hero (UI Overlay Only, Hidden on Export)
@@ -739,9 +753,12 @@ public struct RealPhotoArtboardStageView: View {
                 ArtboardInFrameFocusOverlay(
                     assetToken: sel,
                     assetMeta: assetMeta,
+                    manualGrade: store.snapshot.frames.first(where: { $0.assetToken == sel })?.manualGrade,
+                    isMonochrome: store.isMonochrome(assetToken: sel),
                     viewRect: viewRect,
                     framingOverride: framingOverride,
                     autoFocusCenter: autoCenter,
+                    isCrossSpreadHalf: false,
                     palette: palette,
                     onCommitFocus: { fx, fy in
                         store.setPhotoFraming(.customFocus(x: fx, y: fy), forAssetToken: sel)
@@ -781,11 +798,15 @@ public struct RealPhotoArtboardStageView: View {
         }
         .frame(width: cardW, height: cardH)
         .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .stroke(palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.04), lineWidth: 0.5)
+        )
         .shadow(
-            color: Color.black.opacity(palette.isDark ? 0.56 : 0.22),
-            radius: 28,
+            color: showDropShadow ? Color.black.opacity(palette.isDark ? 0.50 : 0.16) : Color.clear,
+            radius: showDropShadow ? 14 : 0,
             x: 0,
-            y: 16
+            y: showDropShadow ? 9 : 0
         )
     }
 
@@ -999,6 +1020,25 @@ public struct RealPhotoArtboardStageView: View {
                     if pack == (self.scrolledPack ?? self.activeStylePack) {
                         self.store.clearImportedPreviewSeed()
                         self.syncCallbacks(for: pack)
+                        // Hand off bounded 600px cover to root memory cache for 0ms raw-flash-free return to Gallery Wall
+                        if !self.store.isReadOnlyDemoSession && !self.store.snapshot.isBuiltInDemo && report.unresolvedViolations.isEmpty {
+                            let snapForCache = self.store.snapshot
+                            let cgForCache = cg
+                            Task.detached(priority: .utility) {
+                                let identity = FolioOutputIdentity.compute(from: snapForCache)
+                                let coverId = identity.coverIdentity(maxPixelEdge: 600)
+                                let scaled = LocalAssetStore.scaleDownCGImage(cgForCache, maxPixelSize: 600) ?? cgForCache
+                                let coverUI = UIImage(cgImage: scaled)
+                                await MainActor.run {
+                                    FolioMemoryCoverCache.shared.store(
+                                        image: coverUI,
+                                        projectId: snapForCache.tripId,
+                                        layoutIdentity: identity.layoutIdentity,
+                                        coverIdentity: coverId
+                                    )
+                                }
+                            }
+                        }
                         if report.protectedFaceCount > 0 && self.lastFaceHaloSignature != "\(baseSig)|\(pack.rawValue)" {
                             self.lastFaceHaloSignature = "\(baseSig)|\(pack.rawValue)"
                             self.triggerFaceAvoidHalo(report: report)
@@ -1077,6 +1117,25 @@ public struct RealPhotoArtboardStageView: View {
                     self.previousSingleImage = nil
                     self.renderFailedMessage = nil
                     self.store.clearImportedPreviewSeed()
+                    if !self.store.isReadOnlyDemoSession && !self.store.snapshot.isBuiltInDemo,
+                       let cgForCache = cgOpt, report.unresolvedViolations.isEmpty
+                    {
+                        let snapForCache = self.store.snapshot
+                        Task.detached(priority: .utility) {
+                            let identity = FolioOutputIdentity.compute(from: snapForCache)
+                            let coverId = identity.coverIdentity(maxPixelEdge: 600)
+                            let scaled = LocalAssetStore.scaleDownCGImage(cgForCache, maxPixelSize: 600) ?? cgForCache
+                            let coverUI = UIImage(cgImage: scaled)
+                            await MainActor.run {
+                                FolioMemoryCoverCache.shared.store(
+                                    image: coverUI,
+                                    projectId: snapForCache.tripId,
+                                    layoutIdentity: identity.layoutIdentity,
+                                    coverIdentity: coverId
+                                )
+                            }
+                        }
+                    }
                 } else if self.singleRenderedImage == nil {
                     self.renderFailedMessage = "预览读取失败，点下方重试"
                 }
@@ -1185,19 +1244,25 @@ public struct RealPhotoArtboardStageView: View {
 
 /// Shared minimalist darkroom copper-frame single-finger focus drag overlay (used identically in Single-Page Stage & Multi-Page Deck).
 /// - Strictly single-finger drag (zero pinch-zoom gestures to avoid conflicting with Contact Sheet pinch-out)
-/// - Live 60fps direct-manipulation crop preview during drag + subtle rule-of-thirds guides
-/// - Tactile `.detent` snap + hairline copper crosshair when crossing the auto/face-safe center
+/// - Uses graded proxy image during drag (never flashes raw ungraded original)
+/// - Commits focus ONCE on drag end; system interruption / scene background discards temporary drag without mutating store
+/// - For cross-spread halves, keeps horizontal x = 0.5 during vertical-only adjustments so face-safe center offset never accidentally splits the spread
 struct ArtboardInFrameFocusOverlay: View {
     let assetToken: String
     let assetMeta: ArtboardAssetMeta
+    let manualGrade: ManualGrade?
+    let isMonochrome: Bool
     let viewRect: CGRect
     let framingOverride: ArtboardPhotoFramingOverride
     let autoFocusCenter: CGPoint
+    let isCrossSpreadHalf: Bool
     let palette: DarkroomPalette
     let onCommitFocus: (Double, Double) -> Void
 
+    @Environment(\.scenePhase) private var scenePhase
     @State private var dragStartFocus: CGPoint?
     @State private var liveFocus: CGPoint?
+    @State private var gradedProxyImage: UIImage?
     @State private var isSnappedToAuto: Bool = false
     @State private var didTriggerSnapHaptic: Bool = false
 
@@ -1206,12 +1271,19 @@ struct ArtboardInFrameFocusOverlay: View {
         case .customFocus:
             return CGPoint(x: framingOverride.focusX, y: framingOverride.focusY)
         case .auto, .fitWhole:
-            return autoFocusCenter
+            return isCrossSpreadHalf ? CGPoint(x: 0.5, y: autoFocusCenter.y) : autoFocusCenter
         }
     }
 
     private var displayedFocus: CGPoint {
         liveFocus ?? baseFocus
+    }
+
+    private func discardTemporaryDrag() {
+        dragStartFocus = nil
+        liveFocus = nil
+        isSnappedToAuto = false
+        didTriggerSnapHaptic = false
     }
 
     var body: some View {
@@ -1237,10 +1309,8 @@ struct ArtboardInFrameFocusOverlay: View {
         let offsetY = (0.5 - fracY) * maxPanY
 
         ZStack {
-            // Live direct-manipulation preview while dragging so fingers feel zero latency
-            if liveFocus != nil,
-               let liveImg = LocalAssetStore.shared.loadDisplayUIImage(for: assetToken, tier: .display)
-            {
+            // Live direct-manipulation preview using graded proxy (never raw ungraded flash; for cross-spread halves, show framing indicator cleanly and update on release)
+            if liveFocus != nil, !isCrossSpreadHalf, let liveImg = gradedProxyImage {
                 Image(uiImage: liveImg)
                     .resizable()
                     .interpolation(.medium)
@@ -1282,7 +1352,7 @@ struct ArtboardInFrameFocusOverlay: View {
             .frame(width: viewRect.width, height: viewRect.height)
             .allowsHitTesting(false)
 
-            // Crisp copper darkroom viewfinder frame + corner L-brackets
+            // Crisp copper darkroom viewfinder frame
             RoundedRectangle(cornerRadius: 2, style: .continuous)
                 .stroke(palette.copperAccent, lineWidth: 2.2)
                 .frame(width: viewRect.width, height: viewRect.height)
@@ -1296,8 +1366,10 @@ struct ArtboardInFrameFocusOverlay: View {
                         .foregroundStyle(palette.studioCopperInk)
                     Text(
                         liveFocus != nil
-                            ? (isSnappedToAuto ? "已吸附自动中心" : "松手定格焦点")
-                            : (framingOverride.mode == .fitWhole ? "保全图 · 拖动可改焦点" : "单指拖动调整焦点")
+                            ? (isCrossSpreadHalf && abs((liveFocus?.x ?? 0.5) - 0.5) > RealPhotoArtboardEngine.crossSpreadHorizontalFocusTolerance
+                                ? "横向移动将退出跨页并重排"
+                                : (isSnappedToAuto ? "已吸附自动中心" : "松手定格焦点"))
+                            : (framingOverride.mode == .fitWhole ? "保全图 · 拖动可改焦点" : (isCrossSpreadHalf ? "上下拖动保跨页 · 左右移将重排" : "单指拖动调整焦点"))
                     )
                     .font(FolioType.micro)
                     .foregroundStyle(palette.studioPrimaryInk)
@@ -1324,12 +1396,21 @@ struct ArtboardInFrameFocusOverlay: View {
                     // Direct manipulation: dragging image right moves crop focal center left
                     let sensitivityX = max(120.0, Double(max(viewRect.width, maxPanX)))
                     let sensitivityY = max(120.0, Double(max(viewRect.height, maxPanY)))
-                    let rawX = min(1.0, max(0.0, Double(start.x) - Double(value.translation.width) / sensitivityX))
-                    let rawY = min(1.0, max(0.0, Double(start.y) - Double(value.translation.height) / sensitivityY))
+                    let deltaXNorm = Double(value.translation.width) / sensitivityX
+                    let deltaYNorm = Double(value.translation.height) / sensitivityY
+
+                    let rawX: Double = {
+                        if isCrossSpreadHalf && abs(value.translation.height) > abs(value.translation.width) * 1.35 && abs(deltaXNorm) <= RealPhotoArtboardEngine.crossSpreadHorizontalFocusTolerance {
+                            return 0.5
+                        }
+                        return min(1.0, max(0.0, Double(start.x) - deltaXNorm))
+                    }()
+                    let rawY = min(1.0, max(0.0, Double(start.y) - deltaYNorm))
 
                     // Tactile snap when crossing the auto / face-safe focal center
-                    let nearAutoX = abs(rawX - Double(autoFocusCenter.x)) < 0.028
-                    let nearAutoY = abs(rawY - Double(autoFocusCenter.y)) < 0.028
+                    let snapTarget = isCrossSpreadHalf ? CGPoint(x: 0.5, y: autoFocusCenter.y) : autoFocusCenter
+                    let nearAutoX = abs(rawX - Double(snapTarget.x)) < 0.028
+                    let nearAutoY = abs(rawY - Double(snapTarget.y)) < 0.028
                     let snapped = nearAutoX && nearAutoY
                     if snapped {
                         if !didTriggerSnapHaptic {
@@ -1337,9 +1418,9 @@ struct ArtboardInFrameFocusOverlay: View {
                             didTriggerSnapHaptic = true
                         }
                         isSnappedToAuto = true
-                        liveFocus = autoFocusCenter
+                        liveFocus = snapTarget
                     } else {
-                        if didTriggerSnapHaptic && (abs(rawX - Double(autoFocusCenter.x)) > 0.05 || abs(rawY - Double(autoFocusCenter.y)) > 0.05) {
+                        if didTriggerSnapHaptic && (abs(rawX - Double(snapTarget.x)) > 0.05 || abs(rawY - Double(snapTarget.y)) > 0.05) {
                             didTriggerSnapHaptic = false
                         }
                         isSnappedToAuto = false
@@ -1347,15 +1428,37 @@ struct ArtboardInFrameFocusOverlay: View {
                     }
                 }
                 .onEnded { _ in
-                    let finalPt = liveFocus ?? baseFocus
-                    dragStartFocus = nil
-                    isSnappedToAuto = false
-                    didTriggerSnapHaptic = false
+                    guard let finalPt = liveFocus else {
+                        discardTemporaryDrag()
+                        return
+                    }
+                    discardTemporaryDrag()
                     onCommitFocus(Double(finalPt.x), Double(finalPt.y))
-                    liveFocus = nil
                 }
         )
         .position(x: viewRect.midX, y: viewRect.midY)
+        .task(id: "\(assetToken)|\(isMonochrome)|\(manualGrade?.tempDeltaK ?? 0)") {
+            let tok = assetToken
+            let g = manualGrade
+            let mono = isMonochrome
+            let proxy: UIImage? = await Task.detached(priority: .userInitiated) {
+                if g == nil && !mono {
+                    return LocalAssetStore.shared.loadDisplayUIImage(for: tok, tier: .display)
+                }
+                return DarkroomRenderer.shared.renderGradedUIImage(for: tok, grade: g, isMonochrome: mono, tier: .display)
+            }.value
+            if !Task.isCancelled {
+                gradedProxyImage = proxy
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                discardTemporaryDrag()
+            }
+        }
+        .onDisappear {
+            discardTemporaryDrag()
+        }
         .accessibilityIdentifier("stage_inframe_focus_overlay")
     }
 }

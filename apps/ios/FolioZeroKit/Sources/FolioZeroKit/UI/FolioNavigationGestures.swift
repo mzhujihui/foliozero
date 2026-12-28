@@ -1,0 +1,592 @@
+import SwiftUI
+
+#if canImport(UIKit)
+import UIKit
+#endif
+
+// MARK: - Single-Source Navigation Exit Decision & Gesture Ownership Chain
+
+/// Unified exit decision consumed by top-bar actions, pull-down gestures, grabber swipes, and accessibility escape.
+/// Ownership order:
+/// System modal & busy task -> Topmost fullscreen -> Text input / Framing / Swap / Dial panel -> Contact Sheet -> Stage -> Gallery
+public enum FolioExitAction: Equatable, Sendable {
+    case blockedByBusyTask
+    case commitOrDismissInlineText
+    case exitFramingToPhotoTools
+    case closePhotoSwapStrip
+    case clearPhotoSelection
+    case collapseDialPanel
+    case exitContactSheetToStage
+    case returnToGalleryWall
+    case noneOnRoot
+}
+
+public struct FolioNavigationStateSnapshot: Equatable, Sendable {
+    public let isViewingGalleryWall: Bool
+    public let isBusyOrExportingOrImporting: Bool
+    public let hasInlineTextEditor: Bool
+    public let isFramingPhoto: Bool
+    public let isShowingPhotoSwapStrip: Bool
+    public let hasSelectedPhoto: Bool
+    public let hasExpandedDialTab: Bool
+    public let isShowingContactSheet: Bool
+
+    public init(
+        isViewingGalleryWall: Bool,
+        isBusyOrExportingOrImporting: Bool = false,
+        hasInlineTextEditor: Bool = false,
+        isFramingPhoto: Bool = false,
+        isShowingPhotoSwapStrip: Bool = false,
+        hasSelectedPhoto: Bool = false,
+        hasExpandedDialTab: Bool = false,
+        isShowingContactSheet: Bool = false
+    ) {
+        self.isViewingGalleryWall = isViewingGalleryWall
+        self.isBusyOrExportingOrImporting = isBusyOrExportingOrImporting
+        self.hasInlineTextEditor = hasInlineTextEditor
+        self.isFramingPhoto = isFramingPhoto
+        self.isShowingPhotoSwapStrip = isShowingPhotoSwapStrip
+        self.hasSelectedPhoto = hasSelectedPhoto
+        self.hasExpandedDialTab = hasExpandedDialTab
+        self.isShowingContactSheet = isShowingContactSheet
+    }
+}
+
+public enum FolioGesturePolicy {
+    public static let maxLeftEdgeStripWidth: CGFloat = 28.0
+    public static let edgeAxisLockDistance: CGFloat = 10.0
+    public static let edgeAxisRatio: CGFloat = 1.5
+    public static let edgeCommitWidthFraction: CGFloat = 0.32
+    public static let edgeCommitMinDistance: CGFloat = 44.0
+    public static let edgeCommitMinVelocity: CGFloat = 850.0
+    public static let edgeSpringBackDuration: Double = 0.22
+
+    public static let pullDownAxisRatio: CGFloat = 1.4
+    public static let pullDownMaxCommitDistance: CGFloat = 110.0
+    public static let pullDownHeightFraction: CGFloat = 0.18
+    public static let pullDownMinVelocityDistance: CGFloat = 44.0
+    public static let pullDownMinVelocity: CGFloat = 900.0
+
+    /// Resolves the single authoritative one-step exit action for the current workspace hierarchy.
+    public static func resolveExitAction(for state: FolioNavigationStateSnapshot) -> FolioExitAction {
+        if state.isBusyOrExportingOrImporting {
+            return .blockedByBusyTask
+        }
+        if state.hasInlineTextEditor {
+            return .commitOrDismissInlineText
+        }
+        if state.isFramingPhoto {
+            return .exitFramingToPhotoTools
+        }
+        if state.isShowingPhotoSwapStrip {
+            return .closePhotoSwapStrip
+        }
+        if state.hasSelectedPhoto {
+            return .clearPhotoSelection
+        }
+        if state.hasExpandedDialTab {
+            return .collapseDialPanel
+        }
+        if state.isShowingContactSheet {
+            return .exitContactSheetToStage
+        }
+        if !state.isViewingGalleryWall {
+            return .returnToGalleryWall
+        }
+        return .noneOnRoot
+    }
+
+    /// Left-edge swipe-to-gallery is ONLY enabled on plain Stage (disabled during dial, selection, swap, framing, text input, contact sheet, or busy tasks).
+    public static func canEnableStageLeftEdgeBack(for state: FolioNavigationStateSnapshot) -> Bool {
+        !state.isViewingGalleryWall
+            && !state.isBusyOrExportingOrImporting
+            && !state.hasInlineTextEditor
+            && !state.isFramingPhoto
+            && !state.isShowingPhotoSwapStrip
+            && !state.hasSelectedPhoto
+            && !state.hasExpandedDialTab
+            && !state.isShowingContactSheet
+    }
+
+    /// Computes physical candidate width of the left-edge pan strip (capped at 28pt, shrunk to real whitespace outside paper/content).
+    public static func resolvedLeftEdgeStripWidth(realLeftMargin: CGFloat) -> CGFloat {
+        max(0, min(maxLeftEdgeStripWidth, floor(realLeftMargin)))
+    }
+
+    /// 10pt axis lock: horizontal rightward travel must exceed 1.5× vertical magnitude.
+    public static func shouldLockLeftEdgeBackPan(dx: CGFloat, dy: CGFloat) -> Bool {
+        let distance = hypot(dx, dy)
+        guard distance >= edgeAxisLockDistance else { return false }
+        return dx > 0 && dx > abs(dy) * edgeAxisRatio
+    }
+
+    /// Commits left-edge back when displacement > 32% width OR (>= 44pt AND velocityX > 850 pt/s).
+    public static func shouldCommitLeftEdgeBack(
+        translationX: CGFloat,
+        velocityX: CGFloat,
+        containerWidth: CGFloat
+    ) -> Bool {
+        let safeW = max(200, containerWidth)
+        if translationX > safeW * edgeCommitWidthFraction {
+            return true
+        }
+        if translationX >= edgeCommitMinDistance && velocityX > edgeCommitMinVelocity {
+            return true
+        }
+        return false
+    }
+
+    /// Pull-down dismiss axis check: strictly downward and dy > 1.4 * |dx|.
+    public static func shouldBeginPullDown(dx: CGFloat, dy: CGFloat) -> Bool {
+        dy > 0 && dy > abs(dx) * pullDownAxisRatio
+    }
+
+    /// Commits pull-down dismiss when dy > min(110pt, 18%H) OR (dy >= 44pt AND velocityY > 900 pt/s).
+    public static func shouldCommitPullDown(
+        translationY: CGFloat,
+        velocityY: CGFloat,
+        availableHeight: CGFloat
+    ) -> Bool {
+        let safeH = max(200, availableHeight)
+        let threshold = min(pullDownMaxCommitDistance, safeH * pullDownHeightFraction)
+        if translationY > threshold {
+            return true
+        }
+        if translationY >= pullDownMinVelocityDistance && velocityY > pullDownMinVelocity {
+            return true
+        }
+        return false
+    }
+}
+
+/// Evaluates whether a darkroom editing session has real unsaved semantic changes (normalized values + group-apply intent).
+public enum DarkroomDirtyStateEvaluator {
+    public static func normalizeGrade(_ grade: ManualGrade?) -> ManualGrade? {
+        guard let grade else { return nil }
+        let clamped = GradingEngine.clampGrade(grade)
+        return clamped.isNeutral ? nil : clamped
+    }
+
+    public static func hasUnsavedChanges(
+        baselineGrade: ManualGrade?,
+        baselineMonochrome: Bool,
+        baselineApplyToGroup: Bool,
+        draftGrade: ManualGrade,
+        draftMonochrome: Bool,
+        draftApplyToGroup: Bool,
+        groupHasOtherEligibleTargets: Bool
+    ) -> Bool {
+        let baseNorm = normalizeGrade(baselineGrade)
+        let draftNorm = normalizeGrade(draftGrade)
+        if baseNorm != draftNorm || baselineMonochrome != draftMonochrome {
+            return true
+        }
+        // If user toggled group sync ON for an already-graded photo that has other syncable targets, that is a real group-apply intent
+        if draftApplyToGroup && !baselineApplyToGroup && (draftNorm != nil || draftMonochrome) && groupHasOtherEligibleTargets {
+            return true
+        }
+        return false
+    }
+}
+
+#if canImport(UIKit)
+
+// MARK: - Local UIKit Single-Finger Left-Edge Back Pan Strip (Zero Full-Screen Transparent Overlay)
+
+/// Places a localized UIKit single-finger UIPanGestureRecognizer strictly inside the real left whitespace margin
+/// (width <= 28pt, never expanding over photos or paper, never replacing system recognizer delegates).
+public struct FolioLeftEdgeBackPanStrip: UIViewRepresentable {
+    public let isEnabled: Bool
+    public let containerWidth: CGFloat
+    public let identityToken: String
+    public let onProgressChanged: (CGFloat) -> Void
+    public let onCancelled: () -> Void
+    public let onCommit: () -> Void
+
+    public init(
+        isEnabled: Bool,
+        containerWidth: CGFloat,
+        identityToken: String,
+        onProgressChanged: @escaping (CGFloat) -> Void,
+        onCancelled: @escaping () -> Void,
+        onCommit: @escaping () -> Void
+    ) {
+        self.isEnabled = isEnabled
+        self.containerWidth = containerWidth
+        self.identityToken = identityToken
+        self.onProgressChanged = onProgressChanged
+        self.onCancelled = onCancelled
+        self.onCommit = onCommit
+    }
+
+    public func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    public func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = isEnabled
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.minimumNumberOfTouches = 1
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = true
+        pan.delegate = context.coordinator
+        view.addGestureRecognizer(pan)
+        context.coordinator.panRecognizer = pan
+        return view
+    }
+
+    public func updateUIView(_ uiView: UIView, context: Context) {
+        let previousIdentity = context.coordinator.parent.identityToken
+        context.coordinator.parent = self
+        uiView.isUserInteractionEnabled = isEnabled
+        context.coordinator.panRecognizer?.isEnabled = isEnabled
+
+        // Identity change or disable mid-drag -> immediately cancel & roll back presentation without triggering exit
+        if (!isEnabled || previousIdentity != identityToken) && context.coordinator.isTracking {
+            context.coordinator.cancelAndReset()
+        }
+    }
+
+    public final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: FolioLeftEdgeBackPanStrip
+        weak var panRecognizer: UIPanGestureRecognizer?
+        var isTracking: Bool = false
+        private var axisLocked: Bool = false
+        private var startIdentity: String = ""
+
+        init(parent: FolioLeftEdgeBackPanStrip) {
+            self.parent = parent
+        }
+
+        func cancelAndReset() {
+            isTracking = false
+            axisLocked = false
+            if let pan = panRecognizer, pan.state == .began || pan.state == .changed {
+                pan.isEnabled = false
+                pan.isEnabled = parent.isEnabled
+            }
+            parent.onCancelled()
+        }
+
+        public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard parent.isEnabled, let pan = gestureRecognizer as? UIPanGestureRecognizer else {
+                return false
+            }
+            guard pan.numberOfTouches <= 1 else { return false }
+            let vel = pan.velocity(in: pan.view?.window ?? pan.view)
+            // Reject clear leftward or vertical starts before claiming the touch sequence
+            if vel.x < 0 { return false }
+            if abs(vel.y) > 0 && abs(vel.x) < abs(vel.y) * 1.1 { return false }
+            return true
+        }
+
+        public func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            false
+        }
+
+        @objc func handlePan(_ pan: UIPanGestureRecognizer) {
+            let refView = pan.view?.window ?? pan.view
+            let t = pan.translation(in: refView)
+            let v = pan.velocity(in: refView)
+
+            // Second finger arrival cancels cleanly
+            if pan.numberOfTouches > 1 {
+                cancelAndReset()
+                return
+            }
+
+            switch pan.state {
+            case .began:
+                isTracking = true
+                axisLocked = false
+                startIdentity = parent.identityToken
+
+            case .changed:
+                guard isTracking, parent.isEnabled, startIdentity == parent.identityToken else {
+                    cancelAndReset()
+                    return
+                }
+                if !axisLocked {
+                    let dist = hypot(t.x, t.y)
+                    if dist < FolioGesturePolicy.edgeAxisLockDistance {
+                        return
+                    }
+                    if FolioGesturePolicy.shouldLockLeftEdgeBackPan(dx: t.x, dy: t.y) {
+                        axisLocked = true
+                    } else {
+                        cancelAndReset()
+                        return
+                    }
+                }
+                let clampedX = max(0, t.x)
+                let progress = min(1.0, clampedX / max(200, parent.containerWidth))
+                parent.onProgressChanged(progress)
+
+            case .ended:
+                defer {
+                    isTracking = false
+                    axisLocked = false
+                }
+                guard isTracking, axisLocked, parent.isEnabled, startIdentity == parent.identityToken else {
+                    parent.onCancelled()
+                    return
+                }
+                if FolioGesturePolicy.shouldCommitLeftEdgeBack(
+                    translationX: t.x,
+                    velocityX: v.x,
+                    containerWidth: parent.containerWidth
+                ) {
+                    parent.onCommit()
+                } else {
+                    parent.onCancelled()
+                }
+
+            case .cancelled, .failed:
+                isTracking = false
+                axisLocked = false
+                parent.onCancelled()
+
+            default:
+                break
+            }
+        }
+    }
+}
+
+// MARK: - Localized UIKit Pull-Down Dismiss Gesture Area (Darkroom, Showcase, Sample Detail, Contact Sheet Header)
+
+/// Installs a single-finger downward-only UIPanGestureRecognizer on a specific view region without blocking taps or horizontal scrolls.
+public struct FolioPullDownPanSurface: UIViewRepresentable {
+    public let isEnabled: Bool
+    public let availableHeight: CGFloat
+    public let onOffsetChanged: (CGFloat) -> Void
+    public let onCancelled: () -> Void
+    public let onCommit: () -> Void
+
+    public init(
+        isEnabled: Bool,
+        availableHeight: CGFloat,
+        onOffsetChanged: @escaping (CGFloat) -> Void,
+        onCancelled: @escaping () -> Void,
+        onCommit: @escaping () -> Void
+    ) {
+        self.isEnabled = isEnabled
+        self.availableHeight = availableHeight
+        self.onOffsetChanged = onOffsetChanged
+        self.onCancelled = onCancelled
+        self.onCommit = onCommit
+    }
+
+    public func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    public func makeUIView(context: Context) -> PassthroughPanHostView {
+        let view = PassthroughPanHostView(frame: .zero)
+        view.backgroundColor = .clear
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.minimumNumberOfTouches = 1
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = false
+        pan.delegate = context.coordinator
+        view.addGestureRecognizer(pan)
+        context.coordinator.panRecognizer = pan
+        return view
+    }
+
+    public func updateUIView(_ uiView: PassthroughPanHostView, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.panRecognizer?.isEnabled = isEnabled
+        if !isEnabled && context.coordinator.isTracking {
+            context.coordinator.cancelAndReset()
+        }
+    }
+
+    public final class PassthroughPanHostView: UIView {
+        public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            self.bounds.contains(point) ? self : nil
+        }
+    }
+
+    public final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: FolioPullDownPanSurface
+        weak var panRecognizer: UIPanGestureRecognizer?
+        var isTracking: Bool = false
+
+        init(parent: FolioPullDownPanSurface) {
+            self.parent = parent
+        }
+
+        func cancelAndReset() {
+            isTracking = false
+            parent.onCancelled()
+        }
+
+        public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard parent.isEnabled, let pan = gestureRecognizer as? UIPanGestureRecognizer else {
+                return false
+            }
+            guard pan.numberOfTouches <= 1 else { return false }
+            let v = pan.velocity(in: pan.view?.window ?? pan.view)
+            return FolioGesturePolicy.shouldBeginPullDown(dx: v.x, dy: v.y)
+        }
+
+        public func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            false
+        }
+
+        @objc func handlePan(_ pan: UIPanGestureRecognizer) {
+            let refView = pan.view?.window ?? pan.view
+            let t = pan.translation(in: refView)
+            let v = pan.velocity(in: refView)
+
+            if pan.numberOfTouches > 1 {
+                cancelAndReset()
+                return
+            }
+
+            switch pan.state {
+            case .began:
+                isTracking = true
+            case .changed:
+                guard isTracking, parent.isEnabled else {
+                    cancelAndReset()
+                    return
+                }
+                parent.onOffsetChanged(max(0, t.y))
+            case .ended:
+                defer { isTracking = false }
+                guard isTracking, parent.isEnabled else {
+                    parent.onCancelled()
+                    return
+                }
+                if FolioGesturePolicy.shouldCommitPullDown(
+                    translationY: t.y,
+                    velocityY: v.y,
+                    availableHeight: parent.availableHeight
+                ) {
+                    parent.onCommit()
+                } else {
+                    parent.onCancelled()
+                }
+            case .cancelled, .failed:
+                isTracking = false
+                parent.onCancelled()
+            default:
+                break
+            }
+        }
+    }
+}
+
+// MARK: - IME-Safe Inline UITextField Wrapper (Respects markedTextRange Composition)
+
+/// UITextField wrapper that never submits or drops unfinished Chinese/Japanese IME composition (`markedTextRange != nil`).
+public struct FolioIMESafeTextField: UIViewRepresentable {
+    @Binding public var text: String
+    public let placeholder: String
+    public let isFocused: Bool
+    public let textColor: UIColor
+    public let placeholderColor: UIColor
+    public let onCommit: (String) -> Void
+    public let onMarkingChanged: ((Bool) -> Void)?
+
+    public init(
+        text: Binding<String>,
+        placeholder: String,
+        isFocused: Bool,
+        textColor: UIColor,
+        placeholderColor: UIColor,
+        onCommit: @escaping (String) -> Void,
+        onMarkingChanged: ((Bool) -> Void)? = nil
+    ) {
+        _text = text
+        self.placeholder = placeholder
+        self.isFocused = isFocused
+        self.textColor = textColor
+        self.placeholderColor = placeholderColor
+        self.onCommit = onCommit
+        self.onMarkingChanged = onMarkingChanged
+    }
+
+    public func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    public func makeUIView(context: Context) -> UITextField {
+        let tf = UITextField(frame: .zero)
+        tf.font = UIFont.systemFont(ofSize: FolioType.bodySize, weight: .regular)
+        tf.textColor = textColor
+        tf.attributedPlaceholder = NSAttributedString(
+            string: placeholder,
+            attributes: [.foregroundColor: placeholderColor]
+        )
+        tf.returnKeyType = .done
+        tf.clearButtonMode = .never
+        tf.autocorrectionType = .default
+        tf.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tf.delegate = context.coordinator
+        tf.addTarget(context.coordinator, action: #selector(Coordinator.textDidChange(_:)), for: .editingChanged)
+        tf.text = text
+        return tf
+    }
+
+    public func updateUIView(_ uiView: UITextField, context: Context) {
+        context.coordinator.parent = self
+        uiView.textColor = textColor
+        uiView.attributedPlaceholder = NSAttributedString(
+            string: placeholder,
+            attributes: [.foregroundColor: placeholderColor]
+        )
+        // CRITICAL: Never overwrite UITextField.text while IME composition (`markedTextRange`) is active!
+        if uiView.markedTextRange == nil && uiView.text != text {
+            uiView.text = text
+        }
+        if isFocused && !uiView.isFirstResponder {
+            DispatchQueue.main.async {
+                uiView.becomeFirstResponder()
+            }
+        } else if !isFocused && uiView.isFirstResponder {
+            uiView.resignFirstResponder()
+        }
+    }
+
+    public final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: FolioIMESafeTextField
+
+        init(parent: FolioIMESafeTextField) {
+            self.parent = parent
+        }
+
+        @objc func textDidChange(_ textField: UITextField) {
+            let isMarking = textField.markedTextRange != nil
+            parent.onMarkingChanged?(isMarking)
+            guard !isMarking else { return }
+            let next = textField.text ?? ""
+            if parent.text != next {
+                parent.text = next
+            }
+        }
+
+        public func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            // If user hits Done during IME composition, unmark first so composed characters are preserved
+            if textField.markedTextRange != nil {
+                textField.unmarkText()
+                parent.onMarkingChanged?(false)
+            }
+            let final = textField.text ?? ""
+            parent.text = final
+            parent.onCommit(final)
+            return true
+        }
+    }
+}
+#endif

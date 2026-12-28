@@ -92,15 +92,15 @@ public struct MomentsGridView: View {
         case 5:
             let canFillTo6 = extraAvailableCount > 0
             return canFillTo6
-                ? (6, "排成 4 或 6 张更整齐 · 一键整理")
-                : (4, "排成 4 张更整齐 · 一键整理")
+                ? (6, "排成 4 或 6 张更整齐 · 去备选调整")
+                : (4, "排成 4 张更整齐 · 去备选调整")
         case 7:
-            return (6, "排成 6 或 9 张更整齐 · 一键整理")
+            return (6, "排成 6 或 9 张更整齐 · 去备选调整")
         case 8:
             let canFillTo9 = extraAvailableCount > 0
             return canFillTo9
-                ? (9, "排成 6 或 9 张更整齐 · 一键整理")
-                : (6, "排成 6 张更整齐 · 一键整理")
+                ? (9, "排成 6 或 9 张更整齐 · 去备选调整")
+                : (6, "排成 6 张更整齐 · 去备选调整")
         default:
             return nil
         }
@@ -148,23 +148,16 @@ public struct MomentsGridView: View {
                 if extraAvailableCount > 0 {
                     extraCandidatesHintRow
                 }
-
-                OneTapStyleStripView(
-                    store: store,
-                    palette: palette,
-                    onOpenFineTune: {
-                        let target = selectedAssetToken
-                            ?? store.snapshot.coverAssetToken
-                            ?? cells.first?.frame.assetToken
-                        if let target {
-                            onOpenFineTune(target)
-                        }
-                    }
-                )
             }
         }
         .padding(.horizontal, metrics.horizontalMargin)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if selectedAssetToken != nil {
+                selectedAssetToken = nil
+            }
+        }
     }
 
     // MARK: - Quiet Compact Header (Follows Workspace Chrome Palette for High Contrast in Light & Dark Modes)

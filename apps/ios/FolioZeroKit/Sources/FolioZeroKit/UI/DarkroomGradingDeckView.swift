@@ -124,11 +124,15 @@ public struct DarkroomGradingDeckView: View {
     // Draft & baseline state (NEVER writes on appear or on drag end!)
     @State private var baselineGrade: ManualGrade?
     @State private var baselineMonochrome: Bool
+    @State private var baselineApplyToGroup: Bool
     @State private var draftGrade: ManualGrade
     @State private var draftMonochrome: Bool
     @State private var hasModifiedDraft: Bool = false
     @State private var applyToWholeGroup: Bool
     @State private var didCommitAnyChange: Bool = false
+    @State private var showDiscardConfirm: Bool = false
+    @State private var pendingSwitchToken: String? = nil
+    @State private var pullDownOffsetY: CGFloat = 0
 
     // Viewport & comparison state
     @State private var originalImage: UIImage?
@@ -173,9 +177,34 @@ public struct DarkroomGradingDeckView: View {
         let existingMono = store.isMonochrome(assetToken: assetToken)
         _baselineGrade = State(initialValue: existing)
         _baselineMonochrome = State(initialValue: existingMono)
+        _baselineApplyToGroup = State(initialValue: defaultApplyToGroup)
         _draftGrade = State(initialValue: existing ?? .neutral)
         _draftMonochrome = State(initialValue: existingMono)
         _applyToWholeGroup = State(initialValue: defaultApplyToGroup)
+    }
+
+    private var hasRealUnsavedChanges: Bool {
+        let otherTargetCount = cachedPlan?.targets.count ?? max(0, store.snapshot.eligibleFrames.count - 1)
+        return DarkroomDirtyStateEvaluator.hasUnsavedChanges(
+            baselineGrade: baselineGrade,
+            baselineMonochrome: baselineMonochrome,
+            baselineApplyToGroup: baselineApplyToGroup,
+            draftGrade: draftGrade,
+            draftMonochrome: draftMonochrome,
+            draftApplyToGroup: applyToWholeGroup,
+            groupHasOtherEligibleTargets: otherTargetCount > 0
+        )
+    }
+
+    private func requestCloseOrDiscard(switchingTo nextToken: String? = nil) {
+        if hasRealUnsavedChanges && !didCommitAnyChange {
+            pendingSwitchToken = nextToken
+            showDiscardConfirm = true
+        } else if let nextToken {
+            onSwitchToFrame?(nextToken)
+        } else {
+            dismiss()
+        }
     }
 
     private var stageBg: Color { palette.studioStageBg }
@@ -207,7 +236,9 @@ public struct DarkroomGradingDeckView: View {
             let photoHeight = max(220, safeHeight - controlDeckHeight - FolioChromeLayout.topBarHeight - 8)
 
             ZStack(alignment: .bottom) {
-                stageBg.ignoresSafeArea()
+                stageBg
+                    .opacity(max(0.35, 1.0 - Double(pullDownOffsetY) / Double(max(240, safeHeight * 0.65))))
+                    .ignoresSafeArea()
 
                 VStack(spacing: 0) {
                     darkroomTopBar
@@ -219,6 +250,32 @@ public struct DarkroomGradingDeckView: View {
                     comparisonViewport
                         .frame(maxWidth: .infinity)
                         .frame(height: photoHeight)
+                        .background(
+                            FolioPullDownPanSurface(
+                                isEnabled: !isDraggingDial && !isLongPressingOriginal && splitDragStartFraction == nil,
+                                availableHeight: safeHeight,
+                                onOffsetChanged: { dy in
+                                    // If dirty, only hint gently up to 36pt and trigger confirmation on release
+                                    pullDownOffsetY = hasRealUnsavedChanges ? min(36, dy * 0.35) : dy
+                                },
+                                onCancelled: {
+                                    withAnimation(.easeOut(duration: 0.22)) {
+                                        pullDownOffsetY = 0
+                                    }
+                                },
+                                onCommit: {
+                                    if hasRealUnsavedChanges && !didCommitAnyChange {
+                                        withAnimation(.easeOut(duration: 0.20)) {
+                                            pullDownOffsetY = 0
+                                        }
+                                        showDiscardConfirm = true
+                                    } else {
+                                        FolioHaptics.trigger(.detent)
+                                        dismiss()
+                                    }
+                                }
+                            )
+                        )
 
                     // Fixed bottom control deck (streamlined Layer 2 Fine-Tune)
                     VStack(spacing: 0) {
@@ -250,9 +307,35 @@ public struct DarkroomGradingDeckView: View {
                     }
                     .background(deckSurface)
                 }
+                .offset(y: pullDownOffsetY)
+                .scaleEffect(max(0.92, 1.0 - (pullDownOffsetY / max(600, safeHeight)) * 0.08))
             }
         }
         .preferredColorScheme(.dark)
+        .accessibilityAction(.escape) {
+            requestCloseOrDiscard()
+        }
+        .confirmationDialog(
+            "有尚未保存的调色改动",
+            isPresented: $showDiscardConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("放弃修改", role: .destructive) {
+                FolioHaptics.trigger(.detent)
+                let next = pendingSwitchToken
+                pendingSwitchToken = nil
+                if let next {
+                    onSwitchToFrame?(next)
+                } else {
+                    dismiss()
+                }
+            }
+            Button("继续编辑", role: .cancel) {
+                pendingSwitchToken = nil
+            }
+        } message: {
+            Text("离开后本次微调不会被保存。")
+        }
         .onAppear {
             haptics.prepare()
             loadInitialImagesAndPresets()
@@ -296,7 +379,7 @@ public struct DarkroomGradingDeckView: View {
             HStack {
                 Button {
                     FolioHaptics.trigger(.detent)
-                    dismiss()
+                    requestCloseOrDiscard()
                 } label: {
                     Text(didCommitAnyChange ? "关闭" : "取消")
                         .font(FolioType.body)
@@ -1007,7 +1090,11 @@ public struct DarkroomGradingDeckView: View {
     }
 
     private func commitAndDismiss() {
-        if hasModifiedDraft {
+        guard !didCommitAnyChange else {
+            dismiss()
+            return
+        }
+        if hasRealUnsavedChanges {
             if applyToWholeGroup {
                 if let matchedPreset = draftGrade.matchedPreset(isMonochrome: draftMonochrome) {
                     _ = store.applyOneTapStylePreset(matchedPreset)

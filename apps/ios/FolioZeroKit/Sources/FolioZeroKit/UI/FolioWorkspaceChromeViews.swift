@@ -62,324 +62,405 @@ extension FolioZeroRootView {
     func mainWorkspaceView(metrics: FolioMetrics, viewportHeight: CGFloat) -> some View {
         let chromePalette = workspaceChromePalette
         let paperPalette = DarkroomPalette(isDark: currentDNA.paperTheme.isDark)
-
-        return VStack(spacing: 0) {
-            minimalTopBar(metrics: metrics, chromePalette: chromePalette)
-                .frame(height: FolioChromeLayout.topBarHeight)
-                .padding(.horizontal, FolioChromeLayout.horizontalPadding)
-
-            if store.isReadOnlyDemoSession {
-                demoShowcaseQuickSwitchRow(chromePalette: chromePalette)
-                    .padding(.horizontal, FolioChromeLayout.horizontalPadding)
-                    .padding(.bottom, 6)
+        let navState = currentNavigationSnapshot
+        let canUseLeftEdgeBack = FolioGesturePolicy.canEnableStageLeftEdgeBack(for: navState)
+        let leftEdgeStripWidth: CGFloat = {
+            switch store.snapshot.publishMode {
+            case .artboardPoster, .xiaohongshuCarousel:
+                return FolioGesturePolicy.resolvedLeftEdgeStripWidth(realLeftMargin: 16)
+            case .momentsGrid, .longFormZine:
+                return FolioGesturePolicy.resolvedLeftEdgeStripWidth(realLeftMargin: metrics.horizontalMargin)
             }
+        }()
+        let stageIdentityToken = "\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|\(store.snapshot.publishMode.rawValue)"
 
-            // Full-bleed Gallery Stage (Poster & Multi-Page Zine occupy exact remaining stage height with zero scroll clipping)
-            Group {
-                if store.streamingImportPreview != nil || store.snapshot.publishMode == .artboardPoster {
-                    GeometryReader { stageGeo in
-                        RealPhotoArtboardStageView(
-                            store: store,
-                            palette: chromePalette,
-                            availableSize: stageGeo.size,
-                            selectedAssetToken: $selectedAssetToken,
-                            isFramingPhoto: $isFramingSelectedPhoto,
-                            highlightedTextTarget: highlightedTextTarget,
-                            isComparingOriginal: isComparingOriginal,
-                            shutterBounce: exportShutterBounce,
-                            hideFooterIndicator: activeDialTab == .export,
-                            onTapEditableText: { target, currentText in
-                                handleStageTextTap(target: target, currentText: currentText)
-                            },
-                            onTapEmptyWall: {
-                                dismissActiveStageOverlay()
-                            },
-                            onOpenUnselectedPool: {
-                                showUnselectedPoolSheet = true
-                            },
-                            onUpdateSuggestedTitles: { titles in
-                                activeSuggestedTitles = titles
-                            },
-                            onUpdatePackThumbnails: { map in
-                                cachedPackThumbnails = map
-                            },
-                            onUpdateIncludedTokens: { tokens in
-                                activeIncludedTokens = tokens
-                            }
-                        )
-                    }
+        return ZStack(alignment: .leading) {
+            VStack(spacing: 0) {
+                if isShowingContactSheet && store.snapshot.publishMode == .xiaohongshuCarousel {
+                    contactSheetUnifiedTopBar(chromePalette: chromePalette, viewportHeight: viewportHeight)
+                        .frame(height: FolioChromeLayout.topBarHeight)
+                        .padding(.horizontal, FolioChromeLayout.horizontalPadding)
                 } else {
-                switch store.snapshot.publishMode {
-                case .artboardPoster:
-                    EmptyView()
+                    minimalTopBar(metrics: metrics, chromePalette: chromePalette)
+                        .frame(height: FolioChromeLayout.topBarHeight)
+                        .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+                }
 
-                case .xiaohongshuCarousel:
-                    GeometryReader { stageGeo in
-                        EditorialCarouselView(
-                            store: store,
-                            palette: chromePalette,
-                            metrics: metrics,
-                            availableSize: stageGeo.size,
-                            selectedAssetToken: $selectedAssetToken,
-                            isFramingPhoto: $isFramingSelectedPhoto,
-                            showContactSheet: $isShowingContactSheet,
-                            isComparingOriginal: isComparingOriginal,
-                            shutterBounce: exportShutterBounce,
-                            hideFooterIndicator: activeDialTab == .export,
-                            onOpenFineTune: { token in
-                                fineTuneTarget = FineTuneTargetItem(id: token, applyToGroupByDefault: true)
-                            },
-                            onOpenUnselectedPool: {
-                                showUnselectedPoolSheet = true
-                            },
-                            onTapEmptyWall: {
-                                dismissActiveStageOverlay()
-                            },
-                            onShowToast: { msg in
-                                presentToast(msg)
-                            },
-                            onPageCounterChanged: { page, total in
-                                activeMultiPageIndex = page
-                                activeMultiPageTotal = total
-                            },
-                            onUpdateSuggestedTitles: { titles in
-                                activeSuggestedTitles = titles
-                            },
-                            onUpdatePackThumbnails: { map in
-                                cachedPackThumbnails = map
-                            },
-                            onRequestArtboardDeckAIDirect: { prompt in
-                                requestArtboardDeckAIDirect(prompt: prompt)
-                            }
-                        )
-                    }
+                // Conditionally remove demo bar in Contact Sheet so full height & a11y focus return to contact sheet!
+                if store.isReadOnlyDemoSession && !isShowingContactSheet {
+                    demoShowcaseQuickSwitchRow(chromePalette: chromePalette)
+                        .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+                        .padding(.bottom, 6)
+                }
 
-                case .momentsGrid:
-                    ScrollView(showsIndicators: false) {
-                        MomentsGridView(
-                            store: store,
-                            palette: chromePalette,
-                            metrics: metrics,
-                            selectedAssetToken: $selectedAssetToken,
-                            isComparingOriginal: isComparingOriginal,
-                            onOpenFineTune: { token in
-                                fineTuneTarget = FineTuneTargetItem(id: token, applyToGroupByDefault: true)
-                            },
-                            onOpenUnselectedPool: {
-                                showUnselectedPoolSheet = true
-                            },
-                            onShowToast: { msg in
-                                presentToast(msg)
-                            }
-                        )
-                        .padding(.top, 4)
-                        .padding(.bottom, 16)
-                    }
-
-                case .longFormZine:
-                    ScrollViewReader { scrollProxy in
-                        ScrollView(showsIndicators: false) {
-                            VStack(spacing: 14) {
-                                if let preflight = longPosterPreflight, preflight.exceedsHardCeiling {
-                                    longPosterOverflowWarningCard(preflight: preflight, chromePalette: chromePalette)
-                                        .padding(.horizontal, metrics.horizontalMargin)
+                // Full-bleed Gallery Stage (Poster & Multi-Page Zine occupy exact remaining stage height with zero scroll clipping)
+                Group {
+                    if store.streamingImportPreview != nil || store.snapshot.publishMode == .artboardPoster {
+                        GeometryReader { stageGeo in
+                            RealPhotoArtboardStageView(
+                                store: store,
+                                palette: chromePalette,
+                                availableSize: stageGeo.size,
+                                selectedAssetToken: $selectedAssetToken,
+                                isFramingPhoto: $isFramingSelectedPhoto,
+                                highlightedTextTarget: highlightedTextTarget,
+                                isComparingOriginal: isComparingOriginal,
+                                suppressAmbientGlow: activeDialTab == .film,
+                                isDialExpanded: activeDialTab != nil || selectedAssetToken != nil || inlineTextSlot != nil,
+                                shutterBounce: exportShutterBounce,
+                                hideFooterIndicator: activeDialTab == .export || inlineTextSlot != nil,
+                                onTapEditableText: { target, currentText in
+                                    handleStageTextTap(target: target, currentText: currentText)
+                                },
+                                onTapEmptyWall: {
+                                    dismissActiveStageOverlay()
+                                },
+                                onOpenUnselectedPool: {
+                                    showUnselectedPoolSheet = true
+                                },
+                                onUpdateSuggestedTitles: { titles in
+                                    activeSuggestedTitles = titles
+                                },
+                                onUpdatePackThumbnails: { map in
+                                    cachedPackThumbnails = map
+                                },
+                                onUpdateIncludedTokens: { tokens in
+                                    activeIncludedTokens = tokens
                                 }
+                            )
+                        }
+                    } else {
+                    switch store.snapshot.publishMode {
+                    case .artboardPoster:
+                        EmptyView()
 
-                                EditorialCanvasView(
-                                    store: store,
-                                    palette: paperPalette,
-                                    metrics: metrics,
-                                    viewportHeight: viewportHeight,
-                                    isComparingOriginal: isComparingOriginal,
-                                    disableParallax: false,
-                                    onOpenDarkroom: { token in
-                                        selectedAssetToken = token
-                                    },
-                                    onOpenCullBasket: {
-                                        showUnselectedPoolSheet = true
-                                    },
-                                    onScrollToToken: { token in
-                                        withAnimation(.easeOut(duration: 0.25)) {
-                                            scrollProxy.scrollTo(token, anchor: .center)
-                                        }
-                                    }
-                                )
-                                .padding(.vertical, 12)
-                                .background(Color(hex: currentDNA.paperTheme.canvasHex))
-                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                                .padding(.horizontal, 6)
-                            }
+                    case .xiaohongshuCarousel:
+                        GeometryReader { stageGeo in
+                            EditorialCarouselView(
+                                store: store,
+                                palette: chromePalette,
+                                metrics: metrics,
+                                availableSize: stageGeo.size,
+                                selectedAssetToken: $selectedAssetToken,
+                                isFramingPhoto: $isFramingSelectedPhoto,
+                                showContactSheet: $isShowingContactSheet,
+                                flipPreviewRequestToken: $flipPreviewRequestToken,
+                                jumpToPageRequest: $jumpToDeckPageRequest,
+                                isComparingOriginal: isComparingOriginal,
+                                suppressAmbientGlow: activeDialTab == .film,
+                                leftEdgeExclusionWidth: leftEdgeStripWidth,
+                                isInlineTextActive: inlineTextSlot != nil,
+                                shutterBounce: exportShutterBounce,
+                                hideFooterIndicator: activeDialTab == .export || inlineTextSlot != nil,
+                                onOpenFineTune: { token in
+                                    fineTuneTarget = FineTuneTargetItem(id: token, applyToGroupByDefault: true)
+                                },
+                                onOpenUnselectedPool: {
+                                    showUnselectedPoolSheet = true
+                                },
+                                onTapEmptyWall: {
+                                    dismissActiveStageOverlay()
+                                },
+                                onShowToast: { msg in
+                                    presentToast(msg)
+                                },
+                                onPageCounterChanged: { page, total in
+                                    activeMultiPageIndex = page
+                                    activeMultiPageTotal = total
+                                },
+                                onFlipEntryStateChanged: { state in
+                                    deckFlipEntryState = state
+                                },
+                                onUpdateSuggestedTitles: { titles in
+                                    activeSuggestedTitles = titles
+                                },
+                                onUpdatePackThumbnails: { map in
+                                    cachedPackThumbnails = map
+                                },
+                                onRequestArtboardDeckAIDirect: { prompt in
+                                    requestArtboardDeckAIDirect(prompt: prompt)
+                                }
+                            )
+                        }
+
+                    case .momentsGrid:
+                        ScrollView(showsIndicators: false) {
+                            MomentsGridView(
+                                store: store,
+                                palette: chromePalette,
+                                metrics: metrics,
+                                selectedAssetToken: $selectedAssetToken,
+                                isComparingOriginal: isComparingOriginal,
+                                onOpenFineTune: { token in
+                                    fineTuneTarget = FineTuneTargetItem(id: token, applyToGroupByDefault: true)
+                                },
+                                onOpenUnselectedPool: {
+                                    showUnselectedPoolSheet = true
+                                },
+                                onShowToast: { msg in
+                                    presentToast(msg)
+                                }
+                            )
                             .padding(.top, 4)
                             .padding(.bottom, 16)
                         }
-                        .coordinateSpace(name: "folio_scroll")
-                    }
-                }
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // Bottom Floating Feedback (toast / undo banner) + Sole Brushed-Aluminum 4-Tab Dial Rail
-            VStack(spacing: 8) {
-                if let toastMessage {
-                    HStack(spacing: 7) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(chromePalette.emeraldText)
-                        Text(toastMessage)
-                            .font(FolioType.labelSemibold)
-                            .foregroundStyle(chromePalette.primaryText)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(chromePalette.dockSurface)
-                    .clipShape(Capsule())
-                    .overlay(Capsule().stroke(chromePalette.border, lineWidth: hairline))
-                    .shadow(
-                        color: Color.black.opacity(chromePalette.isDark ? 0.38 : 0.10),
-                        radius: 10,
-                        x: 0,
-                        y: 4
-                    )
-                    .padding(.horizontal, 8)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                } else if let banner = store.statusBanner,
-                          !banner.isEmpty,
-                          inlineTextSlot == nil
-                {
-                    HStack(spacing: 10) {
-                        Text(banner)
-                            .font(FolioType.label)
-                            .foregroundStyle(chromePalette.primaryText)
-                            .lineLimit(2)
-                        Spacer(minLength: 4)
-                        if store.canUndo, let undoLabel = store.lastUndoActionLabel {
-                            Button(undoLabel) {
-                                _ = store.undoLastAction()
+                    case .longFormZine:
+                        ScrollViewReader { scrollProxy in
+                            ScrollView(showsIndicators: false) {
+                                VStack(spacing: 14) {
+                                    if let preflight = longPosterPreflight, preflight.exceedsHardCeiling {
+                                        longPosterOverflowWarningCard(preflight: preflight, chromePalette: chromePalette)
+                                            .padding(.horizontal, metrics.horizontalMargin)
+                                    }
+
+                                    EditorialCanvasView(
+                                        store: store,
+                                        palette: paperPalette,
+                                        metrics: metrics,
+                                        viewportHeight: viewportHeight,
+                                        isComparingOriginal: isComparingOriginal,
+                                        disableParallax: false,
+                                        onOpenDarkroom: { token in
+                                            selectedAssetToken = token
+                                        },
+                                        onOpenCullBasket: {
+                                            showUnselectedPoolSheet = true
+                                        },
+                                        onScrollToToken: { token in
+                                            withAnimation(.easeOut(duration: 0.25)) {
+                                                scrollProxy.scrollTo(token, anchor: .center)
+                                            }
+                                        }
+                                    )
+                                    .padding(.vertical, 12)
+                                    .background(Color(hex: currentDNA.paperTheme.canvasHex))
+                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                    .padding(.horizontal, 6)
+                                }
+                                .padding(.top, 4)
+                                .padding(.bottom, 16)
                             }
-                            .font(FolioType.labelSemibold)
-                            .foregroundStyle(chromePalette.copperAccent)
-                            .padding(.horizontal, 10)
-                            .frame(minHeight: 30)
-                            .background(chromePalette.copperFill)
-                            .clipShape(Capsule())
+                            .coordinateSpace(name: "folio_scroll")
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                dismissActiveStageOverlay()
+                            }
                         }
-                        Button {
-                            store.setStatusBanner(nil)
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(chromePalette.secondaryText)
-                                .frame(width: 28, height: 28)
-                        }
-                        .buttonStyle(.plain)
                     }
-                    .padding(.leading, 14)
-                    .padding(.trailing, 8)
-                    .padding(.vertical, 6)
-                    .background(chromePalette.dockSurface)
-                    .clipShape(Capsule())
-                    .overlay(Capsule().stroke(chromePalette.border, lineWidth: hairline))
-                    .shadow(
-                        color: Color.black.opacity(chromePalette.isDark ? 0.34 : 0.08),
-                        radius: 8,
-                        x: 0,
-                        y: 3
-                    )
-                    .padding(.horizontal, 8)
-                    .transition(.opacity)
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .offset(y: isShowingContactSheet ? contactSheetPullDownY : 0)
 
-                FolioDialRail(
-                    store: store,
-                    palette: chromePalette,
-                    activeTab: $activeDialTab,
-                    selectedPhotoToken: $selectedAssetToken,
-                    isFramingPhoto: $isFramingSelectedPhoto,
-                    inlineTextSlot: $inlineTextSlot,
-                    inlineTextDraft: $inlineTextDraft,
-                    suggestedTitles: activeSuggestedTitles,
-                    packThumbnails: cachedPackThumbnails,
-                    replacementCandidates: currentReplacementCandidates,
-                    currentCaption: currentPreparedCaption,
-                    activeCopyStyle: activeCopyStyle,
-                    isSavingExport: isSavingExport,
-                    exportProgressMessage: exportProgressMessage,
-                    hasSavedCurrentExport: !store.isReadOnlyDemoSession && store.hasAlreadySavedCurrentExport(),
-                    copiedCaptionRecently: copiedCaptionRecently,
-                    showExportFeedback: showCompletionCard,
-                    isImportLocked: isImportInProgress,
-                    onSelectStylePack: { pack in
-                        store.setStylePack(pack)
-                    },
-                    onOpenMoreLayouts: {
-                        showMoreLayoutsSheet = true
-                    },
-                    onOpenDarkroom: { token in
-                        fineTuneTarget = FineTuneTargetItem(
-                            id: token,
-                            applyToGroupByDefault: store.snapshot.publishMode != .artboardPoster
+                // Conditionally remove bottom Dial Rail while in Contact Sheet (reclaims full height & a11y focus!)
+                // Retain toast / undo banner above Contact Sheet or Dial Rail
+                VStack(spacing: 8) {
+                    if let toastMessage {
+                        HStack(spacing: 7) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(chromePalette.emeraldText)
+                            Text(toastMessage)
+                                .font(FolioType.labelSemibold)
+                                .foregroundStyle(chromePalette.primaryText)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(chromePalette.dockSurface)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(chromePalette.border, lineWidth: hairline))
+                        .shadow(
+                            color: Color.black.opacity(chromePalette.isDark ? 0.38 : 0.10),
+                            radius: 10,
+                            x: 0,
+                            y: 4
                         )
+                        .padding(.horizontal, 8)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    } else if let banner = store.statusBanner,
+                              !banner.isEmpty,
+                              inlineTextSlot == nil
+                    {
+                        HStack(spacing: 10) {
+                            Text(banner)
+                                .font(FolioType.label)
+                                .foregroundStyle(chromePalette.primaryText)
+                                .lineLimit(2)
+                            Spacer(minLength: 4)
+                            if store.canUndo, let undoLabel = store.lastUndoActionLabel {
+                                Button(undoLabel) {
+                                    _ = store.undoLastAction()
+                                }
+                                .font(FolioType.labelSemibold)
+                                .foregroundStyle(chromePalette.copperAccent)
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 30)
+                                .background(chromePalette.copperFill)
+                                .clipShape(Capsule())
+                            }
+                            Button {
+                                store.setStatusBanner(nil)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(chromePalette.secondaryText)
+                                    .frame(width: 28, height: 28)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.leading, 14)
+                        .padding(.trailing, 8)
+                        .padding(.vertical, 6)
+                        .background(chromePalette.dockSurface)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(chromePalette.border, lineWidth: hairline))
+                        .shadow(
+                            color: Color.black.opacity(chromePalette.isDark ? 0.34 : 0.08),
+                            radius: 8,
+                            x: 0,
+                            y: 3
+                        )
+                        .padding(.horizontal, 8)
+                        .transition(.opacity)
+                    }
+
+                    if !isShowingContactSheet {
+                        FolioDialRail(
+                            store: store,
+                            palette: chromePalette,
+                            activeTab: $activeDialTab,
+                            selectedPhotoToken: $selectedAssetToken,
+                            isFramingPhoto: $isFramingSelectedPhoto,
+                            isShowingPhotoSwapStrip: $isShowingPhotoSwapStrip,
+                            inlineTextSlot: $inlineTextSlot,
+                            inlineTextDraft: $inlineTextDraft,
+                            suggestedTitles: activeSuggestedTitles,
+                            packThumbnails: cachedPackThumbnails,
+                            replacementCandidates: currentReplacementCandidates,
+                            currentCaption: currentPreparedCaption,
+                            activeCopyStyle: activeCopyStyle,
+                            resolvedMultiPageTotal: resolvedCurrentMultiPageTotal,
+                            isSavingExport: isSavingExport,
+                            exportProgressMessage: exportProgressMessage,
+                            hasSavedCurrentExport: !store.isReadOnlyDemoSession && store.hasAlreadySavedCurrentExport(),
+                            copiedCaptionRecently: copiedCaptionRecently,
+                            showExportFeedback: showCompletionCard,
+                            isImportLocked: isImportInProgress,
+                            onSelectStylePack: { pack in
+                                store.setStylePack(pack)
+                            },
+                            onOpenMoreLayouts: {
+                                showMoreLayoutsSheet = true
+                            },
+                            onOpenLongFormLayoutSheet: {
+                                draftStyle = store.snapshot.narrativeStyle
+                                draftAnchor = store.snapshot.narrativeAnchor ?? ""
+                                draftError = nil
+                                showLayoutStyleSheet = true
+                            },
+                            onOpenDarkroom: { token in
+                                fineTuneTarget = FineTuneTargetItem(
+                                    id: token,
+                                    applyToGroupByDefault: store.snapshot.publishMode != .artboardPoster
+                                )
+                            },
+                            onReplacePhoto: { oldToken, newToken in
+                                handleDialPhotoSwap(oldToken: oldToken, newToken: newToken)
+                            },
+                            onCommitInlineText: { slot, text in
+                                commitInlineDialText(slot: slot, rawText: text)
+                            },
+                            onCancelInlineText: {
+                                cancelInlineDialText()
+                            },
+                            onTriggerSaveAndShare: {
+                                handleDialSaveToPhotosTap()
+                            },
+                            onTriggerDirectShare: {
+                                handleDialDirectShareTap()
+                            },
+                            onTriggerRepeatSave: {
+                                shouldAutoShareAfterSave = false
+                                triggerShutterAndSave(forceRepeatWrite: true)
+                            },
+                            onRetryExport: {
+                                store.invalidateTransientExportState()
+                                handleDialSaveToPhotosTap()
+                            },
+                            onOpenShareSheet: {
+                                if let verifiedURLs = store.validatedShareableFileURLs() {
+                                    sharePayload = SharePayloadItem(fileURLs: verifiedURLs)
+                                } else {
+                                    presentToast("成片已更新，请重新保存")
+                                }
+                            },
+                            onCopyCaption: {
+                                UIPasteboard.general.string = currentPreparedCaption
+                                FolioHaptics.trigger(.detent)
+                                copiedCaptionRecently = true
+                                presentToast("配文已复制")
+                            },
+                            onSelectCopyStyle: { style in
+                                if let idx = MomentsCopyStyle.allCases.firstIndex(of: style) {
+                                    copyStyleIndex = idx
+                                }
+                                copiedCaptionRecently = false
+                            },
+                            onOpenPrivacy: {
+                                showPrivacySheet = true
+                            },
+                            onOpenSystemSettings: {
+                                if let url = URL(string: UIApplication.openSettingsURLString) {
+                                    openURL(url)
+                                }
+                            },
+                            onOpenUnselectedPool: {
+                                showUnselectedPoolSheet = true
+                            },
+                            onShowToast: { msg in
+                                presentToast(msg)
+                            }
+                        )
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, isShowingContactSheet ? 0 : 4)
+                .padding(.bottom, 6)
+            }
+            .offset(x: stageEdgeBackProgress * metrics.containerWidth * 0.42)
+            .scaleEffect(max(0.95, 1.0 - stageEdgeBackProgress * 0.05))
+
+            // Localized UIKit single-finger pan strip strictly within real left whitespace (max 28pt, never over photos/paper/controls)
+            if canUseLeftEdgeBack && leftEdgeStripWidth > 0 {
+                FolioLeftEdgeBackPanStrip(
+                    isEnabled: canUseLeftEdgeBack,
+                    containerWidth: metrics.containerWidth,
+                    identityToken: stageIdentityToken,
+                    onProgressChanged: { progress in
+                        stageEdgeBackProgress = progress
                     },
-                    onReplacePhoto: { oldToken, newToken in
-                        handleDialPhotoSwap(oldToken: oldToken, newToken: newToken)
-                    },
-                    onCommitInlineText: { slot, text in
-                        commitInlineDialText(slot: slot, rawText: text)
-                    },
-                    onTriggerSaveAndShare: {
-                        handleDialSaveToPhotosTap()
-                    },
-                    onTriggerDirectShare: {
-                        handleDialDirectShareTap()
-                    },
-                    onTriggerRepeatSave: {
-                        shouldAutoShareAfterSave = false
-                        triggerShutterAndSave(forceRepeatWrite: true)
-                    },
-                    onRetryExport: {
-                        store.invalidateTransientExportState()
-                        handleDialSaveToPhotosTap()
-                    },
-                    onOpenShareSheet: {
-                        if let verifiedURLs = store.validatedShareableFileURLs() {
-                            sharePayload = SharePayloadItem(fileURLs: verifiedURLs)
-                        } else {
-                            presentToast("成片已更新，请重新保存")
+                    onCancelled: {
+                        withAnimation(.easeOut(duration: FolioGesturePolicy.edgeSpringBackDuration)) {
+                            stageEdgeBackProgress = 0
                         }
                     },
-                    onCopyCaption: {
-                        UIPasteboard.general.string = currentPreparedCaption
+                    onCommit: {
                         FolioHaptics.trigger(.detent)
-                        copiedCaptionRecently = true
-                        presentToast("配文已复制")
-                    },
-                    onSelectCopyStyle: { style in
-                        if let idx = MomentsCopyStyle.allCases.firstIndex(of: style) {
-                            copyStyleIndex = idx
-                        }
-                        copiedCaptionRecently = false
-                    },
-                    onOpenPrivacy: {
-                        showPrivacySheet = true
-                    },
-                    onOpenSystemSettings: {
-                        if let url = URL(string: UIApplication.openSettingsURLString) {
-                            openURL(url)
-                        }
-                    },
-                    onOpenUnselectedPool: {
-                        showUnselectedPoolSheet = true
-                    },
-                    onShowToast: { msg in
-                        presentToast(msg)
+                        stageEdgeBackProgress = 0
+                        exitToGalleryWall()
                     }
                 )
+                .frame(width: leftEdgeStripWidth)
+                .padding(.top, FolioChromeLayout.topBarHeight + 8)
+                .padding(.bottom, 76)
+                .frame(maxHeight: .infinity, alignment: .leading)
+                .accessibilityHidden(true)
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 4)
-            .padding(.bottom, 6)
+        }
+        .accessibilityAction(.escape) {
+            performUnifiedExitStep()
         }
     }
 
@@ -409,16 +490,67 @@ extension FolioZeroRootView {
         return overflow + culled
     }
 
-    private func dismissActiveStageOverlay() {
-        guard selectedAssetToken != nil || isFramingSelectedPhoto || highlightedTextTarget != nil || inlineTextSlot != nil || activeDialTab != nil else {
+    private func performUnifiedExitStep() {
+        switch FolioGesturePolicy.resolveExitAction(for: currentNavigationSnapshot) {
+        case .blockedByBusyTask, .noneOnRoot:
             return
+        case .commitOrDismissInlineText:
+            if let slot = inlineTextSlot {
+                commitInlineDialText(slot: slot, rawText: inlineTextDraft)
+                inlineTextSlot = nil
+            }
+        case .exitFramingToPhotoTools:
+            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.26, dampingFraction: 0.88)) {
+                isFramingSelectedPhoto = false
+            }
+        case .closePhotoSwapStrip:
+            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.26, dampingFraction: 0.88)) {
+                isShowingPhotoSwapStrip = false
+            }
+        case .clearPhotoSelection:
+            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.26, dampingFraction: 0.88)) {
+                selectedAssetToken = nil
+            }
+        case .collapseDialPanel:
+            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.26, dampingFraction: 0.88)) {
+                activeDialTab = nil
+                highlightedTextTarget = nil
+            }
+        case .exitContactSheetToStage:
+            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.30, dampingFraction: 0.86)) {
+                isShowingContactSheet = false
+            }
+        case .returnToGalleryWall:
+            exitToGalleryWall()
         }
-        withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.30, dampingFraction: 0.86)) {
-            selectedAssetToken = nil
-            isFramingSelectedPhoto = false
-            highlightedTextTarget = nil
-            inlineTextSlot = nil
-            activeDialTab = nil
+    }
+
+    private func dismissActiveStageOverlay() {
+        switch FolioGesturePolicy.resolveExitAction(for: currentNavigationSnapshot) {
+        case .commitOrDismissInlineText:
+            if let slot = inlineTextSlot {
+                commitInlineDialText(slot: slot, rawText: inlineTextDraft)
+                inlineTextSlot = nil
+            }
+        case .exitFramingToPhotoTools:
+            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.26, dampingFraction: 0.88)) {
+                isFramingSelectedPhoto = false
+            }
+        case .closePhotoSwapStrip:
+            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.26, dampingFraction: 0.88)) {
+                isShowingPhotoSwapStrip = false
+            }
+        case .clearPhotoSelection:
+            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.26, dampingFraction: 0.88)) {
+                selectedAssetToken = nil
+            }
+        case .collapseDialPanel:
+            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.26, dampingFraction: 0.88)) {
+                highlightedTextTarget = nil
+                activeDialTab = nil
+            }
+        case .blockedByBusyTask, .exitContactSheetToStage, .returnToGalleryWall, .noneOnRoot:
+            break
         }
     }
 
@@ -426,6 +558,8 @@ extension FolioZeroRootView {
         withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.30, dampingFraction: 0.86)) {
             highlightedTextTarget = target
             activeDialTab = .text
+            inlineTextOriginProjectId = store.snapshot.tripId
+            inlineTextOriginValue = currentText
             switch target {
             case .posterTitle:
                 inlineTextSlot = nil
@@ -463,7 +597,19 @@ extension FolioZeroRootView {
     }
 
     private func commitInlineDialText(slot: FolioInlineTextSlot, rawText: String) {
+        // Guard against cross-project write if project switched while editing
+        if !inlineTextOriginProjectId.isEmpty && inlineTextOriginProjectId != store.snapshot.tripId {
+            highlightedTextTarget = nil
+            inlineTextOriginProjectId = ""
+            return
+        }
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let originalTrimmed = inlineTextOriginValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        highlightedTextTarget = nil
+        inlineTextOriginProjectId = ""
+        guard trimmed != originalTrimmed || !inlineTextOriginValue.isEmpty && trimmed.isEmpty else {
+            return
+        }
         switch slot {
         case .posterTitle:
             store.setArtboardCustomTitle(trimmed.isEmpty ? nil : trimmed)
@@ -475,7 +621,13 @@ extension FolioZeroRootView {
             store.setArtboardCustomFootNote(trimmed.isEmpty ? nil : trimmed)
             presentToast(trimmed.isEmpty ? "已收起落款" : "落款已更新")
         }
+    }
+
+    private func cancelInlineDialText() {
+        inlineTextDraft = inlineTextOriginValue
+        inlineTextSlot = nil
         highlightedTextTarget = nil
+        inlineTextOriginProjectId = ""
     }
 
     private func handleDialSaveToPhotosTap() {
@@ -493,12 +645,14 @@ extension FolioZeroRootView {
             }
             return
         }
+        // Long-form overflow: inform user first and let them confirm switching to multi-page (never silently switch!)
         if store.snapshot.publishMode == .longFormZine,
            let preflight = longPosterPreflight,
            preflight.exceedsHardCeiling
         {
-            store.setPublishMode(.xiaohongshuCarousel)
-            presentToast("已切至 \(preflight.recommendedSlideCount) 页多页刊以保清晰")
+            pendingLongFormOverflowProjectId = nil
+            pendingLongFormOverflowMessage = "当前有 \(store.snapshot.eligibleFrames.count) 张照片，做成长图会超出清晰度上限，改用多页刊会更清楚。"
+            showLongFormOverflowAlert = true
             return
         }
         shouldAutoShareAfterSave = false
@@ -510,6 +664,15 @@ extension FolioZeroRootView {
         if Date() < importReturnGuardUntil { return }
         if store.isReadOnlyDemoSession {
             openPhotoPicker(createNewProject: true)
+            return
+        }
+        if store.snapshot.publishMode == .longFormZine,
+           let preflight = longPosterPreflight,
+           preflight.exceedsHardCeiling
+        {
+            pendingLongFormOverflowProjectId = nil
+            pendingLongFormOverflowMessage = "当前有 \(store.snapshot.eligibleFrames.count) 张照片，直接分享长图会超出清晰度上限，改用多页刊会更清楚。"
+            showLongFormOverflowAlert = true
             return
         }
         if let verified = store.validatedShareableFileURLs(), !verified.isEmpty {
@@ -532,110 +695,210 @@ extension FolioZeroRootView {
         triggerDirectSaveForCurrentMode(forceRepeatWrite: forceRepeatWrite)
     }
 
-    // MARK: - Minimal 52pt Symmetrical Top Bar (`‹ 画廊 | 流派 X / 5 or 第 1 / 4 页 | ⋯`)
+    // MARK: - Strict 3-Item Stage Top Bar (`‹ 画廊 | 形态菜单 ▾ | ⋯`) & Single-Row Contact Sheet Top Bar (`‹ 舞台 | 印样 · N 页 | 试翻`)
 
-    private var isMultiPageContactSheetCapable: Bool {
-        store.snapshot.publishMode == .xiaohongshuCarousel
-            && (resolvedCurrentMultiPageTotal ?? 0) > 1
-    }
+    func contactSheetUnifiedTopBar(chromePalette: DarkroomPalette, viewportHeight: CGFloat) -> some View {
+        let total = resolvedCurrentMultiPageTotal
+        let titleText = total.map { "印样 · \($0) 页" } ?? "印样 · 编排中"
 
-    private var topBarCenterReadoutText: String {
-        switch store.snapshot.publishMode {
-        case .artboardPoster:
-            let spec = RealPhotoArtboardEngine.resolveEffectiveArtboardLayout(for: store.snapshot)
-            if spec.isFlagshipPrimaryLayout {
-                let pack = spec.stylePack ?? FolioStylePack.inferred(from: spec.layoutKind)
-                let idx = (FolioStylePack.allCases.firstIndex(of: pack) ?? 0) + 1
-                return "流派 \(idx) / \(FolioStylePack.allCases.count)"
+        return ZStack {
+            // Center title area doubles as pull-down handle returning to stage
+            Text(titleText)
+                .font(FolioType.labelMono)
+                .tracking(0.8)
+                .monospacedDigit()
+                .foregroundStyle(chromePalette.primaryText)
+                .frame(minWidth: 110, minHeight: 44)
+                .background(
+                    FolioPullDownPanSurface(
+                        isEnabled: true,
+                        availableHeight: viewportHeight,
+                        onOffsetChanged: { dy in
+                            contactSheetPullDownY = dy
+                        },
+                        onCancelled: {
+                            withAnimation(.easeOut(duration: 0.22)) {
+                                contactSheetPullDownY = 0
+                            }
+                        },
+                        onCommit: {
+                            FolioHaptics.trigger(.detent)
+                            contactSheetPullDownY = 0
+                            withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.30, dampingFraction: 0.86)) {
+                                isShowingContactSheet = false
+                            }
+                        }
+                    )
+                )
+                .accessibilityIdentifier("contact_sheet_topbar_title")
+
+            HStack(spacing: 8) {
+                Button {
+                    FolioHaptics.trigger(.detent)
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.32, dampingFraction: 0.86)) {
+                        isShowingContactSheet = false
+                    }
+                } label: {
+                    FolioTopBarBackCapsule(title: "舞台", palette: chromePalette)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("返回多页舞台")
+                .accessibilityIdentifier("contact_sheet_close_button")
+
+                Spacer(minLength: 8)
+
+                // Right: Sole Flip Preview action matching real deck capability (hidden for unsupported legacy multi-page)
+                switch deckFlipEntryState {
+                case .hidden, .blockedByFraming:
+                    Color.clear.frame(width: 44, height: 44)
+                case .preparing(let completed, let expectedTotal):
+                    HStack(spacing: 4) {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(chromePalette.secondaryText)
+                        Text("准备中 \(completed)/\(expectedTotal)")
+                            .font(FolioType.mono)
+                            .monospacedDigit()
+                            .foregroundStyle(chromePalette.secondaryText)
+                            .lineLimit(1)
+                    }
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("contact_sheet_flip_preview_button")
+                case .attention(let firstBad):
+                    Button {
+                        FolioHaptics.trigger(.detent)
+                        jumpToDeckPageRequest = firstBad
+                    } label: {
+                        Text("查看第 \(firstBad + 1) 页")
+                            .font(FolioType.labelSemibold)
+                            .foregroundStyle(chromePalette.dangerText)
+                            .padding(.horizontal, 12)
+                            .frame(height: 34)
+                            .background(chromePalette.dangerBg)
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(chromePalette.dangerStroke, lineWidth: hairline))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("contact_sheet_flip_preview_button")
+                case .ready:
+                    Button {
+                        FolioHaptics.trigger(.detent)
+                        flipPreviewRequestToken = UUID()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "book.pages")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("试翻")
+                                .font(FolioType.labelSemibold)
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(chromePalette.copperAccent)
+                        .padding(.horizontal, 13)
+                        .frame(height: 34)
+                        .background(chromePalette.copperFill)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(chromePalette.copperStroke, lineWidth: 1.0))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("打开全屏只读横滑试翻")
+                    .accessibilityIdentifier("contact_sheet_flip_preview_button")
+                }
             }
-            return "版式 · \(spec.layoutKind.displayTitle)"
-        case .xiaohongshuCarousel:
-            if let total = resolvedCurrentMultiPageTotal, total > 0 {
-                let cur = min(max(1, activeMultiPageIndex), total)
-                return "第 \(cur) / \(total) 页"
-            }
-            return "多页画刊"
-        case .momentsGrid:
-            return "九宫格 · \(max(1, currentMomentsCells.count)) 张"
-        case .longFormZine:
-            return "长图 · \(max(1, store.snapshot.eligibleFrames.count)) 张"
         }
     }
 
     func minimalTopBar(metrics: FolioMetrics, chromePalette: DarkroomPalette) -> some View {
         let unselectedCount = store.snapshot.culledFrames.count
         let mode = store.snapshot.publishMode
-        let canToggleContactSheet = isMultiPageContactSheetCapable
+        let modeDisabled = isFramingSelectedPhoto || inlineTextSlot != nil || isImportInProgress
 
         return ZStack {
-            // Center: Strictly optically centered monospaced readout (interactive pill vs quiet readout)
-            Button {
-                FolioHaptics.trigger(.detent)
-                if canToggleContactSheet {
-                    withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86)) {
-                        isShowingContactSheet.toggle()
-                    }
-                } else if mode == .artboardPoster {
-                    withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.32, dampingFraction: 0.86)) {
-                        activeDialTab = (activeDialTab == .style) ? nil : .style
-                    }
-                } else {
-                    withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.32, dampingFraction: 0.86)) {
-                        activeDialTab = (activeDialTab == .export) ? nil : .export
+            // Center: Strictly 1 format menu (`画报 ▾ / 多页刊 ▾ / 九宫格 ▾ / 长图 ▾`), disabled during framing/text input
+            Menu {
+                ForEach(orderedPublishModes) { candidateMode in
+                    Button {
+                        guard candidateMode != mode else { return }
+                        FolioHaptics.trigger(.detent)
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.28, dampingFraction: 0.88)) {
+                            store.setPublishMode(candidateMode)
+                        }
+                    } label: {
+                        if candidateMode == mode {
+                            Label(candidateMode.shortTitle, systemImage: "checkmark")
+                        } else {
+                            Text(candidateMode.shortTitle)
+                        }
                     }
                 }
             } label: {
-                HStack(spacing: 6) {
-                    Text(topBarCenterReadoutText)
-                        .font(FolioType.labelMono)
-                        .tracking(1.0)
-                        .monospacedDigit()
-                        .foregroundStyle(isShowingContactSheet ? chromePalette.copperAccent : chromePalette.primaryText)
-
-                    if canToggleContactSheet {
-                        Image(systemName: isShowingContactSheet ? "rectangle.portrait" : "square.grid.2x2")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(isShowingContactSheet ? chromePalette.copperAccent : chromePalette.secondaryText)
-                    }
+                HStack(spacing: 5) {
+                    Text(mode.shortTitle)
+                        .font(FolioType.labelSemibold)
+                        .foregroundStyle(modeDisabled ? chromePalette.secondaryText : chromePalette.primaryText)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(chromePalette.secondaryText)
                 }
-                .padding(.horizontal, canToggleContactSheet ? 14 : 10)
+                .padding(.horizontal, 14)
                 .frame(height: 34)
-                .background(
-                    canToggleContactSheet
-                        ? (isShowingContactSheet ? chromePalette.copperFill : chromePalette.surface.opacity(chromePalette.isDark ? 0.90 : 0.86))
-                        : Color.clear
-                )
+                .background(chromePalette.surface.opacity(chromePalette.isDark ? 0.90 : 0.92))
                 .clipShape(Capsule())
                 .overlay(
                     Capsule()
-                        .stroke(
-                            canToggleContactSheet
-                                ? (isShowingContactSheet ? chromePalette.copperStroke : chromePalette.border.opacity(0.85))
-                                : Color.clear,
-                            lineWidth: isShowingContactSheet ? 1.0 : hairline
-                        )
+                        .stroke(chromePalette.border.opacity(0.85), lineWidth: hairline)
                 )
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(canToggleContactSheet ? "页码 \(topBarCenterReadoutText)，轻点切换整本印样总览" : "当前流派序位 \(topBarCenterReadoutText)")
+            .disabled(modeDisabled)
+            .accessibilityLabel("当前形态 \(mode.shortTitle)，轻点切换作品形态")
             .accessibilityIdentifier("stage_topbar_page_counter")
 
             HStack(spacing: 8) {
-                // Left: Sculpted `‹ 画廊` capsule returns directly to Gallery Wall Home
-                Button {
-                    FolioHaptics.trigger(.detent)
-                    selectedAssetToken = nil
-                    isShowingContactSheet = false
-                    activeDialTab = nil
-                    store.openGalleryWall()
-                } label: {
-                    FolioTopBarBackCapsule(title: "画廊", palette: chromePalette)
+                // Left: Framing mode -> "完成构图"; Plain stage -> `‹ 画廊`
+                if isFramingSelectedPhoto {
+                    Button {
+                        FolioHaptics.trigger(.detent)
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.26, dampingFraction: 0.88)) {
+                            isFramingSelectedPhoto = false
+                        }
+                    } label: {
+                        Text("完成构图")
+                            .font(FolioType.labelSemibold)
+                            .foregroundStyle(chromePalette.copperAccent)
+                            .padding(.horizontal, 13)
+                            .frame(height: 34)
+                            .background(chromePalette.copperFill)
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(chromePalette.copperStroke, lineWidth: 1.0))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("完成构图并返回照片工具")
+                    .accessibilityIdentifier("stage_topbar_finish_framing")
+                } else {
+                    Button {
+                        FolioHaptics.trigger(.detent)
+                        if inlineTextSlot != nil {
+                            if let slot = inlineTextSlot {
+                                commitInlineDialText(slot: slot, rawText: inlineTextDraft)
+                                inlineTextSlot = nil
+                            }
+                            return
+                        }
+                        exitToGalleryWall()
+                    } label: {
+                        FolioTopBarBackCapsule(title: "画廊", palette: chromePalette)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("返回作品画廊墙")
+                    .accessibilityIdentifier("stage_topbar_gallery_back")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("返回作品画廊墙")
-                .accessibilityIdentifier("stage_topbar_gallery_back")
 
                 Spacer(minLength: 8)
 
@@ -713,7 +976,7 @@ extension FolioZeroRootView {
                         }
                     } else {
                         Button {
-                            store.openGalleryWall()
+                            exitToGalleryWall()
                         } label: {
                             Label("退出小样", systemImage: "xmark.circle")
                         }
@@ -727,6 +990,7 @@ extension FolioZeroRootView {
                         hitAlignment: .trailing
                     )
                 }
+                .disabled(isFramingSelectedPhoto || inlineTextSlot != nil)
                 .accessibilityLabel("更多选项")
                 .accessibilityIdentifier("stage_topbar_more_menu")
             }
@@ -807,12 +1071,19 @@ extension FolioZeroRootView {
             "胶片接触印样 · 时间注脚",
             "轻盈日系画册 · 暖棉纸质感",
         ]
+        let hasCustomComposeDraft = !customComposePromptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(spacing: 0) {
             FolioSheetHeader(
                 title: "自由构图重排",
                 subtitle: "写下想要的氛围，保留已钉住的主角",
                 palette: palette,
-                onDismiss: { showCustomComposeSheet = false }
+                onDismiss: {
+                    if hasCustomComposeDraft {
+                        showDiscardCustomComposeConfirm = true
+                    } else {
+                        showCustomComposeSheet = false
+                    }
+                }
             )
 
             ScrollView(showsIndicators: false) {
@@ -894,6 +1165,19 @@ extension FolioZeroRootView {
             }
         }
         .background(palette.canvas.ignoresSafeArea())
+        .interactiveDismissDisabled(hasCustomComposeDraft)
+        .confirmationDialog(
+            "放弃这条构图想法？",
+            isPresented: $showDiscardCustomComposeConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("放弃并关闭", role: .destructive) {
+                customComposePromptDraft = ""
+                customComposePromptError = nil
+                showCustomComposeSheet = false
+            }
+            Button("继续输入", role: .cancel) {}
+        }
     }
 
     private func submitCustomComposePrompt() {

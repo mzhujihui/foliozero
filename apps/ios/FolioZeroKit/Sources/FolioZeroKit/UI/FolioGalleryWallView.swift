@@ -52,9 +52,12 @@ public struct FolioGalleryWallView: View {
     public let onOpenDemoShowcase: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var renderedWallThumbnails: [String: UIImage] = [:]
-    @State private var resolvedWallPageCounts: [String: Int] = [:]
-    @State private var renderingProjectIds: Set<String> = []
+    @State private var renderedWallThumbnails: [String: (summarySig: String, coverId: String, image: UIImage)] = [:]
+    @State private var liveLayoutIdentityByProject: [String: (summarySig: String, layoutId: String)] = [:]
+    @State private var longFormOverflowByProject: [String: Bool] = [:]
+    @State private var resolvedWallPageCounts: [String: (layoutId: String, count: Int)] = [:]
+    @State private var renderingCoverKeys: Set<String> = []
+    @State private var fontRefreshGeneration: Int = ArtboardFontRegistry.fontGeneration
     @State private var renderedSampleThumbnails: [String: UIImage] = [:]
     @State private var renderingSampleIds: Set<String> = []
     @State private var pendingDeleteProject: FolioProjectSummary?
@@ -179,6 +182,12 @@ public struct FolioGalleryWallView: View {
             bottomShutterDock
         }
         .accessibilityIdentifier("gallery_wall_home")
+        .onReceive(NotificationCenter.default.publisher(for: .folioZeroArtboardFontsDidUpdate)) { _ in
+            let nextGen = ArtboardFontRegistry.fontGeneration
+            if nextGen != fontRefreshGeneration {
+                fontRefreshGeneration = nextGen
+            }
+        }
         .confirmationDialog(
             "删除这组作品？",
             isPresented: Binding(
@@ -306,23 +315,25 @@ public struct FolioGalleryWallView: View {
             .padding(.horizontal, wallHorizontalPadding)
 
             HStack(alignment: .top, spacing: wallColumnSpacing) {
-                VStack(spacing: 18) {
-                    ForEach(leftItems) { project in
+                LazyVStack(spacing: 18) {
+                    ForEach(Array(leftItems.enumerated()), id: \.element.id) { idx, project in
                         savedProjectWallCard(
                             project: project,
                             displayTitle: displayTitles[project.projectId] ?? project.title,
-                            width: wallColumnWidth
+                            width: wallColumnWidth,
+                            isPriority: idx < 2
                         )
                     }
                 }
                 .frame(maxWidth: .infinity)
 
-                VStack(spacing: 18) {
-                    ForEach(rightItems) { project in
+                LazyVStack(spacing: 18) {
+                    ForEach(Array(rightItems.enumerated()), id: \.element.id) { idx, project in
                         savedProjectWallCard(
                             project: project,
                             displayTitle: displayTitles[project.projectId] ?? project.title,
-                            width: wallColumnWidth
+                            width: wallColumnWidth,
+                            isPriority: idx < 2
                         )
                     }
                 }
@@ -334,24 +345,77 @@ public struct FolioGalleryWallView: View {
         .accessibilityIdentifier("gallery_wall_saved_works")
     }
 
-    private func savedProjectWallCard(project: FolioProjectSummary, displayTitle: String, width: CGFloat) -> some View {
+    private func savedProjectWallCard(project: FolioProjectSummary, displayTitle: String, width: CGFloat, isPriority: Bool = false) -> some View {
         let cardH = (width * (4.0 / 3.0)).rounded()
-        let realDeckPages = resolvedWallPageCounts[project.projectId]
-            ?? store.resolvedDeckPageCountByProject[project.projectId]
-            ?? project.resolvedPageCount
+        let summarySig = "\(project.outputIdentity ?? "")|\(project.publishMode.rawValue)|\(project.updatedAt.timeIntervalSince1970)"
+        let liveLayoutId: String = {
+            if let live = liveLayoutIdentityByProject[project.projectId], live.summarySig == summarySig {
+                return live.layoutId
+            }
+            return project.outputIdentity ?? ""
+        }()
+        let expectedCoverId: String = {
+            if !liveLayoutId.isEmpty {
+                return FolioOutputIdentity(
+                    projectId: project.projectId,
+                    projectRevision: 0,
+                    publishMode: project.publishMode,
+                    layoutIdentity: liveLayoutId
+                ).coverIdentity(maxPixelEdge: 600)
+            }
+            return ""
+        }()
+        let cachedMemEntry: FolioMemoryCoverCache.Entry? = {
+            guard !expectedCoverId.isEmpty else { return nil }
+            return FolioMemoryCoverCache.shared.entry(forProjectId: project.projectId, coverIdentity: expectedCoverId)
+        }()
+        let renderedThumb: UIImage? = {
+            if let entry = cachedMemEntry {
+                return entry.image
+            }
+            if let local = renderedWallThumbnails[project.projectId],
+               local.summarySig == summarySig,
+               expectedCoverId.isEmpty || local.coverId == expectedCoverId
+            {
+                return local.image
+            }
+            return nil
+        }()
+        let realDeckPages: Int? = {
+            if let memCount = cachedMemEntry?.resolvedPageCount, memCount > 0 {
+                return memCount
+            }
+            if let local = resolvedWallPageCounts[project.projectId],
+               liveLayoutId.isEmpty || local.layoutId == liveLayoutId
+            {
+                return local.count
+            }
+            if let storeCount = store.resolvedDeckPageCount(
+                forProjectId: project.projectId,
+                expectedIdentity: liveLayoutId.isEmpty ? nil : liveLayoutId
+            ) {
+                return storeCount
+            }
+            return project.resolvedPageCount
+        }()
+        let isLongFormOverflow = cachedMemEntry?.isLongFormOverflow ?? (longFormOverflowByProject[project.projectId] ?? false)
         let isDeckMode = project.publishMode == .xiaohongshuCarousel
+        let isLongFormMode = project.publishMode == .longFormZine
         let countTag: String = {
             let eligibleCount = max(1, project.selectedPhotoCount)
             let includedCount = max(1, min(eligibleCount, project.effectiveIncludedPhotoCount))
             switch project.publishMode {
             case .xiaohongshuCarousel:
                 if eligibleCount > includedCount {
+                    if let pages = realDeckPages, pages > 0 {
+                        return "可用 \(eligibleCount) · 入册 \(includedCount) · \(pages) 页"
+                    }
                     return "可用 \(eligibleCount) · 入册 \(includedCount)"
                 }
                 if let pages = realDeckPages, pages > 0 {
                     return "\(includedCount) 张 · \(pages) 页"
                 }
-                return "\(includedCount) 张 · 画刊"
+                return "\(includedCount) 张 · 编排中"
             case .artboardPoster:
                 return "\(eligibleCount) 张 · 画报"
             case .momentsGrid:
@@ -359,10 +423,11 @@ public struct FolioGalleryWallView: View {
                     ? "可用 \(eligibleCount) · 入册 \(includedCount)"
                     : "\(includedCount) 张 · 九宫格"
             case .longFormZine:
-                return "\(eligibleCount) 张 · 长图"
+                return isLongFormOverflow ? "\(eligibleCount) 张 · 长图待调整" : "\(eligibleCount) 张 · 长图"
             }
         }()
         let dateStr = Self.shortDateFormatter.string(from: project.updatedAt)
+        let taskKey = "\(project.projectId)|\(summarySig)|fg\(fontRefreshGeneration)"
 
         return VStack(alignment: .leading, spacing: 6) {
             ZStack {
@@ -371,42 +436,44 @@ public struct FolioGalleryWallView: View {
                     onOpenProject(project.projectId)
                 } label: {
                     Group {
-                        if let rendered = renderedWallThumbnails[project.projectId] {
+                        if let rendered = renderedThumb {
                             Image(uiImage: rendered)
                                 .resizable()
                                 .interpolation(.high)
                                 .scaledToFill()
-                        } else if let coverToken = project.coverAssetToken,
-                                  LocalAssetStore.shared.hasAsset(for: coverToken)
-                        {
-                            GradedPhotoView(
-                                assetToken: coverToken,
-                                grade: nil,
-                                tier: .analysis
-                            )
                         } else {
-                            Rectangle()
-                                .fill(palette.surface)
-                                .overlay(
-                                    Image(systemName: "photo.on.rectangle")
-                                        .font(.system(size: 20, weight: .light))
+                            // Never flash raw ungraded photo or wrong-mode cover: show clean same-size paper card while rendering
+                            ZStack {
+                                Rectangle()
+                                    .fill(palette.surface)
+                                VStack(spacing: 6) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                        .tint(palette.secondaryText)
+                                    Text("更新中")
+                                        .font(FolioType.micro)
                                         .foregroundStyle(palette.secondaryText)
-                                )
+                                }
+                            }
                         }
                     }
                     .frame(width: width, height: cardH)
                     .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .stroke(palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05), lineWidth: hairline)
+                    )
                     .shadow(
-                        color: Color.black.opacity(palette.isDark ? 0.52 : 0.16),
-                        radius: 16,
+                        color: Color.black.opacity(palette.isDark ? 0.48 : 0.14),
+                        radius: 14,
                         x: 0,
-                        y: 10
+                        y: 8
                     )
                 }
                 .buttonStyle(FolioPhotoPressStyle())
 
-                // Top-right badge ONLY when mode is multi-page deck AND genuine page count is known (zero guessed page counts!)
+                // Top-right badge: genuine multi-page count OR long-form badge (never guessed page count!)
                 if isDeckMode, let pages = realDeckPages, pages > 1 {
                     VStack {
                         HStack {
@@ -424,11 +491,27 @@ public struct FolioGalleryWallView: View {
                         Spacer()
                     }
                     .allowsHitTesting(false)
+                } else if isLongFormMode {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            Text(isLongFormOverflow ? "长图 · 待调整" : "长图")
+                                .font(FolioType.monoSemibold)
+                                .foregroundStyle(palette.studioPrimaryInk)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(isLongFormOverflow ? palette.copperAccent.opacity(0.92) : Color.black.opacity(0.62))
+                                .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                                .padding(8)
+                        }
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
                 }
             }
             .frame(width: width, height: cardH)
 
-            // Clean metadata row below the artwork: left = title + format/date, right = 44pt share button (never covers the photo!)
+            // Clean metadata row below the artwork: left = title + format/date, right = 16-18pt light share glyph (44x44 hit target, zero circle chrome)
             HStack(alignment: .center, spacing: 4) {
                 Button {
                     FolioHaptics.trigger(.detent)
@@ -466,15 +549,8 @@ public struct FolioGalleryWallView: View {
                     onShareProject(project.projectId)
                 } label: {
                     Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 16, weight: .regular))
                         .foregroundStyle(palette.secondaryText)
-                        .frame(width: 30, height: 30)
-                        .background(palette.surface.opacity(palette.isDark ? 0.85 : 0.92))
-                        .clipShape(Circle())
-                        .overlay(
-                            Circle()
-                                .stroke(palette.border, lineWidth: hairline)
-                        )
                         .frame(width: 44, height: 44, alignment: .trailing)
                         .contentShape(Rectangle())
                 }
@@ -505,62 +581,69 @@ public struct FolioGalleryWallView: View {
                 Label("删除作品", systemImage: "trash")
             }
         }
-        .task(id: "\(project.projectId)|\(project.updatedAt.timeIntervalSince1970)|\(project.publishMode.rawValue)") {
-            await renderProjectWallThumbnailIfNeeded(projectId: project.projectId)
+        .task(id: taskKey) {
+            await renderProjectWallThumbnailIfNeeded(projectId: project.projectId, summarySig: summarySig, isPriority: isPriority)
         }
         .accessibilityLabel("\(displayTitle)，\(countTag)")
         .accessibilityIdentifier("gallery_wall_project_\(project.projectId)")
     }
 
-    private func renderProjectWallThumbnailIfNeeded(projectId: String) async {
-        guard !renderingProjectIds.contains(projectId) else { return }
+    private func renderProjectWallThumbnailIfNeeded(projectId: String, summarySig: String, isPriority: Bool = false) async {
         guard let snap = store.loadPersistedSnapshot(projectId: projectId),
               !snap.eligibleFrames.isEmpty
         else { return }
 
-        // Single source of truth: NEVER mutate cover photo or style pack on the wall!
-        // Always render the genuine active artifact (deck page 1 for multi-page deck, resolved single artboard otherwise).
-        renderingProjectIds.insert(projectId)
-        defer { renderingProjectIds.remove(projectId) }
+        let identity = FolioOutputIdentity.compute(from: snap)
+        let coverId = identity.coverIdentity(maxPixelEdge: 600)
+
+        // 0ms hot hit from root bounded memory cache
+        if let cached = FolioMemoryCoverCache.shared.entry(forProjectId: projectId, coverIdentity: coverId) {
+            liveLayoutIdentityByProject[projectId] = (summarySig, identity.layoutIdentity)
+            renderedWallThumbnails[projectId] = (summarySig, coverId, cached.image)
+            longFormOverflowByProject[projectId] = cached.isLongFormOverflow
+            if let pages = cached.resolvedPageCount, pages > 0 {
+                resolvedWallPageCounts[projectId] = (identity.layoutIdentity, pages)
+                store.recordResolvedDeckPageCount(pages, forProjectId: projectId, expectedIdentity: identity.layoutIdentity)
+            }
+            return
+        }
+
+        let inFlightKey = "\(projectId)|\(coverId)"
+        guard !renderingCoverKeys.contains(inFlightKey) else { return }
+        renderingCoverKeys.insert(inFlightKey)
+        defer { renderingCoverKeys.remove(inFlightKey) }
 
         let snapshotForRender = snap
-        let result: (image: UIImage?, realDeckPageCount: Int?) = await Task.detached(priority: .utility) { () -> (UIImage?, Int?) in
-            let isNativeDeck = snapshotForRender.publishMode == .xiaohongshuCarousel
-                && ((snapshotForRender.curatedArtboardDeck?.pages.isEmpty == false)
-                    || RealPhotoArtboardEngine.shouldUseOfflineNativeDeck(for: snapshotForRender))
-            if isNativeDeck,
-               let deckOutputs = RealPhotoArtboardEngine.buildDeckOutputs(from: snapshotForRender),
-               let firstPage = deckOutputs.first
-            {
-                let (cg, _) = RealPhotoArtboardEngine.render(
-                    output: firstPage,
-                    scale: 0.36,
-                    strict: false,
-                    preferAnalysisTier: true
-                )
-                return (cg.map { UIImage(cgImage: $0) }, deckOutputs.count)
-            }
-            guard let output = RealPhotoArtboardEngine.buildArtboard(from: snapshotForRender) else {
-                return (nil, nil)
-            }
-            let (cg, _) = RealPhotoArtboardEngine.render(
-                output: output,
-                scale: 0.36,
-                strict: false,
-                preferAnalysisTier: true
-            )
-            let slideCount: Int? = snapshotForRender.publishMode == .xiaohongshuCarousel
-                ? RealPhotoArtboardEngine.resolvedDeckPageCount(for: snapshotForRender, renderedPageCount: nil)
-                : nil
-            return (cg.map { UIImage(cgImage: $0) }, slideCount)
+        let result = await Task.detached(priority: isPriority ? .userInitiated : .utility) { () -> FolioWallCoverResult in
+            FolioWallCoverRenderer.renderCover(for: snapshotForRender, maxPixelEdge: 600)
         }.value
 
-        if let uiImg = result.image {
-            renderedWallThumbnails[projectId] = uiImg
+        guard !Task.isCancelled else { return }
+        // Confirm project still exists and snapshot revision/mode has not drifted before writing back
+        guard store.projectSummaries.contains(where: { $0.projectId == projectId }) else { return }
+        if let latest = store.loadPersistedSnapshot(projectId: projectId) {
+            guard latest.projectRevision == snap.projectRevision,
+                  latest.publishMode == snap.publishMode
+            else { return }
         }
-        if let pageCount = result.realDeckPageCount, pageCount > 0 {
-            resolvedWallPageCounts[projectId] = pageCount
-            store.recordResolvedDeckPageCount(pageCount, forProjectId: projectId)
+
+        if let cg = result.cgImage {
+            let uiImg = UIImage(cgImage: cg)
+            FolioMemoryCoverCache.shared.store(
+                image: uiImg,
+                projectId: projectId,
+                layoutIdentity: result.layoutIdentity,
+                coverIdentity: result.coverIdentity,
+                resolvedPageCount: result.resolvedPageCount,
+                isLongFormOverflow: result.isLongFormOverflow
+            )
+            liveLayoutIdentityByProject[projectId] = (summarySig, result.layoutIdentity)
+            renderedWallThumbnails[projectId] = (summarySig, result.coverIdentity, uiImg)
+        }
+        longFormOverflowByProject[projectId] = result.isLongFormOverflow
+        if let pageCount = result.resolvedPageCount, pageCount > 0 {
+            resolvedWallPageCounts[projectId] = (result.layoutIdentity, pageCount)
+            store.recordResolvedDeckPageCount(pageCount, forProjectId: projectId, expectedIdentity: result.layoutIdentity)
         }
     }
 

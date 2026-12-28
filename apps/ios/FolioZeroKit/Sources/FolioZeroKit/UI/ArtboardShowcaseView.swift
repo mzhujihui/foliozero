@@ -577,6 +577,7 @@ public struct ArtboardShowcaseView: View {
     @State private var shareItem: ArtboardShareFileItem?
     @State private var toastText: String?
     @State private var toastTask: Task<Void, Never>?
+    @State private var pullDownOffsetY: CGFloat = 0
 
     public init(
         pack: ArtboardPack,
@@ -618,76 +619,113 @@ public struct ArtboardShowcaseView: View {
     }
 
     public var body: some View {
-        ZStack(alignment: .bottom) {
-            stageBg
-                .ignoresSafeArea()
-                .animation(reduceMotion ? .none : .easeInOut(duration: 0.22), value: isFullScreenInspect)
+        GeometryReader { rootGeo in
+            ZStack(alignment: .bottom) {
+                stageBg
+                    .opacity(max(0.35, 1.0 - Double(pullDownOffsetY) / Double(max(240, rootGeo.size.height * 0.65))))
+                    .ignoresSafeArea()
+                    .animation(reduceMotion ? .none : .easeInOut(duration: 0.22), value: isFullScreenInspect)
 
-            VStack(spacing: 0) {
-                if !isFullScreenInspect {
-                    topHeaderBar
-                        .frame(height: FolioChromeLayout.topBarHeight)
-                        .padding(.horizontal, FolioChromeLayout.horizontalPadding)
-                }
-
-                // Main canvas stage — absolute focal point with generous breathing room
-                stageCanvasArea
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                if !isFullScreenInspect {
-                    bottomControlDeck
-                        .padding(.horizontal, 16)
-                        .padding(.top, 12)
-                        .padding(.bottom, 16)
-                }
-            }
-
-            if isFullScreenInspect {
-                VStack {
-                    HStack {
-                        Spacer()
-                        Button {
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                isFullScreenInspect = false
-                            }
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 30))
-                                .foregroundStyle(Color.white.opacity(0.88))
-                                .padding(18)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("退出全屏查看")
+                VStack(spacing: 0) {
+                    if !isFullScreenInspect {
+                        topHeaderBar
+                            .frame(height: FolioChromeLayout.topBarHeight)
+                            .padding(.horizontal, FolioChromeLayout.horizontalPadding)
                     }
-                    Spacer()
-                    Text("轻点画面返回")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.68))
-                        .padding(.bottom, 24)
+
+                    // Main canvas stage — absolute focal point with generous breathing room + pull-down dismiss
+                    stageCanvasArea
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(
+                            FolioPullDownPanSurface(
+                                isEnabled: !isExporting && !showInfoDrawer && shareItem == nil,
+                                availableHeight: rootGeo.size.height,
+                                onOffsetChanged: { dy in
+                                    pullDownOffsetY = dy
+                                },
+                                onCancelled: {
+                                    withAnimation(.easeOut(duration: 0.22)) {
+                                        pullDownOffsetY = 0
+                                    }
+                                },
+                                onCommit: {
+                                    FolioHaptics.trigger(.detent)
+                                    if isFullScreenInspect {
+                                        withAnimation(.easeOut(duration: 0.20)) {
+                                            pullDownOffsetY = 0
+                                            isFullScreenInspect = false
+                                        }
+                                    } else {
+                                        dismiss()
+                                    }
+                                }
+                            )
+                        )
+
+                    if !isFullScreenInspect {
+                        bottomControlDeck
+                            .padding(.horizontal, 16)
+                            .padding(.top, 12)
+                            .padding(.bottom, 16)
+                    }
+                }
+                .offset(y: pullDownOffsetY)
+                .scaleEffect(max(0.90, 1.0 - (pullDownOffsetY / max(600, rootGeo.size.height)) * 0.10))
+
+                if isFullScreenInspect {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            Button {
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    isFullScreenInspect = false
+                                }
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 30))
+                                    .foregroundStyle(Color.white.opacity(0.88))
+                                    .padding(18)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("退出全屏查看")
+                        }
+                        Spacer()
+                        Text("轻点画面或下拉返回")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Color.white.opacity(0.68))
+                            .padding(.bottom, 24)
+                    }
+                }
+
+                if let toastText {
+                    Text(toastText)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(palette.isDark || isFullScreenInspect ? Color.white : palette.primaryText)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(
+                            (palette.isDark || isFullScreenInspect)
+                                ? Color.black.opacity(0.84)
+                                : palette.dockSurface
+                        )
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule().stroke(
+                                (palette.isDark || isFullScreenInspect) ? Color.white.opacity(0.14) : palette.border,
+                                lineWidth: hairline
+                            )
+                        )
+                        .shadow(color: Color.black.opacity(palette.isDark ? 0.28 : 0.10), radius: 10, y: 4)
+                        .padding(.bottom, isFullScreenInspect ? 48 : 154)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
             }
-
-            if let toastText {
-                Text(toastText)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(palette.isDark || isFullScreenInspect ? Color.white : palette.primaryText)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(
-                        (palette.isDark || isFullScreenInspect)
-                            ? Color.black.opacity(0.84)
-                            : palette.dockSurface
-                    )
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule().stroke(
-                            (palette.isDark || isFullScreenInspect) ? Color.white.opacity(0.14) : palette.border,
-                            lineWidth: hairline
-                        )
-                    )
-                    .shadow(color: Color.black.opacity(palette.isDark ? 0.28 : 0.10), radius: 10, y: 4)
-                    .padding(.bottom, isFullScreenInspect ? 48 : 154)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+        }
+        .accessibilityAction(.escape) {
+            if isFullScreenInspect {
+                isFullScreenInspect = false
+            } else {
+                dismiss()
             }
         }
         .preferredColorScheme(palette.isDark ? .dark : .light)
@@ -1259,6 +1297,7 @@ public struct HonestFlagshipSampleDetailView: View {
 
     @State private var renderedImage: UIImage?
     @State private var isLoading: Bool = false
+    @State private var pullDownOffsetY: CGFloat = 0
 
     public init(
         sample: FolioHonestFirstLaunchSample,
@@ -1275,114 +1314,144 @@ public struct HonestFlagshipSampleDetailView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Button {
-                    FolioHaptics.trigger(.detent)
-                    dismiss()
-                } label: {
-                    FolioTopBarCircleGlyph(
-                        systemName: "chevron.down",
-                        palette: palette,
-                        iconSize: 14,
-                        iconWeight: .semibold,
-                        hitAlignment: .leading
+        GeometryReader { rootGeo in
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Button {
+                        FolioHaptics.trigger(.detent)
+                        dismiss()
+                    } label: {
+                        FolioTopBarCircleGlyph(
+                            systemName: "chevron.down",
+                            palette: palette,
+                            iconSize: 14,
+                            iconWeight: .semibold,
+                            hitAlignment: .leading
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("返回展墙")
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(sample.styleTag)
+                            .font(FolioType.micro)
+                            .foregroundStyle(palette.copperAccent)
+                        Text(sample.title)
+                            .font(FolioType.bodySemibold)
+                            .foregroundStyle(palette.primaryText)
+                    }
+
+                    Spacer(minLength: 8)
+                }
+                .frame(height: FolioChromeLayout.topBarHeight)
+                .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+
+                GeometryReader { geo in
+                    let availW = max(160, geo.size.width - 36)
+                    let availH = max(200, geo.size.height - 12)
+                    let fitW = min(availW, availH * 0.75)
+                    let fitH = fitW / 0.75
+
+                    ZStack {
+                        if let renderedImage {
+                            Image(uiImage: renderedImage)
+                                .resizable()
+                                .interpolation(.high)
+                                .aspectRatio(contentMode: .fit)
+                                .frame(width: fitW, height: fitH)
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                .shadow(
+                                    color: Color.black.opacity(palette.isDark ? 0.54 : 0.16),
+                                    radius: 22,
+                                    x: 0,
+                                    y: 12
+                                )
+                        } else {
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(palette.surface)
+                                .frame(width: fitW, height: fitH)
+                                .overlay(
+                                    VStack(spacing: 10) {
+                                        ProgressView().tint(palette.copperAccent)
+                                        Text("正在冲洗高清样片…")
+                                            .font(FolioType.label)
+                                            .foregroundStyle(palette.secondaryText)
+                                    }
+                                )
+                        }
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .background(
+                        FolioPullDownPanSurface(
+                            isEnabled: true,
+                            availableHeight: rootGeo.size.height,
+                            onOffsetChanged: { dy in
+                                pullDownOffsetY = dy
+                            },
+                            onCancelled: {
+                                withAnimation(.easeOut(duration: 0.22)) {
+                                    pullDownOffsetY = 0
+                                }
+                            },
+                            onCommit: {
+                                FolioHaptics.trigger(.detent)
+                                dismiss()
+                            }
+                        )
                     )
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("返回展墙")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(sample.styleTag)
+                VStack(spacing: 10) {
+                    Text(sample.subtitle)
+                        .font(FolioType.label)
+                        .foregroundStyle(palette.secondaryText)
+                        .lineLimit(1)
+
+                    Text(FolioHonestFirstLaunchSample.photoCountRuleHint)
                         .font(FolioType.micro)
                         .foregroundStyle(palette.copperAccent)
-                    Text(sample.title)
-                        .font(FolioType.bodySemibold)
-                        .foregroundStyle(palette.primaryText)
-                }
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(palette.copperFill)
+                        .clipShape(Capsule())
 
-                Spacer(minLength: 8)
-            }
-            .frame(height: FolioChromeLayout.topBarHeight)
-            .padding(.horizontal, FolioChromeLayout.horizontalPadding)
-
-            GeometryReader { geo in
-                let availW = max(160, geo.size.width - 36)
-                let availH = max(200, geo.size.height - 12)
-                let fitW = min(availW, availH * 0.75)
-                let fitH = fitW / 0.75
-
-                ZStack {
-                    if let renderedImage {
-                        Image(uiImage: renderedImage)
-                            .resizable()
-                            .interpolation(.high)
-                            .aspectRatio(contentMode: .fit)
-                            .frame(width: fitW, height: fitH)
-                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                            .shadow(
-                                color: Color.black.opacity(palette.isDark ? 0.54 : 0.16),
-                                radius: 22,
-                                x: 0,
-                                y: 12
-                            )
-                    } else {
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(palette.surface)
-                            .frame(width: fitW, height: fitH)
-                            .overlay(
-                                VStack(spacing: 10) {
-                                    ProgressView().tint(palette.copperAccent)
-                                    Text("正在冲洗高清样片…")
-                                        .font(FolioType.label)
-                                        .foregroundStyle(palette.secondaryText)
-                                }
-                            )
+                    Button {
+                        FolioHaptics.trigger(.detent)
+                        // Record intent only; root view opens picker in fullScreenCover onDismiss to avoid modal collision!
+                        onUseThisStyle(sample, .sampleDetailSheet)
+                        dismiss()
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "photo.on.rectangle.angled")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text("用「\(sample.styleTag)」冲我的照片")
+                                .font(FolioType.bodySemibold)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .background(palette.primaryButtonBg)
+                        .foregroundStyle(palette.primaryButtonFg)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("honest_sample_detail_use_button")
                 }
-                .frame(width: geo.size.width, height: geo.size.height)
+                .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+                .padding(.top, 10)
+                .padding(.bottom, 18)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            VStack(spacing: 10) {
-                Text(sample.subtitle)
-                    .font(FolioType.label)
-                    .foregroundStyle(palette.secondaryText)
-                    .lineLimit(1)
-
-                Text(FolioHonestFirstLaunchSample.photoCountRuleHint)
-                    .font(FolioType.micro)
-                    .foregroundStyle(palette.copperAccent)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(palette.copperFill)
-                    .clipShape(Capsule())
-
-                Button {
-                    FolioHaptics.trigger(.detent)
-                    dismiss()
-                    onUseThisStyle(sample, .sampleDetailSheet)
-                } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: "photo.on.rectangle.angled")
-                            .font(.system(size: 14, weight: .semibold))
-                        Text("用「\(sample.styleTag)」冲我的照片")
-                            .font(FolioType.bodySemibold)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 50)
-                    .background(palette.primaryButtonBg)
-                    .foregroundStyle(palette.primaryButtonFg)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("honest_sample_detail_use_button")
-            }
-            .padding(.horizontal, FolioChromeLayout.horizontalPadding)
-            .padding(.top, 10)
-            .padding(.bottom, 18)
+            .offset(y: pullDownOffsetY)
+            .scaleEffect(max(0.92, 1.0 - (pullDownOffsetY / max(600, rootGeo.size.height)) * 0.08))
+            .background(
+                palette.canvas
+                    .opacity(max(0.35, 1.0 - Double(pullDownOffsetY) / Double(max(240, rootGeo.size.height * 0.65))))
+                    .ignoresSafeArea()
+            )
         }
-        .background(palette.canvas.ignoresSafeArea())
+        .accessibilityAction(.escape) {
+            dismiss()
+        }
         .preferredColorScheme(palette.isDark ? .dark : .light)
         .task(id: sample.id) {
             guard renderedImage == nil, !isLoading else { return }

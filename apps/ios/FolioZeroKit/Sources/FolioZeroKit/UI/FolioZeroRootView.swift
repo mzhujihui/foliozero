@@ -52,18 +52,28 @@ public struct FolioZeroRootView: View {
     // Phase 1B/2B Unified Full-Screen Gallery Stage, Contact Sheet & Darkroom Dial Rail
     @State var activeDialTab: FolioDialTab? = nil
     @State var isShowingContactSheet: Bool = false
+    @State var isShowingPhotoSwapStrip: Bool = false
     @State var activeMultiPageIndex: Int = 1
     @State var activeMultiPageTotal: Int? = nil
+    @State var deckFlipEntryState: DeckFlipEntryState = .hidden
+    @State var flipPreviewRequestToken: UUID? = nil
+    @State var jumpToDeckPageRequest: Int? = nil
+    @State var stageEdgeBackProgress: CGFloat = 0
+    @State var contactSheetPullDownY: CGFloat = 0
     @State var pendingShowcasePreferredPack: FolioStylePack? = nil
+    @State var shouldOpenPickerAfterSampleDismiss: Bool = false
     @State var activeHonestSample: FolioHonestFirstLaunchSample? = nil
     @State var inlineTextSlot: FolioInlineTextSlot? = nil
     @State var inlineTextDraft: String = ""
+    @State var inlineTextOriginProjectId: String = ""
+    @State var inlineTextOriginValue: String = ""
     @State var highlightedTextTarget: ArtboardEditableTextTarget? = nil
     @State var activeSuggestedTitles: [String] = []
     @State var activeIncludedTokens: [String] = []
     @State var cachedPackThumbnails: [FolioStylePack: UIImage] = [:]
     @State var showMoreLayoutsSheet: Bool = false
     @State var showCustomComposeSheet: Bool = false
+    @State var showDiscardCustomComposeConfirm: Bool = false
     @State var customComposePromptDraft: String = ""
     @State var customComposePromptError: String?
     @State var pendingNoteSwap: PendingNoteSwapPrompt? = nil
@@ -90,6 +100,9 @@ public struct FolioZeroRootView: View {
     @State var isSavingExport: Bool = false
     @State var exportProgressMessage: String = "正在帮你整理图片…"
     @State var showCompletionCard: Bool = false
+    @State var showLongFormOverflowAlert: Bool = false
+    @State var pendingLongFormOverflowProjectId: String? = nil
+    @State var pendingLongFormOverflowMessage: String = ""
     @State var sharePayload: SharePayloadItem?
     @State var copyStyleIndex: Int = 0
     @State var copiedCaptionRecently: Bool = false
@@ -231,11 +244,72 @@ public struct FolioZeroRootView: View {
 
     /// Authoritative real page count for the active multi-page deck (shared by Top Bar, Export Caption, and Gallery Wall).
     var resolvedCurrentMultiPageTotal: Int? {
-        let cached = activeMultiPageTotal ?? store.resolvedDeckPageCountByProject[store.snapshot.tripId]
+        let currentId = FolioOutputIdentity.compute(from: store.snapshot).layoutIdentity
+        let cached = activeMultiPageTotal ?? store.resolvedDeckPageCount(forProjectId: store.snapshot.tripId, expectedIdentity: currentId)
         return RealPhotoArtboardEngine.resolvedDeckPageCount(
             for: store.snapshot,
             renderedPageCount: cached
         )
+    }
+
+    var currentNavigationSnapshot: FolioNavigationStateSnapshot {
+        FolioNavigationStateSnapshot(
+            isViewingGalleryWall: store.isViewingGalleryWall || store.isViewingEmptyLanding,
+            isBusyOrExportingOrImporting: isSavingExport || store.isBusy || isImportInProgress || isRelayoutRunning,
+            hasInlineTextEditor: inlineTextSlot != nil,
+            isFramingPhoto: isFramingSelectedPhoto,
+            isShowingPhotoSwapStrip: isShowingPhotoSwapStrip,
+            hasSelectedPhoto: selectedAssetToken != nil,
+            hasExpandedDialTab: activeDialTab != nil,
+            isShowingContactSheet: isShowingContactSheet
+        )
+    }
+
+    /// Clears all stage transient overlays unconditionally (used when opening even the SAME project again!).
+    func resetStageTransientState() {
+        selectedAssetToken = nil
+        isFramingSelectedPhoto = false
+        isShowingPhotoSwapStrip = false
+        highlightedTextTarget = nil
+        inlineTextSlot = nil
+        inlineTextDraft = ""
+        inlineTextOriginProjectId = ""
+        inlineTextOriginValue = ""
+        activeDialTab = nil
+        isShowingContactSheet = false
+        flipPreviewRequestToken = nil
+        jumpToDeckPageRequest = nil
+        stageEdgeBackProgress = 0
+        contactSheetPullDownY = 0
+        showCompletionCard = false
+    }
+
+    /// Single exit-to-gallery-wall path invoked by top-bar back button, left-edge swipe commit, and accessibility escape.
+    func exitToGalleryWall() {
+        // Warm cover memory cache for Moments / Long-Form before leaving stage (Artboard / Deck already hand off on render)
+        if !store.isReadOnlyDemoSession && !store.snapshot.isBuiltInDemo && !store.snapshot.eligibleFrames.isEmpty {
+            let snap = store.snapshot
+            if snap.publishMode == .momentsGrid || snap.publishMode == .longFormZine {
+                Task.detached(priority: .userInitiated) {
+                    let cover = FolioWallCoverRenderer.renderCover(for: snap, maxPixelEdge: 600)
+                    if let cg = cover.cgImage {
+                        let uiImg = UIImage(cgImage: cg)
+                        await MainActor.run {
+                            FolioMemoryCoverCache.shared.store(
+                                image: uiImg,
+                                projectId: snap.tripId,
+                                layoutIdentity: cover.layoutIdentity,
+                                coverIdentity: cover.coverIdentity,
+                                resolvedPageCount: cover.resolvedPageCount,
+                                isLongFormOverflow: cover.isLongFormOverflow
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        resetStageTransientState()
+        store.openGalleryWall()
     }
 
     var isImportInProgress: Bool {
@@ -313,7 +387,7 @@ public struct FolioZeroRootView: View {
                         metrics: metrics,
                         hairline: hairline,
                         onOpenProject: { projectId in
-                            isShowingContactSheet = false
+                            resetStageTransientState()
                             _ = store.switchToProject(projectId: projectId)
                         },
                         onShareProject: { projectId in
@@ -508,23 +582,22 @@ public struct FolioZeroRootView: View {
         .onChange(of: store.snapshot.publishMode) { _, _ in
             selectedAssetToken = nil
             isFramingSelectedPhoto = false
+            isShowingPhotoSwapStrip = false
             highlightedTextTarget = nil
             inlineTextSlot = nil
             isShowingContactSheet = false
+            activeMultiPageTotal = nil
+            deckFlipEntryState = .hidden
+            flipPreviewRequestToken = nil
             showCompletionCard = false
             store.invalidateTransientExportState()
         }
         .onChange(of: store.snapshot.tripId) { _, _ in
-            selectedAssetToken = nil
-            isFramingSelectedPhoto = false
-            highlightedTextTarget = nil
-            inlineTextSlot = nil
-            activeDialTab = nil
-            isShowingContactSheet = false
+            resetStageTransientState()
             activeMultiPageIndex = 1
             activeMultiPageTotal = nil
+            deckFlipEntryState = .hidden
             cachedPackThumbnails = [:]
-            showCompletionCard = false
             copiedCaptionRecently = false
             store.invalidateTransientExportState()
         }
@@ -549,7 +622,12 @@ public struct FolioZeroRootView: View {
             selectedPhotoItems = []
             startManualPhotoImport(itemsSnapshot, createNewProject: createNew)
         }
-        .fullScreenCover(item: $activeHonestSample) { sample in
+        .fullScreenCover(item: $activeHonestSample, onDismiss: {
+            if shouldOpenPickerAfterSampleDismiss {
+                shouldOpenPickerAfterSampleDismiss = false
+                openPhotoPicker(createNewProject: true)
+            }
+        }) { sample in
             HonestFlagshipSampleDetailView(
                 sample: sample,
                 palette: palette,
@@ -558,7 +636,7 @@ public struct FolioZeroRootView: View {
                         for: chosenSample,
                         entry: entry
                     )
-                    openPhotoPicker(createNewProject: true)
+                    shouldOpenPickerAfterSampleDismiss = true
                 }
             )
         }
@@ -738,6 +816,27 @@ public struct FolioZeroRootView: View {
             simplifiedLayoutStyleSheet
                 .preferredColorScheme(preferredScheme)
                 .folioSheetChrome(palette: palette, detents: [.medium])
+        }
+        .alert("长图超出清晰度上限", isPresented: $showLongFormOverflowAlert) {
+            if let wallProjectId = pendingLongFormOverflowProjectId {
+                Button("打开作品查看") {
+                    let target = wallProjectId
+                    pendingLongFormOverflowProjectId = nil
+                    isShowingContactSheet = false
+                    _ = store.switchToProject(projectId: target)
+                }
+                Button("取消", role: .cancel) {
+                    pendingLongFormOverflowProjectId = nil
+                }
+            } else {
+                Button("改用多页刊") {
+                    store.setPublishMode(.xiaohongshuCarousel)
+                    presentToast("已切换为多页刊")
+                }
+                Button("取消", role: .cancel) {}
+            }
+        } message: {
+            Text(pendingLongFormOverflowMessage.isEmpty ? "当前照片数量超出单张长图清晰度上限，可改用多页刊导出更清晰。" : pendingLongFormOverflowMessage)
         }
         .sheet(item: $sharePayload) { payload in
             SystemShareSheetView(

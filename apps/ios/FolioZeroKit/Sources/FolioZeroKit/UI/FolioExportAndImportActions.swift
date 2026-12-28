@@ -42,22 +42,44 @@ extension FolioZeroRootView {
         showInlinePickerSheet = true
     }
 
-    /// Gallery Wall direct share -> uses the exact same single-source `exportArtifactForCurrentPublishMode` as Stage export.
+    /// Gallery Wall direct share -> uses independent request ID, output identity verification,
+    /// still-on-gallery & project-exists checks, and NEVER switches the active project.
     func sharePersistedProjectFromWall(projectId: String) {
         guard !isSavingExport, !isImportInProgress,
-              let snap = store.loadPersistedSnapshot(projectId: projectId),
-              !snap.eligibleFrames.isEmpty
+              let (request, snap) = store.beginGalleryQuickShare(for: projectId)
         else { return }
+
+        // Long-form overflow: inform user first and let them enter the project to confirm (never silently switch mode!)
+        if snap.publishMode == .longFormZine {
+            let dna = snap.computedStyleDNA()
+            let plan = DarkroomRenderer.PrintPlan.build(
+                from: snap,
+                isDarkTheme: dna.paperTheme.isDark,
+                paperTheme: dna.paperTheme
+            )
+            let preflight = DarkroomRenderer.shared.estimateLongPosterPreflight(plan: plan)
+            if preflight.exceedsHardCeiling {
+                store.cancelGalleryQuickShare()
+                pendingLongFormOverflowProjectId = projectId
+                pendingLongFormOverflowMessage = "这组照片较多，直接做成长图会超出清晰度上限，建议进入作品后改用多页刊再分享。"
+                showLongFormOverflowAlert = true
+                return
+            }
+        }
+
         isSavingExport = true
         exportProgressMessage = "正在准备分享成片…"
         Task.detached(priority: .userInitiated) {
             let urls: [URL]? = try? RealPhotoArtboardEngine.exportArtifactForCurrentPublishMode(from: snap).fileURLs
             await MainActor.run {
                 self.isSavingExport = false
-                if let urls, !urls.isEmpty {
-                    self.sharePayload = SharePayloadItem(fileURLs: urls)
-                } else {
+                guard let urls, !urls.isEmpty else {
+                    self.store.cancelGalleryQuickShare()
                     self.presentToast("暂时无法导出这张作品，请点进舞台后重试")
+                    return
+                }
+                if self.store.validateGalleryQuickShareCompletion(request: request, fileURLs: urls) {
+                    self.sharePayload = SharePayloadItem(fileURLs: urls)
                 }
             }
         }
@@ -118,9 +140,51 @@ extension FolioZeroRootView {
 
     func triggerDirectSaveForCurrentMode(forceRepeatWrite: Bool) {
         guard !isSavingExport, !isImportInProgress, !store.snapshot.eligibleFrames.isEmpty else { return }
-        if !forceRepeatWrite && store.hasAlreadySavedCurrentExport() && store.validatedShareableFileURLs() != nil {
+        let decision = store.saveExportDecision(forceRepeatWrite: forceRepeatWrite)
+        switch decision {
+        case .alreadySavedWithFiles:
             showCompletionCard = true
             return
+        case .alreadySavedRegenerateShareFilesOnly:
+            // Already saved to Photos, but temp files were purged -> regenerate share files ONLY (0 extra Photos write!)
+            let (taskID, binding) = store.beginExportTask()
+            isSavingExport = true
+            exportProgressMessage = "已存相册，正在重建分享文件…"
+            let snap = store.snapshot
+            Task.detached(priority: .userInitiated) {
+                do {
+                    let artifact = try RealPhotoArtboardEngine.exportArtifactForCurrentPublishMode(from: snap)
+                    let bundle = RenderedExportBundle(
+                        id: taskID,
+                        binding: binding,
+                        fileURLs: artifact.fileURLs,
+                        previewThumbURLs: artifact.fileURLs,
+                        itemCount: artifact.itemCount,
+                        unitLabel: artifact.unitLabel
+                    )
+                    await MainActor.run {
+                        self.isSavingExport = false
+                        guard self.store.acceptRenderedExportBundle(bundle, forTaskID: taskID) else { return }
+                        self.store.refreshSavedExportTemporaryFiles(artifact.fileURLs, expectedBinding: binding)
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            self.showCompletionCard = true
+                        }
+                    }
+                } catch {
+                    await MainActor.run {
+                        self.isSavingExport = false
+                        self.store.recordExportFailure(
+                            forTaskID: taskID,
+                            message: error.localizedDescription,
+                            clearPendingBundle: true
+                        )
+                        FolioHaptics.notifyError()
+                    }
+                }
+            }
+            return
+        case .writeToPhotos:
+            break
         }
 
         // Immediately clear any prior project's pending share bundle & errors!
@@ -1287,7 +1351,7 @@ extension FolioZeroRootView {
                         items.append((wideData, "jpg"))
                         continue
                     }
-                    if wantsContactSheet && idx == 2,
+                    if (wantsContactSheet || explicitModeArg == .xiaohongshuCarousel) && idx == 2,
                        let wideSpread = Self.makeWideLandscapeJPEGData(from: data, targetSize: CGSize(width: 1600, height: 1000))
                     {
                         items.append((wideSpread, "jpg"))

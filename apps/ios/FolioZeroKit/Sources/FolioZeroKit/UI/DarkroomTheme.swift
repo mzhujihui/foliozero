@@ -19,10 +19,10 @@ public struct DarkroomPalette: Sendable {
     public var dockSurface: Color { isDark ? Color(hex: "#18181B") : Color(hex: "#FAF8F3") }
     public var darkroomStage: Color { isDark ? Color(hex: "#0B0B0C") : Color(hex: "#101011") }
 
-    // Brushed Black Aluminum Dial Rail (the sole frosted material surface in the app)
-    public var dialAluminumTint: Color { isDark ? Color.black.opacity(0.32) : Color(hex: "#1A1918").opacity(0.06) }
-    public var dialTopHighlight: Color { isDark ? Color.white.opacity(0.14) : Color.white.opacity(0.75) }
-    public var dialHairline: Color { isDark ? Color.white.opacity(0.10) : Color(hex: "#1A1918").opacity(0.10) }
+    // Bottom Dial Rail: opaque warm paper white (#FFFEFA) in Light Mode; deep charcoal in Dark Mode
+    public var dialAluminumTint: Color { isDark ? Color(hex: "#141416").opacity(0.94) : Color(hex: "#FFFEFA") }
+    public var dialTopHighlight: Color { isDark ? Color.white.opacity(0.14) : Color.white }
+    public var dialHairline: Color { isDark ? Color.white.opacity(0.10) : Color(hex: "#1A1918").opacity(0.09) }
 
     // Fixed Darkroom / Fullscreen Overlay Tokens (used by DarkroomGradingDeck, busy/import overlays & photo badges)
     public var studioStageBg: Color { Color(hex: "#0B0B0C") }

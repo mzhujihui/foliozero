@@ -626,6 +626,7 @@ struct InlineZeroPermissionPickerSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var selection: [PhotosPickerItem] = []
+    @State private var showDiscardSelectionConfirm: Bool = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -633,7 +634,13 @@ struct InlineZeroPermissionPickerSheet: View {
                 title: createNewProject ? "挑几张照片" : "再加几张照片",
                 subtitle: "只看你亲手挑出的照片，自动跳过截图",
                 palette: palette,
-                onDismiss: { dismiss() }
+                onDismiss: {
+                    if selection.isEmpty {
+                        dismiss()
+                    } else {
+                        showDiscardSelectionConfirm = true
+                    }
+                }
             )
 
             // Native iOS 17 embedded inline PhotosPicker (runs out-of-process with ZERO photo library permission)
@@ -691,6 +698,18 @@ struct InlineZeroPermissionPickerSheet: View {
             .background(palette.dockSurface)
         }
         .background(palette.canvas.ignoresSafeArea())
+        .interactiveDismissDisabled(!selection.isEmpty)
+        .confirmationDialog(
+            "已挑选 \(selection.count) 张照片",
+            isPresented: $showDiscardSelectionConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("放弃已选并关闭", role: .destructive) {
+                selection = []
+                dismiss()
+            }
+            Button("继续挑选", role: .cancel) {}
+        }
     }
 }
 
