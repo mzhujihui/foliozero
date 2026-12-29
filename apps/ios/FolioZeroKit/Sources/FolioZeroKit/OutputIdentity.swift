@@ -48,6 +48,30 @@ public struct FolioOutputIdentity: Equatable, Hashable, Sendable {
         return Self.sha256Hex(raw)
     }
 
+    /// Derives a deterministic reveal-video cache identity mixing `layoutIdentity` with video export toggles
+    /// (`includeMicroStamp`, `includePaperAudio`, duration, and dimensions) so toggling micro-stamp or sound
+    /// immediately invalidates any cached MP4 and never serves a stale video.
+    public func revealVideoIdentity(
+        configuration: FolioRevealVideoExporter.ExportConfiguration = .standardVertical
+    ) -> String {
+        let raw = "\(layoutIdentity)|reveal_video_v2|\(configuration.optionsSignature)"
+        return Self.sha256Hex(raw)
+    }
+
+    public func revealVideoIdentity(
+        includeMicroStamp: Bool,
+        includePaperAudio: Bool,
+        durationSeconds: Double = FolioRevealVideoExporter.ExportConfiguration.standardVertical.durationSeconds
+    ) -> String {
+        revealVideoIdentity(
+            configuration: FolioRevealVideoExporter.ExportConfiguration(
+                durationSeconds: durationSeconds,
+                includeMicroStamp: includeMicroStamp,
+                includePaperAudio: includePaperAudio
+            )
+        )
+    }
+
     /// Computes the deterministic output identity from an immutable `FolioSnapshot`.
     public static func compute(
         from snapshot: FolioSnapshot,

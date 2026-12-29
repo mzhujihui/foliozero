@@ -1061,7 +1061,7 @@ public enum RealPhotoArtboardEngine {
         )
     }
 
-    /// Returns the calibrated real film stock recipe for one of the 3 proprietary FolioZero editions.
+    /// Returns the calibrated real film stock recipe for one of the 4 proprietary FolioZero editions.
     public static func filmStock(for pack: FolioStylePack) -> GroupFilmStock {
         switch pack {
         case .warmCotton:
@@ -1074,6 +1074,17 @@ public enum RealPhotoArtboardEngine {
                 halationThreshold: 0.79,
                 vignette: 0.06,
                 grain: 0.14
+            )
+        case .daylightPress:
+            return GroupFilmStock(
+                lut: .daylightPorcelain,
+                intensity: 0.84,
+                agxRollOff: 0.24,
+                proMistBloom: 0.14,
+                halation: 0.04,
+                halationThreshold: 0.84,
+                vignette: 0.02,
+                grain: 0.06
             )
         case .darkroomNoir:
             return GroupFilmStock(
@@ -1105,6 +1116,8 @@ public enum RealPhotoArtboardEngine {
         switch lut {
         case .fujiClassicNeg, .fujiClean:
             return filmStock(for: .warmCotton)
+        case .daylightPorcelain:
+            return filmStock(for: .daylightPress)
         case .kodakPortra400, .portraWarm:
             return filmStock(for: .darkroomNoir)
         case .cinema2383TealAmber, .kodakCinema:
@@ -1151,6 +1164,9 @@ public enum RealPhotoArtboardEngine {
         let nightCount = frames.filter { $0.sceneCategory == .nightScene }.count
         if layoutKind == .cinemaSequence || layoutKind == .contactSheet || heroFrame.sceneCategory == .nightScene || nightCount * 2 >= max(1, frames.count) {
             return filmStock(for: .silverScope)
+        }
+        if layoutKind == .daylightEditorial {
+            return filmStock(for: .daylightPress)
         }
         if layoutKind == .atmosphericPlate {
             return filmStock(for: .darkroomNoir)
@@ -1873,6 +1889,23 @@ public enum RealPhotoArtboardEngine {
                     material: paletteSpec.materialLabel,
                     density: effectiveDensity,
                     voice: "素棉日刊"
+                )
+            )
+
+        case .daylightEditorial:
+            built = buildDaylightEditorialNodes(ctx)
+            direction = ArtboardDirection(
+                title: "日光画报",
+                concept: selectedFrames.count == 1 ? "白瓷画报纸高明度清透单幅与极细排版线" : "白瓷画报纸清朗秩序网格展陈",
+                voice: "日光出版",
+                why: "高白涂布画报纸配自然清透显影曲线与极细排版线，让日常人像与餐桌鲜活透亮",
+                axes: ArtboardDirectionAxes(
+                    layout: selectedFrames.count == 1 ? "白瓷画报居中呼吸留白" : "白瓷画报清朗秩序展陈",
+                    palette: paletteSpec.name,
+                    type: "现代衬线大标 + 极细排版线 + 克制边注",
+                    material: paletteSpec.materialLabel,
+                    density: effectiveDensity,
+                    voice: "日光画报"
                 )
             )
 
@@ -2895,7 +2928,7 @@ public enum RealPhotoArtboardEngine {
             if layoutKind == .cinemaSequence || layoutKind == .contactSheet || layoutKind == .atmosphericPlate {
                 return true
             }
-            if layoutKind == .magazinePage || layoutKind == .typologyGrid || layoutKind == .colorField
+            if layoutKind == .magazinePage || layoutKind == .daylightEditorial || layoutKind == .typologyGrid || layoutKind == .colorField
                 || layoutKind == .polaroidNote || layoutKind == .editorialDiptych
             {
                 return false
@@ -2966,6 +2999,15 @@ public enum RealPhotoArtboardEngine {
                 ruleHex = "#D2D7D5"
                 name = "冷灰标本纸"
                 materialLabel = "冷灰画廊标本纸"
+            } else if layoutKind == .daylightEditorial {
+                paperHex = "#F3F5F7"
+                cardHex = "#FFFFFF"
+                tapeHex = "#CFD6DC"
+                inkHex = "#141618"
+                mutedHex = "#626870"
+                ruleHex = "#DCE1E6"
+                name = "冰瓷冷白纸"
+                materialLabel = "冷白涂布画报纸"
             } else if layoutKind == .magazinePage {
                 paperHex = "#EBEEEB"
                 cardHex = "#FCFDFB"
@@ -2985,6 +3027,16 @@ public enum RealPhotoArtboardEngine {
                 name = "冷白美术纸"
                 materialLabel = "冷白棉纹美术纸"
             }
+        } else if layoutKind == .daylightEditorial {
+            // High-white coated editorial magazine stock (&Premium / Brutus aesthetic: #FAF9F6 crisp porcelain paper)
+            paperHex = "#FAF9F6"
+            cardHex = "#FFFFFF"
+            tapeHex = "#E4E2DC"
+            inkHex = "#151517"
+            mutedHex = "#6E6D6A"
+            ruleHex = "#E4E2DC"
+            name = "白瓷画报纸"
+            materialLabel = "高白涂布画报纸"
         } else if layoutKind == .colorField {
             paperHex = "#F7F4EC"
             cardHex = "#FCFBF8"
@@ -3109,15 +3161,25 @@ public enum RealPhotoArtboardEngine {
         ]
 
         var textures: [ArtboardCanvasTexture] = []
-        // Tactile warm cotton paper fiber embossing — crisp and genuinely perceptible at 1:1 without muddying the sheet
+        // Tactile paper stock embossing: Daylight Press uses clean coated porcelain stock (ultra-light fiber, zero yellow cast)
         if !spec.isDark {
-            textures.append(ArtboardCanvasTexture(
-                kind: .paperFiber,
-                intensity: 0.24,
-                color: "#766348",
-                seed: 13,
-                layer: .under
-            ))
+            if layoutKind == .daylightEditorial {
+                textures.append(ArtboardCanvasTexture(
+                    kind: .paperFiber,
+                    intensity: 0.07,
+                    color: "#B6B3AC",
+                    seed: 17,
+                    layer: .under
+                ))
+            } else {
+                textures.append(ArtboardCanvasTexture(
+                    kind: .paperFiber,
+                    intensity: 0.24,
+                    color: "#766348",
+                    seed: 13,
+                    layer: .under
+                ))
+            }
         } else if layoutKind == .atmosphericPlate {
             textures.append(ArtboardCanvasTexture(
                 kind: .paperFiber,
@@ -3129,7 +3191,7 @@ public enum RealPhotoArtboardEngine {
         }
         textures.append(ArtboardCanvasTexture(
             kind: .filmGrain,
-            intensity: (layoutKind == .cinemaSequence) ? 0.22 : (spec.isDark ? 0.18 : 0.13),
+            intensity: (layoutKind == .cinemaSequence) ? 0.22 : (layoutKind == .daylightEditorial ? 0.05 : (spec.isDark ? 0.18 : 0.13)),
             seed: 29,
             layer: .over
         ))
@@ -5111,6 +5173,348 @@ public enum RealPhotoArtboardEngine {
             nodes.append(.text(ArtboardTextNode(
                 id: fid, role: .caption, x: wallMargin, y: 1524, w: 620, h: 30,
                 text: foot, style: "micro", size: 13, align: .start, maxLines: 1
+            )))
+            textMap[fid] = .footNote
+        }
+        return BuiltLayout(nodes: nodes, photoMap: photoMap, textMap: textMap)
+    }
+
+    // ⑦ 日光画报（Daylight Press · &Premium / Brutus High-White Coated Editorial Stock）
+    // 白瓷画报纸底 (#FAF9F6) + 清朗极细排版线 + 现代衬线大标 + 克制边注（零贴纸、零花边、零手账风）
+    static func buildDaylightEditorialNodes(_ ctx: LayoutBuildContext) -> BuiltLayout {
+        var nodes: [ArtboardNode] = []
+        var photoMap: [String: String] = [:]
+        var textMap: [String: ArtboardEditableTextTarget] = [:]
+
+        let hero = ctx.heroFrame
+        let others = Array(ctx.frames.filter { $0.assetToken != hero.assetToken }.prefix(3))
+        let margin: Double = max(48.0, min(104.0, (70.0 * ctx.densityMarginScale).rounded()))
+        let innerW = canvasWidth - margin * 2
+        let softShadow = ArtboardShadow(dx: 0, dy: 8, blur: 22, color: "#000000", opacity: ctx.paletteSpec.isDark ? 0.28 : 0.05)
+
+        // Authentic right-hand header metadata (never fabricates date or software slogans)
+        let headerRightText: String = {
+            if let date = ctx.authenticDate {
+                let cal = Calendar(identifier: .gregorian)
+                let mo = cal.component(.month, from: date)
+                let day = cal.component(.day, from: date)
+                let hour = cal.component(.hour, from: date)
+                let min = cal.component(.minute, from: date)
+                if let meta = ctx.snapshot.frameLocalMetadata[hero.assetToken],
+                   let fl = meta.exifFocalLengthMm, fl >= 8, fl <= 1200
+                {
+                    return String(format: "%dmm  ·  %02d.%02d", Int(fl.rounded()), mo, day)
+                }
+                return String(format: "%02d.%02d  ·  %02d:%02d", mo, day, hour, min)
+            }
+            if let meta = ctx.snapshot.frameLocalMetadata[hero.assetToken],
+               let fl = meta.exifFocalLengthMm, fl >= 8, fl <= 1200
+            {
+                if let ap = meta.exifAperture, ap >= 0.7, ap <= 64 {
+                    let apStr = abs(ap - ap.rounded()) < 0.05 ? String(format: "f/%.0f", ap) : String(format: "f/%.1f", ap)
+                    return "\(Int(fl.rounded()))mm  ·  \(apStr)"
+                }
+                return "\(Int(fl.rounded()))mm"
+            }
+            return "DAYLIGHT PRESS"
+        }()
+
+        // Crisp top editorial running header (&Premium / Brutus magazine header rule)
+        let headerY: Double = 52.0
+        nodes.append(.text(ArtboardTextNode(
+            id: "daylight::header_left",
+            role: .label,
+            x: margin,
+            y: headerY,
+            w: innerW * 0.56,
+            h: 22,
+            text: "\(ctx.issueLabel.uppercased())  ·  DAYLIGHT",
+            style: "lockupMicro",
+            fill: "muted",
+            size: 13.0,
+            letterSpacing: 2.8,
+            align: .start,
+            vAlign: .middle,
+            maxLines: 1
+        )))
+        nodes.append(.text(ArtboardTextNode(
+            id: "daylight::header_right",
+            role: .label,
+            x: margin + innerW * 0.52,
+            y: headerY,
+            w: innerW * 0.48,
+            h: 22,
+            text: headerRightText,
+            style: "lockupMicro",
+            fill: "muted",
+            size: 13.0,
+            letterSpacing: 2.2,
+            align: .end,
+            vAlign: .middle,
+            maxLines: 1
+        )))
+        let topRuleY = headerY + 34.0
+        nodes.append(.line(ArtboardLineNode(
+            id: "daylight::top_rule",
+            opacity: 0.90,
+            role: .decor,
+            x1: margin,
+            y1: topRuleY,
+            x2: canvasWidth - margin,
+            y2: topRuleY,
+            stroke: "rule",
+            strokeWidth: 1.0
+        )))
+
+        let useVerticalTitle = ctx.preferVerticalTitle && (ctx.activeTitle != nil)
+
+        if others.isEmpty {
+            // Single-frame Daylight Editorial Plate: spacious porcelain frame + crisp rule + modern serif title & margin note below
+            let hasBottomHeadline = !useVerticalTitle && (ctx.activeTitle != nil)
+            let bottomReserve: Double = hasBottomHeadline ? 204.0 : (ctx.notesByToken[hero.assetToken] != nil || ctx.userFootNote != nil ? 128.0 : 88.0)
+            let stageTop = topRuleY + 34.0
+            let stageBottom = canvasHeight - bottomReserve
+            let stageMaxH = max(560.0, stageBottom - stageTop)
+            let rightColW: Double = useVerticalTitle ? 126.0 : 0.0
+            let availW = innerW - rightColW
+            let ar = max(0.62, min(1.85, hero.aspectRatio))
+            var pW = min(availW, ctx.layoutDensity == .airy ? 880.0 : (ctx.layoutDensity == .dense ? availW : 990.0))
+            var pH = (pW / ar).rounded()
+            if pH > stageMaxH {
+                pH = stageMaxH
+                pW = (pH * ar).rounded()
+            }
+            let pX = useVerticalTitle ? margin : ((canvasWidth - pW) * 0.5).rounded()
+            let pY = (stageTop + (stageMaxH - pH) * 0.45).rounded()
+            let heroRect = CGRect(x: pX, y: pY, width: pW, height: pH)
+            let heroId = "photo::\(hero.assetToken)"
+            photoMap[heroId] = hero.assetToken
+            nodes.append(.photo(makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx, shadow: softShadow)))
+
+            if useVerticalTitle, let title = ctx.activeTitle {
+                let tid = "poster::title"
+                let colX = heroRect.maxX + 24
+                let colW = max(72.0, canvasWidth - margin - colX)
+                nodes.append(.text(ArtboardTextNode(
+                    id: tid, role: .headline,
+                    x: colX, y: heroRect.minY, w: colW, h: min(640.0, heroRect.height),
+                    text: title, style: "galleryTitle", fill: "ink",
+                    size: min(56.0, max(38.0, colW * 0.54)),
+                    letterSpacing: 8.0, lineHeight: 1.20, align: .center, vAlign: .top,
+                    writingMode: .verticalRL, minScale: 0.60
+                )))
+                textMap[tid] = .posterTitle
+            }
+
+            // Crisp hairline rule separating plate & modern serif colophon row
+            let footerRuleY = min(canvasHeight - 156.0, heroRect.maxY + 36.0)
+            nodes.append(.line(ArtboardLineNode(
+                id: "daylight::bottom_rule",
+                opacity: 0.85,
+                role: .decor,
+                x1: margin,
+                y1: footerRuleY,
+                x2: canvasWidth - margin,
+                y2: footerRuleY,
+                stroke: "rule",
+                strokeWidth: 1.0
+            )))
+
+            if hasBottomHeadline, let title = ctx.activeTitle {
+                let tid = "poster::title"
+                let hasSideNote = (ctx.notesByToken[hero.assetToken] != nil || ctx.userFootNote != nil)
+                let titleW = hasSideNote ? (innerW * 0.62) : innerW
+                nodes.append(.text(ArtboardTextNode(
+                    id: tid, role: .headline,
+                    x: margin, y: footerRuleY + 24.0, w: titleW, h: 72.0,
+                    text: title, style: "lockupTitle", fill: "ink",
+                    size: 50.0, letterSpacing: 2.6, lineHeight: 1.12,
+                    align: .start, vAlign: .top, maxLines: 1, minScale: 0.62
+                )))
+                textMap[tid] = .posterTitle
+            }
+
+            if let hNote = ctx.notesByToken[hero.assetToken] {
+                let nid = "note::\(hero.assetToken)"
+                let noteX = hasBottomHeadline ? (margin + innerW * 0.60) : margin
+                let noteW = hasBottomHeadline ? (innerW * 0.40) : innerW
+                nodes.append(.text(ArtboardTextNode(
+                    id: nid, role: .caption,
+                    x: noteX, y: footerRuleY + (hasBottomHeadline ? 38.0 : 24.0),
+                    w: noteW, h: 42.0,
+                    text: hNote, style: "caption", fill: "muted",
+                    size: 19.0, align: hasBottomHeadline ? .end : .start,
+                    vAlign: .middle, maxLines: 1, minScale: 0.72
+                )))
+                textMap[nid] = .photoNote(assetToken: hero.assetToken)
+            }
+        } else if others.count == 1 {
+            // Two-frame Daylight Editorial Spread: crisp horizontal hero + thin rule + modern editorial title block & companion plate
+            let sub = others[0]
+            let stageTop = topRuleY + 28.0
+            let heroW = (hero.aspectRatio >= 1.10) ? innerW : min(innerW * 0.74, 780.0).rounded()
+            let heroH = max(460.0, min(720.0, (heroW / max(0.66, min(1.85, hero.aspectRatio))).rounded()))
+            let heroX = ((canvasWidth - heroW) * 0.5).rounded()
+            let heroRect = CGRect(x: heroX, y: stageTop, width: heroW, height: heroH)
+            let heroId = "photo::\(hero.assetToken)"
+            photoMap[heroId] = hero.assetToken
+            nodes.append(.photo(makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx, shadow: softShadow)))
+
+            let midRuleY = heroRect.maxY + 30.0
+            nodes.append(.line(ArtboardLineNode(
+                id: "daylight::mid_rule",
+                opacity: 0.85,
+                role: .decor,
+                x1: margin,
+                y1: midRuleY,
+                x2: canvasWidth - margin,
+                y2: midRuleY,
+                stroke: "rule",
+                strokeWidth: 1.0
+            )))
+
+            let lowerTop = midRuleY + 30.0
+            let lowerMaxH = max(360.0, 1480.0 - lowerTop)
+            let subW = max(440.0, min(innerW * 0.56, sub.aspectRatio >= 1.10 ? 580.0 : 480.0)).rounded()
+            let subH = max(320.0, min(lowerMaxH, (subW / max(0.64, min(1.75, sub.aspectRatio))).rounded()))
+            let subRect = CGRect(x: canvasWidth - margin - subW, y: lowerTop, width: subW, height: subH)
+            let sid = "photo::\(sub.assetToken)"
+            photoMap[sid] = sub.assetToken
+            nodes.append(.photo(makePrintPhotoNode(frame: sub, id: sid, rect: subRect, isHero: false, ctx: ctx, shadow: softShadow)))
+
+            let leftColW = max(280.0, subRect.minX - margin - 36.0)
+            if let title = ctx.activeTitle {
+                let tid = "poster::title"
+                if useVerticalTitle {
+                    nodes.append(.text(ArtboardTextNode(
+                        id: tid, role: .headline,
+                        x: margin, y: lowerTop, w: leftColW, h: min(440.0, subH),
+                        text: title, style: "galleryTitle", fill: "ink",
+                        size: min(50.0, max(36.0, leftColW * 0.24)),
+                        letterSpacing: 8.0, lineHeight: 1.20, align: .start, vAlign: .top,
+                        writingMode: .verticalRL, minScale: 0.62
+                    )))
+                } else {
+                    nodes.append(.text(ArtboardTextNode(
+                        id: tid, role: .headline,
+                        x: margin, y: lowerTop + 8.0, w: leftColW, h: 164.0,
+                        text: title, style: "lockupTitle", fill: "ink",
+                        size: 46.0, letterSpacing: 2.4, lineHeight: 1.18,
+                        align: .start, vAlign: .top, maxLines: 2, minScale: 0.62
+                    )))
+                }
+                textMap[tid] = .posterTitle
+            }
+            if let hNote = ctx.notesByToken[hero.assetToken] {
+                let nid = "note::\(hero.assetToken)"
+                nodes.append(.text(ArtboardTextNode(
+                    id: nid, role: .caption,
+                    x: margin, y: max(lowerTop + 188.0, subRect.maxY - 64.0),
+                    w: leftColW, h: 40.0, text: hNote, style: "caption", fill: "muted",
+                    size: 18.0, align: .start, maxLines: 2, minScale: 0.72
+                )))
+                textMap[nid] = .photoNote(assetToken: hero.assetToken)
+            }
+            if let sNote = ctx.notesByToken[sub.assetToken] {
+                let nid = "note::\(sub.assetToken)"
+                nodes.append(.text(ArtboardTextNode(
+                    id: nid, role: .caption,
+                    x: subRect.minX, y: subRect.maxY + 12.0,
+                    w: subRect.width, h: 34.0, text: sNote, style: "caption", fill: "muted",
+                    size: 18.0, align: .end, maxLines: 1, minScale: 0.72
+                )))
+                textMap[nid] = .photoNote(assetToken: sub.assetToken)
+            }
+        } else {
+            // 3-4 Frame Daylight Editorial Grid: crisp header + modern serif headline + hero + fine divider + aligned companion row
+            var cursorY = topRuleY + 24.0
+            if !useVerticalTitle, let title = ctx.activeTitle {
+                let tid = "poster::title"
+                nodes.append(.text(ArtboardTextNode(
+                    id: tid, role: .headline,
+                    x: margin, y: cursorY, w: innerW, h: 66.0,
+                    text: title, style: "lockupTitle", fill: "ink",
+                    size: 48.0, letterSpacing: 2.6, lineHeight: 1.12,
+                    align: .start, vAlign: .middle, maxLines: 1, minScale: 0.62
+                )))
+                textMap[tid] = .posterTitle
+                cursorY += 80.0
+            }
+
+            let rightColW: Double = useVerticalTitle ? 116.0 : 0.0
+            let heroAreaW = innerW - rightColW
+            let heroW = (hero.aspectRatio >= 1.10) ? heroAreaW : min(heroAreaW * 0.76, 780.0).rounded()
+            let heroH = max(440.0, min(700.0, (heroW / max(0.65, min(1.80, hero.aspectRatio))).rounded()))
+            let heroX = useVerticalTitle ? margin : ((canvasWidth - heroW) * 0.5).rounded()
+            let heroRect = CGRect(x: heroX, y: cursorY, width: heroW, height: heroH)
+            let heroId = "photo::\(hero.assetToken)"
+            photoMap[heroId] = hero.assetToken
+            nodes.append(.photo(makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx, shadow: softShadow)))
+
+            if useVerticalTitle, let title = ctx.activeTitle {
+                let tid = "poster::title"
+                let colX = heroRect.maxX + 20
+                let colW = max(72.0, canvasWidth - margin - colX)
+                nodes.append(.text(ArtboardTextNode(
+                    id: tid, role: .headline,
+                    x: colX, y: heroRect.minY, w: colW, h: min(560.0, heroRect.height),
+                    text: title, style: "galleryTitle", fill: "ink",
+                    size: min(52.0, max(36.0, colW * 0.52)),
+                    letterSpacing: 8.0, lineHeight: 1.2, align: .center, vAlign: .top,
+                    writingMode: .verticalRL, minScale: 0.60
+                )))
+                textMap[tid] = .posterTitle
+            }
+
+            let dividerY = heroRect.maxY + 22.0
+            nodes.append(.line(ArtboardLineNode(
+                id: "daylight::grid_rule",
+                opacity: 0.80,
+                role: .decor,
+                x1: margin,
+                y1: dividerY,
+                x2: canvasWidth - margin,
+                y2: dividerY,
+                stroke: "rule",
+                strokeWidth: 0.9
+            )))
+
+            let gap: Double = max(16.0, (20.0 * ctx.densityMarginScale).rounded())
+            let (rowRects, rawH) = computeProportionalRow(
+                frames: others, x: margin, totalWidth: innerW, gap: gap, minHeight: 220, maxHeight: 380
+            )
+            let rowY = dividerY + 22.0
+            let finalH = min(rawH, max(200.0, 1480.0 - rowY)).rounded()
+            for (idx, sub) in others.enumerated() where idx < rowRects.count {
+                let r0 = rowRects[idx]
+                let sRect = CGRect(x: r0.minX, y: rowY, width: r0.width, height: finalH)
+                let sid = "photo::\(sub.assetToken)"
+                photoMap[sid] = sub.assetToken
+                nodes.append(.photo(makePrintPhotoNode(frame: sub, id: sid, rect: sRect, isHero: false, ctx: ctx, shadow: softShadow)))
+                if let sNote = ctx.notesByToken[sub.assetToken] {
+                    let nid = "note::\(sub.assetToken)"
+                    nodes.append(.text(ArtboardTextNode(
+                        id: nid, role: .caption, x: sRect.minX, y: sRect.maxY + 10,
+                        w: sRect.width, h: 34, text: sNote, style: "caption", fill: "muted", size: 17, maxLines: 1, minScale: 0.70
+                    )))
+                    textMap[nid] = .photoNote(assetToken: sub.assetToken)
+                }
+            }
+            if let hNote = ctx.notesByToken[hero.assetToken] {
+                let nid = "note::\(hero.assetToken)"
+                nodes.append(.text(ArtboardTextNode(
+                    id: nid, role: .caption, x: margin, y: dividerY - 20,
+                    w: innerW, h: 20, text: hNote, style: "micro11", fill: "muted", size: 13, align: .end, maxLines: 1, minScale: 0.72
+                )))
+                textMap[nid] = .photoNote(assetToken: hero.assetToken)
+            }
+        }
+
+        if let foot = ctx.userFootNote {
+            let fid = "poster::footnote"
+            nodes.append(.text(ArtboardTextNode(
+                id: fid, role: .caption, x: margin, y: 1528, w: innerW, h: 28,
+                text: foot, style: "micro", fill: "muted", size: 13, align: .start, maxLines: 1
             )))
             textMap[fid] = .footNote
         }

@@ -6,40 +6,65 @@ import CoreText
 import CoreVideo
 import Foundation
 
-/// Pure on-device offline 4-second darkroom reveal & book-flip vertical video exporter (1080×1920, 30fps, H.264 `.mp4`).
-/// Zero network calls, zero raw pixels leave device, strict per-frame `autoreleasepool` memory recycling.
+/// Pure on-device offline 5.8-second glassine-unveil & tactile paper-turn vertical video exporter
+/// (1080×1920, 30fps, 174 frames, H.264 + optional procedural offline AAC paper-sound ASMR track).
+/// Zero network calls, zero raw pixels leave device, zero software banner ads, strict per-frame `autoreleasepool` recycling.
 public enum FolioRevealVideoExporter {
-    public struct ExportConfiguration: Sendable, Equatable {
+    public struct ExportConfiguration: Sendable, Equatable, Hashable {
         public let width: Int
         public let height: Int
         public let fps: Int32
         public let durationSeconds: Double
         public let bitRate: Int
+        /// When true (default), places a subtle copper micro-stamp (`No.00X · 零印` + 0.75pt hairline)
+        /// in the bottom-right corner of the closing hold. When false, emits zero brand marks across all frames.
+        public let includeMicroStamp: Bool
+        /// When true (default), synthesizes an offline physical paper-turn ASMR AAC audio track (~ -18 LUFS).
+        /// When false, writes a pure video-only silent MP4.
+        public let includePaperAudio: Bool
+        public let audioSampleRate: Double
+        public let audioBitRate: Int
 
         public static let standardVertical = ExportConfiguration(
             width: 1080,
             height: 1920,
             fps: 30,
-            durationSeconds: 4.20,
-            bitRate: 12_000_000
+            durationSeconds: 5.80,
+            bitRate: 12_000_000,
+            includeMicroStamp: true,
+            includePaperAudio: true,
+            audioSampleRate: 44_100,
+            audioBitRate: 128_000
         )
 
         public var totalFrames: Int {
             max(1, Int((durationSeconds * Double(fps)).rounded()))
         }
 
+        public var optionsSignature: String {
+            "w=\(width)|h=\(height)|fps=\(fps)|dur=\(String(format: "%.2f", durationSeconds))|ms=\(includeMicroStamp ? 1 : 0)|pa=\(includePaperAudio ? 1 : 0)"
+        }
+
         public init(
             width: Int = 1080,
             height: Int = 1920,
             fps: Int32 = 30,
-            durationSeconds: Double = 4.20,
-            bitRate: Int = 12_000_000
+            durationSeconds: Double = 5.80,
+            bitRate: Int = 12_000_000,
+            includeMicroStamp: Bool = true,
+            includePaperAudio: Bool = true,
+            audioSampleRate: Double = 44_100,
+            audioBitRate: Int = 128_000
         ) {
             self.width = width
             self.height = height
             self.fps = fps
             self.durationSeconds = durationSeconds
             self.bitRate = bitRate
+            self.includeMicroStamp = includeMicroStamp
+            self.includePaperAudio = includePaperAudio
+            self.audioSampleRate = audioSampleRate
+            self.audioBitRate = audioBitRate
         }
     }
 
@@ -51,6 +76,9 @@ public enum FolioRevealVideoExporter {
         public let durationSeconds: Double
         public let frameCount: Int
         public let fileSizeBytes: Int64
+        public let hasAudioTrack: Bool
+        public let includeMicroStamp: Bool
+        public let includePaperAudio: Bool
     }
 
     public enum ExportError: LocalizedError, Sendable {
@@ -60,44 +88,45 @@ public enum FolioRevealVideoExporter {
         case writerSetupFailed(String)
         case pixelBufferPoolUnavailable
         case frameAppendFailed(String)
+        case audioAppendFailed(String)
         case finishWritingFailed(String)
 
         public var errorDescription: String? {
             switch self {
             case .noRenderablePages:
-                return "当前作品暂时无法生成短视频画面，请确认照片可读取后重试。"
+                return "当前作品暂时无法生成翻书短片，请确认照片可读取后重试。"
             case .missingPhotoAsset(let pageNumber):
-                return "第 \(pageNumber) 页存在缺失或无法解码的原图，已中止导出 4 秒短片。"
+                return "第 \(pageNumber) 页存在缺失或无法解码的原图，已中止导出翻书短片。"
             case .pageRenderFailed(let pageNumber):
-                return "第 \(pageNumber) 页严格渲染失败，已中止导出 4 秒短片。"
+                return "第 \(pageNumber) 页严格渲染失败，已中止导出翻书短片。"
             case .writerSetupFailed(let reason):
-                return "短视频编码器初始化失败：\(reason)"
+                return "短片编码器初始化失败：\(reason)"
             case .pixelBufferPoolUnavailable:
                 return "无法申请视频帧缓冲区，请稍后重试。"
             case .frameAppendFailed(let reason):
                 return "写入视频帧失败：\(reason)"
+            case .audioAppendFailed(let reason):
+                return "写入纸声音轨失败：\(reason)"
             case .finishWritingFailed(let reason):
-                return "完成封装短视频失败：\(reason)"
+                return "完成封装短片失败：\(reason)"
             }
         }
     }
 
     private struct StoryboardAssets {
         let cover: CGImage
+        let coverGlassineBlur: CGImage
         let spread: CGImage
         let spreadIsWide: Bool
-        let spreadLabel: String
         let featurePage: CGImage
-        let featureLabel: String
-        let colophonPage: CGImage?
+        let finalePage: CGImage
         let issueLabel: String
-        let editionLabel: String
-        let title: String
+        let title: String?
     }
 
     // MARK: - Public Entry Point
 
-    /// Renders a 4.2s 1080×1920 H.264 `.mp4` darkroom reveal & book-flip reel completely offline.
+    /// Renders a 5.8s 1080×1920 H.264 (+ optional offline AAC paper-turn audio) `.mp4` reel completely offline.
     public static func exportRevealVideo(
         from snapshot: FolioSnapshot,
         configuration: ExportConfiguration = .standardVertical,
@@ -178,8 +207,8 @@ public enum FolioRevealVideoExporter {
             ],
         ]
 
-        let writerInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
-        writerInput.expectsMediaDataInRealTime = false
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+        videoInput.expectsMediaDataInRealTime = false
 
         let pixelBufferAttrs: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
@@ -189,15 +218,72 @@ public enum FolioRevealVideoExporter {
             kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
         ]
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(
-            assetWriterInput: writerInput,
+            assetWriterInput: videoInput,
             sourcePixelBufferAttributes: pixelBufferAttrs
         )
 
-        guard writer.canAdd(writerInput) else {
+        guard writer.canAdd(videoInput) else {
             removeTemporaryArtifacts()
             throw ExportError.writerSetupFailed("无法挂载视频输入轨道")
         }
-        writer.add(writerInput)
+        writer.add(videoInput)
+
+        // Optional offline procedural AAC stereo paper-sound ASMR track (zero BGM, zero permissions)
+        let audioSampleRate = max(22_050, Int(configuration.audioSampleRate.rounded()))
+        let audioChannelCount = 2
+        var audioInput: AVAssetWriterInput?
+        var audioFormatDesc: CMAudioFormatDescription?
+        var synthesizedInterleavedPCM: [Int16] = []
+
+        if configuration.includePaperAudio {
+            let audioSettings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: Double(audioSampleRate),
+                AVNumberOfChannelsKey: audioChannelCount,
+                AVEncoderBitRateKey: configuration.audioBitRate,
+            ]
+            let aInput = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+            aInput.expectsMediaDataInRealTime = false
+            guard writer.canAdd(aInput) else {
+                removeTemporaryArtifacts()
+                throw ExportError.writerSetupFailed("无法挂载纸声音频轨道")
+            }
+            writer.add(aInput)
+
+            var asbd = AudioStreamBasicDescription(
+                mSampleRate: Double(audioSampleRate),
+                mFormatID: kAudioFormatLinearPCM,
+                mFormatFlags: kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
+                mBytesPerPacket: UInt32(audioChannelCount * MemoryLayout<Int16>.size),
+                mFramesPerPacket: 1,
+                mBytesPerFrame: UInt32(audioChannelCount * MemoryLayout<Int16>.size),
+                mChannelsPerFrame: UInt32(audioChannelCount),
+                mBitsPerChannel: 16,
+                mReserved: 0
+            )
+            var desc: CMAudioFormatDescription?
+            let status = CMAudioFormatDescriptionCreate(
+                allocator: kCFAllocatorDefault,
+                asbd: &asbd,
+                layoutSize: 0,
+                layout: nil,
+                magicCookieSize: 0,
+                magicCookie: nil,
+                extensions: nil,
+                formatDescriptionOut: &desc
+            )
+            guard status == noErr, let validDesc = desc else {
+                removeTemporaryArtifacts()
+                throw ExportError.writerSetupFailed("无法初始化纸声音频格式描述")
+            }
+            audioInput = aInput
+            audioFormatDesc = validDesc
+            synthesizedInterleavedPCM = synthesizePaperASMRTrack(
+                durationSeconds: Double(configuration.totalFrames) / Double(configuration.fps),
+                sampleRate: audioSampleRate,
+                channels: audioChannelCount
+            )
+        }
 
         guard !Task.isCancelled else {
             removeTemporaryArtifacts()
@@ -212,6 +298,10 @@ public enum FolioRevealVideoExporter {
 
         let totalFrames = configuration.totalFrames
         let fps = configuration.fps
+        let totalAudioFrames = synthesizedInterleavedPCM.count / audioChannelCount
+        var frameIdx = 0
+        var writtenAudioFrames = 0
+        let audioChunkFrames = 2048
 
         do {
             guard let pool = adaptor.pixelBufferPool else {
@@ -221,24 +311,34 @@ public enum FolioRevealVideoExporter {
             let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
             let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
 
-            for frameIdx in 0..<totalFrames {
-                try Task.checkCancellation()
-
-                var waitSpins = 0
-                while !writerInput.isReadyForMoreMediaData {
-                    try Task.checkCancellation()
-                    if writer.status == .failed || writer.status == .cancelled {
-                        throw ExportError.frameAppendFailed(writer.error?.localizedDescription ?? "编码器中断")
+            func appendOneAudioChunk() throws {
+                guard let aInput = audioInput, let aDesc = audioFormatDesc else { return }
+                let count = min(audioChunkFrames, totalAudioFrames - writtenAudioFrames)
+                guard count > 0 else { return }
+                let appendErr: ExportError? = autoreleasepool {
+                    guard let sampleBuffer = makePCMAudioSampleBuffer(
+                        pcm: synthesizedInterleavedPCM,
+                        frameOffset: writtenAudioFrames,
+                        frameCount: count,
+                        channels: audioChannelCount,
+                        sampleRate: audioSampleRate,
+                        formatDescription: aDesc
+                    ) else {
+                        return .audioAppendFailed("无法创建音频采样缓冲")
                     }
-                    waitSpins += 1
-                    if waitSpins > 2500 {
-                        throw ExportError.frameAppendFailed("视频编码器等待超时")
+                    if !aInput.append(sampleBuffer) {
+                        return .audioAppendFailed(writer.error?.localizedDescription ?? "audio append 返回 false")
                     }
-                    try await Task.sleep(nanoseconds: 4_000_000)
+                    return nil
                 }
+                if let appendErr {
+                    throw appendErr
+                }
+                writtenAudioFrames += count
+            }
 
-                try Task.checkCancellation()
-
+            func appendOneVideoFrame() throws {
+                let currentFrame = frameIdx
                 let appendError: ExportError? = autoreleasepool {
                     var pixelBufferOpt: CVPixelBuffer?
                     let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pixelBufferOpt)
@@ -272,17 +372,18 @@ public enum FolioRevealVideoExporter {
                     ctx.setAllowsFontSmoothing(true)
                     ctx.setShouldSmoothFonts(true)
 
-                    let timeSeconds = Double(frameIdx) / Double(fps)
+                    let timeSeconds = Double(currentFrame) / Double(fps)
                     drawFrame(
                         in: ctx,
                         size: CGSize(width: configuration.width, height: configuration.height),
                         time: timeSeconds,
-                        duration: configuration.durationSeconds,
+                        duration: Double(totalFrames) / Double(fps),
                         storyboard: storyboard,
+                        includeMicroStamp: configuration.includeMicroStamp,
                         colorSpace: colorSpace
                     )
 
-                    let presentationTime = CMTime(value: CMTimeValue(frameIdx), timescale: fps)
+                    let presentationTime = CMTime(value: CMTimeValue(currentFrame), timescale: fps)
                     if !adaptor.append(pixelBuffer, withPresentationTime: presentationTime) {
                         return .frameAppendFailed(writer.error?.localizedDescription ?? "append 返回 false")
                     }
@@ -292,10 +393,63 @@ public enum FolioRevealVideoExporter {
                 if let appendError {
                     throw appendError
                 }
+                frameIdx += 1
+            }
+
+            // Deadlock-free interleaved dual-track pump: always feeds whichever unfinished track is ready,
+            // prioritizes the track behind in presentation time, and marks each input finished immediately
+            // when its samples complete so AVAssetWriter muxer never stalls waiting for the other track.
+            var videoFinished = false
+            var audioFinished = (audioInput == nil)
+            var idleSpins = 0
+            while !videoFinished || !audioFinished {
+                try Task.checkCancellation()
+                if writer.status == .failed || writer.status == .cancelled {
+                    throw ExportError.frameAppendFailed(writer.error?.localizedDescription ?? "编码器中断")
+                }
+
+                if !videoFinished && frameIdx >= totalFrames {
+                    videoInput.markAsFinished()
+                    videoFinished = true
+                    continue
+                }
+                if !audioFinished && writtenAudioFrames >= totalAudioFrames {
+                    audioInput?.markAsFinished()
+                    audioFinished = true
+                    continue
+                }
+
+                let videoReady = !videoFinished && videoInput.isReadyForMoreMediaData
+                let audioReady = !audioFinished && (audioInput?.isReadyForMoreMediaData ?? false)
+
+                if !videoReady && !audioReady {
+                    idleSpins += 1
+                    if idleSpins > 4000 {
+                        throw ExportError.frameAppendFailed("视频编码器等待超时(v=\(frameIdx)/\(totalFrames),a=\(writtenAudioFrames)/\(totalAudioFrames))")
+                    }
+                    try await Task.sleep(nanoseconds: 2_000_000)
+                    continue
+                }
+                idleSpins = 0
+
+                if videoReady && audioReady {
+                    let videoPTS = Double(frameIdx) / Double(fps)
+                    let audioPTS = Double(writtenAudioFrames) / Double(audioSampleRate)
+                    if audioPTS <= videoPTS {
+                        try appendOneAudioChunk()
+                    } else {
+                        try appendOneVideoFrame()
+                    }
+                } else if audioReady {
+                    try appendOneAudioChunk()
+                } else if videoReady {
+                    try appendOneVideoFrame()
+                }
             }
 
             try Task.checkCancellation()
-            writerInput.markAsFinished()
+            if !videoFinished { videoInput.markAsFinished() }
+            if !audioFinished { audioInput?.markAsFinished() }
             await writer.finishWriting()
 
             if Task.isCancelled {
@@ -314,7 +468,7 @@ public enum FolioRevealVideoExporter {
         let sizeBytes = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
         guard sizeBytes > 0 else {
             removeTemporaryArtifacts()
-            throw ExportError.finishWritingFailed("生成的短视频文件为空")
+            throw ExportError.finishWritingFailed("生成的短片文件为空")
         }
 
         return ExportResult(
@@ -324,11 +478,14 @@ public enum FolioRevealVideoExporter {
             fps: fps,
             durationSeconds: Double(totalFrames) / Double(fps),
             frameCount: totalFrames,
-            fileSizeBytes: sizeBytes
+            fileSizeBytes: sizeBytes,
+            hasAudioTrack: configuration.includePaperAudio,
+            includeMicroStamp: configuration.includeMicroStamp,
+            includePaperAudio: configuration.includePaperAudio
         )
     }
 
-    // MARK: - Storyboard Asset Resolution (100% On-Device)
+    // MARK: - Storyboard Asset Resolution (100% On-Device, Zero Colophon / Zero Ad Leakage)
 
     private static func buildStoryboardAssets(
         from snapshot: FolioSnapshot,
@@ -336,15 +493,17 @@ public enum FolioRevealVideoExporter {
         imageProvider: ((String) -> CGImage?)?
     ) throws -> StoryboardAssets {
         let draft = snapshot.resolvedArtboardDraft()
-        let pack = draft.stylePack ?? FolioStylePack.inferred(from: draft.layoutKind)
         let issueLabel = snapshot.formattedIssueNumber
-        let resolvedTitle: String = {
+        let resolvedTitle: String? = {
             let custom = draft.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !custom.isEmpty { return custom }
             let anchor = snapshot.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !anchor.isEmpty { return anchor }
             let snapTitle = snapshot.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            return snapTitle.isEmpty ? "零印私人画刊" : snapTitle
+            if !snapTitle.isEmpty && snapTitle != "这组照片" && snapTitle != "零印私人画刊" {
+                return snapTitle
+            }
+            return nil
         }()
 
         // Strictly respect current publishMode & active selection (single-poster mode never pulls unselected pool photos)
@@ -380,33 +539,31 @@ public enum FolioRevealVideoExporter {
                 assetStore: assetStore,
                 imageProvider: imageProvider
             )
+            let coverBlur = makeGlassineFrostedCopy(of: coverCG)
 
-            // 2. Colophon page (last page if colophon) — strict render if present
-            var colophonCG: CGImage?
-            var colophonIdx: Int?
-            if let lastIdx = outputs.indices.last,
-               outputs[lastIdx].document.direction.axes.layout == "colophon"
-                || outputs[lastIdx].document.id.contains("_colophon_")
-            {
-                colophonIdx = lastIdx
-                colophonCG = try renderOutputStrict(
-                    outputs[lastIdx],
-                    pageNumber: lastIdx + 1,
-                    scale: 1.0,
-                    assetStore: assetStore,
-                    imageProvider: imageProvider
-                )
-            }
+            // Identify colophon index so we NEVER include the software spec-table colophon inside the viral reel!
+            let colophonIdx: Int? = {
+                if let lastIdx = outputs.indices.last,
+                   outputs[lastIdx].document.direction.axes.layout == "colophon"
+                    || outputs[lastIdx].document.id.contains("_colophon_")
+                {
+                    return lastIdx
+                }
+                return nil
+            }()
 
-            // 3. Best spread (prefer real cross-spread pair; otherwise compose 2 interior pages side-by-side with spine shadow)
+            // Photographic interior pages only (excluding cover & colophon)
+            let photoInteriorIndices = outputs.indices.filter { $0 != 0 && $0 != colophonIdx }
+
+            // 2. Best spread (prefer real cross-spread pair; otherwise compose 2 interior pages side-by-side with spine shadow)
             var spreadCG: CGImage?
             var spreadIsWide = false
-            var spreadLabel = "SPREAD · 02–03"
             var usedSpreadIndices = Set<Int>()
 
             for item in contactItems {
                 if case .crossSpreadPair(let leftIdx, let rightIdx, _) = item,
-                   leftIdx < outputs.count, rightIdx < outputs.count
+                   leftIdx < outputs.count, rightIdx < outputs.count,
+                   leftIdx != colophonIdx, rightIdx != colophonIdx
                 {
                     let leftImg = try renderOutputStrict(
                         outputs[leftIdx],
@@ -431,18 +588,16 @@ public enum FolioRevealVideoExporter {
                     }
                     spreadCG = merged
                     spreadIsWide = true
-                    spreadLabel = String(format: "SPREAD · %02d–%02d", leftIdx + 1, rightIdx + 1)
                     usedSpreadIndices.insert(leftIdx)
                     usedSpreadIndices.insert(rightIdx)
                     break
                 }
             }
 
-            let nonCoverNonColophonIndices = outputs.indices.filter { $0 != 0 && $0 != colophonIdx }
             if spreadCG == nil {
-                if nonCoverNonColophonIndices.count >= 2 {
-                    let lIdx = nonCoverNonColophonIndices[0]
-                    let rIdx = nonCoverNonColophonIndices[1]
+                if photoInteriorIndices.count >= 2 {
+                    let lIdx = photoInteriorIndices[0]
+                    let rIdx = photoInteriorIndices[1]
                     let lImg = try renderOutputStrict(
                         outputs[lIdx],
                         pageNumber: lIdx + 1,
@@ -466,10 +621,9 @@ public enum FolioRevealVideoExporter {
                     }
                     spreadCG = merged
                     spreadIsWide = true
-                    spreadLabel = String(format: "SPREAD · %02d–%02d", lIdx + 1, rIdx + 1)
                     usedSpreadIndices.insert(lIdx)
                     usedSpreadIndices.insert(rIdx)
-                } else if let firstInner = nonCoverNonColophonIndices.first {
+                } else if let firstInner = photoInteriorIndices.first {
                     let img = try renderOutputStrict(
                         outputs[firstInner],
                         pageNumber: firstInner + 1,
@@ -479,18 +633,31 @@ public enum FolioRevealVideoExporter {
                     )
                     spreadCG = img
                     spreadIsWide = false
-                    spreadLabel = String(format: "PAGE · %02d", firstInner + 1)
                     usedSpreadIndices.insert(firstInner)
                 }
             }
 
-            // 4. Feature highlight page (distinct from cover & spread if possible)
-            let featureIdx = nonCoverNonColophonIndices.last(where: { !usedSpreadIndices.contains($0) })
-                ?? nonCoverNonColophonIndices.last
-                ?? 0
+            // 3. Finale closing hero plate (last photographic interior page, NEVER colophon!)
+            let finaleIdx = photoInteriorIndices.last ?? 0
+            let finaleCG: CGImage = (finaleIdx == 0)
+                ? coverCG
+                : try renderOutputStrict(
+                    outputs[finaleIdx],
+                    pageNumber: finaleIdx + 1,
+                    scale: 1.0,
+                    assetStore: assetStore,
+                    imageProvider: imageProvider
+                )
+
+            // 4. Feature inner highlight plate (prefer distinct from cover, spread, and finale when available)
+            let featureIdx = photoInteriorIndices.first(where: { !usedSpreadIndices.contains($0) && $0 != finaleIdx })
+                ?? photoInteriorIndices.first(where: { $0 != finaleIdx })
+                ?? finaleIdx
             let featureCG: CGImage
             if featureIdx == 0 {
                 featureCG = coverCG
+            } else if featureIdx == finaleIdx {
+                featureCG = finaleCG
             } else {
                 featureCG = try renderOutputStrict(
                     outputs[featureIdx],
@@ -500,18 +667,15 @@ public enum FolioRevealVideoExporter {
                     imageProvider: imageProvider
                 )
             }
-            let featureLabel = String(format: "PAGE · %02d / %02d", featureIdx + 1, outputs.count)
 
             return StoryboardAssets(
                 cover: coverCG,
+                coverGlassineBlur: coverBlur,
                 spread: spreadCG ?? coverCG,
                 spreadIsWide: spreadIsWide,
-                spreadLabel: spreadLabel,
                 featurePage: featureCG,
-                featureLabel: featureLabel,
-                colophonPage: colophonCG,
+                finalePage: finaleCG,
                 issueLabel: issueLabel,
-                editionLabel: pack.displayName,
                 title: resolvedTitle
             )
         }
@@ -525,9 +689,9 @@ public enum FolioRevealVideoExporter {
             assetStore: assetStore,
             imageProvider: imageProvider
         )
+        let coverBlur = makeGlassineFrostedCopy(of: coverCG)
 
         // Build an alternate plate strictly from the publish-scoped snapshot & selected poster tokens
-        // (never from the unscoped full snapshot, so <=4 eligible photos cannot backfill unselected pool frames)
         let altSnapshot: FolioSnapshot = {
             var copy = resolvedScope.scopedSnapshot
             copy.curatedArtboardDeck = nil
@@ -577,16 +741,26 @@ public enum FolioRevealVideoExporter {
 
         return StoryboardAssets(
             cover: coverCG,
+            coverGlassineBlur: coverBlur,
             spread: spreadCG,
             spreadIsWide: spreadCG.width > spreadCG.height,
-            spreadLabel: "SPREAD · 01–02",
             featurePage: altCG,
-            featureLabel: "EDITION · \(pack.displayName)",
-            colophonPage: nil,
+            finalePage: coverCG,
             issueLabel: issueLabel,
-            editionLabel: pack.displayName,
             title: resolvedTitle
         )
+    }
+
+    private static func makeGlassineFrostedCopy(of image: CGImage) -> CGImage {
+        let ciImage = CIImage(cgImage: image)
+        let extent = ciImage.extent
+        let clamped = ciImage.clampedToExtent()
+        guard let blur = CIFilter(name: "CIGaussianBlur") else { return image }
+        blur.setValue(clamped, forKey: kCIInputImageKey)
+        blur.setValue(9.5, forKey: kCIInputRadiusKey)
+        guard let blurred = blur.outputImage?.cropped(to: extent) else { return image }
+        let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+        return ciContext.createCGImage(blurred, from: extent) ?? image
     }
 
     private static func renderOutputStrict(
@@ -653,7 +827,7 @@ public enum FolioRevealVideoExporter {
         return false
     }
 
-    // MARK: - Editorial 3-Act Frame Renderer (1080×1920, Restrained Darkroom Rhythm)
+    // MARK: - 5.8s Pure Paper-Only Frame Renderer (Zero Headers, Zero Footers, Zero Ad Boxes)
 
     private static func drawFrame(
         in ctx: CGContext,
@@ -661,117 +835,198 @@ public enum FolioRevealVideoExporter {
         time t: Double,
         duration: Double,
         storyboard: StoryboardAssets,
+        includeMicroStamp: Bool,
         colorSpace: CGColorSpace
     ) {
         let w = size.width
         let h = size.height
+        // Normalize timeline smoothly if custom short durations are passed in unit tests
+        let s = max(0.01, duration / 5.80)
+        let nt = t / s // normalized timeline in [0.00, 5.80]
 
-        // 1. Matte darkroom backdrop (#0B0B0C) with subtle warm darkroom studio vignette
-        let bgColor = makeColor(hex: "#0B0B0C", alpha: 1.0, in: colorSpace)
-        ctx.setFillColor(bgColor)
+        // 1. Clean studio charcoal backdrop (#0B0B0C) with restrained soft center glow
+        ctx.setFillColor(makeColor(hex: "#0B0B0C", alpha: 1.0, in: colorSpace))
         ctx.fill(CGRect(origin: .zero, size: size))
 
         let glowColors = [
-            makeColor(hex: "#191614", alpha: 0.72, in: colorSpace),
+            makeColor(hex: "#191715", alpha: 0.62, in: colorSpace),
             makeColor(hex: "#0B0B0C", alpha: 0.0, in: colorSpace),
         ] as CFArray
         if let radial = CGGradient(colorsSpace: colorSpace, colors: glowColors, locations: [0.0, 1.0]) {
             ctx.drawRadialGradient(
                 radial,
-                startCenter: CGPoint(x: w * 0.5, y: h * 0.54),
-                startRadius: 20,
-                endCenter: CGPoint(x: w * 0.5, y: h * 0.54),
-                endRadius: w * 0.88,
+                startCenter: CGPoint(x: w * 0.5, y: h * 0.52),
+                startRadius: 24,
+                endCenter: CGPoint(x: w * 0.5, y: h * 0.52),
+                endRadius: w * 0.90,
                 options: [.drawsAfterEndLocation]
             )
         }
 
-        // Top subtle archival header (fades in smoothly 0.00s -> 0.30s, stays restrained throughout)
-        let headerAlpha = smoothstep(0.0, 0.30, t)
-        drawTopHeader(
-            in: ctx,
-            canvasSize: size,
-            issueLabel: storyboard.issueLabel,
-            editionLabel: storyboard.editionLabel,
-            alpha: headerAlpha,
-            colorSpace: colorSpace
-        )
+        // Immersive full-stage portrait folio card (880×1173 centered cleanly with generous gallery breathing room)
+        let portraitW: CGFloat = 880
+        let portraitH: CGFloat = (portraitW * 4.0 / 3.0).rounded() // 1173
+        let portraitTopY: CGFloat = ((h - portraitH) * 0.5).rounded()
 
-        // Subtle footer rule & progress filament
-        let progress = max(0.0, min(1.0, t / max(0.1, duration)))
-        drawFooterFilament(
-            in: ctx,
-            canvasSize: size,
-            progress: progress,
-            alpha: headerAlpha,
-            colorSpace: colorSpace
-        )
-
-        // Stage card metrics (portrait 3:4 card centered in safe zone)
-        let portraitCardW: CGFloat = 820
-        let portraitCardH: CGFloat = portraitCardW * 4.0 / 3.0 // 1093.33
-        let portraitCardOriginY: CGFloat = (h - portraitCardH) * 0.5 - 12 // slightly below visual center in top-down coords
-
-        // Act 1: 0.00s – 1.04s -> Darkroom developing reveal of the Cover
-        if t < 1.04 {
-            let developT = smoothstep(0.05, 0.92, t)
-            let scale = 0.955 + 0.045 * easeOutCubic(min(1.0, t / 1.04))
-            let cardW = portraitCardW * scale
-            let cardH = portraitCardH * scale
+        // ACT 1: 0.00s – 0.70s -> Translucent Glassine Vellum Unveil (First frame immediately shows cover tone + copper No.00X)
+        if nt < 0.70 {
+            let openP = easeInOutCubic(nt / 0.70)
+            let scale = 0.985 + 0.015 * easeOutCubic(nt / 0.70)
+            let cardW = (portraitW * scale).rounded()
+            let cardH = (portraitH * scale).rounded()
             let cardRect = topDownRect(
-                x: (w - cardW) * 0.5,
-                y: portraitCardOriginY + (portraitCardH - cardH) * 0.5,
+                x: ((w - cardW) * 0.5).rounded(),
+                y: portraitTopY + ((portraitH - cardH) * 0.5).rounded(),
                 w: cardW,
                 h: cardH,
                 canvasH: h
             )
 
-            // Darkroom chemical bath glow underneath card as it emerges
-            let paperBaseAlpha = 0.25 + 0.75 * developT
-            drawCardShadow(in: ctx, rect: cardRect, opacity: 0.55 * paperBaseAlpha, colorSpace: colorSpace)
-
-            // Subtle darkroom warm-copper paper tray before image fully develops
+            // Crisp underlying real cover (100% opaque from frame 0 — never black, never blank white!)
+            drawCardShadow(in: ctx, rect: cardRect, opacity: 0.56, colorSpace: colorSpace)
             ctx.saveGState()
-            ctx.setFillColor(makeColor(hex: "#161412", alpha: paperBaseAlpha, in: colorSpace))
-            ctx.fill(cardRect)
-            ctx.restoreGState()
-
-            // Cover emerging smoothly from darkroom tray (never pure black at 0.3s)
-            let imageAlpha = 0.24 + 0.76 * developT
-            ctx.saveGState()
-            ctx.setAlpha(imageAlpha)
             ctx.draw(storyboard.cover, in: cardRect)
-            // Subtle warm copper developing veil fading away as chemical development settles
-            let veilAlpha = (1.0 - developT) * 0.34
-            if veilAlpha > 0.005 {
-                ctx.setBlendMode(.multiply)
-                ctx.setFillColor(makeColor(hex: "#C5986B", alpha: veilAlpha, in: colorSpace))
-                ctx.fill(cardRect)
-            }
             ctx.restoreGState()
 
-            drawHairlineBorder(in: ctx, rect: cardRect, alpha: 0.22 * paperBaseAlpha, colorSpace: colorSpace)
-            drawStageCaption(
-                in: ctx,
-                canvasSize: size,
-                text: "COVER  ·  \(storyboard.issueLabel)",
-                alpha: smoothstep(0.18, 0.55, t),
-                colorSpace: colorSpace
-            )
+            // Sliding translucent glassine paper sheet peeling smoothly to the left
+            let slideOffset = cardW * CGFloat(openP) * 1.06
+            let veilAlpha = CGFloat(max(0.0, 1.0 - smoothstep(0.76, 1.0, openP)))
+            if veilAlpha > 0.005 {
+                let sheetRect = CGRect(
+                    x: cardRect.minX - slideOffset,
+                    y: cardRect.minY,
+                    width: cardRect.width,
+                    height: cardRect.height
+                )
+                let visibleGlassineRect = sheetRect.intersection(cardRect)
+                if !visibleGlassineRect.isNull && visibleGlassineRect.width > 1.0 {
+                    // Subtle cast shadow to the right of the glassine sheet's trailing edge
+                    let edgeShadowW = min(38.0, cardRect.maxX - visibleGlassineRect.maxX)
+                    if edgeShadowW > 1.0 {
+                        let shadowRect = CGRect(
+                            x: visibleGlassineRect.maxX,
+                            y: cardRect.minY,
+                            width: edgeShadowW,
+                            height: cardRect.height
+                        )
+                        drawLinearShadow(
+                            in: ctx,
+                            rect: shadowRect,
+                            startAlpha: 0.18 * veilAlpha,
+                            endAlpha: 0.0,
+                            colorSpace: colorSpace
+                        )
+                    }
+
+                    ctx.saveGState()
+                    ctx.clip(to: visibleGlassineRect)
+
+                    // Frosted translucent optical transmission of the real cover beneath the vellum
+                    ctx.setAlpha(0.86 * veilAlpha)
+                    ctx.draw(storyboard.coverGlassineBlur, in: cardRect)
+
+                    // Warm translucent glassine paper film (#F5F2EB) so cover image tones softly shine through
+                    let glassineFillColors = [
+                        makeColor(hex: "#F6F3EC", alpha: 0.56 * veilAlpha, in: colorSpace),
+                        makeColor(hex: "#F1ECE2", alpha: 0.62 * veilAlpha, in: colorSpace),
+                        makeColor(hex: "#F7F5F0", alpha: 0.52 * veilAlpha, in: colorSpace),
+                    ] as CFArray
+                    if let grad = CGGradient(colorsSpace: colorSpace, colors: glassineFillColors, locations: [0.0, 0.55, 1.0]) {
+                        ctx.drawLinearGradient(
+                            grad,
+                            start: CGPoint(x: sheetRect.minX, y: sheetRect.maxY),
+                            end: CGPoint(x: sheetRect.maxX, y: sheetRect.minY),
+                            options: []
+                        )
+                    }
+
+                    // Delicate right-edge paper sheen along the glassine border
+                    let sheenRect = CGRect(x: sheetRect.maxX - 18, y: sheetRect.minY, width: 18, height: sheetRect.height)
+                    let sheenColors = [
+                        makeColor(hex: "#FFFFFF", alpha: 0.0, in: colorSpace),
+                        makeColor(hex: "#FFFFFF", alpha: 0.28 * veilAlpha, in: colorSpace),
+                    ] as CFArray
+                    if let sheenGrad = CGGradient(colorsSpace: colorSpace, colors: sheenColors, locations: [0.0, 1.0]) {
+                        ctx.drawLinearGradient(
+                            sheenGrad,
+                            start: CGPoint(x: sheenRect.minX, y: sheenRect.midY),
+                            end: CGPoint(x: sheenRect.maxX, y: sheenRect.midY),
+                            options: []
+                        )
+                    }
+                    ctx.setFillColor(makeColor(hex: "#FFFFFF", alpha: 0.42 * veilAlpha, in: colorSpace))
+                    ctx.fill(CGRect(x: sheetRect.maxX - 1.5, y: sheetRect.minY, width: 1.5, height: sheetRect.height))
+
+                    // Copper italic issue mark (`No.00X`) printed delicately on the glassine sheet (zero app name/ads)
+                    let copperTextAlpha = CGFloat(max(0.0, 1.0 - smoothstep(0.42, 0.88, openP)))
+                    if copperTextAlpha > 0.01 {
+                        let textCenterX = sheetRect.midX
+                        let issueTopY = portraitTopY + cardH * 0.42
+                        drawTextCenteredAtX(
+                            in: ctx,
+                            text: storyboard.issueLabel,
+                            fontName: "InstrumentSerif-Italic",
+                            fallbackSize: 78,
+                            size: 78,
+                            color: makeColor(hex: "#A8743E", alpha: 0.92 * copperTextAlpha, in: colorSpace),
+                            tracking: -1.0,
+                            centerX: textCenterX,
+                            topDownCenterY: issueTopY,
+                            canvasSize: size
+                        )
+                        if let title = storyboard.title, !title.isEmpty {
+                            drawTextCenteredAtX(
+                                in: ctx,
+                                text: title,
+                                fontName: "SongtiSC-Regular",
+                                fallbackSize: 28,
+                                size: 28,
+                                color: makeColor(hex: "#3E3832", alpha: 0.78 * copperTextAlpha, in: colorSpace),
+                                tracking: 5.0,
+                                centerX: textCenterX,
+                                topDownCenterY: issueTopY + 72,
+                                canvasSize: size
+                            )
+                        }
+                    }
+
+                    ctx.restoreGState()
+                }
+            }
+
+            drawHairlineBorder(in: ctx, rect: cardRect, alpha: 0.20, colorSpace: colorSpace)
             return
         }
 
-        // Act 2A: 1.04s – 1.54s -> Tactile Book Flip from Cover to Open Spread
-        if t < 1.54 {
-            let flipP = smoothstep(1.04, 1.54, t)
+        // ACT 2A: 0.70s – 1.45s -> Pure Cover Breathing Showcase (Zero headers, zero footers)
+        if nt < 1.45 {
+            let localP = (nt - 0.70) / 0.75
+            let scale = 1.0 + 0.010 * easeInOutSine(localP)
+            let cardW = (portraitW * scale).rounded()
+            let cardH = (portraitH * scale).rounded()
+            let cardRect = topDownRect(
+                x: ((w - cardW) * 0.5).rounded(),
+                y: portraitTopY + ((portraitH - cardH) * 0.5).rounded(),
+                w: cardW,
+                h: cardH,
+                canvasH: h
+            )
+            drawCardShadow(in: ctx, rect: cardRect, opacity: 0.56, colorSpace: colorSpace)
+            ctx.draw(storyboard.cover, in: cardRect)
+            drawHairlineBorder(in: ctx, rect: cardRect, alpha: 0.20, colorSpace: colorSpace)
+            return
+        }
+
+        // ACT 2B: 1.45s – 1.95s -> Tactile Book-Page Turn from Cover to Open Spread
+        if nt < 1.95 {
+            let flipP = smoothstep(1.45, 1.95, nt)
             let spreadRect = computeSpreadPresentationRect(
                 canvasSize: size,
                 isWide: storyboard.spreadIsWide,
                 panProgress: 0.0
             )
-            // Expand open spread smoothly from portrait book width to full open-spread width as cover folds open
             let openEase = easeOutCubic(flipP)
-            let revealedW = portraitCardW + (spreadRect.frame.width - portraitCardW) * openEase
+            let revealedW = portraitW + (spreadRect.frame.width - portraitW) * openEase
             let revealedFrame = CGRect(
                 x: spreadRect.frame.midX - revealedW * 0.5,
                 y: spreadRect.frame.minY,
@@ -779,32 +1034,28 @@ public enum FolioRevealVideoExporter {
                 height: spreadRect.frame.height
             )
 
-            // Underlying open spread emerging smoothly as cover lifts
-            drawCardShadow(in: ctx, rect: revealedFrame, opacity: 0.52 * smoothstep(0.10, 0.85, flipP), colorSpace: colorSpace)
+            drawCardShadow(in: ctx, rect: revealedFrame, opacity: 0.54 * smoothstep(0.08, 0.85, flipP), colorSpace: colorSpace)
             drawClippedSpread(
                 in: ctx,
                 image: storyboard.spread,
                 frame: revealedFrame,
                 imageRect: spreadRect.imageRect,
-                alpha: 0.45 + 0.55 * flipP,
+                alpha: 0.48 + 0.52 * flipP,
                 colorSpace: colorSpace
             )
 
-            // Turning cover leaf folding toward left book spine
             let foldProgress = easeInOutCubic(flipP)
             let visibleWidthFactor = max(0.0, cos(foldProgress * .pi * 0.5))
             if visibleWidthFactor > 0.01 {
-                let leafW = portraitCardW * visibleWidthFactor
-                let leafX = (w - portraitCardW) * 0.5
+                let leafW = portraitW * visibleWidthFactor
+                let leafX = (w - portraitW) * 0.5
                 let leafRect = topDownRect(
                     x: leafX,
-                    y: portraitCardOriginY,
+                    y: portraitTopY,
                     w: leafW,
-                    h: portraitCardH,
+                    h: portraitH,
                     canvasH: h
                 )
-
-                // Cast dynamic soft page-turn shadow to the right of the turning edge
                 let castShadowW = min(220, 40 + 180 * sin(foldProgress * .pi))
                 let castRect = CGRect(x: leafRect.maxX, y: leafRect.minY, width: castShadowW, height: leafRect.height)
                 drawLinearShadow(
@@ -814,39 +1065,27 @@ public enum FolioRevealVideoExporter {
                     endAlpha: 0.0,
                     colorSpace: colorSpace
                 )
-
                 ctx.saveGState()
                 ctx.setAlpha(max(0.0, 1.0 - smoothstep(0.80, 1.0, flipP)))
                 ctx.draw(storyboard.cover, in: leafRect)
-                // Darken turning cover slightly as angle increases away from studio light
-                ctx.setFillColor(makeColor(hex: "#0B0B0C", alpha: 0.36 * foldProgress, in: colorSpace))
+                ctx.setFillColor(makeColor(hex: "#0B0B0C", alpha: 0.34 * foldProgress, in: colorSpace))
                 ctx.fill(leafRect)
-                // Fine warm edge highlight along the turning paper edge
                 ctx.setFillColor(makeColor(hex: "#F4F2ED", alpha: 0.28 * sin(foldProgress * .pi), in: colorSpace))
                 ctx.fill(CGRect(x: max(leafRect.minX, leafRect.maxX - 3), y: leafRect.minY, width: 3, height: leafRect.height))
                 ctx.restoreGState()
             }
-
-            drawStageCaption(
-                in: ctx,
-                canvasSize: size,
-                text: storyboard.spreadLabel,
-                alpha: smoothstep(0.20, 0.90, flipP),
-                colorSpace: colorSpace
-            )
             return
         }
 
-        // Act 2B: 1.54s – 2.48s -> Open Cross-Spread Showcase with Calm Breathing Push & Spine Shadow (Zero Edge Cropping)
-        if t < 2.48 {
-            let localP = (t - 1.54) / (2.48 - 1.54)
+        // ACT 2C: 1.95s – 3.15s -> Open Cross-Spread Showcase (Pure Paper Surface, Full Width, Zero Cropping)
+        if nt < 3.15 {
+            let localP = (nt - 1.95) / 1.20
             let easedPan = easeInOutSine(localP)
             let spreadRect = computeSpreadPresentationRect(
                 canvasSize: size,
                 isWide: storyboard.spreadIsWide,
                 panProgress: easedPan
             )
-
             drawCardShadow(in: ctx, rect: spreadRect.frame, opacity: 0.58, colorSpace: colorSpace)
             drawClippedSpread(
                 in: ctx,
@@ -856,28 +1095,19 @@ public enum FolioRevealVideoExporter {
                 alpha: 1.0,
                 colorSpace: colorSpace
             )
-            drawHairlineBorder(in: ctx, rect: spreadRect.frame, alpha: 0.24, colorSpace: colorSpace)
-
-            drawStageCaption(
-                in: ctx,
-                canvasSize: size,
-                text: storyboard.spreadLabel,
-                alpha: 1.0,
-                colorSpace: colorSpace
-            )
+            drawHairlineBorder(in: ctx, rect: spreadRect.frame, alpha: 0.22, colorSpace: colorSpace)
             return
         }
 
-        // Act 2C: 2.48s – 3.04s -> Clean Page Turn to Feature Inner Plate
-        if t < 3.04 {
-            let localT = t - 2.48
-            let turnP = smoothstep(0.0, 0.28, localT)
-            let settleScale = 0.985 + 0.015 * easeOutCubic(min(1.0, localT / 0.56))
-            let cardW = portraitCardW * settleScale
-            let cardH = portraitCardH * settleScale
+        // ACT 2D: 3.15s – 3.60s -> Page Turn from Open Spread to Feature Plate
+        if nt < 3.60 {
+            let turnP = smoothstep(3.15, 3.60, nt)
+            let settleScale = 0.988 + 0.012 * easeOutCubic(turnP)
+            let cardW = (portraitW * settleScale).rounded()
+            let cardH = (portraitH * settleScale).rounded()
             let cardRect = topDownRect(
-                x: (w - cardW) * 0.5,
-                y: portraitCardOriginY + (portraitCardH - cardH) * 0.5,
+                x: ((w - cardW) * 0.5).rounded(),
+                y: portraitTopY + ((portraitH - cardH) * 0.5).rounded(),
                 w: cardW,
                 h: cardH,
                 canvasH: h
@@ -885,12 +1115,11 @@ public enum FolioRevealVideoExporter {
 
             drawCardShadow(in: ctx, rect: cardRect, opacity: 0.56 * (0.45 + 0.55 * turnP), colorSpace: colorSpace)
             ctx.saveGState()
-            ctx.setAlpha(0.25 + 0.75 * turnP)
+            ctx.setAlpha(0.28 + 0.72 * turnP)
             ctx.draw(storyboard.featurePage, in: cardRect)
             ctx.restoreGState()
-            drawHairlineBorder(in: ctx, rect: cardRect, alpha: 0.22 * turnP, colorSpace: colorSpace)
+            drawHairlineBorder(in: ctx, rect: cardRect, alpha: 0.20 * turnP, colorSpace: colorSpace)
 
-            // Outgoing spread folding cleanly out on left spine during first 0.28s
             if turnP < 0.99 {
                 let fold = easeInOutCubic(turnP)
                 let spreadRect = computeSpreadPresentationRect(
@@ -910,59 +1139,102 @@ public enum FolioRevealVideoExporter {
                     ctx.setAlpha(1.0 - fold)
                     ctx.clip(to: foldFrame)
                     ctx.draw(storyboard.spread, in: spreadRect.imageRect)
-                    ctx.setFillColor(makeColor(hex: "#0B0B0C", alpha: 0.35 * fold, in: colorSpace))
+                    ctx.setFillColor(makeColor(hex: "#0B0B0C", alpha: 0.34 * fold, in: colorSpace))
                     ctx.fill(foldFrame)
                     ctx.restoreGState()
                 }
             }
-
-            drawStageCaption(
-                in: ctx,
-                canvasSize: size,
-                text: storyboard.featureLabel,
-                alpha: smoothstep(0.10, 0.30, localT),
-                colorSpace: colorSpace
-            )
             return
         }
 
-        // Act 3A: 3.04s – 3.16s -> Crisp Darkroom Dip-to-Black Transition (Zero Ghosted Double-Text Overlap)
-        if t < 3.16 {
-            let dipP = (t - 3.04) / 0.12
-            if dipP < 0.5 {
-                let fadeOut = 1.0 - (dipP * 2.0)
-                let prevRect = topDownRect(
-                    x: (w - portraitCardW) * 0.5,
-                    y: portraitCardOriginY,
-                    w: portraitCardW,
-                    h: portraitCardH,
+        // ACT 2E: 3.60s – 4.55s -> Pure Feature Plate Hold with Gentle Breathing Push
+        if nt < 4.55 {
+            let localP = (nt - 3.60) / 0.95
+            let scale = 1.0 + 0.010 * easeInOutSine(localP)
+            let cardW = (portraitW * scale).rounded()
+            let cardH = (portraitH * scale).rounded()
+            let cardRect = topDownRect(
+                x: ((w - cardW) * 0.5).rounded(),
+                y: portraitTopY + ((portraitH - cardH) * 0.5).rounded(),
+                w: cardW,
+                h: cardH,
+                canvasH: h
+            )
+            drawCardShadow(in: ctx, rect: cardRect, opacity: 0.56, colorSpace: colorSpace)
+            ctx.draw(storyboard.featurePage, in: cardRect)
+            drawHairlineBorder(in: ctx, rect: cardRect, alpha: 0.20, colorSpace: colorSpace)
+            return
+        }
+
+        // ACT 2F: 4.55s – 4.90s -> Smooth Tactile Leaf Turn into Closing Hero / Finale Plate
+        if nt < 4.90 {
+            let turnP = smoothstep(4.55, 4.90, nt)
+            let cardRect = topDownRect(
+                x: ((w - portraitW) * 0.5).rounded(),
+                y: portraitTopY,
+                w: portraitW,
+                h: portraitH,
+                canvasH: h
+            )
+            drawCardShadow(in: ctx, rect: cardRect, opacity: 0.56, colorSpace: colorSpace)
+            ctx.draw(storyboard.finalePage, in: cardRect)
+            drawHairlineBorder(in: ctx, rect: cardRect, alpha: 0.20, colorSpace: colorSpace)
+
+            let fold = easeInOutCubic(turnP)
+            let leafW = portraitW * max(0.0, cos(fold * .pi * 0.5))
+            if leafW > 2 {
+                let leafRect = topDownRect(
+                    x: ((w - portraitW) * 0.5).rounded(),
+                    y: portraitTopY,
+                    w: leafW,
+                    h: portraitH,
                     canvasH: h
                 )
-                ctx.saveGState()
-                ctx.setAlpha(fadeOut)
-                ctx.draw(storyboard.featurePage, in: prevRect)
-                ctx.restoreGState()
-            } else {
-                let fadeIn = (dipP - 0.5) * 2.0
-                drawFinaleColophonAct(
+                let castW = min(180, 32 + 148 * sin(fold * .pi))
+                drawLinearShadow(
                     in: ctx,
-                    canvasSize: size,
-                    storyboard: storyboard,
-                    alpha: fadeIn,
+                    rect: CGRect(x: leafRect.maxX, y: leafRect.minY, width: castW, height: leafRect.height),
+                    startAlpha: 0.36 * (1.0 - fold * 0.5),
+                    endAlpha: 0.0,
                     colorSpace: colorSpace
                 )
+                ctx.saveGState()
+                ctx.setAlpha(max(0.0, 1.0 - smoothstep(0.78, 1.0, turnP)))
+                ctx.draw(storyboard.featurePage, in: leafRect)
+                ctx.setFillColor(makeColor(hex: "#0B0B0C", alpha: 0.30 * fold, in: colorSpace))
+                ctx.fill(leafRect)
+                ctx.restoreGState()
             }
             return
         }
 
-        // Act 3B: 3.16s – 4.20s -> Colophon & Developing Copper Zero-Byte Seal Steady Finale (1.04s crystal-clear hold)
-        drawFinaleColophonAct(
-            in: ctx,
-            canvasSize: size,
-            storyboard: storyboard,
-            alpha: 1.0,
-            colorSpace: colorSpace
+        // ACT 3: 4.90s – 5.80s -> Clean Finale Hold on Closing Photo Plate + Optional Subtle Bottom-Right Micro-Stamp
+        let holdP = min(1.0, max(0.0, (nt - 4.90) / 0.90))
+        let scale = 0.996 + 0.004 * easeOutCubic(holdP)
+        let cardW = (portraitW * scale).rounded()
+        let cardH = (portraitH * scale).rounded()
+        let cardRect = topDownRect(
+            x: ((w - cardW) * 0.5).rounded(),
+            y: portraitTopY + ((portraitH - cardH) * 0.5).rounded(),
+            w: cardW,
+            h: cardH,
+            canvasH: h
         )
+
+        drawCardShadow(in: ctx, rect: cardRect, opacity: 0.58, colorSpace: colorSpace)
+        ctx.draw(storyboard.finalePage, in: cardRect)
+        drawHairlineBorder(in: ctx, rect: cardRect, alpha: 0.22, colorSpace: colorSpace)
+
+        if includeMicroStamp {
+            let stampAlpha = CGFloat(smoothstep(4.94, 5.26, nt))
+            drawCornerMicroStamp(
+                in: ctx,
+                canvasSize: size,
+                issueLabel: storyboard.issueLabel,
+                alpha: stampAlpha,
+                colorSpace: colorSpace
+            )
+        }
     }
 
     // MARK: - Sub-Drawing Primitives
@@ -977,30 +1249,30 @@ public enum FolioRevealVideoExporter {
 
         if isWide {
             // Exact 3:2 aspect ratio matching 2400×1600 spreads with subtle breathing scale (zero edge/folio clipping)
-            let baseW: CGFloat = 984
-            let baseH: CGFloat = baseW / 1.50 // 656
-            let breathScale = 0.985 + 0.025 * CGFloat(max(0.0, min(1.0, panProgress)))
+            let baseW: CGFloat = 1008
+            let baseH: CGFloat = (baseW / 1.50).rounded() // 672
+            let breathScale = 0.988 + 0.020 * CGFloat(max(0.0, min(1.0, panProgress)))
             let frameW = (baseW * breathScale).rounded()
             let frameH = (baseH * breathScale).rounded()
             let frameRect = topDownRect(
-                x: (w - frameW) * 0.5,
-                y: (h - frameH) * 0.5 - 8,
+                x: ((w - frameW) * 0.5).rounded(),
+                y: ((h - frameH) * 0.5).rounded(),
                 w: frameW,
                 h: frameH,
                 canvasH: h
             )
             return (frameRect, frameRect)
         } else {
-            let frameW: CGFloat = 820
-            let frameH: CGFloat = frameW * 4.0 / 3.0
+            let frameW: CGFloat = 880
+            let frameH: CGFloat = (frameW * 4.0 / 3.0).rounded()
             let frameRect = topDownRect(
-                x: (w - frameW) * 0.5,
-                y: (h - frameH) * 0.5 - 12,
+                x: ((w - frameW) * 0.5).rounded(),
+                y: ((h - frameH) * 0.5).rounded(),
                 w: frameW,
                 h: frameH,
                 canvasH: h
             )
-            let scale = 1.0 + 0.025 * CGFloat(panProgress)
+            let scale = 1.0 + 0.020 * CGFloat(panProgress)
             let drawW = frameW * scale
             let drawH = frameH * scale
             let imageRect = CGRect(
@@ -1046,254 +1318,55 @@ public enum FolioRevealVideoExporter {
         ctx.restoreGState()
     }
 
-    private static func drawFinaleColophonAct(
-        in ctx: CGContext,
-        canvasSize: CGSize,
-        storyboard: StoryboardAssets,
-        alpha: CGFloat,
-        colorSpace: CGColorSpace
-    ) {
-        let w = canvasSize.width
-        let h = canvasSize.height
-
-        ctx.saveGState()
-        ctx.setAlpha(alpha)
-
-        if let colophonCG = storyboard.colophonPage {
-            // Render the authentic Colophon page card prominently in the upper-center gallery zone
-            let cardW: CGFloat = 710
-            let cardH: CGFloat = cardW * 4.0 / 3.0 // 946.67
-            let cardTopY: CGFloat = 310
-            let cardRect = topDownRect(
-                x: (w - cardW) * 0.5,
-                y: cardTopY,
-                w: cardW,
-                h: cardH,
-                canvasH: h
-            )
-            drawCardShadow(in: ctx, rect: cardRect, opacity: 0.56, colorSpace: colorSpace)
-            ctx.draw(colophonCG, in: cardRect)
-            drawHairlineBorder(in: ctx, rect: cardRect, alpha: 0.30, colorSpace: colorSpace)
-
-            // Developing Copper Zero-Byte Seal Box anchored crisply below the colophon card
-            drawCopperSealBox(
-                in: ctx,
-                canvasSize: canvasSize,
-                topY: cardTopY + cardH + 64,
-                colorSpace: colorSpace
-            )
-        } else {
-            // Editorial Darkroom Typography Finale when no standalone colophon plate exists
-            let copper = makeColor(hex: "#D9A066", alpha: 1.0, in: colorSpace)
-            let ink = makeColor(hex: "#F4F2ED", alpha: 1.0, in: colorSpace)
-            let muted = makeColor(hex: "#A8A49E", alpha: 1.0, in: colorSpace)
-
-            drawCenteredText(
-                in: ctx,
-                text: storyboard.issueLabel,
-                fontName: "InstrumentSerif-Italic",
-                fallbackSize: 132,
-                size: 132,
-                color: ink,
-                tracking: -1.5,
-                topDownCenterY: 640,
-                canvasSize: canvasSize
-            )
-
-            drawCenteredText(
-                in: ctx,
-                text: storyboard.title,
-                fontName: "SourceHanSerifSC-Heavy",
-                fallbackSize: 44,
-                size: 44,
-                color: ink,
-                tracking: 5.0,
-                topDownCenterY: 790,
-                canvasSize: canvasSize
-            )
-
-            drawCenteredText(
-                in: ctx,
-                text: "\(storyboard.editionLabel)  ·  本机暗房离线付印",
-                fontName: "PingFangSC-Regular",
-                fallbackSize: 24,
-                size: 24,
-                color: muted,
-                tracking: 3.0,
-                topDownCenterY: 868,
-                canvasSize: canvasSize
-            )
-
-            // Hairline copper divider
-            let ruleRect = topDownRect(x: w * 0.5 - 120, y: 954, w: 240, h: 1.5, canvasH: h)
-            ctx.setFillColor(copper)
-            ctx.fill(ruleRect)
-
-            drawCopperSealBox(
-                in: ctx,
-                canvasSize: canvasSize,
-                topY: 1030,
-                colorSpace: colorSpace
-            )
-        }
-
-        ctx.restoreGState()
-    }
-
-    private static func drawCopperSealBox(
-        in ctx: CGContext,
-        canvasSize: CGSize,
-        topY: CGFloat,
-        colorSpace: CGColorSpace
-    ) {
-        let w = canvasSize.width
-        let h = canvasSize.height
-        let boxW: CGFloat = 820
-        let boxH: CGFloat = 158
-        let rect = topDownRect(x: (w - boxW) * 0.5, y: topY, w: boxW, h: boxH, canvasH: h)
-
-        let copper = makeColor(hex: "#D9A066", alpha: 1.0, in: colorSpace)
-        let copperSoft = makeColor(hex: "#D9A066", alpha: 0.10, in: colorSpace)
-        let muted = makeColor(hex: "#B5AFA6", alpha: 0.92, in: colorSpace)
-
-        ctx.saveGState()
-        ctx.setFillColor(copperSoft)
-        ctx.fill(rect)
-        ctx.setStrokeColor(copper)
-        ctx.setLineWidth(1.8)
-        ctx.stroke(rect)
-        // Inner fine framing rule for press-edition feel
-        ctx.setStrokeColor(makeColor(hex: "#D9A066", alpha: 0.35, in: colorSpace))
-        ctx.setLineWidth(0.9)
-        ctx.stroke(rect.insetBy(dx: 7, dy: 7))
-        ctx.restoreGState()
-
-        drawCenteredText(
-            in: ctx,
-            text: "本刊原图 0 字节离机印制 · FolioZero",
-            fontName: "SourceHanSerifSC-Heavy",
-            fallbackSize: 30,
-            size: 30,
-            color: copper,
-            tracking: 2.2,
-            topDownCenterY: topY + 58,
-            canvasSize: canvasSize
-        )
-
-        drawCenteredText(
-            in: ctx,
-            text: "ZERO BYTES OFF-DEVICE  ·  PRINTED LOCALLY",
-            fontName: "JetBrainsMono-Medium",
-            fallbackSize: 16,
-            size: 16,
-            color: muted,
-            tracking: 3.2,
-            topDownCenterY: topY + 110,
-            canvasSize: canvasSize
-        )
-    }
-
-    private static func drawTopHeader(
+    /// Subtle bottom-right copper micro-stamp (`No.00X · 零印` + 0.75pt hairline). Zero box, zero banner, toggleable off.
+    private static func drawCornerMicroStamp(
         in ctx: CGContext,
         canvasSize: CGSize,
         issueLabel: String,
-        editionLabel: String,
         alpha: CGFloat,
         colorSpace: CGColorSpace
     ) {
         guard alpha > 0.01 else { return }
         let w = canvasSize.width
         let h = canvasSize.height
-        let copper = makeColor(hex: "#D9A066", alpha: alpha, in: colorSpace)
-        let muted = makeColor(hex: "#9E9B95", alpha: 0.85 * alpha, in: colorSpace)
+        let rightEdge = w - 68.0
+        let textTopY = h - 98.0
 
-        drawCenteredText(
-            in: ctx,
-            text: "零 · 印   FOLIOZERO   ·   \(issueLabel.uppercased())",
-            fontName: "JetBrainsMono-Medium",
-            fallbackSize: 21,
-            size: 21,
-            color: copper,
-            tracking: 3.8,
-            topDownCenterY: 164,
-            canvasSize: canvasSize
+        let stampText = "\(issueLabel)  ·  零印"
+        let font = resolveCTFont(preferredName: "JetBrainsMono-Medium", size: 20, fallbackSize: 20)
+        let copper = makeColor(hex: "#D9A066", alpha: 0.84 * alpha, in: colorSpace)
+        let attrs: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): copper,
+            NSAttributedString.Key(kCTKernAttributeName as String): CGFloat(2.2),
+        ]
+        let attrStr = NSAttributedString(string: stampText, attributes: attrs)
+        let line = CTLineCreateWithAttributedString(attrStr)
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var leading: CGFloat = 0
+        let lineWidth = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+
+        // 0.75pt hairline (1.5px @ 1080p) right above the micro-stamp, right-aligned
+        let ruleW = max(56.0, min(140.0, lineWidth * 0.42))
+        let ruleRect = topDownRect(
+            x: rightEdge - ruleW,
+            y: textTopY - 22.0,
+            w: ruleW,
+            h: 1.5,
+            canvasH: h
         )
-
-        drawCenteredText(
-            in: ctx,
-            text: editionLabel,
-            fontName: "PingFangSC-Regular",
-            fallbackSize: 20,
-            size: 20,
-            color: muted,
-            tracking: 4.5,
-            topDownCenterY: 208,
-            canvasSize: canvasSize
-        )
-
-        let ruleRect = topDownRect(x: w * 0.5 - 160, y: 244, w: 320, h: 1.0, canvasH: h)
         ctx.saveGState()
-        ctx.setFillColor(makeColor(hex: "#D9A066", alpha: 0.32 * alpha, in: colorSpace))
+        ctx.setFillColor(makeColor(hex: "#D9A066", alpha: 0.62 * alpha, in: colorSpace))
         ctx.fill(ruleRect)
+
+        let cgCenterY = h - textTopY
+        let baselineY = cgCenterY - (ascent - descent) * 0.5
+        let originX = rightEdge - lineWidth
+        ctx.textMatrix = .identity
+        ctx.textPosition = CGPoint(x: originX, y: baselineY)
+        CTLineDraw(line, ctx)
         ctx.restoreGState()
-    }
-
-    private static func drawStageCaption(
-        in ctx: CGContext,
-        canvasSize: CGSize,
-        text: String,
-        alpha: CGFloat,
-        colorSpace: CGColorSpace
-    ) {
-        guard alpha > 0.01 else { return }
-        let color = makeColor(hex: "#A8A49E", alpha: 0.86 * alpha, in: colorSpace)
-        drawCenteredText(
-            in: ctx,
-            text: text,
-            fontName: "JetBrainsMono-Medium",
-            fallbackSize: 19,
-            size: 19,
-            color: color,
-            tracking: 3.4,
-            topDownCenterY: 1628,
-            canvasSize: canvasSize
-        )
-    }
-
-    private static func drawFooterFilament(
-        in ctx: CGContext,
-        canvasSize: CGSize,
-        progress: Double,
-        alpha: CGFloat,
-        colorSpace: CGColorSpace
-    ) {
-        guard alpha > 0.01 else { return }
-        let w = canvasSize.width
-        let h = canvasSize.height
-        let trackW: CGFloat = 460
-        let trackX = (w - trackW) * 0.5
-        let trackY: CGFloat = 1712
-
-        ctx.saveGState()
-        ctx.setFillColor(makeColor(hex: "#2C2C30", alpha: 0.72 * alpha, in: colorSpace))
-        ctx.fill(topDownRect(x: trackX, y: trackY, w: trackW, h: 2.0, canvasH: h))
-
-        let activeW = trackW * CGFloat(max(0.0, min(1.0, progress)))
-        ctx.setFillColor(makeColor(hex: "#D9A066", alpha: 0.88 * alpha, in: colorSpace))
-        ctx.fill(topDownRect(x: trackX, y: trackY, w: activeW, h: 2.0, canvasH: h))
-        ctx.restoreGState()
-
-        drawCenteredText(
-            in: ctx,
-            text: "DARKROOM PRINT  ·  0 BYTES OFF-DEVICE",
-            fontName: "JetBrainsMono-Regular",
-            fallbackSize: 15,
-            size: 15,
-            color: makeColor(hex: "#7E7A74", alpha: 0.85 * alpha, in: colorSpace),
-            tracking: 3.0,
-            topDownCenterY: 1756,
-            canvasSize: canvasSize
-        )
     }
 
     private static func drawCardShadow(
@@ -1353,7 +1426,7 @@ public enum FolioRevealVideoExporter {
         }
     }
 
-    private static func drawCenteredText(
+    private static func drawTextCenteredAtX(
         in ctx: CGContext,
         text: String,
         fontName: String,
@@ -1361,6 +1434,7 @@ public enum FolioRevealVideoExporter {
         size: CGFloat,
         color: CGColor,
         tracking: CGFloat,
+        centerX: CGFloat,
         topDownCenterY: CGFloat,
         canvasSize: CGSize
     ) {
@@ -1379,7 +1453,7 @@ public enum FolioRevealVideoExporter {
 
         let cgCenterY = canvasSize.height - topDownCenterY
         let baselineY = cgCenterY - (ascent - descent) * 0.5
-        let originX = (canvasSize.width - lineWidth) * 0.5
+        let originX = centerX - lineWidth * 0.5
 
         ctx.saveGState()
         ctx.textMatrix = .identity
@@ -1396,6 +1470,269 @@ public enum FolioRevealVideoExporter {
         }
         return CTFontCreateUIFontForLanguage(.system, fallbackSize, nil)
             ?? CTFontCreateWithName("HelveticaNeue" as CFString, fallbackSize, nil)
+    }
+
+    // MARK: - Procedural Pure-Offline Paper ASMR Audio Synthesizer (Zero BGM, Zero Network, ~ -18 LUFS)
+
+    private struct BiquadFilter {
+        let b0: Double
+        let b1: Double
+        let b2: Double
+        let a1: Double
+        let a2: Double
+        var z1: Double = 0
+        var z2: Double = 0
+
+        static func bandPass(sampleRate: Double, centerHz: Double, q: Double) -> BiquadFilter {
+            let w0 = 2.0 * .pi * centerHz / sampleRate
+            let alpha = sin(w0) / (2.0 * max(0.2, q))
+            let a0 = 1.0 + alpha
+            return BiquadFilter(
+                b0: alpha / a0,
+                b1: 0.0,
+                b2: -alpha / a0,
+                a1: (-2.0 * cos(w0)) / a0,
+                a2: (1.0 - alpha) / a0
+            )
+        }
+
+        static func lowPass(sampleRate: Double, cutoffHz: Double, q: Double = 0.707) -> BiquadFilter {
+            let w0 = 2.0 * .pi * cutoffHz / sampleRate
+            let cosW0 = cos(w0)
+            let alpha = sin(w0) / (2.0 * max(0.2, q))
+            let a0 = 1.0 + alpha
+            return BiquadFilter(
+                b0: ((1.0 - cosW0) * 0.5) / a0,
+                b1: (1.0 - cosW0) / a0,
+                b2: ((1.0 - cosW0) * 0.5) / a0,
+                a1: (-2.0 * cosW0) / a0,
+                a2: (1.0 - alpha) / a0
+            )
+        }
+
+        mutating func process(_ x: Double) -> Double {
+            let y = b0 * x + z1
+            z1 = b1 * x - a1 * y + z2
+            z2 = b2 * x - a2 * y
+            return y
+        }
+    }
+
+    /// Synthesizes gentle, organic physical paper sounds aligned to the 5.8s visual storyboard:
+    /// 1) 0.02–0.68s translucent glassine unveil slide (silky airy mid-high fiber brush, panning right -> left)
+    /// 2) 1.44–1.96s cover thick cotton-paper page turn + soft page-settle thump
+    /// 3) 3.14–3.60s spread thick cotton-paper page turn + soft settle
+    /// 4) 4.54–4.96s closing page gentle leaf settle -> calm studio silence
+    /// Mastered to roughly -18.5 LUFS (soft-limited well below -3 dBFS, zero hiss floor, zero clicks).
+    private static func synthesizePaperASMRTrack(
+        durationSeconds: Double,
+        sampleRate: Int,
+        channels: Int
+    ) -> [Int16] {
+        let totalFrames = max(1, Int((durationSeconds * Double(sampleRate)).rounded()))
+        let sr = Double(sampleRate)
+        let s = max(0.01, durationSeconds / 5.80)
+
+        var leftBuf = [Double](repeating: 0.0, count: totalFrames)
+        var rightBuf = [Double](repeating: 0.0, count: totalFrames)
+
+        var rngState: UInt64 = 0x5EED_F010_2026_A1B2
+        @inline(__always) func nextWhite() -> Double {
+            rngState ^= rngState << 13
+            rngState ^= rngState >> 7
+            rngState ^= rngState << 17
+            // Map to [-1, 1] with triangular PDF smoothing (less harsh than raw uniform white noise)
+            let u1 = Double(rngState & 0xFFFF_FFFF) / Double(UInt32.max)
+            let u2 = Double((rngState >> 32) & 0xFFFF_FFFF) / Double(UInt32.max)
+            return (u1 + u2) - 1.0
+        }
+
+        // Helper to render one smooth physical paper gesture directly into stereo float buffers
+        func addPaperGesture(
+            startNorm: Double,
+            endNorm: Double,
+            bodyHz: Double,
+            bodyQ: Double,
+            fiberHz: Double,
+            fiberQ: Double,
+            bodyGain: Double,
+            fiberGain: Double,
+            panStart: Double,
+            panEnd: Double,
+            addSoftSettleThump: Bool
+        ) {
+            let t0 = startNorm * s
+            let t1 = endNorm * s
+            let i0 = max(0, Int((t0 * sr).rounded()))
+            let i1 = min(totalFrames, Int((t1 * sr).rounded()))
+            guard i1 > i0 + 16 else { return }
+
+            var bpBody = BiquadFilter.bandPass(sampleRate: sr, centerHz: bodyHz, q: bodyQ)
+            var bpFiber = BiquadFilter.bandPass(sampleRate: sr, centerHz: fiberHz, q: fiberQ)
+            var lpWarm = BiquadFilter.lowPass(sampleRate: sr, cutoffHz: 4_200.0, q: 0.65)
+            var settleLP = BiquadFilter.lowPass(sampleRate: sr, cutoffHz: 210.0, q: 0.85)
+            let span = Double(i1 - i0)
+
+            for i in i0..<i1 {
+                let u = Double(i - i0) / span // 0...1
+                // Asymmetric natural hand-motion envelope: smooth attack, gentle belly, soft feather-out
+                let attack = pow(sin(min(1.0, u / 0.36) * .pi * 0.5), 1.4)
+                let release = pow(cos(max(0.0, (u - 0.36) / 0.64) * .pi * 0.5), 1.6)
+                // Organic paper fiber micro-texture modulation (gentle 9Hz + 17Hz undulation)
+                let ripple = 0.82 + 0.12 * sin(u * .pi * 5.0) + 0.06 * sin(u * .pi * 11.0 + 0.7)
+                let env = attack * release * ripple
+
+                let n = nextWhite()
+                let shaped = lpWarm.process(bpBody.process(n) * bodyGain + bpFiber.process(n) * fiberGain) * env
+
+                var settle = 0.0
+                if addSoftSettleThump && u > 0.72 {
+                    let su = (u - 0.72) / 0.28
+                    let thumpEnv = sin(su * .pi) * exp(-su * 3.8)
+                    settle = settleLP.process(nextWhite()) * thumpEnv * 0.42
+                }
+
+                let sample = shaped + settle
+                // Equal-power stereo pan from panStart (-1..1) to panEnd (-1..1)
+                let pan = panStart + (panEnd - panStart) * u
+                let angle = (pan * 0.5 + 0.5) * (.pi * 0.5)
+                leftBuf[i] += sample * cos(angle)
+                rightBuf[i] += sample * sin(angle)
+            }
+        }
+
+        // 1. 0.02s–0.68s: Glassine vellum silky slide (higher delicate sheen, pans slightly right -> left)
+        addPaperGesture(
+            startNorm: 0.02, endNorm: 0.68,
+            bodyHz: 1_280, bodyQ: 1.35,
+            fiberHz: 2_650, fiberQ: 1.55,
+            bodyGain: 0.75, fiberGain: 0.52,
+            panStart: 0.22, panEnd: -0.26,
+            addSoftSettleThump: false
+        )
+
+        // 2. 1.44s–1.96s: Cover opening -> thick cotton folio page turn
+        addPaperGesture(
+            startNorm: 1.44, endNorm: 1.96,
+            bodyHz: 620, bodyQ: 1.15,
+            fiberHz: 1_480, fiberQ: 1.30,
+            bodyGain: 1.05, fiberGain: 0.58,
+            panStart: 0.28, panEnd: -0.28,
+            addSoftSettleThump: true
+        )
+
+        // 3. 3.14s–3.60s: Spread turning -> warm cotton inner page rustle
+        addPaperGesture(
+            startNorm: 3.14, endNorm: 3.60,
+            bodyHz: 710, bodyQ: 1.20,
+            fiberHz: 1_620, fiberQ: 1.35,
+            bodyGain: 0.96, fiberGain: 0.54,
+            panStart: 0.24, panEnd: -0.24,
+            addSoftSettleThump: true
+        )
+
+        // 4. 4.54s–4.96s: Final page gently settling into quiet closing hold
+        addPaperGesture(
+            startNorm: 4.54, endNorm: 4.96,
+            bodyHz: 560, bodyQ: 1.25,
+            fiberHz: 1_260, fiberQ: 1.40,
+            bodyGain: 0.84, fiberGain: 0.44,
+            panStart: 0.18, panEnd: -0.16,
+            addSoftSettleThump: true
+        )
+
+        // Measure active RMS loudness across the full track and normalize gently toward ~ -18.5 LUFS
+        var sumSq = 0.0
+        for i in 0..<totalFrames {
+            let l = leftBuf[i]
+            let r = rightBuf[i]
+            sumSq += 0.5 * (l * l + r * r)
+        }
+        let rms = sqrt(sumSq / Double(totalFrames))
+        // Target whole-file RMS near -25.0 dBFS so EBU R128 gated loudness over the 4 paper gestures lands right at ~ -18 LUFS
+        let targetRMS = pow(10.0, -25.0 / 20.0)
+        let normGain = (rms > 1e-7) ? min(14.0, targetRMS / rms) : 1.0
+
+        // Soft-limit + edge fade (15ms) to guarantee zero clipping and zero start/end clicks
+        let fadeFrames = min(totalFrames / 4, Int(0.015 * sr))
+        var out = [Int16](repeating: 0, count: totalFrames * channels)
+        let ceiling = 0.42 // <= -7.5 dBFS peak ceiling for soft, non-fatiguing ASMR paper playback
+
+        for i in 0..<totalFrames {
+            var edgeFade = 1.0
+            if i < fadeFrames {
+                edgeFade = Double(i) / Double(max(1, fadeFrames))
+            } else if i >= totalFrames - fadeFrames {
+                edgeFade = Double(totalFrames - 1 - i) / Double(max(1, fadeFrames))
+            }
+            let l = tanh((leftBuf[i] * normGain) / ceiling) * ceiling * edgeFade
+            let r = tanh((rightBuf[i] * normGain) / ceiling) * ceiling * edgeFade
+            let li = Int16(max(-32767.0, min(32767.0, (l * 32767.0).rounded())))
+            let ri = Int16(max(-32767.0, min(32767.0, (r * 32767.0).rounded())))
+            if channels >= 2 {
+                out[i * channels] = li
+                out[i * channels + 1] = ri
+            } else {
+                out[i] = li
+            }
+        }
+        return out
+    }
+
+    private static func makePCMAudioSampleBuffer(
+        pcm: [Int16],
+        frameOffset: Int,
+        frameCount: Int,
+        channels: Int,
+        sampleRate: Int,
+        formatDescription: CMAudioFormatDescription
+    ) -> CMSampleBuffer? {
+        guard frameCount > 0 else { return nil }
+        let sampleStart = frameOffset * channels
+        let sampleCount = frameCount * channels
+        guard sampleStart + sampleCount <= pcm.count else { return nil }
+        let byteLength = sampleCount * MemoryLayout<Int16>.size
+
+        var blockBuffer: CMBlockBuffer?
+        let status1 = CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: nil,
+            blockLength: byteLength,
+            blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: byteLength,
+            flags: 0,
+            blockBufferOut: &blockBuffer
+        )
+        guard status1 == kCMBlockBufferNoErr, let validBlock = blockBuffer else {
+            return nil
+        }
+
+        let copyStatus: OSStatus = pcm.withUnsafeBufferPointer { ptr in
+            guard let base = ptr.baseAddress else { return -1 }
+            return CMBlockBufferReplaceDataBytes(
+                with: base.advanced(by: sampleStart),
+                blockBuffer: validBlock,
+                offsetIntoDestination: 0,
+                dataLength: byteLength
+            )
+        }
+        guard copyStatus == kCMBlockBufferNoErr else { return nil }
+
+        let pts = CMTime(value: CMTimeValue(frameOffset), timescale: CMTimeScale(sampleRate))
+        var sampleBuffer: CMSampleBuffer?
+        let status2 = CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: validBlock,
+            formatDescription: formatDescription,
+            sampleCount: frameCount,
+            presentationTimeStamp: pts,
+            packetDescriptions: nil,
+            sampleBufferOut: &sampleBuffer
+        )
+        guard status2 == noErr else { return nil }
+        return sampleBuffer
     }
 
     // MARK: - Math & Color Helpers

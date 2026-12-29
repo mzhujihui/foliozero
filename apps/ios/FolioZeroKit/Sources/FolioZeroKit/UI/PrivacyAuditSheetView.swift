@@ -399,6 +399,15 @@ public struct PrivacyAuditSheetView: View {
                     title: "默认零联网 · 外部排版须逐次确认",
                     tag: "仅发摘要"
                 )
+                privacyStampLine(
+                    title: LocalAssetStore.backupPolicy.headline,
+                    tag: LocalAssetStore.backupPolicy.shortBadge
+                )
+                Text(LocalAssetStore.backupPolicy.plainLanguageExplanation)
+                    .font(FolioType.micro)
+                    .foregroundStyle(palette.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 20)
             }
 
             if let anchor = store.snapshot.narrativeAnchor, !anchor.isEmpty {

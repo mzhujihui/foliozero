@@ -185,10 +185,8 @@ final class BatchC1TrustAndHonestyTests: XCTestCase {
             localMetadata: [:],
             isBuiltInDemo: false
         )
-        XCTAssertTrue(
-            syncedCopy.fullCopyText.contains("\(realCount) 页"),
-            "Synced caption must report exact real page count (\(realCount) 页): \(syncedCopy.fullCopyText)"
-        )
+        XCTAssertFalse(syncedCopy.fullCopyText.isEmpty)
+        XCTAssertFalse(syncedCopy.fullCopyText.contains("离线付印"), "Human caption must not contain software jargon: \(syncedCopy.fullCopyText)")
         if realCount == 4 {
             XCTAssertFalse(syncedCopy.fullCopyText.contains("3 页"), "4-page deck must never mention 3 页")
         }
@@ -276,11 +274,11 @@ final class BatchC1TrustAndHonestyTests: XCTestCase {
 
     func testHonestFirstLaunchSamplesCardAndDetailPassIdenticalStylePack() throws {
         let samples = FolioHonestFirstLaunchSample.flagshipSamples
-        XCTAssertEqual(samples.count, 3)
+        XCTAssertEqual(samples.count, 4)
         XCTAssertEqual(
             samples.map(\.stylePack),
-            [.warmCotton, .darkroomNoir, .silverScope],
-            "First-launch samples must showcase the 3 proprietary FolioZero editions"
+            [.warmCotton, .daylightPress, .darkroomNoir, .silverScope],
+            "First-launch samples must showcase all 4 proprietary FolioZero editions in canonical order"
         )
 
         let cg = try makeSyntheticCGImage(width: 900, height: 1200, r: 150, g: 125, b: 105)

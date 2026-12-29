@@ -67,6 +67,7 @@ public extension ArtboardFilmLUT {
     var dialShortCode: String {
         switch self {
         case .fujiClassicNeg, .fujiClean: return "FZ-01"
+        case .daylightPorcelain: return "FZ-06"
         case .kodakPortra400, .portraWarm: return "FZ-02"
         case .cinema2383TealAmber, .kodakCinema: return "FZ-03"
         case .kinfolkAiryMist: return "FZ-04"
@@ -77,6 +78,7 @@ public extension ArtboardFilmLUT {
     var dialShortName: String {
         switch self {
         case .fujiClassicNeg, .fujiClean: return "清负 01"
+        case .daylightPorcelain: return "日光 06"
         case .kodakPortra400, .portraWarm: return "暖肤 02"
         case .cinema2383TealAmber, .kodakCinema: return "银盐 03"
         case .kinfolkAiryMist: return "雾白 04"
@@ -88,6 +90,7 @@ public extension ArtboardFilmLUT {
     var mappedLegacyPreset: DarkroomPreset {
         switch self {
         case .fujiClassicNeg, .fujiClean: return .portraCool
+        case .daylightPorcelain: return .portraCool
         case .kodakPortra400, .portraWarm: return .kyotoGold
         case .cinema2383TealAmber, .kodakCinema: return .kyotoGold
         case .kinfolkAiryMist: return .softMist
@@ -640,6 +643,7 @@ public struct FolioDialRail: View {
         let currentShortMaterial: String = {
             switch activeStylePack {
             case .warmCotton: return "暖棉纸"
+            case .daylightPress: return "白瓷画报纸"
             case .darkroomNoir: return "深炭雾面"
             case .silverScope: return "2.35:1 宽幅"
             }
@@ -687,10 +691,15 @@ public struct FolioDialRail: View {
                 }
             }
 
-            // 3 Proprietary FolioZero Editions — full-bleed thumbnails without box-in-box white borders
-            HStack(alignment: .top, spacing: 12) {
+            // 4 Proprietary FolioZero Editions (素棉日刊 / 日光画报 / 暗房黑刊 / 银盐宽幅) — clean 4-slot layout without truncation
+            HStack(alignment: .top, spacing: 8) {
                 ForEach(FolioStylePack.allCases) { pack in
                     let isSelected = (activeStylePack == pack)
+                    let placeholderBg: Color = {
+                        if pack.isDarkBackdrop { return palette.studioDeckSurface }
+                        if pack == .daylightPress { return Color(red: 0.980, green: 0.976, blue: 0.965) }
+                        return palette.paperSwatchWarm
+                    }()
                     Button {
                         FolioHaptics.trigger(.detent)
                         onSelectStylePack(pack)
@@ -704,20 +713,20 @@ public struct FolioDialRail: View {
                                 } else {
                                     ZStack {
                                         Rectangle()
-                                            .fill(pack.isDarkBackdrop ? palette.studioDeckSurface : palette.paperSwatchWarm)
+                                            .fill(placeholderBg)
                                         VStack(spacing: 3) {
                                             RoundedRectangle(cornerRadius: 1, style: .continuous)
                                                 .fill((pack.isDarkBackdrop ? Color.white : Color.black).opacity(0.16))
-                                                .frame(width: 30, height: 28)
+                                                .frame(width: 26, height: 26)
                                             RoundedRectangle(cornerRadius: 1, style: .continuous)
                                                 .fill(palette.copperAccent.opacity(0.65))
-                                                .frame(width: 18, height: 2)
+                                                .frame(width: 16, height: 2)
                                         }
                                     }
                                 }
                             }
                             .frame(maxWidth: .infinity)
-                            .frame(height: 62)
+                            .frame(height: 58)
                             .clipped()
                             .clipShape(RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous))
                             .overlay(
@@ -730,7 +739,7 @@ public struct FolioDialRail: View {
                                     .font(isSelected ? FolioType.labelSemibold : FolioType.label)
                                     .foregroundStyle(isSelected ? palette.copperAccent : palette.primaryText)
                                     .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
+                                    .minimumScaleFactor(0.75)
 
                                 Rectangle()
                                     .fill(isSelected ? palette.copperAccent : Color.clear)
@@ -754,15 +763,16 @@ public struct FolioDialRail: View {
                             RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous)
                                 .fill(palette.ghostButtonBg.opacity(0.65))
                             Image(systemName: "wand.and.stars")
-                                .font(.system(size: 16, weight: .medium))
+                                .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(palette.primaryText)
                         }
-                        .frame(width: 48, height: 62)
+                        .frame(width: 42, height: 58)
 
                         VStack(spacing: 3) {
                             Text("重排")
                                 .font(FolioType.label)
                                 .foregroundStyle(palette.secondaryText)
+                                .lineLimit(1)
                             Color.clear.frame(width: 16, height: 1.5)
                         }
                     }
@@ -1621,7 +1631,7 @@ public struct FolioDialRail: View {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(palette.copperAccent)
-                            Text("4 秒翻书短片已就绪")
+                            Text("5.8 秒翻书短片已就绪")
                                 .font(FolioType.labelSemibold)
                                 .foregroundStyle(palette.primaryText)
                                 .lineLimit(1)
@@ -1712,8 +1722,8 @@ public struct FolioDialRail: View {
                         }
 
                         publishEndpointTile(
-                            title: "4 秒翻书短片",
-                            subtitle: "竖屏自动翻页 · 离线成片",
+                            title: "5.8 秒翻书短片",
+                            subtitle: "硫酸纸轻启 · 纸声离线成片",
                             iconName: "film",
                             emphasized: false,
                             identifier: "dial_export_reveal_video_button"
@@ -1736,57 +1746,70 @@ public struct FolioDialRail: View {
                 }
             }
 
-            // Row 2: Single calm editor-in-chief caption (zero bordered capsule)
+            // Row 2: Three authentic human caption styles (极简 / 平实 / 不附文案)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
+                    Text("配文")
+                        .font(FolioType.labelSemibold)
+                        .foregroundStyle(palette.primaryText)
+
+                    HStack(spacing: 4) {
+                        ForEach(MomentsCopyStyle.allCases) { style in
+                            let selected = (activeCopyStyle == style)
+                            Button {
+                                FolioHaptics.trigger(.detent)
+                                onSelectCopyStyle(style)
+                            } label: {
+                                Text(style.label)
+                                    .font(selected ? FolioType.micro : FolioType.micro)
+                                    .fontWeight(selected ? .semibold : .regular)
+                                    .foregroundStyle(selected ? palette.primaryButtonFg : palette.secondaryText)
+                                    .padding(.horizontal, 8)
+                                    .frame(minHeight: 24)
+                                    .background(selected ? palette.primaryButtonBg : palette.ghostButtonBg.opacity(0.6))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("export_copy_style_\(style.rawValue)")
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if !currentCaption.isEmpty {
+                        Button {
+                            onCopyCaption()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: copiedCaptionRecently ? "checkmark" : "doc.on.doc")
+                                    .font(.system(size: 11, weight: .medium))
+                                Text(copiedCaptionRecently ? "已复制" : "复制")
+                                    .font(FolioType.labelSemibold)
+                            }
+                            .foregroundStyle(copiedCaptionRecently ? palette.emeraldText : palette.copperAccent)
+                            .padding(.horizontal, 4)
+                            .frame(minHeight: 30)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                if !currentCaption.isEmpty {
                     Button {
                         withAnimation(reduceMotion ? .easeOut(duration: 0.14) : FolioMotion.snap) {
                             isCaptionExpanded.toggle()
                         }
                     } label: {
-                        HStack(spacing: 5) {
-                            Text("刊记")
-                                .font(FolioType.labelSemibold)
-                                .foregroundStyle(palette.primaryText)
-                            Text(currentCaption.replacingOccurrences(of: "\n", with: " "))
-                                .font(FolioType.micro)
-                                .foregroundStyle(palette.secondaryText)
-                                .lineLimit(1)
-                            Image(systemName: isCaptionExpanded ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(palette.secondaryText)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-                        .contentShape(Rectangle())
+                        Text(currentCaption.replacingOccurrences(of: "\n\n", with: " · ").replacingOccurrences(of: "\n", with: " "))
+                            .font(FolioType.micro)
+                            .foregroundStyle(palette.secondaryText)
+                            .lineLimit(isCaptionExpanded ? 4 : 1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityIdentifier("export_caption_collapse_toggle")
-
-                    Button {
-                        onCopyCaption()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: copiedCaptionRecently ? "checkmark" : "doc.on.doc")
-                                .font(.system(size: 11, weight: .medium))
-                            Text(copiedCaptionRecently ? "已复制" : "复制")
-                                .font(FolioType.labelSemibold)
-                        }
-                        .foregroundStyle(copiedCaptionRecently ? palette.emeraldText : palette.copperAccent)
-                        .padding(.horizontal, 4)
-                        .frame(minHeight: 34)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if isCaptionExpanded {
-                    Text(currentCaption.replacingOccurrences(of: "\n\n", with: " · ").replacingOccurrences(of: "\n", with: " "))
-                        .font(FolioType.micro)
-                        .foregroundStyle(palette.secondaryText)
-                        .lineLimit(3)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("export_prepared_caption_preview")
-                        .transition(.opacity)
+                    .accessibilityIdentifier("export_prepared_caption_preview")
                 }
             }
         }
@@ -2366,6 +2389,7 @@ public struct FolioMoreLayoutsSheet: View {
         case .editorialDiptych: return "rectangle.split.2x1"
         case .fromStart: return "clock.arrow.circlepath"
         case .magazinePage: return "book.pages"
+        case .daylightEditorial: return "sun.max"
         case .thisMoment: return "sparkles.rectangle.stack"
         case .coverBleed, .atmosphericPlate, .colorField, .cinemaSequence:
             return "rectangle.portrait"

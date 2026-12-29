@@ -244,8 +244,9 @@ final class SurfaceStoreTests: XCTestCase {
                 frames: store.snapshot.frames
             )
         }
-        // Step 1: unified single calm editor-in-chief voice
-        XCTAssertEqual(Set(copies).count, 1)
+        // V1 Wave 1: genuine 3-tier human copy (极简 / 平实 / 不附文案)
+        XCTAssertEqual(Set(copies).count, 3)
+        XCTAssertEqual(copies[2], "")
         XCTAssertFalse(copies.first?.contains("今日份") ?? true)
 
         // Render all 9 saliency-cropped 1:1 tiles + 3x3 composite board
@@ -283,6 +284,7 @@ final class SurfaceStoreTests: XCTestCase {
         XCTAssertEqual(coveredTokens.count, 9)
 
         let postCopy = SocialCopyGenerator.xiaohongshuCopy(
+            style: .atmosphere,
             narrativeAnchor: store.snapshot.narrativeAnchor,
             title: store.snapshot.title,
             frames: store.snapshot.frames,

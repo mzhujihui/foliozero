@@ -253,6 +253,9 @@ enum ArtboardAgUiEnvelopeBuilder {
             if lower.contains("暗房") || lower.contains("黑刊") || lower.contains("darkroom") || lower.contains("noir") {
                 return .darkroomNoir
             }
+            if lower.contains("日光") || lower.contains("白瓷") || lower.contains("高白") || lower.contains("daylight") || lower.contains("porcelain") {
+                return .daylightPress
+            }
             if lower.contains("素棉") || lower.contains("棉纸") || lower.contains("日刊") || lower.contains("warm") {
                 return .warmCotton
             }
@@ -271,6 +274,9 @@ enum ArtboardAgUiEnvelopeBuilder {
             return stylePack?.defaultToneVariant
         }()
         let layout: RealPhotoArtboardLayoutKind? = {
+            if lower.contains("日光") || lower.contains("白瓷") || lower.contains("高白") || lower.contains("daylight") {
+                return .daylightEditorial
+            }
             if lower.contains("色场") || lower.contains("期色") || lower.contains("撞色") || lower.contains("color") {
                 return .colorField
             }

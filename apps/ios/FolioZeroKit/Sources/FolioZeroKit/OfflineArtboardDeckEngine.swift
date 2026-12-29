@@ -3270,6 +3270,9 @@ extension RealPhotoArtboardEngine {
         if pageLayout == .atmosphericPlate {
             return derivePalette(from: deckFrames, heroFrame: deckHero, toneVariantIndex: toneVariant, layoutKind: .atmosphericPlate)
         }
+        if pageLayout == .daylightEditorial {
+            return derivePalette(from: deckFrames, heroFrame: deckHero, toneVariantIndex: toneVariant, layoutKind: .daylightEditorial)
+        }
         if pageLayout == .colorField {
             return derivePalette(from: deckFrames, heroFrame: deckHero, toneVariantIndex: toneVariant, layoutKind: .colorField)
         }
@@ -3731,7 +3734,7 @@ extension RealPhotoArtboardEngine {
 
         // 3. Structured editorial colophon catalog table (100% authentic metadata, zero hallucination)
         let dateSpanText: String = {
-            guard let first = dates.first else { return "本机离线归档" }
+            guard let first = dates.first else { return "未记录拍摄日期" }
             let startStr = formatAuthenticDate(first)
             if let last = dates.last {
                 let endStr = formatAuthenticDate(last)
@@ -3881,11 +3884,14 @@ extension RealPhotoArtboardEngine {
     }
 
     private static func buildOfflineDeckPost(title: String, pageCount: Int, date: Date?) -> ArtboardDeckPost {
+        _ = pageCount
         let datePrefix = date.map { "\(formatAuthenticDate($0)) · " } ?? ""
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let caption = trimmedTitle.isEmpty ? datePrefix.trimmingCharacters(in: CharacterSet(charactersIn: " ·")) : "\(datePrefix)\(trimmedTitle)"
         return ArtboardDeckPost(
-            title: title,
-            caption: "\(datePrefix)\(title)，成册 \(pageCount) 页。",
-            hashtags: ["#零印", "#独立画刊"]
+            title: trimmedTitle.isEmpty ? nil : trimmedTitle,
+            caption: caption,
+            hashtags: ["#日常记录", "#生活碎片"]
         )
     }
 }

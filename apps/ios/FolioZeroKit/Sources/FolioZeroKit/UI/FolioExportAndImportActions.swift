@@ -165,8 +165,8 @@ extension FolioZeroRootView {
         }
     }
 
-    /// Exports a 4.2s 1080×1920 H.264 darkroom reveal & book-flip MP4 offline, then opens the system share sheet
-    /// and exposes a one-tap save-to-Photos action in the export panel.
+    /// Exports a 5.8s 1080×1920 H.264 (+ optional offline paper-turn AAC audio) reveal MP4 offline,
+    /// binding cache strictly to both layout identity and export options (`includeMicroStamp` & `includePaperAudio`).
     func triggerRevealVideoExport() {
         guard !isSavingExport, !isImportInProgress, !store.snapshot.eligibleFrames.isEmpty else { return }
         if Date() < importReturnGuardUntil { return }
@@ -175,8 +175,11 @@ extension FolioZeroRootView {
             return
         }
 
-        // Reuse verified ready MP4 for the exact same revision if still on disk
-        if readyRevealVideoBinding == store.currentExportBindingKey,
+        let config = currentRevealVideoConfiguration
+        let expectedVideoBinding = currentRevealVideoBinding
+
+        // Reuse verified ready MP4 ONLY when project revision, layout identity, AND micro-stamp/audio options all match
+        if readyRevealVideoBinding == expectedVideoBinding,
            let cachedURL = readyRevealVideoURL,
            FileManager.default.fileExists(atPath: cachedURL.path)
         {
@@ -184,9 +187,9 @@ extension FolioZeroRootView {
             return
         }
 
-        let (taskID, binding) = store.beginExportTask(action: .revealVideo)
+        let (taskID, _) = store.beginExportTask(action: .revealVideo)
         isSavingExport = true
-        exportProgressMessage = "正在离线合成 4 秒翻书短片…"
+        exportProgressMessage = "正在离线合成 5.8 秒翻书短片…"
         let snap = store.snapshot
 
         Task.detached(priority: .userInitiated) {
@@ -195,14 +198,17 @@ extension FolioZeroRootView {
                 Task { await FolioRenderScheduler.shared.resumePrefetch(reason: .exporting) }
             }
             do {
-                let result = try await FolioRevealVideoExporter.exportRevealVideo(from: snap)
+                let result = try await FolioRevealVideoExporter.exportRevealVideo(
+                    from: snap,
+                    configuration: config
+                )
                 await MainActor.run {
                     self.isSavingExport = false
                     guard self.store.activeExportTaskID == taskID,
-                          binding == self.store.currentExportBindingKey
+                          expectedVideoBinding == self.currentRevealVideoBinding
                     else { return }
                     self.readyRevealVideoURL = result.fileURL
-                    self.readyRevealVideoBinding = binding
+                    self.readyRevealVideoBinding = expectedVideoBinding
                     FolioHaptics.trigger(.shutter)
                     self.sharePayload = SharePayloadItem(fileURLs: [result.fileURL])
                 }
@@ -220,10 +226,11 @@ extension FolioZeroRootView {
         }
     }
 
-    /// Saves the already-rendered 4-second reveal MP4 directly into the system Photos library.
+    /// Saves the already-rendered 5.8-second reveal MP4 directly into the system Photos library.
     func triggerSaveReadyRevealVideoToPhotos() {
+        let expectedVideoBinding = currentRevealVideoBinding
         guard !isSavingExport,
-              readyRevealVideoBinding == store.currentExportBindingKey,
+              readyRevealVideoBinding == expectedVideoBinding,
               let videoURL = readyRevealVideoURL,
               FileManager.default.fileExists(atPath: videoURL.path)
         else {
@@ -231,9 +238,9 @@ extension FolioZeroRootView {
             return
         }
 
-        let (taskID, binding) = store.beginExportTask(action: .saveRevealVideoToPhotos)
+        let (taskID, _) = store.beginExportTask(action: .saveRevealVideoToPhotos)
         isSavingExport = true
-        exportProgressMessage = "正在存入 4 秒短片到相册…"
+        exportProgressMessage = "正在存入 5.8 秒短片到相册…"
 
         BatchPhotoKitSaver.saveVideo(
             fileURL: videoURL,
@@ -250,12 +257,12 @@ extension FolioZeroRootView {
             onComplete: { res in
                 isSavingExport = false
                 guard store.activeExportTaskID == taskID,
-                      binding == store.currentExportBindingKey
+                      expectedVideoBinding == currentRevealVideoBinding
                 else { return }
                 switch res {
                 case .success:
                     FolioHaptics.trigger(.shutter)
-                    presentToast("4 秒翻书短片已存入相册")
+                    presentToast("5.8 秒翻书短片已存入相册")
                 case .failure(let err):
                     store.recordExportFailure(forTaskID: taskID, message: err.localizedDescription, clearPendingBundle: false)
                     FolioHaptics.notifyError()

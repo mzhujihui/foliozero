@@ -844,8 +844,8 @@ final class SchemeCArtboardTests: XCTestCase {
             XCTAssertTrue(ArtboardFontRegistry.isInstalledFont(postScriptName: ps), "Missing bundled font \(ps)")
         }
 
-        // 2. All 11 curated editorial skeletons build and strictly render 1200x1600 Display P3 with 0 violations
-        XCTAssertEqual(RealPhotoArtboardLayoutKind.allCases.count, 11)
+        // 2. All 12 curated editorial skeletons build and strictly render 1200x1600 Display P3 with 0 violations
+        XCTAssertEqual(RealPhotoArtboardLayoutKind.allCases.count, 12)
         var px = [UInt8](repeating: 255, count: 64 * 64 * 4)
         for i in 0..<(64 * 64) { px[i * 4] = 146; px[i * 4 + 1] = 118; px[i * 4 + 2] = 96; px[i * 4 + 3] = 255 }
         let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()

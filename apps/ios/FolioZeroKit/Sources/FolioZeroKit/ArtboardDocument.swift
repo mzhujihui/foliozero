@@ -1046,6 +1046,7 @@ public struct ArtboardFocusPoint: Codable, Sendable, Equatable {
 
 public enum ArtboardFilmLUT: String, Codable, Sendable, CaseIterable {
     case fujiClassicNeg = "fuji_classic_neg"
+    case daylightPorcelain = "daylight_porcelain"
     case kodakPortra400 = "kodak_portra_400"
     case cinema2383TealAmber = "cinema_2383_teal_amber"
     case kinfolkAiryMist = "kinfolk_airy_mist"
@@ -1055,9 +1056,10 @@ public enum ArtboardFilmLUT: String, Codable, Sendable, CaseIterable {
     case fujiClean = "fuji_clean"
     case kodakCinema = "kodak_cinema"
 
-    /// Canonical 5 flagship film stocks exposed in modern UI & Style Packs.
+    /// Canonical 6 flagship film stocks exposed in modern UI & Style Packs.
     public static let flagshipStocks: [ArtboardFilmLUT] = [
         .fujiClassicNeg,
+        .daylightPorcelain,
         .kodakPortra400,
         .cinema2383TealAmber,
         .kinfolkAiryMist,
@@ -1068,6 +1070,7 @@ public enum ArtboardFilmLUT: String, Codable, Sendable, CaseIterable {
     public var canonicalFlagshipStock: ArtboardFilmLUT {
         switch self {
         case .fujiClassicNeg, .fujiClean: return .fujiClassicNeg
+        case .daylightPorcelain: return .daylightPorcelain
         case .kodakPortra400, .portraWarm: return .kodakPortra400
         case .cinema2383TealAmber, .kodakCinema: return .cinema2383TealAmber
         case .kinfolkAiryMist: return .kinfolkAiryMist
@@ -1079,6 +1082,7 @@ public enum ArtboardFilmLUT: String, Codable, Sendable, CaseIterable {
     public var resolvedCubeFileName: String {
         switch self {
         case .fujiClassicNeg, .fujiClean: return "fuji_classic_neg"
+        case .daylightPorcelain: return "daylight_porcelain"
         case .kodakPortra400, .portraWarm: return "kodak_portra_400"
         case .cinema2383TealAmber, .kodakCinema: return "cinema_2383_teal_amber"
         case .kinfolkAiryMist: return "kinfolk_airy_mist"
@@ -1089,6 +1093,7 @@ public enum ArtboardFilmLUT: String, Codable, Sendable, CaseIterable {
     public var displayName: String {
         switch self {
         case .fujiClassicNeg, .fujiClean: return "零印 01 · 清负"
+        case .daylightPorcelain: return "零印 06 · 日光"
         case .kodakPortra400, .portraWarm: return "零印 02 · 暖肤"
         case .cinema2383TealAmber, .kodakCinema: return "零印 03 · 银盐"
         case .kinfolkAiryMist: return "零印 04 · 雾白"

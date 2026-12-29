@@ -912,12 +912,26 @@ public struct XiaohongshuPostCopy: Sendable, Equatable {
     public let hashtags: [String]
 
     public var fullCopyText: String {
-        let tagLine = hashtags.joined(separator: " ")
-        return "\(title)\n\n\(body)\n\n\(tagLine)"
+        let parts: [String] = [
+            title.trimmingCharacters(in: .whitespacesAndNewlines),
+            body.trimmingCharacters(in: .whitespacesAndNewlines),
+            hashtags.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines),
+        ].filter { !$0.isEmpty }
+        return parts.joined(separator: "\n\n")
     }
 }
 
 public enum SocialCopyGenerator {
+    private static let foodTagMarkers: Set<String> = [
+        "food", "meal", "dish", "cuisine", "dining", "restaurant", "cafe", "coffee", "espresso",
+        "latte", "tea", "matcha", "bakery", "dessert", "cake", "pastry", "bread", "noodle",
+        "ramen", "soup", "hotpot", "steak", "meat", "seafood", "sushi", "pizza", "burger", "pasta", "salad",
+    ]
+
+    private static let petTagMarkers: Set<String> = [
+        "dog", "puppy", "canine", "corgi", "shiba", "cat", "kitten", "feline", "pet",
+    ]
+
     private static func authenticDayAndPeriod(
         frames: [SemanticFrame],
         localMetadata: [String: FrameLocalMetadata],
@@ -952,26 +966,93 @@ public enum SocialCopyGenerator {
         return (wd, period, "\(m)月\(d)日")
     }
 
-    private static func sceneMoodHint(hasPortrait: Bool, hasNight: Bool, hasGolden: Bool) -> String? {
-        if hasPortrait && hasNight { return "灯亮起来的时候，刚好留了几张合影。" }
-        if hasNight { return "入夜后的灯光，比白天更耐看。" }
-        if hasGolden { return "傍晚的斜阳落下来，一切都慢了半拍。" }
-        if hasPortrait { return "有人在画面里，这趟才算完整。" }
-        return nil
+    private static func containsSemanticToken(
+        in frames: [SemanticFrame],
+        localMetadata: [String: FrameLocalMetadata],
+        targetSet: Set<String>
+    ) -> Bool {
+        for frame in frames {
+            for tag in frame.semanticTags where targetSet.contains(tag.lowercased()) {
+                return true
+            }
+            if let classified = localMetadata[frame.assetToken]?.classifiedTags {
+                for item in classified where item.confidence >= 0.40 {
+                    let id = item.identifier.lowercased()
+                    if targetSet.contains(id) { return true }
+                    for part in id.split(separator: "_") where targetSet.contains(String(part)) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
     }
 
-    /// Generates natural, lived-in Chinese short captions strictly from the FROZEN selected frames.
-    /// Zero tool-manual wording, zero hallucinated places/dates/stores.
+    private static func plainHumanSentence(
+        hasPortrait: Bool,
+        hasNight: Bool,
+        hasGolden: Bool,
+        hasFood: Bool,
+        hasPet: Bool
+    ) -> String {
+        if hasPortrait && hasNight {
+            return "天黑后灯亮起来，刚好留了几张合影。"
+        }
+        if hasPet {
+            return "跟着毛孩子慢慢晃完这一段路，怎么拍都觉得可爱。"
+        }
+        if hasFood {
+            return "好好吃了一顿，热腾腾的烟火气最解乏。"
+        }
+        if hasNight {
+            return "入夜后的灯光慢慢亮起来，比白天更耐看。"
+        }
+        if hasGolden {
+            return "傍晚的斜阳落下来，整条街都慢了半拍。"
+        }
+        if hasPortrait {
+            return "有人在镜头里笑着，这一趟才算完整。"
+        }
+        return "把今天顺眼的光线和角落记下来，留着以后慢慢翻。"
+    }
+
+    private static func minimalFallbackPhrase(
+        hasPortrait: Bool,
+        hasNight: Bool,
+        hasGolden: Bool,
+        hasFood: Bool,
+        hasPet: Bool
+    ) -> String {
+        if hasPet { return "毛孩子日常" }
+        if hasFood { return "今日餐桌" }
+        if hasNight { return "夜色微光" }
+        if hasGolden { return "日落时分" }
+        if hasPortrait { return "人像随记" }
+        return "日常随记"
+    }
+
+    /// Generates genuine 3-tier human Chinese captions strictly from the FROZEN selected frames:
+    /// - `.minimal` (极简): authentic weekday/period + title (e.g. `周六午后 · 公园散步`)
+    /// - `.atmosphere` (平实): natural, calm modern Chinese sentence (zero software jargon, zero frame/page counts)
+    /// - `.whitespace` (不附文案): empty string `""`
+    /// Never overwrites a non-empty `userCustomCaption`.
     public static func momentsCaption(
         style: MomentsCopyStyle,
         narrativeAnchor: String?,
         title: String,
         frames: [SemanticFrame],
         localMetadata: [String: FrameLocalMetadata] = [:],
-        isBuiltInDemo: Bool? = nil
+        isBuiltInDemo: Bool? = nil,
+        userCustomCaption: String? = nil
     ) -> String {
+        if let custom = userCustomCaption?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+            return custom
+        }
+        if style == .whitespace {
+            return ""
+        }
+
         let selected = frames.filter { !$0.isCulled }
-        let count = max(1, selected.count)
         let isDemo = isBuiltInDemo ?? (!selected.isEmpty && selected.allSatisfy { $0.assetToken.hasPrefix("asset://\(BuiltInFixtures.tripId)/") })
 
         let anchor = normalizedAnchor(
@@ -982,6 +1063,11 @@ public enum SocialCopyGenerator {
         let hasNight = selected.contains { $0.sceneCategory == .nightScene }
         let hasPortrait = selected.contains { $0.sceneCategory == .portrait || $0.containsPortrait == true }
         let hasGolden = selected.contains { $0.sceneCategory == .goldenHour }
+        let hasFood = !isDemo && containsSemanticToken(in: selected, localMetadata: localMetadata, targetSet: foodTagMarkers)
+        let hasPet = !isDemo && (
+            selected.contains { ($0.containsPet == true) || (localMetadata[$0.assetToken]?.detectedFaceBoxes ?? []).contains(where: { $0.kind == .pet }) }
+            || containsSemanticToken(in: selected, localMetadata: localMetadata, targetSet: petTagMarkers)
+        )
         let authentic = isDemo ? nil : authenticDayAndPeriod(frames: selected, localMetadata: localMetadata)
         let chapters = isDemo ? [] : OnDevicePhotoAnalyzer.buildRealTimeChapters(frames: selected, metadataByToken: localMetadata)
         let timeText: String? = {
@@ -995,33 +1081,66 @@ public enum SocialCopyGenerator {
             return chapters.first?.title
         }()
 
-        // Built-in demo: single restrained editorial voice
+        // Built-in demo: authentic 3-tier voice
         if isDemo {
             let demoAnchor = anchor ?? BuiltInFixtures.defaultDemoTitle
-            if hasNight && hasGolden {
-                return "\(demoAnchor)，从斜阳入夜，收此 \(count) 帧。"
+            switch style {
+            case .minimal:
+                return demoAnchor
+            case .atmosphere:
+                if hasNight && hasGolden {
+                    return "\(demoAnchor)，从午后斜阳一路走到街灯亮起。"
+                }
+                return "\(demoAnchor)，把一路顺眼的光影和安静角落记下来。"
+            case .whitespace:
+                return ""
             }
-            return count == 9 ? "\(demoAnchor)，九帧成页。" : "\(demoAnchor)，留此 \(count) 帧。"
         }
 
-        // User-imported photos: unified calm editor-in-chief voice (100% factual, zero social-media clichés)
-        _ = style
-        let mood = sceneMoodHint(hasPortrait: hasPortrait, hasNight: hasNight, hasGolden: hasGolden)
-        if let anchor, let timeText {
-            return "\(anchor) · \(timeText)，留此 \(count) 帧。"
+        // User-imported photos: genuine 3-tier living human copy (zero frame counts, zero tool jargon)
+        switch style {
+        case .whitespace:
+            return ""
+        case .minimal:
+            if let timeText, let anchor {
+                return "\(timeText) · \(anchor)"
+            }
+            if let anchor {
+                return anchor
+            }
+            if let authentic {
+                return "\(authentic.monthDay) · \(authentic.weekday)\(authentic.period)"
+            }
+            if let timeText {
+                return timeText
+            }
+            return minimalFallbackPhrase(
+                hasPortrait: hasPortrait,
+                hasNight: hasNight,
+                hasGolden: hasGolden,
+                hasFood: hasFood,
+                hasPet: hasPet
+            )
+
+        case .atmosphere:
+            let sentence = plainHumanSentence(
+                hasPortrait: hasPortrait,
+                hasNight: hasNight,
+                hasGolden: hasGolden,
+                hasFood: hasFood,
+                hasPet: hasPet
+            )
+            if let timeText, let anchor {
+                return "\(timeText)的\(anchor)。\(sentence)"
+            }
+            if let anchor {
+                return "\(anchor)。\(sentence)"
+            }
+            if let timeText {
+                return "\(timeText)随手拍了点东西。\(sentence)"
+            }
+            return sentence
         }
-        if let anchor {
-            if let mood { return "\(anchor)。\(mood)" }
-            return count == 9 ? "\(anchor)，九帧成页。" : "\(anchor)，留此 \(count) 帧。"
-        }
-        if let timeText {
-            if let mood { return "\(timeText)，收此 \(count) 帧。\(mood)" }
-            return count == 9 ? "\(timeText)，九帧成页。" : "\(timeText)，留此 \(count) 帧。"
-        }
-        if let mood {
-            return "收此 \(count) 帧。\(mood)"
-        }
-        return count == 9 ? "九帧成页，安静放好。" : "留此 \(count) 帧，本机付印。"
     }
 
     /// Single source of truth for carousel/multi-page copy framing across curated decks, offline native decks, and <5-photo slides.
@@ -1035,15 +1154,23 @@ public enum SocialCopyGenerator {
         slideCount: Int?
     ) -> XiaohongshuPostCopy {
         let frames = resolvedCarouselCopyFrames(for: snapshot)
+        let draft = snapshot.resolvedArtboardDraft()
+        let effectiveAnchor: String? = {
+            if let customTitle = draft.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !customTitle.isEmpty {
+                return customTitle
+            }
+            return snapshot.narrativeAnchor
+        }()
         return xiaohongshuCopy(
             style: style,
-            narrativeAnchor: snapshot.narrativeAnchor,
+            narrativeAnchor: effectiveAnchor,
             title: snapshot.title,
             frames: frames,
             slideCount: slideCount,
             totalInputCount: snapshot.frames.count,
             localMetadata: snapshot.frameLocalMetadata,
-            isBuiltInDemo: snapshot.isBuiltInDemo
+            isBuiltInDemo: snapshot.isBuiltInDemo,
+            userCustomCaption: draft.customPostCaption
         )
     }
 
@@ -1055,16 +1182,28 @@ public enum SocialCopyGenerator {
         slideCount: Int?,
         totalInputCount: Int? = nil,
         localMetadata: [String: FrameLocalMetadata] = [:],
-        isBuiltInDemo: Bool? = nil
+        isBuiltInDemo: Bool? = nil,
+        userCustomCaption: String? = nil
     ) -> XiaohongshuPostCopy {
         _ = totalInputCount
+        _ = slideCount
+        if let custom = userCustomCaption?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+            return XiaohongshuPostCopy(title: "", body: custom, hashtags: [])
+        }
+        if style == .whitespace {
+            return XiaohongshuPostCopy(title: "", body: "", hashtags: [])
+        }
+
         let eligible = frames.filter { !$0.isCulled }
-        let count = max(1, eligible.count)
-        let verifiedPageCount: Int? = (slideCount ?? 0) > 0 ? slideCount : nil
         let nightCount = eligible.filter { $0.sceneCategory == .nightScene }.count
         let portraitCount = eligible.filter { $0.sceneCategory == .portrait || $0.containsPortrait == true }.count
         let goldenCount = eligible.filter { $0.sceneCategory == .goldenHour }.count
         let isDemo = isBuiltInDemo ?? (!eligible.isEmpty && eligible.allSatisfy { $0.assetToken.hasPrefix("asset://\(BuiltInFixtures.tripId)/") })
+        let hasFood = !isDemo && containsSemanticToken(in: eligible, localMetadata: localMetadata, targetSet: foodTagMarkers)
+        let hasPet = !isDemo && (
+            eligible.contains { ($0.containsPet == true) || (localMetadata[$0.assetToken]?.detectedFaceBoxes ?? []).contains(where: { $0.kind == .pet }) }
+            || containsSemanticToken(in: eligible, localMetadata: localMetadata, targetSet: petTagMarkers)
+        )
 
         let anchor = normalizedAnchor(narrativeAnchor: narrativeAnchor, fallbackTitle: title, isDemo: isDemo)
         let authentic = isDemo ? nil : authenticDayAndPeriod(frames: eligible, localMetadata: localMetadata)
@@ -1073,66 +1212,96 @@ public enum SocialCopyGenerator {
         let postTitle: String
         let body: String
 
-        _ = style
         if isDemo {
             let demoAnchor = anchor ?? "午后杉木与斜阳"
-            postTitle = verifiedPageCount.map { "\(demoAnchor) · \($0) 页" } ?? "\(demoAnchor) · 画刊"
-            body = "从午后的木檐光影走到入夜的灯火，收此 \(count) 帧，本机离线成册。"
+            switch style {
+            case .minimal:
+                postTitle = demoAnchor
+                body = ""
+            case .atmosphere:
+                postTitle = demoAnchor
+                body = "从午后的木檐光影一路走到街灯亮起，顺手记下这半天的节奏。"
+            case .whitespace:
+                return XiaohongshuPostCopy(title: "", body: "", hashtags: [])
+            }
         } else {
-            let mood = sceneMoodHint(
+            let sentence = plainHumanSentence(
                 hasPortrait: portraitCount > 0,
                 hasNight: nightCount > 0,
-                hasGolden: goldenCount > 0
+                hasGolden: goldenCount > 0,
+                hasFood: hasFood,
+                hasPet: hasPet
             )
-            var lines: [String] = []
-            if let anchor {
-                postTitle = verifiedPageCount.map { "\(anchor) · \($0) 页" } ?? "\(anchor) · 画刊"
+            switch style {
+            case .minimal:
+                if let timeLabel, let anchor {
+                    postTitle = "\(timeLabel) · \(anchor)"
+                } else if let anchor {
+                    postTitle = anchor
+                } else if let authentic {
+                    postTitle = "\(authentic.monthDay) · \(authentic.weekday)\(authentic.period)"
+                } else {
+                    postTitle = minimalFallbackPhrase(
+                        hasPortrait: portraitCount > 0,
+                        hasNight: nightCount > 0,
+                        hasGolden: goldenCount > 0,
+                        hasFood: hasFood,
+                        hasPet: hasPet
+                    )
+                }
+                body = ""
+
+            case .atmosphere:
+                if let timeLabel, let anchor {
+                    postTitle = "\(timeLabel) · \(anchor)"
+                } else if let anchor {
+                    postTitle = anchor
+                } else if let timeLabel {
+                    postTitle = "\(timeLabel)的日常片段"
+                } else {
+                    postTitle = minimalFallbackPhrase(
+                        hasPortrait: portraitCount > 0,
+                        hasNight: nightCount > 0,
+                        hasGolden: goldenCount > 0,
+                        hasFood: hasFood,
+                        hasPet: hasPet
+                    )
+                }
                 if let authentic {
-                    lines.append("\(authentic.monthDay)，\(authentic.weekday)\(authentic.period)，收录 \(count) 帧。")
+                    body = "\(authentic.monthDay)\(authentic.weekday)\(authentic.period)，\(sentence)"
                 } else {
-                    lines.append("收录 \(count) 帧，本机离线成册。")
+                    body = sentence
                 }
-            } else if let timeLabel, let authentic {
-                postTitle = "\(timeLabel) · 留此 \(count) 帧"
-                if let pages = verifiedPageCount {
-                    lines.append("\(authentic.monthDay)，成册 \(pages) 页，本机离线付印。")
-                } else {
-                    lines.append("\(authentic.monthDay)，本机离线成册。")
-                }
-            } else {
-                postTitle = "留此 \(count) 帧"
-                if let pages = verifiedPageCount {
-                    lines.append("成册 \(pages) 页，本机离线付印。")
-                } else {
-                    lines.append("本机离线成册，安静放好。")
-                }
+
+            case .whitespace:
+                return XiaohongshuPostCopy(title: "", body: "", hashtags: [])
             }
-            if let mood {
-                lines.append(mood)
-            }
-            body = lines.joined(separator: "\n")
         }
 
         var tags: [String]
         if isDemo {
-            tags = ["#日常记录", "#摄影日记", "#京都漫步", "#生活碎片"]
+            tags = ["#日常记录", "#京都漫步", "#生活碎片"]
         } else {
-            tags = ["#日常记录", "#生活碎片", "#摄影日记"]
-        }
-        if portraitCount > 0 {
-            tags.append("#人像记录")
-        } else if nightCount > 0 {
-            tags.append("#夜色记录")
-        } else if goldenCount > 0 {
-            tags.append("#日落时分")
-        } else {
-            tags.append("#随手拍")
+            tags = ["#日常记录", "#生活碎片"]
+            if hasFood {
+                tags.append("#好好吃饭")
+            } else if hasPet {
+                tags.append("#毛孩子日常")
+            } else if portraitCount > 0 {
+                tags.append("#人像记录")
+            } else if nightCount > 0 {
+                tags.append("#夜色记录")
+            } else if goldenCount > 0 {
+                tags.append("#日落时分")
+            } else {
+                tags.append("#随手拍")
+            }
         }
 
         return XiaohongshuPostCopy(
             title: postTitle,
             body: body,
-            hashtags: Array(tags.prefix(5))
+            hashtags: style == .minimal ? Array(tags.prefix(2)) : Array(tags.prefix(4))
         )
     }
 

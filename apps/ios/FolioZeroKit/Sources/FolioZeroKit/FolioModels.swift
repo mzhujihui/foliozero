@@ -121,6 +121,7 @@ public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable
     case contactSheet = "contact_sheet"
     case fromStart = "from_start"
     case magazinePage = "magazine_page"
+    case daylightEditorial = "daylight_editorial"
 
     public var id: String { rawValue }
 
@@ -156,6 +157,7 @@ public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable
         case .contactSheet: return "接触印样"
         case .fromStart: return "序幕长卷"
         case .magazinePage: return "素棉书页"
+        case .daylightEditorial: return "日光画报"
         }
     }
 
@@ -172,6 +174,7 @@ public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable
         case .contactSheet: return "深炭印样 · 银盐底片条"
         case .fromStart: return "依时序展开 · 舒缓停顿"
         case .magazinePage: return "暖棉纸肌理 · 克制呼吸留白"
+        case .daylightEditorial: return "白瓷画报纸 · 清朗极细排版线 · 现代衬线大标"
         }
     }
 
@@ -186,11 +189,13 @@ public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable
     }
 }
 
-/// Three proprietary FolioZero paper & print editions defining a unified editorial voice.
+/// Four proprietary FolioZero paper & print editions defining a unified editorial voice:
+/// 1) 素棉日刊  2) 日光画报  3) 暗房黑刊  4) 银盐宽幅
 /// Historical raw values (`fuji_cover`, `atmospheric_plate`, `color_field_zine`,
 /// `wong_kar_wai_darkroom`, `kinfolk_cotton_book`) decode safely without losing user drafts.
 public enum FolioStylePack: String, Codable, Sendable, CaseIterable, Identifiable {
     case warmCotton = "warm_cotton"
+    case daylightPress = "daylight_press"
     case darkroomNoir = "darkroom_noir"
     case silverScope = "silver_scope"
 
@@ -206,6 +211,8 @@ public enum FolioStylePack: String, Codable, Sendable, CaseIterable, Identifiabl
         switch raw {
         case "fuji_cover", "kinfolk_cotton_book", "color_field_zine":
             self = .warmCotton
+        case "daylight", "daylight_editorial", "porcelain_press":
+            self = .daylightPress
         case "atmospheric_plate":
             self = .darkroomNoir
         case "wong_kar_wai_darkroom":
@@ -218,6 +225,7 @@ public enum FolioStylePack: String, Codable, Sendable, CaseIterable, Identifiabl
     public var displayName: String {
         switch self {
         case .warmCotton: return "素棉日刊"
+        case .daylightPress: return "日光画报"
         case .darkroomNoir: return "暗房黑刊"
         case .silverScope: return "银盐宽幅"
         }
@@ -226,6 +234,7 @@ public enum FolioStylePack: String, Codable, Sendable, CaseIterable, Identifiabl
     public var subtitle: String {
         switch self {
         case .warmCotton: return "暖棉纸压纹 · 呼吸留白 · 日间清负"
+        case .daylightPress: return "白瓷画报纸 · 自然清透显影 · 现代衬线编目"
         case .darkroomNoir: return "深炭雾面纸 · 显影铜编目 · 暗房显影"
         case .silverScope: return "2.35:1 齐边宽银幕 · 电影字幕 · 银盐影调"
         }
@@ -234,6 +243,7 @@ public enum FolioStylePack: String, Codable, Sendable, CaseIterable, Identifiabl
     public var primaryLayout: RealPhotoArtboardLayoutKind {
         switch self {
         case .warmCotton: return .magazinePage
+        case .daylightPress: return .daylightEditorial
         case .darkroomNoir: return .atmosphericPlate
         case .silverScope: return .cinemaSequence
         }
@@ -242,6 +252,7 @@ public enum FolioStylePack: String, Codable, Sendable, CaseIterable, Identifiabl
     public var filmLUT: ArtboardFilmLUT {
         switch self {
         case .warmCotton: return .fujiClassicNeg
+        case .daylightPress: return .daylightPorcelain
         case .darkroomNoir: return .kodakPortra400
         case .silverScope: return .cinema2383TealAmber
         }
@@ -250,6 +261,7 @@ public enum FolioStylePack: String, Codable, Sendable, CaseIterable, Identifiabl
     public var defaultLutIntensity: Double {
         switch self {
         case .warmCotton: return 0.86
+        case .daylightPress: return 0.84
         case .darkroomNoir: return 0.88
         case .silverScope: return 0.92
         }
@@ -258,6 +270,7 @@ public enum FolioStylePack: String, Codable, Sendable, CaseIterable, Identifiabl
     public var defaultToneVariant: Int {
         switch self {
         case .warmCotton: return 0
+        case .daylightPress: return 0
         case .darkroomNoir: return 2
         case .silverScope: return 2
         }
@@ -275,6 +288,8 @@ public enum FolioStylePack: String, Codable, Sendable, CaseIterable, Identifiabl
 
     public static func inferred(from layout: RealPhotoArtboardLayoutKind) -> FolioStylePack {
         switch layout {
+        case .daylightEditorial:
+            return .daylightPress
         case .cinemaSequence, .contactSheet:
             return .silverScope
         case .atmosphericPlate:
@@ -416,6 +431,8 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
     public var layoutDensity: ArtboardDensity?
     /// Prefer vertical Chinese title placement when supported on the page.
     public var preferVerticalTitle: Bool?
+    /// Optional user hand-written social post caption; when non-empty, NEVER overwritten by automatic copy styles.
+    public var customPostCaption: String?
 
     public var isQuartzDateImprintEnabled: Bool {
         enableQuartzDateImprint ?? true
@@ -448,7 +465,8 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
         enableQuartzDateImprint: Bool? = nil,
         photoFramingByToken: [String: ArtboardPhotoFramingOverride] = [:],
         layoutDensity: ArtboardDensity? = nil,
-        preferVerticalTitle: Bool? = nil
+        preferVerticalTitle: Bool? = nil,
+        customPostCaption: String? = nil
     ) {
         self.layoutKind = layoutKind
         self.selectedTokens = selectedTokens
@@ -465,10 +483,11 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
         self.photoFramingByToken = photoFramingByToken
         self.layoutDensity = layoutDensity
         self.preferVerticalTitle = preferVerticalTitle
+        self.customPostCaption = customPostCaption
     }
 
     private enum CodingKeys: String, CodingKey {
-        case layoutKind, selectedTokens, notesByAssetToken, customTitle, hideAutoTitle, customFootNote, useAsCarouselCover, toneVariantIndex, stylePack, filmLUTOverride, filmIntensityScale, enableQuartzDateImprint, photoFramingByToken, layoutDensity, preferVerticalTitle
+        case layoutKind, selectedTokens, notesByAssetToken, customTitle, hideAutoTitle, customFootNote, useAsCarouselCover, toneVariantIndex, stylePack, filmLUTOverride, filmIntensityScale, enableQuartzDateImprint, photoFramingByToken, layoutDensity, preferVerticalTitle, customPostCaption
     }
 
     public init(from decoder: Decoder) throws {
@@ -488,6 +507,7 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
         photoFramingByToken = try c.decodeIfPresent([String: ArtboardPhotoFramingOverride].self, forKey: .photoFramingByToken) ?? [:]
         layoutDensity = try c.decodeIfPresent(ArtboardDensity.self, forKey: .layoutDensity)
         preferVerticalTitle = try c.decodeIfPresent(Bool.self, forKey: .preferVerticalTitle)
+        customPostCaption = try c.decodeIfPresent(String.self, forKey: .customPostCaption)
     }
 
     /// Deterministic compact signature for cache isolation & export identity verification.
@@ -525,7 +545,11 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
     }
 }
 
-/// Three natural, life-grounded caption tones for Xiaohongshu & WeChat Moments publishing.
+/// Three real, natural caption options for social publishing:
+/// - `minimal` (极简): authentic weekday/period + title (e.g. `周六午后 · 公园散步`)
+/// - `atmosphere` (平实): calm, human modern Chinese sentence without software jargon or frame counts
+/// - `whitespace` (不附文案): empty string `""`
+/// Raw values remain stable for backward draft compatibility.
 public enum MomentsCopyStyle: String, Codable, Sendable, CaseIterable, Identifiable {
     case minimal = "minimal"
     case atmosphere = "atmosphere"
@@ -533,11 +557,25 @@ public enum MomentsCopyStyle: String, Codable, Sendable, CaseIterable, Identifia
 
     public var id: String { rawValue }
 
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self)) ?? ""
+        if let exact = MomentsCopyStyle(rawValue: raw) {
+            self = exact
+            return
+        }
+        switch raw {
+        case "plain": self = .atmosphere
+        case "none", "empty": self = .whitespace
+        default: self = .minimal
+        }
+    }
+
     public var label: String {
         switch self {
-        case .minimal: return "自然"
-        case .atmosphere: return "克制"
-        case .whitespace: return "轻快"
+        case .minimal: return "极简"
+        case .atmosphere: return "平实"
+        case .whitespace: return "不附文案"
         }
     }
 }

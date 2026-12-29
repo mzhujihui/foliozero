@@ -46,10 +46,29 @@ public struct StreamingRegistrationResult: Sendable, Equatable {
     }
 }
 
+/// Explicit system backup boundary policy for local 2048px working-copy assets.
+/// Aligns iOS iCloud/device backup behavior transparently with FolioZero's "0 bytes off-device" privacy promise.
+public struct LocalAssetBackupPolicy: Sendable, Equatable {
+    public let excludesWorkingCopiesFromSystemBackup: Bool
+    public let shortBadge: String
+    public let headline: String
+    public let plainLanguageExplanation: String
+
+    public static let current = LocalAssetBackupPolicy(
+        excludesWorkingCopiesFromSystemBackup: true,
+        shortBadge: "不入云备份",
+        headline: "本地工作图不参与 iCloud 整机备份",
+        plainLanguageExplanation: "导入时生成的 2048px 本地工作图目录已显式标记为不参与系统云端备份，避免照片副本随整机备份上传；换机或卸载重装后，可从系统相册重新导入原片。"
+    )
+}
+
 /// Manages local-only photo assets, stable opaque asset:// tokens, and memory-safe ImageIO downsampling.
-/// Raw bytes never leave this local store.
+/// Raw bytes never leave this local store and working copies are explicitly excluded from system cloud backup.
 public final class LocalAssetStore: @unchecked Sendable {
     public static let shared = LocalAssetStore()
+
+    /// Explicit, inspectable system backup policy surfaced to the Privacy Audit sheet.
+    public static let backupPolicy: LocalAssetBackupPolicy = .current
 
     public static let builtInTripId = "kyoto_citywalk_01"
 
@@ -103,7 +122,38 @@ public final class LocalAssetStore: @unchecked Sendable {
         }
         self.counterFileURL = self.baseDirectory.appendingPathComponent("asset-registry.json")
         try? FileManager.default.createDirectory(at: self.baseDirectory, withIntermediateDirectories: true)
+        Self.applyBackupExclusionPolicy(to: self.baseDirectory)
         loadRegistryFromDisk()
+    }
+
+    /// Applies `NSURLIsExcludedFromBackupKey = true` explicitly to the local working-asset directory or file.
+    @discardableResult
+    public static func applyBackupExclusionPolicy(to url: URL) -> Bool {
+        var mutableURL = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = backupPolicy.excludesWorkingCopiesFromSystemBackup
+        do {
+            try mutableURL.setResourceValues(values)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Live readback of whether the local working-copy directory is marked `isExcludedFromBackup`.
+    public var isWorkingDirectoryExcludedFromBackup: Bool {
+        let values = try? baseDirectory.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        return values?.isExcludedFromBackup ?? false
+    }
+
+    /// Live readback of whether a specific registered working-copy file is marked `isExcludedFromBackup`.
+    public func isAssetExcludedFromBackup(for assetToken: String) -> Bool {
+        lock.lock()
+        let url = tokenToFileURL[assetToken]
+        lock.unlock()
+        guard let url else { return false }
+        let values = try? url.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        return values?.isExcludedFromBackup ?? false
     }
 
     // MARK: - Built-in Sample Resolution
@@ -328,7 +378,9 @@ public final class LocalAssetStore: @unchecked Sendable {
         lock.unlock()
 
         try FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+        Self.applyBackupExclusionPolicy(to: baseDirectory)
         try workingBytes.write(to: fileURL, options: [.atomic])
+        Self.applyBackupExclusionPolicy(to: fileURL)
 
         lock.lock()
         if deduplicateByContentHash,
@@ -490,7 +542,9 @@ public final class LocalAssetStore: @unchecked Sendable {
         lock.unlock()
 
         try FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+        Self.applyBackupExclusionPolicy(to: baseDirectory)
         try workingBytes.write(to: fileURL, options: [.atomic])
+        Self.applyBackupExclusionPolicy(to: fileURL)
 
         var duplicateFileToDelete: URL?
         lock.lock()
@@ -969,6 +1023,7 @@ public final class LocalAssetStore: @unchecked Sendable {
         )
         do {
             try FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+            Self.applyBackupExclusionPolicy(to: baseDirectory)
             let data = try JSONEncoder().encode(file)
             let tmpURL = baseDirectory.appendingPathComponent("asset-registry.\(UUID().uuidString).tmp")
             try data.write(to: tmpURL, options: [.atomic])
@@ -977,6 +1032,7 @@ public final class LocalAssetStore: @unchecked Sendable {
             } else {
                 try FileManager.default.moveItem(at: tmpURL, to: counterFileURL)
             }
+            Self.applyBackupExclusionPolicy(to: counterFileURL)
             registryDirty = false
             _registryWriteCount += 1
         } catch {

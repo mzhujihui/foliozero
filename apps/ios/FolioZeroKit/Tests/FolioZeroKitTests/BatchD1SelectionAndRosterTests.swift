@@ -370,15 +370,16 @@ final class BatchD1SelectionAndRosterTests: XCTestCase {
         XCTAssertFalse(fullPoolTokens.contains(f20))
         XCTAssertFalse(fullPoolTokens.contains(f19))
 
-        // 4) Copy generator source frames must 100% match rendered roster
+        // 4) Copy generator source frames must 100% match rendered roster (and emit clean human copy without frame-count jargon)
         let copyTokens = Set(SocialCopyGenerator.resolvedCarouselCopyFrames(for: currentSnap).map(\.assetToken))
         XCTAssertEqual(copyTokens, renderedNodeTokens)
         let copyText = SocialCopyGenerator.xiaohongshuCopy(
             for: currentSnap,
-            style: .minimal,
+            style: .atmosphere,
             slideCount: deckResult.pageOutputs.count
         ).fullCopyText
-        XCTAssertTrue(copyText.contains("18"), "Copy must reflect 18 included photos")
+        XCTAssertFalse(copyText.isEmpty, "Plain human copy must be non-empty")
+        XCTAssertFalse(copyText.contains("留此"), "Human copy must not contain software frame-count jargon")
 
         // 5) Whole-group preset action in multi-page mode must target exact 18 active roster (including #20 and #19, excluding #18 and #1)
         let gradedCount = env.store.applyOneTapStylePreset(.kyotoGold)

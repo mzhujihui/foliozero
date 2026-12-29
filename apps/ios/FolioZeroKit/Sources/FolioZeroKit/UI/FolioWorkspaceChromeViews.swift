@@ -414,7 +414,7 @@ extension FolioZeroRootView {
                             onTriggerPrintPDFExport: {
                                 triggerPrintPDFExport()
                             },
-                            readyRevealVideoURL: (readyRevealVideoBinding == store.currentExportBindingKey) ? readyRevealVideoURL : nil,
+                            readyRevealVideoURL: (readyRevealVideoBinding == currentRevealVideoBinding) ? readyRevealVideoURL : nil,
                             onTriggerRepeatSave: {
                                 shouldAutoShareAfterSave = false
                                 triggerShutterAndSave(forceRepeatWrite: true)

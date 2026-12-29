@@ -834,8 +834,8 @@ public struct FolioHonestFirstLaunchSample: Identifiable, Sendable, Equatable {
     public static let photoCountRuleHint: String = "选 1–4 张做单页海报，5 张起自动编排多页画刊"
     public static let photoCountRuleFootnote: String = "以可用清晰照片为准 · 原图不出手机"
 
-    /// The 3 proprietary FolioZero editions shown on the First-Launch Bookshelf:
-    /// 1) 素棉日刊  2) 暗房黑刊  3) 银盐宽幅
+    /// The 4 proprietary FolioZero editions shown on the First-Launch Bookshelf:
+    /// 1) 素棉日刊  2) 日光画报  3) 暗房黑刊  4) 银盐宽幅
     public static let flagshipSamples: [FolioHonestFirstLaunchSample] = [
         FolioHonestFirstLaunchSample(
             id: "honest_warm_cotton",
@@ -850,6 +850,20 @@ public struct FolioHonestFirstLaunchSample: Identifiable, Sendable, Equatable {
                 BuiltInFixtures.matchaToken,
             ],
             customTitle: "午后杉木"
+        ),
+        FolioHonestFirstLaunchSample(
+            id: "honest_daylight_press",
+            stylePack: .daylightPress,
+            title: "白川日光",
+            styleTag: "日光画报",
+            subtitle: "白瓷画报纸 · 自然清透显影 · 现代衬线编目",
+            demoKind: .kyotoFullWalk,
+            sampleFrameTokens: [
+                BuiltInFixtures.portraitToken,
+                BuiltInFixtures.matchaToken,
+                BuiltInFixtures.coffeeToken,
+            ],
+            customTitle: "白川日光"
         ),
         FolioHonestFirstLaunchSample(
             id: "honest_darkroom_noir",

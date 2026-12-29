@@ -171,8 +171,11 @@ final class Step3PublishEndpointsTests: XCTestCase {
 
         let duration = try await asset.load(.duration)
         let durationSec = CMTimeGetSeconds(duration)
-        XCTAssertGreaterThanOrEqual(durationSec, 4.0, "Reveal video must be at least 4.0 seconds")
-        XCTAssertLessThanOrEqual(durationSec, 4.5, "Reveal video must stay within 4.5 seconds")
+        XCTAssertGreaterThanOrEqual(durationSec, 5.6, "Reveal video 2.0 must be 5.8s (>= 5.6s)")
+        XCTAssertLessThanOrEqual(durationSec, 6.0, "Reveal video 2.0 must stay within 6.0s")
+
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(audioTracks.count, 1, "Default 5.8s reveal video must include procedural offline paper-sound AAC track")
 
         let nominalFPS = try await track.load(.nominalFrameRate)
         XCTAssertGreaterThanOrEqual(nominalFPS, 28.0)
@@ -184,7 +187,7 @@ final class Step3PublishEndpointsTests: XCTestCase {
         generator.requestedTimeToleranceBefore = CMTime(seconds: 0.08, preferredTimescale: 600)
         generator.requestedTimeToleranceAfter = CMTime(seconds: 0.08, preferredTimescale: 600)
 
-        for sec in [0.3, 1.2, 2.2, 3.2, 4.0] {
+        for sec in [0.2, 0.8, 2.6, 5.4] {
             let cmTime = CMTime(seconds: sec, preferredTimescale: 600)
             let (cg, _) = try await generator.image(at: cmTime)
             XCTAssertEqual(cg.width, 1080)
@@ -204,8 +207,8 @@ final class Step3PublishEndpointsTests: XCTestCase {
         let tracks = try await asset.loadTracks(withMediaType: .video)
         XCTAssertEqual(tracks.count, 1)
         let durationSec = CMTimeGetSeconds(try await asset.load(.duration))
-        XCTAssertGreaterThanOrEqual(durationSec, 4.0)
-        XCTAssertLessThanOrEqual(durationSec, 4.5)
+        XCTAssertGreaterThanOrEqual(durationSec, 5.6)
+        XCTAssertLessThanOrEqual(durationSec, 6.0)
     }
 
     // MARK: - 2. A5 Print-Ready PDF (+3mm Bleed, 300dpi) Tests

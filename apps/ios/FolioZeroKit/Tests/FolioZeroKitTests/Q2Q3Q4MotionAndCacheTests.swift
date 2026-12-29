@@ -528,7 +528,7 @@ final class Q2Q3Q4MotionAndCacheTests: XCTestCase {
 
     func testQ3HonestFirstLaunchSamplesAndBundledSolverFixturesRemainIntact() throws {
         let samples = FolioHonestFirstLaunchSample.flagshipSamples
-        XCTAssertEqual(samples.count, 3, "Fresh-install flagship sample wall must retain all 3 honest samples")
+        XCTAssertEqual(samples.count, 4, "Fresh-install flagship sample wall must retain all 4 honest samples")
         for sample in samples {
             let snap = sample.makeSnapshot()
             let output = try XCTUnwrap(RealPhotoArtboardEngine.buildArtboard(from: snap))

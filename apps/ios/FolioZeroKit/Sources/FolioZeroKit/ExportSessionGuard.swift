@@ -213,6 +213,27 @@ extension SurfaceStore {
         )
     }
 
+    /// Single source of truth for reveal-video export cache binding, mixing `currentExportBindingKey`
+    /// with `FolioRevealVideoExporter.ExportConfiguration` (`includeMicroStamp` & `includePaperAudio`).
+    public func revealVideoExportBindingKey(
+        configuration: FolioRevealVideoExporter.ExportConfiguration = .standardVertical
+    ) -> ExportBindingKey {
+        let base = currentExportBindingKey
+        let videoIdentity = FolioOutputIdentity.compute(
+            from: snapshot,
+            modeOverride: snapshot.publishMode,
+            assetStore: assetStore
+        ).revealVideoIdentity(configuration: configuration)
+        return ExportBindingKey(
+            projectId: base.projectId,
+            projectRevision: base.projectRevision,
+            publishMode: base.publishMode,
+            adaptiveArchetype: base.adaptiveArchetype,
+            paperThemeHash: "\(base.paperThemeHash)|reveal:\(configuration.optionsSignature)",
+            outputIdentity: videoIdentity
+        )
+    }
+
     /// Starts a new export task and IMMEDIATELY clears any previous pending share bundle and error state
     /// so a failed render on Project B can NEVER expose or share stale files from Project A.
     public func beginExportTask(

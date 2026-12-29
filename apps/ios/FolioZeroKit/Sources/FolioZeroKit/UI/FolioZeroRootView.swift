@@ -113,6 +113,8 @@ public struct FolioZeroRootView: View {
     @State var sharePayload: SharePayloadItem?
     @State var readyRevealVideoURL: URL? = nil
     @State var readyRevealVideoBinding: ExportBindingKey? = nil
+    @State var revealVideoIncludeMicroStamp: Bool = true
+    @State var revealVideoIncludePaperAudio: Bool = true
     @State var copyStyleIndex: Int = 0
     @State var copiedCaptionRecently: Bool = false
 
@@ -252,6 +254,17 @@ public struct FolioZeroRootView: View {
         return all[copyStyleIndex % all.count]
     }
 
+    var currentRevealVideoConfiguration: FolioRevealVideoExporter.ExportConfiguration {
+        FolioRevealVideoExporter.ExportConfiguration(
+            includeMicroStamp: revealVideoIncludeMicroStamp,
+            includePaperAudio: revealVideoIncludePaperAudio
+        )
+    }
+
+    var currentRevealVideoBinding: ExportBindingKey {
+        store.revealVideoExportBindingKey(configuration: currentRevealVideoConfiguration)
+    }
+
     /// Authoritative real page count for the active multi-page deck (shared by Top Bar, Export Caption, and Gallery Wall).
     /// Strictly verifies live `layoutIdentity` + `fontGeneration` so photo additions/edits NEVER report a stale page count.
     var resolvedCurrentMultiPageTotal: Int? {
@@ -384,47 +397,51 @@ public struct FolioZeroRootView: View {
     }
 
     var currentPreparedCaption: String {
+        let draft = store.snapshot.resolvedArtboardDraft()
+        let userCustomPostCaption = draft.customPostCaption?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let userCustomPostCaption, !userCustomPostCaption.isEmpty {
+            return userCustomPostCaption
+        }
+
+        let effectiveAnchor: String? = {
+            if let customTitle = draft.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !customTitle.isEmpty {
+                return customTitle
+            }
+            return store.snapshot.narrativeAnchor
+        }()
+
         switch store.snapshot.publishMode {
         case .artboardPoster:
-            let draft = store.snapshot.resolvedArtboardDraft()
-            let userParts = [draft.customTitle, draft.customFootNote]
-                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-            if !userParts.isEmpty {
-                return userParts.joined(separator: " · ")
-            }
-            if let postCopy = store.snapshot.curatedArtboardDocument?.post?.formattedSocialCopy,
-               !postCopy.isEmpty
-            {
-                return postCopy
-            }
             return SocialCopyGenerator.momentsCaption(
                 style: activeCopyStyle,
-                narrativeAnchor: store.snapshot.narrativeAnchor,
+                narrativeAnchor: effectiveAnchor,
                 title: store.snapshot.title,
                 frames: RealPhotoArtboardEngine.selectPosterFrames(from: store.snapshot, draft: draft).frames,
                 localMetadata: store.snapshot.frameLocalMetadata,
-                isBuiltInDemo: store.snapshot.isBuiltInDemo
+                isBuiltInDemo: store.snapshot.isBuiltInDemo,
+                userCustomCaption: userCustomPostCaption
             )
         case .xiaohongshuCarousel:
-            if let deckCopy = store.snapshot.curatedArtboardDeck?.post?.formattedSocialCopy,
-               !deckCopy.isEmpty
-            {
-                return deckCopy
-            }
             return SocialCopyGenerator.xiaohongshuCopy(
-                for: store.snapshot,
                 style: activeCopyStyle,
-                slideCount: resolvedCurrentMultiPageTotal
+                narrativeAnchor: effectiveAnchor,
+                title: store.snapshot.title,
+                frames: SocialCopyGenerator.resolvedCarouselCopyFrames(for: store.snapshot),
+                slideCount: resolvedCurrentMultiPageTotal,
+                totalInputCount: store.snapshot.frames.count,
+                localMetadata: store.snapshot.frameLocalMetadata,
+                isBuiltInDemo: store.snapshot.isBuiltInDemo,
+                userCustomCaption: userCustomPostCaption
             ).fullCopyText
         case .momentsGrid, .longFormZine:
             return SocialCopyGenerator.momentsCaption(
                 style: activeCopyStyle,
-                narrativeAnchor: store.snapshot.narrativeAnchor,
+                narrativeAnchor: effectiveAnchor,
                 title: store.snapshot.title,
                 frames: store.snapshot.publishMode == .longFormZine ? store.snapshot.eligibleFrames : currentMomentsCells.map(\.frame),
                 localMetadata: store.snapshot.frameLocalMetadata,
-                isBuiltInDemo: store.snapshot.isBuiltInDemo
+                isBuiltInDemo: store.snapshot.isBuiltInDemo,
+                userCustomCaption: userCustomPostCaption
             )
         }
     }

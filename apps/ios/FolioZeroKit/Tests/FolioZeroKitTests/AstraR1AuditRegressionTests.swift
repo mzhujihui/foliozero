@@ -608,7 +608,7 @@ final class AstraR1AuditRegressionTests: XCTestCase {
     func testP2_8_XiaohongshuCopyHasZeroDuplicateFrameCount() {
         let (frames, meta, _) = makeFramesAndImages(prefix: "p2_8_copy", count: 6)
 
-        // Case 1: No anchor, with reliable EXIF timestamps, with slide count
+        // Case 1: No anchor, with reliable EXIF timestamps, with slide count — human copy must NEVER emit software frame/page jargon
         let withTimeAndPages = SocialCopyGenerator.xiaohongshuCopy(
             style: .minimal,
             narrativeAnchor: nil,
@@ -619,11 +619,13 @@ final class AstraR1AuditRegressionTests: XCTestCase {
             localMetadata: meta,
             isBuiltInDemo: false
         )
-        XCTAssertEqual(occurrences(of: "6 帧", in: withTimeAndPages.fullCopyText), 1, "Frame count must not repeat: \(withTimeAndPages.fullCopyText)")
+        XCTAssertEqual(occurrences(of: "6 帧", in: withTimeAndPages.fullCopyText), 0, "Human copy must not emit frame counts: \(withTimeAndPages.fullCopyText)")
+        XCTAssertFalse(withTimeAndPages.fullCopyText.contains("离线付印"))
+        XCTAssertTrue(withTimeAndPages.title.contains("周五午后"), "Minimal copy should preserve authentic time: \(withTimeAndPages.title)")
 
-        // Case 2: No anchor, without EXIF timestamps, without slide count (previously produced "留此 6 帧" + "收录 6 帧")
+        // Case 2: No anchor, without EXIF timestamps, without slide count
         let noTimeNoPages = SocialCopyGenerator.xiaohongshuCopy(
-            style: .minimal,
+            style: .atmosphere,
             narrativeAnchor: nil,
             title: "这组照片",
             frames: frames,
@@ -632,8 +634,9 @@ final class AstraR1AuditRegressionTests: XCTestCase {
             localMetadata: [:],
             isBuiltInDemo: false
         )
-        XCTAssertEqual(occurrences(of: "6 帧", in: noTimeNoPages.fullCopyText), 1, "Frame count must not repeat: \(noTimeNoPages.fullCopyText)")
+        XCTAssertEqual(occurrences(of: "6 帧", in: noTimeNoPages.fullCopyText), 0, "Human copy must not emit frame counts: \(noTimeNoPages.fullCopyText)")
         XCTAssertFalse(noTimeNoPages.body.contains("收录 6 帧"))
+        XCTAssertFalse(noTimeNoPages.fullCopyText.contains("留此"))
     }
 
     // MARK: - R2-P0: Moments Grid Select A -> Append B (eligible <= 4) Must Never Backfill B into Reveal Video

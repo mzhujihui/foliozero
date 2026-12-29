@@ -1133,6 +1133,20 @@ public final class SurfaceStore: ObservableObject {
         return nextPack
     }
 
+    /// Persists a user-authored social post caption (`nil` or empty clears back to automatic 3-tier copy).
+    /// Non-empty user-authored captions are NEVER overwritten by automatic copy styles.
+    public func setCustomPostCaption(_ text: String?) {
+        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let normalized: String? = trimmed.isEmpty ? nil : trimmed
+        var draft = snapshot.resolvedArtboardDraft()
+        guard draft.customPostCaption != normalized else { return }
+        draft.customPostCaption = normalized
+        snapshot.artboardDraft = draft
+        snapshot.projectRevision &+= 1
+        mutationGeneration += 1
+        persistToDisk()
+    }
+
     /// Sets or clears an explicit film stock LUT override (ready for Phase 1B darkroom film dial).
     public func setFilmLUTOverride(_ lut: ArtboardFilmLUT?) {
         var draft = snapshot.resolvedArtboardDraft()

@@ -154,7 +154,8 @@ final class Step1EditorialIdentityTests: XCTestCase {
         }
 
         // Verify proprietary 3-pack lineup has zero borrowed brand names
-        XCTAssertEqual(FolioStylePack.allCases.count, 3)
+        XCTAssertEqual(FolioStylePack.allCases.count, 4)
+        XCTAssertEqual(FolioStylePack.allCases, [.warmCotton, .daylightPress, .darkroomNoir, .silverScope])
         for pack in FolioStylePack.allCases {
             XCTAssertFalse(pack.displayName.contains("王家卫"))
             XCTAssertFalse(pack.displayName.contains("富士"))

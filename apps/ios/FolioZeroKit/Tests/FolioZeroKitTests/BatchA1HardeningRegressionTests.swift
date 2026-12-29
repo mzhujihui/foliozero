@@ -469,7 +469,7 @@ final class BatchA1HardeningRegressionTests: XCTestCase {
         let authenticDate = cal.date(from: DateComponents(year: 2026, month: 5, day: 16, hour: 18, minute: 30))!
         let localMeta = ["asset://human_copy/f0": FrameLocalMetadata(capturedTimestamp: authenticDate.timeIntervalSince1970, hasReliableCaptureTime: true)]
 
-        XCTAssertEqual(MomentsCopyStyle.allCases.map(\.label), ["自然", "克制", "轻快"])
+        XCTAssertEqual(MomentsCopyStyle.allCases.map(\.label), ["极简", "平实", "不附文案"])
 
         let forbiddenManualWords = [
             "挑出",
@@ -520,9 +520,11 @@ final class BatchA1HardeningRegressionTests: XCTestCase {
             }
         }
 
-        // Step 1: unified single calm editor-in-chief voice across all tones (zero social clichés)
-        XCTAssertEqual(Set(momentsOutputs).count, 1, "All styles unify to one calm editor-in-chief voice")
-        XCTAssertEqual(Set(xhsOutputs).count, 1, "All styles unify to one calm editor-in-chief voice")
+        // V1 Wave 1: genuine 3-tier human copy (极简 / 平实 / 不附文案) with distinct outputs and empty whitespace tier
+        XCTAssertEqual(Set(momentsOutputs).count, 3, "Three copy styles must produce three distinct outputs")
+        XCTAssertEqual(Set(xhsOutputs).count, 3, "Three XHS copy styles must produce three distinct outputs")
+        XCTAssertEqual(momentsOutputs[2], "", "不附文案 must produce empty string")
+        XCTAssertEqual(xhsOutputs[2], "", "不附文案 XHS copy must produce empty string")
         for out in momentsOutputs + xhsOutputs {
             XCTAssertFalse(out.contains("今日份"))
             XCTAssertFalse(out.contains("都好喜欢"))
