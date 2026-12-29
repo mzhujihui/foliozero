@@ -1612,7 +1612,13 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
             )
             let exactOffset = layout.targetOffsetX(forAnchorIndex: targetIdx, viewportWidth: currentViewportSize.width)
             targetContentOffset.pointee.x = exactOffset
-            publishAnchor(index: targetIdx, in: layout, allowHaptic: true)
+            // Avoid premature HUD jump ahead of deceleration (which would otherwise revert on the next scrollViewDidScroll frame).
+            if DeckFlipDecelerationPolicy.shouldPublishAnchorOnRelease(
+                currentOffsetX: scrollView.contentOffset.x,
+                targetOffsetX: exactOffset
+            ) {
+                publishAnchor(index: targetIdx, in: layout, allowHaptic: false)
+            }
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {

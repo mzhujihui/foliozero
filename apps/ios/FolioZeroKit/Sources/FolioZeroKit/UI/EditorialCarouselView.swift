@@ -211,18 +211,22 @@ public struct EditorialPageSpecCardView: View {
 public enum DeckFlipEntryState: Equatable, Sendable {
     case hidden
     case preparing(completed: Int, total: Int)
+    case refreshing(totalPages: Int)
     case attention(firstBadPageIndex: Int)
     case blockedByFraming
     case ready(totalPages: Int)
 }
 
 /// Unified Multi-Page Zine Stage (>=5 photos or curated deck):
-/// - Vertical paging swipe (or >=44pt page steppers) flips page-by-page across the entire zine
-/// - Horizontal swipe switches across the 5 flagship `FolioStylePack` aesthetics (re-grading the whole book)
-/// - Two-finger pinch-in (or tapping the bottom `01/06 印样` bar) zooms out into the full-book **Contact Sheet** grid;
+/// - Horizontal paging swipe (or >=44pt `‹ / ›` page steppers) flips page-by-page across the entire zine
+///   (style pack switching lives strictly in the bottom「刊格」dial so horizontal swiping never re-renders the book)
+/// - Double-buffered parent-lifted cache (`DeckStageRenderCache`) eliminates blank flashes across mode switches,
+///   style pack edits, and Contact Sheet hero/closing pins
+/// - Two-finger pinch-in (or tapping the centered `01/07 ⊞ 印样` bar) zooms out into the full-book **Contact Sheet** grid;
 ///   single-tapping any page or spread half returns directly to that page on stage
 public struct EditorialCarouselView: View {
     @ObservedObject public var store: SurfaceStore
+    @ObservedObject public var deckStageCache: DeckStageRenderCache
     public let palette: DarkroomPalette
     public let metrics: FolioMetrics
     public let availableSize: CGSize
@@ -256,13 +260,6 @@ public struct EditorialCarouselView: View {
     @State private var artboardCoverImage: UIImage?
     @State private var artboardCoverKey: String?
     @State private var artboardCoverTask: Task<Void, Never>?
-    @State private var curatedDeckImages: [Int: UIImage] = [:]
-    @State private var curatedDeckOutputs: [RealPhotoArtboardOutput] = []
-    @State private var curatedDeckReports: [Int: ArtboardSolverResult] = [:]
-    @State private var previousDeckImages: [Int: UIImage] = [:]
-    @State private var deckRenderGuard = DeckRenderRevisionGuard()
-    @State private var deckRenderTask: Task<Void, Never>?
-    @State private var failedDeckPageIndices: Set<Int> = []
     @State private var legacyVerifiedImages: [Int: UIImage] = [:]
     @State private var legacyVerifySignature: String? = nil
     @State private var legacyVerifyGeneration: UInt64 = 0
@@ -275,13 +272,13 @@ public struct EditorialCarouselView: View {
     @State private var didAutoOpenDebugFlip: Bool = false
     @State private var isPeekingOriginal: Bool = false
     @State private var pinchScale: CGFloat = 1.0
-    @State private var packSwipeOffsetX: CGFloat = 0
     @State private var packCoverThumbs: [FolioStylePack: UIImage] = [:]
     @State private var strictPackCoverThumbs: Set<FolioStylePack> = []
     @State private var packCoverThumbsSig: String?
 
     public init(
         store: SurfaceStore,
+        deckStageCache: DeckStageRenderCache,
         palette: DarkroomPalette,
         metrics: FolioMetrics,
         availableSize: CGSize = CGSize(width: 400, height: 640),
@@ -308,6 +305,7 @@ public struct EditorialCarouselView: View {
         onRequestShareWholeBook: ((DeckFlipShareRequest) -> Void)? = nil
     ) {
         self.store = store
+        self.deckStageCache = deckStageCache
         self.palette = palette
         self.metrics = metrics
         self.availableSize = availableSize
@@ -352,6 +350,26 @@ public struct EditorialCarouselView: View {
 
     private var usesArtboardDeckStage: Bool {
         (curatedDeck != nil && !(curatedDeck?.pages.isEmpty ?? true)) || usesOfflineNativeDeck
+    }
+
+    private var deckBufferMatchesCurrentProject: Bool {
+        deckStageCache.buffer.projectId == store.snapshot.tripId
+    }
+
+    private var curatedDeckOutputs: [RealPhotoArtboardOutput] {
+        deckBufferMatchesCurrentProject ? deckStageCache.buffer.committedOutputs : []
+    }
+
+    private var curatedDeckImages: [Int: UIImage] {
+        deckBufferMatchesCurrentProject ? deckStageCache.buffer.committedImages : [:]
+    }
+
+    private var curatedDeckReports: [Int: ArtboardSolverResult] {
+        deckBufferMatchesCurrentProject ? deckStageCache.buffer.committedReports : [:]
+    }
+
+    private var failedDeckPageIndices: Set<Int> {
+        deckBufferMatchesCurrentProject ? deckStageCache.buffer.committedFailedIndices : []
     }
 
     private var slides: [EditorialCarouselSlide] {
@@ -506,24 +524,34 @@ public struct EditorialCarouselView: View {
 
     private var currentFlipEntryState: DeckFlipEntryState {
         if usesArtboardDeckStage {
-            let count = max(deckRenderGuard.committedPageCount ?? 0, curatedDeckOutputs.count)
-            guard count > 1 else { return .hidden }
+            let buffer = deckStageCache.buffer
+            let isSameProject = (buffer.projectId == store.snapshot.tripId)
+            let committedCount = isSameProject ? buffer.committedPageCount : 0
             if isFramingPhoto || isInlineTextActive {
-                return .blockedByFraming
+                return committedCount > 1 ? .blockedByFraming : .hidden
             }
-            if !deckRenderGuard.isRenderComplete {
-                return .preparing(completed: deckRenderGuard.completedPageCount, total: count)
+            if isSameProject && buffer.isRefreshingInBackground {
+                if committedCount > 1 {
+                    return .refreshing(totalPages: committedCount)
+                }
+                let expected = buffer.inFlightTotalPages ?? 0
+                if expected > 1 {
+                    return .preparing(completed: buffer.inFlightCompletedPages, total: expected)
+                }
+                return .hidden
             }
-            if let firstBad = deckRenderGuard.attentionPageIndices.first {
+            guard committedCount > 1 else { return .hidden }
+            if let firstBad = buffer.committedAttentionPageIndices.first {
                 return .attention(firstBadPageIndex: firstBad)
             }
-            if deckRenderGuard.canOpenSeamlessFlip(
+            if buffer.canOpenSeamlessFlip(
                 isFramingPhoto: isFramingPhoto,
-                availableImageIndices: Set(curatedDeckImages.keys)
+                expectedProjectId: store.snapshot.tripId,
+                expectedSignature: curatedDeckSignature
             ) {
-                return .ready(totalPages: count)
+                return .ready(totalPages: committedCount)
             }
-            return .preparing(completed: deckRenderGuard.completedPageCount, total: count)
+            return .refreshing(totalPages: committedCount)
         }
 
         // Wave 2: verified genuine multi-slide legacy deck (2+ slides, strict asset verification, zero cross-spread semantics)
@@ -556,16 +584,18 @@ public struct EditorialCarouselView: View {
         let isDemo = store.isReadOnlyDemoSession || store.snapshot.isBuiltInDemo
 
         if usesArtboardDeckStage {
-            guard deckRenderGuard.canOpenSeamlessFlip(
+            let buffer = deckStageCache.buffer
+            guard buffer.canOpenSeamlessFlip(
                 isFramingPhoto: isFramingPhoto,
-                availableImageIndices: Set(curatedDeckImages.keys)
+                expectedProjectId: store.snapshot.tripId,
+                expectedSignature: curatedDeckSignature
             ),
             let snap = DeckSeamlessFlipSnapshot(
                 projectId: store.snapshot.tripId,
-                generation: deckRenderGuard.activeGeneration,
+                generation: buffer.committedGeneration,
                 outputIdentity: identity,
-                outputs: curatedDeckOutputs,
-                imagesByIndex: curatedDeckImages,
+                outputs: buffer.committedOutputs,
+                imagesByIndex: buffer.committedImages,
                 initialPageIndex: activeSlideIndex ?? 0,
                 focusCrossSpreadOnAppear: focusCrossSpread,
                 isReadOnlyDemo: isDemo
@@ -598,95 +628,98 @@ public struct EditorialCarouselView: View {
 
     private func refreshCuratedDeckIfNeeded() {
         guard usesArtboardDeckStage else {
-            deckRenderTask?.cancel()
-            deckRenderTask = nil
-            deckRenderGuard.reset()
-            curatedDeckImages = [:]
-            curatedDeckOutputs = []
-            curatedDeckReports = [:]
-            previousDeckImages = [:]
-            failedDeckPageIndices = []
+            deckStageCache.cancelActiveTask()
+            deckStageCache.buffer.cancelInFlightKeepingCommitted()
             activeFlipSnapshot = nil
             publishFlipEntryState()
             return
         }
         let sig = curatedDeckSignature
-        // Strict A->B->A re-entry guard: coalesce identical in-flight task; only reuse completed when active+completed+all images match!
-        if deckRenderGuard.shouldCoalesceInFlight(signature: sig) {
+        let targetTripId = store.snapshot.tripId
+
+        // Cache hit (including mode round-trip 多页刊 -> 画报/九宫格/长图 -> 多页刊 & rapid A -> B(partial) -> A):
+        // Display committed front buffer immediately on frame 0 with zero clear and zero re-render!
+        if deckStageCache.buffer.cancelInFlightIfMatchingCommitted(projectId: targetTripId, signature: sig) {
+            deckStageCache.cancelActiveTask()
+            let committedCount = deckStageCache.buffer.committedPageCount
+            let clampedSlide = min(max(0, activeSlideIndex ?? deckStageCache.buffer.lastActiveSlideIndex), max(0, committedCount - 1))
+            activeSlideIndex = clampedSlide
+            deckStageCache.buffer.lastActiveSlideIndex = clampedSlide
+            if let titles = deckStageCache.buffer.committedOutputs.first?.suggestedTitles, !titles.isEmpty {
+                onUpdateSuggestedTitles?(titles)
+            }
+            onPageCounterChanged?(currentDisplayPage, committedCount)
+            publishFlipEntryState()
             return
         }
-        if deckRenderGuard.shouldReuseCompleted(signature: sig, availableImageIndices: Set(curatedDeckImages.keys)) {
+
+        // Coalesce identical in-flight background render
+        if deckStageCache.buffer.shouldCoalesceInFlight(projectId: targetTripId, signature: sig) {
             publishFlipEntryState()
             return
         }
 
         let snap = store.snapshot
         let targetPack = activePack
-        let targetTripId = snap.tripId
         let expectedOutputIdentity = FolioOutputIdentity.compute(from: snap).layoutIdentity
+        let hadCommittedBeforeRefresh = (deckStageCache.buffer.projectId == targetTripId && deckStageCache.buffer.hasCommittedDeck)
 
-        deckRenderTask?.cancel()
-        if !curatedDeckImages.isEmpty {
-            previousDeckImages = curatedDeckImages
-        }
-        let generation = deckRenderGuard.beginRender(signature: sig, pack: targetPack)
-        curatedDeckImages = [:]
-        curatedDeckOutputs = []
-        curatedDeckReports = [:]
-        failedDeckPageIndices = []
+        // Double-buffered background render: NEVER clear committedOutputs / committedImages before the new batch is ready!
+        deckStageCache.cancelActiveTask()
+        let generation = deckStageCache.buffer.beginBackgroundRender(projectId: targetTripId, signature: sig)
         activeFlipSnapshot = nil
-        onPageCounterChanged?(1, nil)
+        if !hadCommittedBeforeRefresh {
+            onPageCounterChanged?(1, nil)
+        }
         publishFlipEntryState()
 
-        deckRenderTask = Task.detached(priority: .userInitiated) {
+        let startVisibleIdx = activeSlideIndex ?? deckStageCache.buffer.lastActiveSlideIndex
+        let isDemoSnap = store.isReadOnlyDemoSession || snap.isBuiltInDemo
+        let diskWriteToken = isDemoSnap ? nil : FolioDiskCoverCache.shared.captureWriteToken(forProjectId: targetTripId)
+
+        deckStageCache.activeRenderTask = Task.detached(priority: .userInitiated) {
             guard !Task.isCancelled else { return }
             guard let outputs = RealPhotoArtboardEngine.buildDeckOutputs(from: snap), !outputs.isEmpty else {
                 await MainActor.run {
                     guard !Task.isCancelled, self.curatedDeckSignature == sig else { return }
-                    _ = self.deckRenderGuard.markRenderFailed(signature: sig, generation: generation)
-                    self.previousDeckImages = [:]
+                    _ = self.deckStageCache.buffer.markBackgroundRenderFailed(
+                        projectId: targetTripId,
+                        signature: sig,
+                        generation: generation
+                    )
                     self.publishFlipEntryState()
                 }
                 return
             }
             guard !Task.isCancelled else { return }
-            let canProceed = await MainActor.run { () -> Bool in
+            let stillValidAfterPlan = await MainActor.run { () -> Bool in
                 guard !Task.isCancelled,
                       self.curatedDeckSignature == sig,
-                      self.deckRenderGuard.commitPageCount(outputs.count, signature: sig, generation: generation)
+                      self.deckStageCache.buffer.updateInFlightProgress(
+                          projectId: targetTripId,
+                          signature: sig,
+                          generation: generation,
+                          completedPages: 0,
+                          totalPages: outputs.count
+                      )
                 else {
                     return false
                 }
-                self.curatedDeckOutputs = outputs
-                self.store.recordResolvedDeckPageCount(
-                    outputs.count,
-                    forProjectId: targetTripId,
-                    expectedIdentity: expectedOutputIdentity
-                )
-                if let locateTok = self.pendingLocatePhotoToken {
-                    self.pendingLocatePhotoToken = nil
-                    if let matchedIdx = outputs.firstIndex(where: { $0.includedTokens.contains(locateTok) || $0.heroToken == locateTok }) {
-                        self.activeSlideIndex = matchedIdx
-                    }
-                }
-                if let titles = outputs.first?.suggestedTitles, !titles.isEmpty {
-                    self.onUpdateSuggestedTitles?(titles)
-                }
-                self.onPageCounterChanged?(self.currentDisplayPage, outputs.count)
-                self.publishFlipEntryState()
                 return true
             }
-            guard canProceed else { return }
+            guard stillValidAfterPlan else { return }
 
-            // Wave 2 prioritized page rendering: current visible page -> cross-spread partner -> cover page 0 -> rest.
-            // Each page commits strictly by its original index `idx` with full strict audit preserved.
-            let startVisibleIdx = await MainActor.run { self.activeSlideIndex ?? 0 }
+            // Render entire new generation off-screen into a private back buffer before committing atomically
             let prioritizedIndices = RealPhotoArtboardEngine.prioritizedDeckRenderIndices(
                 outputs: outputs,
                 currentPageIndex: startVisibleIdx
             )
-            let isDemoSnap = await MainActor.run { self.store.isReadOnlyDemoSession || snap.isBuiltInDemo }
-            let diskWriteToken = isDemoSnap ? nil : FolioDiskCoverCache.shared.captureWriteToken(forProjectId: targetTripId)
+            var backImages: [Int: UIImage] = [:]
+            var backReports: [Int: ArtboardSolverResult] = [:]
+            var backAudits: [Int: DeckPageRenderAudit] = [:]
+            var backFailedIndices: Set<Int> = []
+            var strictPage0CG: CGImage? = nil
+            var completedCount = 0
 
             for (orderPos, idx) in prioritizedIndices.enumerated() {
                 guard !Task.isCancelled, idx < outputs.count else { return }
@@ -712,71 +745,124 @@ public struct EditorialCarouselView: View {
                     return (strictCG ?? fallbackCG, effectiveReport, audit)
                 }
                 guard !Task.isCancelled, let (displayCG, effectiveReport, audit) = renderTuple else { return }
-                let stillCurrent = await MainActor.run { () -> Bool in
-                    guard !Task.isCancelled,
-                          self.curatedDeckSignature == sig,
-                          self.deckRenderGuard.commitPage(index: idx, audit: audit, signature: sig, generation: generation)
-                    else {
-                        return false
+
+                backReports[idx] = effectiveReport
+                backAudits[idx] = audit
+                if let displayCG {
+                    backImages[idx] = UIImage(cgImage: displayCG)
+                    if idx == 0 && audit.isStrictVerified {
+                        strictPage0CG = displayCG
                     }
-                    self.curatedDeckReports[idx] = effectiveReport
-                    if let displayCG {
-                        let pageUI = UIImage(cgImage: displayCG)
-                        self.curatedDeckImages[idx] = pageUI
-                        self.previousDeckImages.removeValue(forKey: idx)
-                        if idx == 0 && audit.isStrictVerified {
-                            // Strict page 0 upgrades pack dial thumbnail & prevents late low-res thumb overwrite!
-                            let smallThumb = LocalAssetStore.scaleDownCGImage(displayCG, maxPixelSize: 220).map(UIImage.init(cgImage:)) ?? pageUI
-                            self.strictPackCoverThumbs.insert(targetPack)
-                            self.packCoverThumbs[targetPack] = smallThumb
-                            self.onUpdatePackThumbnails?(self.packCoverThumbs)
-                            if !self.store.isReadOnlyDemoSession && !snap.isBuiltInDemo {
-                                let coverId = FolioOutputIdentity(
-                                    projectId: targetTripId,
-                                    projectRevision: snap.projectRevision,
-                                    publishMode: .xiaohongshuCarousel,
-                                    layoutIdentity: expectedOutputIdentity
-                                ).coverIdentity(maxPixelEdge: 600)
-                                let totalPagesCount = outputs.count
-                                Task.detached(priority: .utility) {
-                                    let scaled = LocalAssetStore.scaleDownCGImage(displayCG, maxPixelSize: 600) ?? displayCG
-                                    let coverUI = UIImage(cgImage: scaled)
-                                    await MainActor.run {
-                                        FolioMemoryCoverCache.shared.store(
-                                            image: coverUI,
-                                            projectId: targetTripId,
-                                            layoutIdentity: expectedOutputIdentity,
-                                            coverIdentity: coverId,
-                                            resolvedPageCount: totalPagesCount
-                                        )
-                                    }
-                                    if FolioDiskCoverCache.isEligibleForDiskCache(snapshot: snap) {
-                                        FolioDiskCoverCache.shared.storeCoverAsync(
-                                            cgImage: scaled,
-                                            projectId: targetTripId,
-                                            layoutIdentity: expectedOutputIdentity,
-                                            coverIdentity: coverId,
-                                            resolvedPageCount: totalPagesCount,
-                                            writeToken: diskWriteToken
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        self.failedDeckPageIndices.insert(idx)
-                    }
-                    self.publishFlipEntryState()
-                    return true
+                } else {
+                    backFailedIndices.insert(idx)
                 }
-                if !stillCurrent { return }
+                completedCount += 1
+
+                if !hadCommittedBeforeRefresh {
+                    let progressDone = completedCount
+                    let progressTotal = outputs.count
+                    let stillValid = await MainActor.run { () -> Bool in
+                        guard !Task.isCancelled, self.curatedDeckSignature == sig else { return false }
+                        return self.deckStageCache.buffer.updateInFlightProgress(
+                            projectId: targetTripId,
+                            signature: sig,
+                            generation: generation,
+                            completedPages: progressDone,
+                            totalPages: progressTotal
+                        )
+                    }
+                    if !stillValid { return }
+                }
             }
+
+            guard !Task.isCancelled else { return }
+            let finalImages = backImages
+            let finalReports = backReports
+            let finalAudits = backAudits
+            let finalFailed = backFailedIndices
+            let finalPage0CG = strictPage0CG
+
+            // Single atomic swap from back buffer -> front buffer (zero blank flash, zero partial render!)
             await MainActor.run {
                 guard !Task.isCancelled,
                       self.curatedDeckSignature == sig,
-                      self.deckRenderGuard.markRenderComplete(signature: sig, generation: generation)
-                else { return }
-                self.previousDeckImages = [:]
+                      self.deckStageCache.buffer.commitAtomically(
+                          projectId: targetTripId,
+                          signature: sig,
+                          generation: generation,
+                          pack: targetPack,
+                          outputs: outputs,
+                          images: finalImages,
+                          reports: finalReports,
+                          audits: finalAudits,
+                          failedIndices: finalFailed
+                      )
+                else {
+                    return
+                }
+
+                self.store.recordResolvedDeckPageCount(
+                    outputs.count,
+                    forProjectId: targetTripId,
+                    expectedIdentity: expectedOutputIdentity
+                )
+
+                if let locateTok = self.pendingLocatePhotoToken {
+                    self.pendingLocatePhotoToken = nil
+                    if let matchedIdx = outputs.firstIndex(where: { $0.includedTokens.contains(locateTok) || $0.heroToken == locateTok }) {
+                        self.activeSlideIndex = matchedIdx
+                        self.deckStageCache.buffer.lastActiveSlideIndex = matchedIdx
+                    }
+                } else if let cur = self.activeSlideIndex, cur >= outputs.count {
+                    let clamped = max(0, outputs.count - 1)
+                    self.activeSlideIndex = clamped
+                    self.deckStageCache.buffer.lastActiveSlideIndex = clamped
+                }
+
+                if let titles = outputs.first?.suggestedTitles, !titles.isEmpty {
+                    self.onUpdateSuggestedTitles?(titles)
+                }
+
+                if let page0CG = finalPage0CG, let page0UI = finalImages[0] {
+                    let smallThumb = LocalAssetStore.scaleDownCGImage(page0CG, maxPixelSize: 220).map(UIImage.init(cgImage:)) ?? page0UI
+                    self.strictPackCoverThumbs.insert(targetPack)
+                    self.packCoverThumbs[targetPack] = smallThumb
+                    self.onUpdatePackThumbnails?(self.packCoverThumbs)
+                    if !self.store.isReadOnlyDemoSession && !snap.isBuiltInDemo {
+                        let coverId = FolioOutputIdentity(
+                            projectId: targetTripId,
+                            projectRevision: snap.projectRevision,
+                            publishMode: .xiaohongshuCarousel,
+                            layoutIdentity: expectedOutputIdentity
+                        ).coverIdentity(maxPixelEdge: 600)
+                        let totalPagesCount = outputs.count
+                        Task.detached(priority: .utility) {
+                            let scaled = LocalAssetStore.scaleDownCGImage(page0CG, maxPixelSize: 600) ?? page0CG
+                            let coverUI = UIImage(cgImage: scaled)
+                            await MainActor.run {
+                                FolioMemoryCoverCache.shared.store(
+                                    image: coverUI,
+                                    projectId: targetTripId,
+                                    layoutIdentity: expectedOutputIdentity,
+                                    coverIdentity: coverId,
+                                    resolvedPageCount: totalPagesCount
+                                )
+                            }
+                            if FolioDiskCoverCache.isEligibleForDiskCache(snapshot: snap) {
+                                FolioDiskCoverCache.shared.storeCoverAsync(
+                                    cgImage: scaled,
+                                    projectId: targetTripId,
+                                    layoutIdentity: expectedOutputIdentity,
+                                    coverIdentity: coverId,
+                                    resolvedPageCount: totalPagesCount,
+                                    writeToken: diskWriteToken
+                                )
+                            }
+                        }
+                    }
+                }
+
+                self.onPageCounterChanged?(self.currentDisplayPage, outputs.count)
                 self.publishFlipEntryState()
                 #if DEBUG
                 if !self.didAutoOpenDebugFlip,
@@ -879,23 +965,6 @@ public struct EditorialCarouselView: View {
         return palette.copperAccent
     }
 
-    private func switchStylePackByDelta(_ delta: Int) {
-        let all = FolioStylePack.allCases
-        guard let idx = all.firstIndex(of: activePack) else { return }
-        let nextIdx = (idx + delta + all.count) % all.count
-        let nextPack = all[nextIdx]
-        FolioHaptics.trigger(.detent)
-        if !reduceMotion {
-            packSwipeOffsetX = delta > 0 ? -18 : 18
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
-                store.setStylePack(nextPack)
-                packSwipeOffsetX = 0
-            }
-        } else {
-            store.setStylePack(nextPack)
-        }
-    }
-
     private func stepPage(by delta: Int) {
         guard totalPageCount > 1 else { return }
         let current = activeSlideIndex ?? 0
@@ -928,7 +997,7 @@ public struct EditorialCarouselView: View {
             if store.snapshot.eligibleFrames.isEmpty {
                 emptyState
                     .padding(.horizontal, 16)
-            } else if deckRenderGuard.isFailed && curatedDeckOutputs.isEmpty {
+            } else if deckBufferMatchesCurrentProject && deckStageCache.buffer.lastRenderFailed && curatedDeckOutputs.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "photo.badge.exclamationmark")
                         .font(.system(size: 26, weight: .light))
@@ -937,7 +1006,7 @@ public struct EditorialCarouselView: View {
                         .font(FolioType.bodySemibold)
                         .foregroundStyle(palette.primaryText)
                     Button("重新编排") {
-                        deckRenderGuard.reset()
+                        deckStageCache.buffer.invalidateSignatureKeepingFrontBuffer()
                         refreshCuratedDeckIfNeeded()
                     }
                     .font(FolioType.labelSemibold)
@@ -970,9 +1039,9 @@ public struct EditorialCarouselView: View {
 
                     Spacer(minLength: 0)
 
-                    verticalPagingDeckStage
+                    horizontalPagingDeckStage
                         .scaleEffect(reduceMotion ? 1.0 : max(0.84, min(1.04, pinchScale)))
-                        .offset(x: packSwipeOffsetX, y: shutterBounce ? 8 : 0)
+                        .offset(y: shutterBounce ? 8 : 0)
                         .animation(
                             reduceMotion ? .none : .spring(response: 0.28, dampingFraction: 0.65),
                             value: shutterBounce
@@ -1012,23 +1081,18 @@ public struct EditorialCarouselView: View {
                             }
                         }
                 )
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 32)
-                        .onEnded { value in
-                            guard !isFramingPhoto, !isInlineTextActive else { return }
-                            // Exclude left-edge back-swipe starting zone so cancelling back NEVER accidentally switches style pack!
-                            guard value.startLocation.x > leftEdgeExclusionWidth else { return }
-                            let dx = value.translation.width
-                            let dy = value.translation.height
-                            guard abs(dx) > abs(dy) * 1.35 && abs(dx) > 48 else { return }
-                            switchStylePackByDelta(dx < 0 ? 1 : -1)
-                        }
-                )
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(reduceMotion ? .easeOut(duration: 0.15) : FolioMotion.page, value: showContactSheet)
         .onAppear {
+            if deckBufferMatchesCurrentProject && deckStageCache.buffer.hasCommittedDeck {
+                let restored = min(
+                    max(0, deckStageCache.buffer.lastActiveSlideIndex),
+                    max(0, deckStageCache.buffer.committedPageCount - 1)
+                )
+                activeSlideIndex = restored
+            }
             refreshArtboardCoverIfNeeded()
             refreshCuratedDeckIfNeeded()
             refreshLegacyFlipVerificationIfNeeded()
@@ -1037,7 +1101,9 @@ public struct EditorialCarouselView: View {
             publishFlipEntryState()
         }
         .onDisappear {
-            deckRenderTask?.cancel()
+            // Preserve parent-lifted committed deck cache across mode switches; only cancel in-flight tasks cleanly.
+            deckStageCache.cancelActiveTask()
+            deckStageCache.buffer.cancelInFlightKeepingCommitted()
             artboardCoverTask?.cancel()
             legacyVerifyTask?.cancel()
         }
@@ -1046,10 +1112,8 @@ public struct EditorialCarouselView: View {
             artboardCoverKey = nil
             activeFlipSnapshot = nil
             pendingWholeBookShareRequest = nil
-            deckRenderGuard.reset()
-            curatedDeckImages = [:]
-            curatedDeckReports = [:]
-            failedDeckPageIndices = []
+            // Double-buffered font reload: keep current front buffer visible until refreshed pages swap in atomically!
+            deckStageCache.invalidateForFontUpdate()
             legacyVerifySignature = nil
             legacyVerifiedImages = [:]
             refreshArtboardCoverIfNeeded()
@@ -1082,6 +1146,8 @@ public struct EditorialCarouselView: View {
             case .attention(let firstBad):
                 activeSlideIndex = firstBad
                 showContactSheet = false
+            case .refreshing:
+                onShowToast("正在更新版面，稍候即可试翻")
             case .preparing(let done, let total):
                 onShowToast("页面准备中 \(done)/\(total)，请稍候")
             case .blockedByFraming:
@@ -1106,6 +1172,16 @@ public struct EditorialCarouselView: View {
                 openSeamlessFlipPreview(focusCrossSpread: focusSpread)
             } else {
                 activeFlipSnapshot = nil
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("FolioZeroDebugStepDeckPage"))) { note in
+            if let delta = note.userInfo?["delta"] as? Int {
+                stepPage(by: delta)
+            } else if let target = note.userInfo?["index"] as? Int, totalPageCount > 0 {
+                let clamped = min(max(0, target), totalPageCount - 1)
+                withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.32, dampingFraction: 0.86)) {
+                    activeSlideIndex = clamped
+                }
             }
         }
         #endif
@@ -1134,6 +1210,9 @@ public struct EditorialCarouselView: View {
             onPageCounterChanged?(currentDisplayPage, resolvedRealPageCount)
         }
         .onChange(of: activeSlideIndex) { oldVal, newVal in
+            if deckBufferMatchesCurrentProject {
+                deckStageCache.buffer.lastActiveSlideIndex = newVal ?? 0
+            }
             if oldVal != nil, newVal != nil, oldVal != newVal {
                 FolioHaptics.trigger(.detent)
             }
@@ -1223,7 +1302,7 @@ public struct EditorialCarouselView: View {
         let currentDNA = dna
         let items = contactSheetItems
         let rows = buildContactSheetRows(from: items)
-        let attentionPages = deckRenderGuard.attentionPageIndices
+        let attentionPages = deckBufferMatchesCurrentProject ? deckStageCache.buffer.committedAttentionPageIndices : []
 
         // Unified single top bar (`‹ 舞台 | 印样 · N 页 | 试翻`) owns navigation; zero redundant 2nd/3rd headers!
         return VStack(spacing: 10) {
@@ -1458,7 +1537,7 @@ public struct EditorialCarouselView: View {
         let firstBad = attentionPages[0]
         let summaryText: String = {
             if attentionPages.count == 1 {
-                let audit = deckRenderGuard.pageAudits[firstBad]
+                let audit = deckBufferMatchesCurrentProject ? deckStageCache.buffer.committedAudits[firstBad] : nil
                 if audit?.missingImage == true {
                     return "第 \(firstBad + 1) 页缺图待补"
                 }
@@ -1515,7 +1594,7 @@ public struct EditorialCarouselView: View {
             let isColophon = isColophonPage(at: idx)
             let isCoverLocked = primaryToken != nil && store.snapshot.userLockedCoverToken == primaryToken
             let isClosingLocked = primaryToken != nil && store.snapshot.userLockedClosingToken == primaryToken
-            let pageAudit = deckRenderGuard.pageAudits[idx]
+            let pageAudit = deckBufferMatchesCurrentProject ? deckStageCache.buffer.committedAudits[idx] : nil
             let isAttention = (pageAudit?.needsAttention == true) || failedDeckPageIndices.contains(idx)
             let attentionBadge = pageAudit?.badgeTitle ?? (failedDeckPageIndices.contains(idx) ? "缺图待补" : nil)
             let roleTag: String = {
@@ -1710,8 +1789,8 @@ public struct EditorialCarouselView: View {
     ) -> some View {
         let isCurrent = (currentIdx == leftIdx || currentIdx == rightIdx)
         let isCoverLocked = (store.snapshot.userLockedCoverToken == assetToken)
-        let leftAudit = deckRenderGuard.pageAudits[leftIdx]
-        let rightAudit = deckRenderGuard.pageAudits[rightIdx]
+        let leftAudit = deckBufferMatchesCurrentProject ? deckStageCache.buffer.committedAudits[leftIdx] : nil
+        let rightAudit = deckBufferMatchesCurrentProject ? deckStageCache.buffer.committedAudits[rightIdx] : nil
         let leftBad = (leftAudit?.needsAttention == true) || failedDeckPageIndices.contains(leftIdx)
         let rightBad = (rightAudit?.needsAttention == true) || failedDeckPageIndices.contains(rightIdx)
         let hasSpreadAttention = leftBad || rightBad
@@ -1912,15 +1991,16 @@ public struct EditorialCarouselView: View {
         }
     }
 
-    // MARK: - Vertical Page-by-Page Stage (Swipe Vertically to Flip Pages, Swipe Horizontally to Switch 5 Style Packs)
+    // MARK: - Horizontal Page-by-Page Stage (Swipe Left/Right to Flip Pages; Style Pack Switching Lives Exclusively in Bottom Dial)
 
-    private var verticalPagingDeckStage: some View {
+    private var horizontalPagingDeckStage: some View {
         // Reserve full vertical budget for shadow headroom (28pt) + spacing (8pt) + >=44pt action bar
         let footerAllowance: CGFloat = hideFooterIndicator ? 28 : 80
         let maxH = max(120, availableSize.height - footerAllowance)
         let maxW = max(120, availableSize.width - 32)
         let cardWidth = min(maxW, (maxH * 0.75).rounded(.down))
         let cardH = (cardWidth * (4.0 / 3.0)).rounded(.down)
+        let viewportW = max(160, availableSize.width)
         let viewportH = cardH + 28
         let currentDNA = dna
 
@@ -1934,8 +2014,8 @@ public struct EditorialCarouselView: View {
                 }()
                 let renderCount = max(pageDocs.count, curatedDeck == nil ? totalPageCount : 0)
 
-                ScrollView(.vertical, showsIndicators: false) {
-                    LazyVStack(spacing: 14) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 0) {
                         ForEach(0..<renderCount, id: \.self) { idx in
                             let pageTitle = idx < pageDocs.count ? pageDocs[idx].direction.title : "第 \(idx + 1) 页"
                             HStack {
@@ -1944,11 +2024,11 @@ public struct EditorialCarouselView: View {
                                     .matchedGeometryEffect(id: "zine_page_\(idx)", in: contactSheetNamespace)
                                 Spacer(minLength: 0)
                             }
-                            .frame(height: viewportH)
-                            .scrollTransition(.interactive, axis: .vertical) { content, phase in
+                            .frame(width: viewportW, height: viewportH)
+                            .scrollTransition(.interactive, axis: .horizontal) { content, phase in
                                 content
                                     .scaleEffect((reduceMotion || phase.isIdentity) ? 1.0 : 0.96)
-                                    .opacity((reduceMotion || phase.isIdentity) ? 1.0 : 0.80)
+                                    .opacity((reduceMotion || phase.isIdentity) ? 1.0 : 0.84)
                             }
                             .id(idx)
                         }
@@ -1958,11 +2038,11 @@ public struct EditorialCarouselView: View {
                 .scrollTargetBehavior(.viewAligned)
                 .scrollPosition(id: $activeSlideIndex)
                 .scrollDisabled(isFramingPhoto)
-                .frame(height: viewportH)
-                .accessibilityIdentifier("multipage_vertical_deck_stage")
+                .frame(width: viewportW, height: viewportH)
+                .accessibilityIdentifier("multipage_horizontal_deck_stage")
             } else {
-                ScrollView(.vertical, showsIndicators: false) {
-                    LazyVStack(spacing: 14) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 0) {
                         ForEach(Array(slides.enumerated()), id: \.element.id) { idx, slide in
                             HStack {
                                 Spacer(minLength: 0)
@@ -2003,11 +2083,11 @@ public struct EditorialCarouselView: View {
                                 .matchedGeometryEffect(id: "zine_page_\(idx)", in: contactSheetNamespace)
                                 Spacer(minLength: 0)
                             }
-                            .frame(height: viewportH)
-                            .scrollTransition(.interactive, axis: .vertical) { content, phase in
+                            .frame(width: viewportW, height: viewportH)
+                            .scrollTransition(.interactive, axis: .horizontal) { content, phase in
                                 content
                                     .scaleEffect((reduceMotion || phase.isIdentity) ? 1.0 : 0.96)
-                                    .opacity((reduceMotion || phase.isIdentity) ? 1.0 : 0.80)
+                                    .opacity((reduceMotion || phase.isIdentity) ? 1.0 : 0.84)
                             }
                             .id(idx)
                         }
@@ -2017,8 +2097,8 @@ public struct EditorialCarouselView: View {
                 .scrollTargetBehavior(.viewAligned)
                 .scrollPosition(id: $activeSlideIndex)
                 .scrollDisabled(isFramingPhoto)
-                .frame(height: viewportH)
-                .accessibilityIdentifier("multipage_vertical_deck_stage")
+                .frame(width: viewportW, height: viewportH)
+                .accessibilityIdentifier("multipage_horizontal_deck_stage")
             }
         }
     }
@@ -2171,21 +2251,6 @@ public struct EditorialCarouselView: View {
                 x: 0,
                 y: 8
             )
-        } else if let staleBg = previousDeckImages[idx] {
-            // Non-interactive temporary backdrop while new generation renders (cannot trigger taps/flip/page count)
-            ZStack {
-                Image(uiImage: staleBg)
-                    .resizable()
-                    .interpolation(.medium)
-                    .scaledToFill()
-                    .frame(width: cardWidth, height: cardH)
-                    .clipped()
-                    .opacity(0.62)
-                FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
-            }
-            .frame(width: cardWidth, height: cardH)
-            .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
-            .allowsHitTesting(false)
         } else if failedDeckPageIndices.contains(idx) {
             RoundedRectangle(cornerRadius: 2, style: .continuous)
                 .fill(palette.surface)
@@ -2199,7 +2264,7 @@ public struct EditorialCarouselView: View {
                             .font(FolioType.label)
                             .foregroundStyle(palette.secondaryText)
                         Button("重试") {
-                            deckRenderGuard.reset()
+                            deckStageCache.buffer.invalidateSignatureKeepingFrontBuffer()
                             refreshCuratedDeckIfNeeded()
                         }
                         .font(FolioType.labelSemibold)
@@ -2221,11 +2286,11 @@ public struct EditorialCarouselView: View {
         }
     }
 
-    // MARK: - >=44pt Multi-Page Stage Action Bar (`↑ 01/06 印样 ↓   试翻`)
+    // MARK: - Centered-Anchor + Fixed-Width Multi-Page Stage Action Bar (`素棉日刊   ‹ 01/07 ⊞ 印样 ›   试翻`)
 
     private var minimalUnifiedFooterRow: some View {
         let flipState = currentFlipEntryState
-        let compactWidth = availableSize.width < 390
+        let compactWidth = availableSize.width < 385
         let pageLabel: String = {
             if totalPageCount > 0 {
                 return String(format: "%02d/%02d", currentDisplayPage, totalPageCount)
@@ -2233,27 +2298,17 @@ public struct EditorialCarouselView: View {
             return "编排中"
         }()
 
-        return HStack(spacing: 4) {
-            if !compactWidth {
-                Text(activePack.displayName)
-                    .font(FolioType.micro)
-                    .tracking(FolioType.microTracking)
-                    .foregroundStyle(palette.secondaryText)
-                    .lineLimit(1)
-                    .layoutPriority(0)
-            }
-
-            Spacer(minLength: 4)
-
+        return ZStack {
+            // Center layer: Absolutely centered page indicator + contact-sheet button (immune to left/right width changes)
             if totalPageCount > 1 {
                 HStack(spacing: 0) {
                     Button {
                         stepPage(by: -1)
                     } label: {
-                        Image(systemName: "chevron.up")
+                        Image(systemName: "chevron.left")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(currentDisplayPage > 1 ? palette.primaryText : palette.secondaryText.opacity(0.32))
-                            .frame(width: 40, height: 44)
+                            .frame(width: 34, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -2281,7 +2336,7 @@ public struct EditorialCarouselView: View {
                         }
                         .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(palette.primaryText)
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 8)
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                     }
@@ -2293,10 +2348,10 @@ public struct EditorialCarouselView: View {
                     Button {
                         stepPage(by: 1)
                     } label: {
-                        Image(systemName: "chevron.down")
+                        Image(systemName: "chevron.right")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(currentDisplayPage < totalPageCount ? palette.primaryText : palette.secondaryText.opacity(0.32))
-                            .frame(width: 40, height: 44)
+                            .frame(width: 34, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -2304,81 +2359,103 @@ public struct EditorialCarouselView: View {
                     .accessibilityLabel("下一页")
                     .accessibilityIdentifier("multipage_footer_next_button")
                 }
-                .layoutPriority(2)
             }
 
-            Spacer(minLength: 4)
-
-            // Direct Flip Preview button on stage footer (ultra-compact preparing indicator never wraps center page readout!)
-            switch flipState {
-            case .hidden:
-                EmptyView()
-            case .preparing(let completed, let total):
-                HStack(spacing: 5) {
-                    FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .compact)
-                    Text("\(completed)/\(total)")
-                        .font(FolioType.mono)
-                        .monospacedDigit()
+            // Sides layer: Left pack name + Right fixed-width 74pt Flip Preview slot (zero horizontal bounce!)
+            HStack(spacing: 0) {
+                if !compactWidth {
+                    Text(activePack.displayName)
+                        .font(FolioType.micro)
+                        .tracking(FolioType.microTracking)
                         .foregroundStyle(palette.secondaryText)
                         .lineLimit(1)
+                        .frame(maxWidth: 78, alignment: .leading)
                 }
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 4)
-                .frame(minHeight: 44)
-                .layoutPriority(1)
-                .accessibilityLabel("正在准备试翻页面，已完成 \(completed) 共 \(total) 页")
-                .accessibilityIdentifier("multipage_footer_flip_preparing")
-            case .attention(let badIdx):
-                Button {
-                    FolioHaptics.trigger(.detent)
-                    activeSlideIndex = badIdx
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text("第 \(badIdx + 1) 页")
-                            .font(FolioType.labelSemibold)
-                            .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                Group {
+                    switch flipState {
+                    case .hidden, .blockedByFraming:
+                        Color.clear
+                    case .preparing:
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(palette.copperAccent.opacity(0.72))
+                                .frame(width: 4.5, height: 4.5)
+                            Image(systemName: "book.pages")
+                                .font(.system(size: 13, weight: .medium))
+                            Text("试翻")
+                                .font(FolioType.labelSemibold)
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(palette.secondaryText.opacity(0.55))
+                        .accessibilityLabel("正在准备试翻页面")
+                        .accessibilityIdentifier("multipage_footer_flip_preparing")
+                    case .refreshing:
+                        Button {
+                            onShowToast("正在更新版面，稍候即可试翻")
+                        } label: {
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(palette.copperAccent)
+                                    .frame(width: 4.5, height: 4.5)
+                                Image(systemName: "book.pages")
+                                    .font(.system(size: 13, weight: .medium))
+                                Text("试翻")
+                                    .font(FolioType.labelSemibold)
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(palette.copperAccent.opacity(0.48))
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("正在更新版面，稍候即可试翻")
+                        .accessibilityIdentifier("multipage_footer_flip_refreshing")
+                    case .attention(let badIdx):
+                        Button {
+                            FolioHaptics.trigger(.detent)
+                            activeSlideIndex = badIdx
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 10, weight: .semibold))
+                                Text("第 \(badIdx + 1) 页")
+                                    .font(FolioType.labelSemibold)
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(palette.dangerText)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("multipage_footer_flip_attention")
+                    case .ready:
+                        Button {
+                            openSeamlessFlipPreview(focusCrossSpread: false)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "book.pages")
+                                    .font(.system(size: 13, weight: .medium))
+                                Text("试翻")
+                                    .font(FolioType.labelSemibold)
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(palette.copperAccent)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("打开整本只读横滑试翻")
+                        .accessibilityIdentifier("multipage_footer_flip_button")
                     }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(palette.dangerText)
-                    .padding(.horizontal, 6)
-                    .frame(height: 34)
-                    .background(palette.dangerBg)
-                    .clipShape(Capsule())
-                    .overlay(Capsule().stroke(palette.dangerStroke, lineWidth: hairline))
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("multipage_footer_flip_attention")
-            case .blockedByFraming:
-                EmptyView()
-            case .ready:
-                Button {
-                    openSeamlessFlipPreview(focusCrossSpread: false)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "book.pages")
-                            .font(.system(size: 13, weight: .medium))
-                        Text("试翻")
-                            .font(FolioType.labelSemibold)
-                            .lineLimit(1)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(palette.copperAccent)
-                    .padding(.horizontal, 6)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .layoutPriority(1)
-                .accessibilityLabel("打开整本只读横滑试翻")
-                .accessibilityIdentifier("multipage_footer_flip_button")
+                .frame(width: 74, height: 44, alignment: .trailing)
             }
         }
         .padding(.horizontal, FolioChromeLayout.horizontalPadding)
-        .frame(minHeight: 44)
+        .frame(height: 44)
         .accessibilityIdentifier("multipage_stage_footer_row")
     }
 

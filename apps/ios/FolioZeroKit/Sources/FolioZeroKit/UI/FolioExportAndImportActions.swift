@@ -1811,12 +1811,6 @@ extension FolioZeroRootView {
                     if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
                     showMoreLayoutsSheet = true
                 }
-            } else if arg.hasPrefix("--folio-artboard=") {
-                let targetId = String(arg.dropFirst("--folio-artboard=".count))
-                let packs = ArtboardShowcaseStore.shared.packs
-                if let matched = packs.first(where: { $0.id == targetId }) ?? packs.first {
-                    activeArtboardPack = matched
-                }
             } else if arg.hasPrefix("--folio-preview-toast=") {
                 let msg = String(arg.dropFirst("--folio-preview-toast=".count))
                 if !msg.isEmpty {
@@ -1830,6 +1824,76 @@ extension FolioZeroRootView {
                     if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
                     if let token = store.snapshot.coverAssetToken ?? store.snapshot.eligibleFrames.first?.assetToken {
                         fineTuneTarget = FineTuneTargetItem(id: token, applyToGroupByDefault: true)
+                    }
+                }
+            } else if arg.hasPrefix("--folio-motion-script=") {
+                let scriptName = String(arg.dropFirst("--folio-motion-script=".count))
+                if store.isViewingEmptyLanding || store.isViewingGalleryWall {
+                    store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk)
+                }
+                store.setPublishMode(.xiaohongshuCarousel)
+                Task { @MainActor in
+                    // Deterministically wait until initial cold-start deck finishes rendering before starting choreography
+                    for _ in 0..<80 {
+                        if deckStageCache.buffer.projectId == store.snapshot.tripId,
+                           deckStageCache.buffer.hasCommittedDeck,
+                           !deckStageCache.buffer.isRefreshingInBackground
+                        {
+                            break
+                        }
+                        try? await Task.sleep(nanoseconds: 150_000_000)
+                    }
+                    if scriptName == "contact_sheet_pin" {
+                        isShowingContactSheet = true
+                    }
+                    // Hold steady baseline briefly so video recorder catches clean pre-transition frames
+                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    switch scriptName {
+                    case "swipe_and_pack":
+                        NotificationCenter.default.post(
+                            name: Notification.Name("FolioZeroDebugStepDeckPage"),
+                            object: nil,
+                            userInfo: ["delta": 1]
+                        )
+                        try? await Task.sleep(nanoseconds: 650_000_000)
+                        NotificationCenter.default.post(
+                            name: Notification.Name("FolioZeroDebugStepDeckPage"),
+                            object: nil,
+                            userInfo: ["delta": 1]
+                        )
+                        try? await Task.sleep(nanoseconds: 650_000_000)
+                        store.setStylePack(.darkroomNoir)
+                        try? await Task.sleep(nanoseconds: 1_600_000_000)
+                        store.setStylePack(.silverScope)
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        NotificationCenter.default.post(
+                            name: Notification.Name("FolioZeroDebugStepDeckPage"),
+                            object: nil,
+                            userInfo: ["delta": -1]
+                        )
+                    case "contact_sheet_pin":
+                        let frames = store.snapshot.eligibleFrames
+                        if frames.count >= 4 {
+                            store.pinArtboardHero(assetToken: frames[2].assetToken)
+                            try? await Task.sleep(nanoseconds: 1_800_000_000)
+                            store.setClosingAsset(assetToken: frames[3].assetToken)
+                            try? await Task.sleep(nanoseconds: 1_800_000_000)
+                            store.unpinArtboardHero()
+                        }
+                    case "mode_roundtrip":
+                        requestPublishModeSwitch(to: .artboardPoster)
+                        try? await Task.sleep(nanoseconds: 900_000_000)
+                        requestPublishModeSwitch(to: .xiaohongshuCarousel)
+                        try? await Task.sleep(nanoseconds: 900_000_000)
+                        requestPublishModeSwitch(to: .momentsGrid)
+                        try? await Task.sleep(nanoseconds: 900_000_000)
+                        requestPublishModeSwitch(to: .xiaohongshuCarousel)
+                        try? await Task.sleep(nanoseconds: 900_000_000)
+                        requestPublishModeSwitch(to: .longFormZine)
+                        try? await Task.sleep(nanoseconds: 900_000_000)
+                        requestPublishModeSwitch(to: .xiaohongshuCarousel)
+                    default:
+                        break
                     }
                 }
             }

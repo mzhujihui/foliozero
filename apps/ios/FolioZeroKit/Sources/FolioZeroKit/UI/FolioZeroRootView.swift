@@ -25,6 +25,7 @@ struct SharePayloadItem: Identifiable {
 public struct FolioZeroRootView: View {
     @StateObject var store: SurfaceStore
     @StateObject var recommendationController: PhotoLibraryRecommendationController
+    @StateObject var deckStageCache = DeckStageRenderCache()
     @Environment(\.colorScheme) var systemColorScheme
     @Environment(\.scenePhase) var scenePhase
     @Environment(\.openURL) var openURL
@@ -114,9 +115,6 @@ public struct FolioZeroRootView: View {
     @State var readyRevealVideoBinding: ExportBindingKey? = nil
     @State var copyStyleIndex: Int = 0
     @State var copiedCaptionRecently: Bool = false
-
-    // Home live raw-input artboard showcase modal
-    @State var activeArtboardPack: ArtboardPack?
 
     // Quiet auto-dismissing toast
     @State var toastMessage: String?
@@ -257,7 +255,12 @@ public struct FolioZeroRootView: View {
     /// Authoritative real page count for the active multi-page deck (shared by Top Bar, Export Caption, and Gallery Wall).
     var resolvedCurrentMultiPageTotal: Int? {
         let currentId = FolioOutputIdentity.compute(from: store.snapshot).layoutIdentity
-        let cached = activeMultiPageTotal ?? store.resolvedDeckPageCount(forProjectId: store.snapshot.tripId, expectedIdentity: currentId)
+        let cachedFromParent = (deckStageCache.buffer.projectId == store.snapshot.tripId && deckStageCache.buffer.hasCommittedDeck)
+            ? deckStageCache.buffer.committedPageCount
+            : nil
+        let cached = activeMultiPageTotal
+            ?? cachedFromParent
+            ?? store.resolvedDeckPageCount(forProjectId: store.snapshot.tripId, expectedIdentity: currentId)
         return RealPhotoArtboardEngine.resolvedDeckPageCount(
             for: store.snapshot,
             renderedPageCount: cached
@@ -490,9 +493,6 @@ public struct FolioZeroRootView: View {
                             onRequestEnableRecommendation: {
                                 showRecommendationExplainerSheet = true
                             },
-                            onInspectShowcasePack: { pack in
-                                activeArtboardPack = pack
-                            },
                             onInspectHonestSample: { sample, useNativeZoom in
                                 if #available(iOS 18.0, *) {
                                     activeHonestSampleUsesNativeZoom = useNativeZoom && !reduceMotion
@@ -510,11 +510,6 @@ public struct FolioZeroRootView: View {
                                     entry: entry
                                 )
                                 openPhotoPicker(createNewProject: true)
-                            },
-                            onOpenConceptGallery: {
-                                if let firstPack = ArtboardShowcaseStore.shared.packs.first {
-                                    activeArtboardPack = firstPack
-                                }
                             },
                             onOpenPrivacy: {
                                 showPrivacySheet = true
@@ -650,23 +645,31 @@ public struct FolioZeroRootView: View {
             readyRevealVideoBinding = nil
             store.invalidateTransientExportState()
         }
-        .onChange(of: store.snapshot.publishMode) { _, _ in
+        .onChange(of: store.snapshot.publishMode) { _, newMode in
             selectedAssetToken = nil
             isFramingSelectedPhoto = false
             isShowingPhotoSwapStrip = false
             highlightedTextTarget = nil
             inlineTextSlot = nil
             isShowingContactSheet = false
-            activeMultiPageTotal = nil
-            deckFlipEntryState = .hidden
+            if newMode == .xiaohongshuCarousel,
+               deckStageCache.buffer.projectId == store.snapshot.tripId,
+               deckStageCache.buffer.hasCommittedDeck
+            {
+                activeMultiPageTotal = deckStageCache.buffer.committedPageCount
+            } else if newMode != .xiaohongshuCarousel {
+                // Keep parent-lifted `deckStageCache` intact so returning to multi-page hits cache with zero flash!
+                deckFlipEntryState = .hidden
+            }
             flipPreviewRequestToken = nil
             showCompletionCard = false
             readyRevealVideoURL = nil
             readyRevealVideoBinding = nil
             store.invalidateTransientExportState()
         }
-        .onChange(of: store.snapshot.tripId) { _, _ in
+        .onChange(of: store.snapshot.tripId) { _, newTripId in
             resetStageTransientState()
+            deckStageCache.resetForProjectSwitch(projectId: newTripId)
             activeMultiPageIndex = 1
             activeMultiPageTotal = nil
             deckFlipEntryState = .hidden
@@ -717,14 +720,6 @@ public struct FolioZeroRootView: View {
                 }
             )
             .sampleDestination(sample.id, in: sampleZoomNamespace, enabled: activeHonestSampleUsesNativeZoom)
-        }
-        .fullScreenCover(item: $activeArtboardPack) { pack in
-            // Concept Gallery ("灵感展 · 概念预览"): intentionally omits "用这种冲我的照片" CTA to prevent expectation mismatch.
-            ArtboardShowcaseView(
-                pack: pack,
-                palette: palette,
-                onUseMyPhotos: nil
-            )
         }
         .fullScreenCover(item: $fineTuneTarget) { item in
             DarkroomGradingDeckView(

@@ -16,6 +16,7 @@
 - iOS Kit 全量单测（清理后 0 warnings）：`rm -rf apps/ios/FolioZeroKit/.build && swift test --package-path apps/ios/FolioZeroKit`
 - iOS App 模拟器构建（0 errors 0 warnings）：
   `xcodebuild -project apps/ios/FolioZeroApp/FolioZeroApp.xcodeproj -scheme FolioZeroApp -destination 'generic/platform=iOS Simulator' build`
+- 动态交互/手势/形态切换/渲染刷新 15fps 防闪烁按需验收（改交互或刷新逻辑后执行并抽检连帧条）：`scripts/ios/verify-motion-flicker.sh`
 
 ## 4. 全局技能按需触发指针
 - 涉及 iOS 界面、双色视觉、布局或动效验收时，按需加载全局 `mobile-ui-visual-loop` 执行分层 1:1 双色实拍核查。

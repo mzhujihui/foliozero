@@ -32,7 +32,6 @@ private struct FolioShutterButtonStyle: ButtonStyle {
 public struct FolioGalleryWallView: View {
     @ObservedObject public var store: SurfaceStore
     @ObservedObject public var recommendationController: PhotoLibraryRecommendationController
-    @ObservedObject private var showcaseStore = ArtboardShowcaseStore.shared
     public let palette: DarkroomPalette
     public let metrics: FolioMetrics
     public let hairline: CGFloat
@@ -46,10 +45,8 @@ public struct FolioGalleryWallView: View {
     public let onOpenNewPhotoPicker: () -> Void
     public let onSelectRecommendation: (RecommendedAlbumCard) -> Void
     public let onRequestEnableRecommendation: () -> Void
-    public let onInspectShowcasePack: (ArtboardPack) -> Void
     public let onInspectHonestSample: (FolioHonestFirstLaunchSample, Bool) -> Void
     public let onUseHonestSampleStyle: (FolioHonestFirstLaunchSample, FirstLaunchSampleEntry) -> Void
-    public let onOpenConceptGallery: () -> Void
     public let onOpenPrivacy: () -> Void
     public let onOpenDemoShowcase: () -> Void
 
@@ -81,10 +78,8 @@ public struct FolioGalleryWallView: View {
         onOpenNewPhotoPicker: @escaping () -> Void,
         onSelectRecommendation: @escaping (RecommendedAlbumCard) -> Void,
         onRequestEnableRecommendation: @escaping () -> Void,
-        onInspectShowcasePack: @escaping (ArtboardPack) -> Void = { _ in },
         onInspectHonestSample: @escaping (FolioHonestFirstLaunchSample, Bool) -> Void = { _, _ in },
         onUseHonestSampleStyle: @escaping (FolioHonestFirstLaunchSample, FirstLaunchSampleEntry) -> Void = { _, _ in },
-        onOpenConceptGallery: @escaping () -> Void = {},
         onOpenPrivacy: @escaping () -> Void,
         onOpenDemoShowcase: @escaping () -> Void
     ) {
@@ -102,10 +97,8 @@ public struct FolioGalleryWallView: View {
         self.onOpenNewPhotoPicker = onOpenNewPhotoPicker
         self.onSelectRecommendation = onSelectRecommendation
         self.onRequestEnableRecommendation = onRequestEnableRecommendation
-        self.onInspectShowcasePack = onInspectShowcasePack
         self.onInspectHonestSample = onInspectHonestSample
         self.onUseHonestSampleStyle = onUseHonestSampleStyle
-        self.onOpenConceptGallery = onOpenConceptGallery
         self.onOpenPrivacy = onOpenPrivacy
         self.onOpenDemoShowcase = onOpenDemoShowcase
     }
@@ -292,14 +285,6 @@ public struct FolioGalleryWallView: View {
                     onOpenDemoShowcase()
                 } label: {
                     Label("翻翻 3 组小样", systemImage: "sparkles.rectangle.stack")
-                }
-
-                if !showcaseStore.packs.isEmpty {
-                    Button {
-                        onOpenConceptGallery()
-                    } label: {
-                        Label("灵感展（概念预览）", systemImage: "ticket")
-                    }
                 }
 
                 if !store.savedSceneStylePreferences.isEmpty {

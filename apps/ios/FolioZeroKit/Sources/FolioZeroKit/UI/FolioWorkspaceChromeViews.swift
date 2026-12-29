@@ -101,6 +101,7 @@ extension FolioZeroRootView {
                         GeometryReader { stageGeo in
                             RealPhotoArtboardStageView(
                                 store: store,
+                                deckStageCache: deckStageCache,
                                 palette: chromePalette,
                                 availableSize: stageGeo.size,
                                 selectedAssetToken: $selectedAssetToken,
@@ -143,6 +144,7 @@ extension FolioZeroRootView {
                         GeometryReader { stageGeo in
                             EditorialCarouselView(
                                 store: store,
+                                deckStageCache: deckStageCache,
                                 palette: chromePalette,
                                 metrics: metrics,
                                 availableSize: stageGeo.size,
@@ -804,57 +806,95 @@ extension FolioZeroRootView {
 
                 Spacer(minLength: 8)
 
-                // Right: Sole Flip Preview action matching real deck capability (hidden for unsupported legacy multi-page)
-                switch deckFlipEntryState {
-                case .hidden, .blockedByFraming:
-                    Color.clear.frame(width: 44, height: 44)
-                case .preparing(let completed, let expectedTotal):
-                    HStack(spacing: 5) {
-                        FolioDarkroomDevelopingIndicator(color: chromePalette.copperAccent, style: .compact)
-                        Text("\(completed)/\(expectedTotal)")
-                            .font(FolioType.mono)
-                            .monospacedDigit()
-                            .foregroundStyle(chromePalette.secondaryText)
-                            .lineLimit(1)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("contact_sheet_flip_preview_button")
-                case .attention(let firstBad):
-                    Button {
-                        FolioHaptics.trigger(.detent)
-                        jumpToDeckPageRequest = firstBad
-                    } label: {
-                        Text("第 \(firstBad + 1) 页")
-                            .font(FolioType.labelSemibold)
-                            .foregroundStyle(chromePalette.dangerText)
-                            .padding(.horizontal, 8)
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("contact_sheet_flip_preview_button")
-                case .ready:
-                    Button {
-                        flipPreviewRequestToken = UUID()
-                    } label: {
+                // Right: Fixed-width Flip Preview slot (zero horizontal shift during double-buffered background updates)
+                Group {
+                    switch deckFlipEntryState {
+                    case .hidden, .blockedByFraming:
+                        Color.clear
+                    case .preparing:
                         HStack(spacing: 4) {
+                            Circle()
+                                .fill(chromePalette.copperAccent.opacity(0.75))
+                                .frame(width: 4.5, height: 4.5)
                             Image(systemName: "book.pages")
                                 .font(.system(size: 13, weight: .medium))
                             Text("试翻")
                                 .font(FolioType.labelSemibold)
                                 .lineLimit(1)
                         }
-                        .foregroundStyle(chromePalette.copperAccent)
-                        .padding(.horizontal, 6)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                        .foregroundStyle(chromePalette.secondaryText.opacity(0.55))
+                        .accessibilityIdentifier("contact_sheet_flip_preview_button")
+                    case .refreshing:
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(chromePalette.copperAccent)
+                                .frame(width: 4.5, height: 4.5)
+                            Image(systemName: "book.pages")
+                                .font(.system(size: 13, weight: .medium))
+                            Text("试翻")
+                                .font(FolioType.labelSemibold)
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(chromePalette.copperAccent.opacity(0.48))
+                        .accessibilityLabel("正在更新版面，稍候即可试翻")
+                        .accessibilityIdentifier("contact_sheet_flip_preview_button")
+                    case .attention(let firstBad):
+                        Button {
+                            FolioHaptics.trigger(.detent)
+                            jumpToDeckPageRequest = firstBad
+                        } label: {
+                            Text("第 \(firstBad + 1) 页")
+                                .font(FolioType.labelSemibold)
+                                .foregroundStyle(chromePalette.dangerText)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("contact_sheet_flip_preview_button")
+                    case .ready:
+                        Button {
+                            flipPreviewRequestToken = UUID()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "book.pages")
+                                    .font(.system(size: 13, weight: .medium))
+                                Text("试翻")
+                                    .font(FolioType.labelSemibold)
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(chromePalette.copperAccent)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("打开全屏只读横滑试翻")
+                        .accessibilityIdentifier("contact_sheet_flip_preview_button")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("打开全屏只读横滑试翻")
-                    .accessibilityIdentifier("contact_sheet_flip_preview_button")
                 }
+                .frame(width: 74, height: 44, alignment: .trailing)
             }
+        }
+    }
+
+    func requestPublishModeSwitch(to targetMode: PublishMode) {
+        let currentMode = store.snapshot.publishMode
+        guard targetMode != currentMode else { return }
+        let decision = FolioPublishModeSwitchPolicy.evaluateSwitch(
+            to: targetMode,
+            currentMode: currentMode,
+            eligiblePhotoCount: store.snapshot.eligibleFrames.count,
+            hasCuratedDeck: store.snapshot.curatedArtboardDeck != nil
+        )
+        switch decision {
+        case .allow:
+            FolioHaptics.trigger(.detent)
+            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : FolioMotion.snap) {
+                store.setPublishMode(targetMode)
+            }
+        case .blockedWithHint(let hint):
+            FolioHaptics.trigger(.detent)
+            presentToast(hint)
         }
     }
 
@@ -862,44 +902,15 @@ extension FolioZeroRootView {
         let unselectedCount = store.snapshot.culledFrames.count
         let mode = store.snapshot.publishMode
         let modeDisabled = isFramingSelectedPhoto || inlineTextSlot != nil || isImportInProgress
+        let visibleBarModes = FolioPublishModeSwitchPolicy.visibleTopBarModes(for: mode)
+        let eligibleCount = store.snapshot.eligibleFrames.count
+        let hasCuratedDeck = store.snapshot.curatedArtboardDeck != nil
+        let isCompactWidth = metrics.containerWidth < 385
+        let segmentHorizontalPad: CGFloat = visibleBarModes.count > 3 ? (isCompactWidth ? 6 : 8) : (isCompactWidth ? 8 : 10)
 
-        return ZStack {
-            // Center: Strictly 1 format menu (`画报 ▾ / 多页刊 ▾ / 九宫格 ▾ / 长图 ▾`), disabled during framing/text input
-            Menu {
-                ForEach(orderedPublishModes) { candidateMode in
-                    Button {
-                        guard candidateMode != mode else { return }
-                        FolioHaptics.trigger(.detent)
-                        withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.28, dampingFraction: 0.88)) {
-                            store.setPublishMode(candidateMode)
-                        }
-                    } label: {
-                        if candidateMode == mode {
-                            Label(candidateMode.shortTitle, systemImage: "checkmark")
-                        } else {
-                            Text(candidateMode.shortTitle)
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(mode.shortTitle)
-                        .font(FolioType.bodySemibold)
-                        .foregroundStyle(modeDisabled ? chromePalette.secondaryText : chromePalette.primaryText)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(chromePalette.secondaryText)
-                }
-                .padding(.horizontal, 10)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .disabled(modeDisabled)
-            .accessibilityLabel("当前形态 \(mode.shortTitle)，轻点切换作品形态")
-            .accessibilityIdentifier("stage_topbar_page_counter")
-
-            HStack(spacing: 8) {
-                // Left: Framing mode -> "完成构图"; Plain stage -> `‹ 画廊`
+        return HStack(spacing: 4) {
+            // Left: Framing mode -> "完成构图"; Plain stage -> `‹ 书架`
+            Group {
                 if isFramingSelectedPhoto {
                     Button {
                         withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.26, dampingFraction: 0.88)) {
@@ -940,103 +951,208 @@ extension FolioZeroRootView {
                     .accessibilityLabel("返回作品画廊墙")
                     .accessibilityIdentifier("stage_topbar_gallery_back")
                 }
+            }
+            .frame(minWidth: isFramingSelectedPhoto ? nil : 54, alignment: .leading)
+            .fixedSize(horizontal: true, vertical: false)
 
-                Spacer(minLength: 8)
+            Spacer(minLength: 2)
 
-                // Right: Tactile 36pt circular `⋯` menu balanced against left back capsule
-                Menu {
-                    Button {
-                        openPhotoPicker(createNewProject: false)
-                    } label: {
-                        Label("加照片到这组", systemImage: "photo.badge.plus")
-                    }
-
-                    Button {
-                        openPhotoPicker(createNewProject: true)
-                    } label: {
-                        Label("新建一组照片", systemImage: "plus.rectangle.on.folder")
-                    }
-
-                    Divider()
-
-                    Button {
-                        guard !isImportInProgress else { return }
-                        showUnselectedPoolSheet = true
-                    } label: {
-                        Label(
-                            unselectedCount > 0 ? "备选照片（\(unselectedCount)）" : "备选照片",
-                            systemImage: "photo.stack"
+            // Center: Q2 Scheme A direct-touch darkroom segmented scale bar (`画报｜多页刊｜九宫格`, plus active `长图` when in long-form)
+            if !isFramingSelectedPhoto {
+                HStack(spacing: 0) {
+                    ForEach(Array(visibleBarModes.enumerated()), id: \.element.id) { idx, candidateMode in
+                        let isSelected = (candidateMode == mode)
+                        let isBelowThreshold = FolioPublishModeSwitchPolicy.isModeBelowThreshold(
+                            candidateMode,
+                            currentMode: mode,
+                            eligiblePhotoCount: eligibleCount,
+                            hasCuratedDeck: hasCuratedDeck
                         )
-                    }
 
-                    if mode == .longFormZine {
-                        Button {
-                            draftStyle = store.snapshot.narrativeStyle
-                            draftAnchor = store.snapshot.narrativeAnchor ?? ""
-                            draftError = nil
-                            showLayoutStyleSheet = true
-                        } label: {
-                            Label("换长图版式", systemImage: "rectangle.grid.1x2")
+                        if idx > 0 {
+                            Rectangle()
+                                .fill(chromePalette.border.opacity(chromePalette.isDark ? 0.55 : 0.65))
+                                .frame(width: hairline, height: 12)
+                                .allowsHitTesting(false)
                         }
-                    }
 
-                    Divider()
+                        Button {
+                            requestPublishModeSwitch(to: candidateMode)
+                        } label: {
+                            ZStack(alignment: .bottom) {
+                                Text(candidateMode.shortTitle)
+                                    .font(isSelected ? FolioType.labelSemibold : FolioType.label)
+                                    .foregroundStyle(
+                                        isSelected
+                                            ? chromePalette.primaryText
+                                            : (isBelowThreshold
+                                                ? chromePalette.secondaryText.opacity(0.54)
+                                                : chromePalette.secondaryText)
+                                    )
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .padding(.horizontal, segmentHorizontalPad)
+                                    .frame(height: 30)
 
-                    Menu("外观", systemImage: "circle.lefthalf.filled") {
-                        ForEach(FolioThemePreference.allCases, id: \.self) { pref in
-                            Button {
-                                store.setThemePreference(pref)
-                            } label: {
-                                if store.snapshot.themePreference == pref {
-                                    Label(pref.label, systemImage: "checkmark")
-                                } else {
-                                    Text(pref.label)
+                                if isSelected {
+                                    Group {
+                                        if reduceMotion {
+                                            Capsule()
+                                                .fill(chromePalette.copperAccent)
+                                                .frame(width: 18, height: 2)
+                                                .padding(.bottom, 2)
+                                        } else {
+                                            Capsule()
+                                                .fill(chromePalette.copperAccent)
+                                                .frame(width: 18, height: 2)
+                                                .padding(.bottom, 2)
+                                                .matchedGeometryEffect(id: "stage_mode_underline", in: modePillNamespace)
+                                        }
+                                    }
                                 }
+                            }
+                            .background(
+                                Group {
+                                    if isSelected {
+                                        RoundedRectangle(cornerRadius: FolioRadius.control - 2, style: .continuous)
+                                            .fill(chromePalette.isDark ? chromePalette.surfaceElevated : chromePalette.surface)
+                                    }
+                                }
+                            )
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(
+                            isSelected
+                                ? "当前形态 \(candidateMode.shortTitle)"
+                                : "切换为\(candidateMode.shortTitle)"
+                        )
+                        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                        .accessibilityIdentifier("stage_mode_segment_\(candidateMode.rawValue)")
+                    }
+                }
+                .padding(.horizontal, 3)
+                .frame(height: 34)
+                .background(
+                    RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
+                        .fill(chromePalette.isDark ? chromePalette.surface : chromePalette.dockSurface)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
+                        .stroke(chromePalette.border.opacity(chromePalette.isDark ? 0.90 : 0.85), lineWidth: hairline)
+                )
+                .disabled(modeDisabled)
+                .opacity(modeDisabled ? 0.42 : 1.0)
+                .accessibilityIdentifier("stage_topbar_mode_segmented_bar")
+            }
+
+            Spacer(minLength: 2)
+
+            // Right: Tactile `⋯` menu (holds low-frequency 长图 mode + photo & appearance controls)
+            Menu {
+                Button {
+                    openPhotoPicker(createNewProject: false)
+                } label: {
+                    Label("加照片到这组", systemImage: "photo.badge.plus")
+                }
+
+                Button {
+                    openPhotoPicker(createNewProject: true)
+                } label: {
+                    Label("新建一组照片", systemImage: "plus.rectangle.on.folder")
+                }
+
+                Divider()
+
+                Button {
+                    guard !isImportInProgress else { return }
+                    showUnselectedPoolSheet = true
+                } label: {
+                    Label(
+                        unselectedCount > 0 ? "备选照片（\(unselectedCount)）" : "备选照片",
+                        systemImage: "photo.stack"
+                    )
+                }
+
+                Button {
+                    requestPublishModeSwitch(to: .longFormZine)
+                } label: {
+                    if mode == .longFormZine {
+                        Label("长图", systemImage: "checkmark")
+                    } else {
+                        Label("长图", systemImage: "doc.richtext")
+                    }
+                }
+
+                if mode == .longFormZine {
+                    Button {
+                        draftStyle = store.snapshot.narrativeStyle
+                        draftAnchor = store.snapshot.narrativeAnchor ?? ""
+                        draftError = nil
+                        showLayoutStyleSheet = true
+                    } label: {
+                        Label("换长图版式", systemImage: "rectangle.grid.1x2")
+                    }
+                }
+
+                Divider()
+
+                Menu("外观", systemImage: "circle.lefthalf.filled") {
+                    ForEach(FolioThemePreference.allCases, id: \.self) { pref in
+                        Button {
+                            store.setThemePreference(pref)
+                        } label: {
+                            if store.snapshot.themePreference == pref {
+                                Label(pref.label, systemImage: "checkmark")
+                            } else {
+                                Text(pref.label)
                             }
                         }
                     }
-
-                    if !store.savedSceneStylePreferences.isEmpty {
-                        Button {
-                            store.clearSavedStylePreferences()
-                        } label: {
-                            Label("重置常用风格", systemImage: "arrow.counterclockwise")
-                        }
-                    }
-
-                    Button {
-                        showPrivacySheet = true
-                    } label: {
-                        Label("隐私与安心", systemImage: "checkmark.shield")
-                    }
-
-                    if !store.isReadOnlyDemoSession {
-                        Button {
-                            store.openReadOnlyDemoShowcase(kind: .concreteAndSun)
-                        } label: {
-                            Label("翻翻 3 组小样", systemImage: "sparkles.rectangle.stack")
-                        }
-                    } else {
-                        Button {
-                            exitToGalleryWall()
-                        } label: {
-                            Label("退出小样", systemImage: "xmark.circle")
-                        }
-                    }
-                } label: {
-                    FolioTopBarCircleGlyph(
-                        systemName: "ellipsis",
-                        palette: chromePalette,
-                        iconSize: 15,
-                        iconWeight: .semibold,
-                        hitAlignment: .trailing
-                    )
                 }
-                .disabled(isFramingSelectedPhoto || inlineTextSlot != nil || isImportInProgress)
-                .opacity(isImportInProgress ? 0.42 : 1.0)
-                .accessibilityLabel("更多选项")
-                .accessibilityIdentifier("stage_topbar_more_menu")
+
+                if !store.savedSceneStylePreferences.isEmpty {
+                    Button {
+                        store.clearSavedStylePreferences()
+                    } label: {
+                        Label("重置常用风格", systemImage: "arrow.counterclockwise")
+                    }
+                }
+
+                Button {
+                    showPrivacySheet = true
+                } label: {
+                    Label("隐私与安心", systemImage: "checkmark.shield")
+                }
+
+                if !store.isReadOnlyDemoSession {
+                    Button {
+                        store.openReadOnlyDemoShowcase(kind: .concreteAndSun)
+                    } label: {
+                        Label("翻翻 3 组小样", systemImage: "sparkles.rectangle.stack")
+                    }
+                } else {
+                    Button {
+                        exitToGalleryWall()
+                    } label: {
+                        Label("退出小样", systemImage: "xmark.circle")
+                    }
+                }
+            } label: {
+                FolioTopBarCircleGlyph(
+                    systemName: "ellipsis",
+                    palette: chromePalette,
+                    iconSize: 15,
+                    iconWeight: .semibold,
+                    hitAlignment: .trailing
+                )
             }
+            .frame(minWidth: isFramingSelectedPhoto ? 44 : 54, alignment: .trailing)
+            .disabled(isFramingSelectedPhoto || inlineTextSlot != nil || isImportInProgress)
+            .opacity(isImportInProgress ? 0.42 : 1.0)
+            .accessibilityLabel("更多选项")
+            .accessibilityIdentifier("stage_topbar_more_menu")
         }
     }
 

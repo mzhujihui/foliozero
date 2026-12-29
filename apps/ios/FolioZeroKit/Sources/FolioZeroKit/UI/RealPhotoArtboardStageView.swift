@@ -28,6 +28,7 @@ public struct PendingNoteSwapPrompt: Identifiable, Equatable {
 ///   * Tap empty wall -> dismisses selection & collapses dial rail
 public struct RealPhotoArtboardStageView: View {
     @ObservedObject public var store: SurfaceStore
+    public var deckStageCache: DeckStageRenderCache?
     public let palette: DarkroomPalette
     public let availableSize: CGSize
     @Binding public var selectedAssetToken: String?
@@ -89,6 +90,7 @@ public struct RealPhotoArtboardStageView: View {
 
     public init(
         store: SurfaceStore,
+        deckStageCache: DeckStageRenderCache? = nil,
         palette: DarkroomPalette,
         availableSize: CGSize,
         selectedAssetToken: Binding<String?>,
@@ -108,6 +110,7 @@ public struct RealPhotoArtboardStageView: View {
         onCancelStreamingImport: (() -> Void)? = nil
     ) {
         self.store = store
+        self.deckStageCache = deckStageCache
         self.palette = palette
         self.availableSize = availableSize
         _selectedAssetToken = selectedAssetToken
@@ -288,7 +291,9 @@ public struct RealPhotoArtboardStageView: View {
                         singleArtboardCanvas(
                             image: singleRenderedImage,
                             lowResImage: lowResSingleImage,
-                            fallbackPreviousImage: previousSingleImage ?? store.latestImportedPreviewSeed.map(UIImage.init(cgImage:)),
+                            fallbackPreviousImage: previousSingleImage
+                                ?? deckStageCache?.fallbackPosterImage(forPack: activeStylePack, projectId: store.snapshot.tripId)
+                                ?? store.latestImportedPreviewSeed.map(UIImage.init(cgImage:)),
                             output: singleOutput,
                             report: singleReport,
                             cardSize: stageCardSize
@@ -390,6 +395,7 @@ public struct RealPhotoArtboardStageView: View {
                         image: renderedByPack[pack],
                         lowResImage: lowResByPack[pack],
                         fallbackPreviousImage: previousRenderedByPack[pack]
+                            ?? deckStageCache?.fallbackPosterImage(forPack: pack, projectId: store.snapshot.tripId)
                             ?? (pack == activeStylePack ? store.latestImportedPreviewSeed.map(UIImage.init(cgImage:)) : nil),
                         output: outputByPack[pack],
                         report: reportByPack[pack],
@@ -578,14 +584,22 @@ public struct RealPhotoArtboardStageView: View {
             return RealPhotoArtboardEngine.photoRectsByToken(in: doc, tokenMap: output.photoNodeTokenMap)
         }()
         let basePreviewImage = lowResImage ?? fallbackPreviousImage
-        let crossfadeDuration: Double = reduceMotion ? 0.15 : 0.22
 
         return ZStack(alignment: .topLeading) {
-            // 1. Two-stage flicker-free print layer:
-            //    Bottom: 0.5s developing low-res first frame (or previous HD frame during edits)
-            //    Top: crisp 0.85x HD Display P3 print cross-dissolving smoothly with zero blank flash
+            // 1. Atomic flicker-free print layer:
+            //    Displays crisp HD image immediately when available, keeping base/low-res/previous backdrop solid
+            //    until the exact frame HD replaces it (eliminates the 1-frame white flash from opacity fade-in!).
             ZStack {
-                if let baseImg = basePreviewImage {
+                if let uiImg = image {
+                    Image(uiImage: uiImg)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: cardW, height: cardH)
+                        .clipped()
+                        .opacity(isXRayActive ? 0.12 : 1.0)
+                        .animation(reduceMotion ? .none : .easeOut(duration: 0.18), value: isXRayActive)
+                } else if let baseImg = basePreviewImage {
                     Image(uiImage: baseImg)
                         .resizable()
                         .interpolation(lowResImage != nil ? .medium : .high)
@@ -593,18 +607,18 @@ public struct RealPhotoArtboardStageView: View {
                         .frame(width: cardW, height: cardH)
                         .clipped()
                         .saturation(
-                            (lowResImage != nil && image == nil && !reduceMotion)
+                            (lowResImage != nil && !reduceMotion)
                                 ? (developingFirstFrameRevealed ? 1.0 : 0.08)
                                 : 1.0
                         )
                         .brightness(
-                            (lowResImage != nil && image == nil && !reduceMotion)
+                            (lowResImage != nil && !reduceMotion)
                                 ? (developingFirstFrameRevealed ? 0.0 : -0.07)
                                 : 0.0
                         )
-                        .opacity(isXRayActive ? 0.12 : ((lowResImage != nil && image == nil && !developingFirstFrameRevealed) ? 0.38 : 1.0))
+                        .opacity(isXRayActive ? 0.12 : ((lowResImage != nil && !developingFirstFrameRevealed) ? 0.38 : 1.0))
                         .animation(reduceMotion ? .none : .easeOut(duration: 0.18), value: isXRayActive)
-                } else if image == nil {
+                } else {
                     ZStack {
                         Rectangle().fill(palette.surface)
                         if let failMsg = renderFailedMessage, !isRenderingSingle {
@@ -636,20 +650,7 @@ public struct RealPhotoArtboardStageView: View {
                     }
                     .frame(width: cardW, height: cardH)
                 }
-
-                if let uiImg = image {
-                    Image(uiImage: uiImg)
-                        .resizable()
-                        .interpolation(.high)
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: cardW, height: cardH)
-                        .clipped()
-                        .opacity(isXRayActive ? 0.12 : 1.0)
-                        .transition(.opacity.animation(.easeInOut(duration: crossfadeDuration)))
-                        .animation(reduceMotion ? .none : .easeOut(duration: 0.18), value: isXRayActive)
-                }
             }
-            .animation(.easeInOut(duration: crossfadeDuration), value: image != nil)
 
             // 2. Long-press anywhere -> live un-graded original X-Ray overlay
             if isXRayActive, let output {
@@ -1122,10 +1123,13 @@ public struct RealPhotoArtboardStageView: View {
 
                 await MainActor.run {
                     guard self.packCacheSignature == baseSig else { return }
-                    let fadeDur: Double = self.reduceMotion ? 0.14 : 0.16
-                    withAnimation(.easeInOut(duration: fadeDur)) {
-                        self.renderedByPack[pack] = uiImg
-                    }
+                    self.renderedByPack[pack] = uiImg
+                    self.deckStageCache?.storePosterImage(
+                        uiImg,
+                        forPack: pack,
+                        projectId: baseSnapshot.tripId,
+                        signature: baseSig
+                    )
                     self.dialThumbByPack[pack] = dialThumbUI
                     self.lowResByPack[pack] = nil
                     self.previousRenderedByPack[pack] = nil
@@ -1235,10 +1239,13 @@ public struct RealPhotoArtboardStageView: View {
                 self.onUpdateSuggestedTitles(output.suggestedTitles)
                 self.onUpdateIncludedTokens(output.includedTokens)
                 if let uiImg {
-                    let fadeDur: Double = self.reduceMotion ? 0.15 : 0.22
-                    withAnimation(.easeInOut(duration: fadeDur)) {
-                        self.singleRenderedImage = uiImg
-                    }
+                    self.singleRenderedImage = uiImg
+                    self.deckStageCache?.storePosterImage(
+                        uiImg,
+                        forPack: self.activeStylePack,
+                        projectId: snap.tripId,
+                        signature: sig
+                    )
                     self.lowResSingleImage = nil
                     self.previousSingleImage = nil
                     self.renderFailedMessage = nil
