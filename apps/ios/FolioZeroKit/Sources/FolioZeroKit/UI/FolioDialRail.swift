@@ -559,7 +559,6 @@ public struct FolioDialRail: View {
                 let showExportDot = (tab == .export && hasSavedCurrentExport)
                 Button {
                     if store.snapshot.publishMode == .longFormZine && tab == .style {
-                        FolioHaptics.trigger(.detent)
                         activeTab = nil
                         onOpenLongFormLayoutSheet()
                         return

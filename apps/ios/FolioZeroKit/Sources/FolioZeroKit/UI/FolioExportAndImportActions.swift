@@ -665,7 +665,6 @@ extension FolioZeroRootView {
         } else {
             let res = store.performOfflineRelayout(prompt: effectivePrompt, preserveLockedCover: true)
             if res.committed {
-                FolioHaptics.selection()
                 showLayoutStyleSheet = false
             } else {
                 draftError = store.statusBanner ?? "切换版式失败"
@@ -1806,6 +1805,14 @@ extension FolioZeroRootView {
                 if let matched = packs.first(where: { $0.id == targetId }) ?? packs.first {
                     activeArtboardPack = matched
                 }
+            } else if arg.hasPrefix("--folio-preview-toast=") {
+                let msg = String(arg.dropFirst("--folio-preview-toast=".count))
+                if !msg.isEmpty {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                        toastDismissTask?.cancel()
+                        toastMessage = msg
+                    }
+                }
             } else if arg == "--folio-open-darkroom=1" {
                 if !args.contains("--folio-real-artboard=1") {
                     if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
@@ -1981,10 +1988,8 @@ struct StreamingImportPreviewOverlay: View {
                 // Header: Live counter ("已读 x/N · 已分析 y/M") + always-responsive Cancel button
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(palette.copperAccent)
+                        HStack(spacing: 7) {
+                            FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .compact)
                             Text(preview.progressCounterText)
                                 .font(.system(size: 14, weight: .semibold))
                                 .monospacedDigit()
@@ -2140,8 +2145,7 @@ struct StreamingImportPreviewOverlay: View {
                             .font(.system(size: 13))
                             .foregroundStyle(palette.secondaryText)
                     } else {
-                        ProgressView()
-                            .tint(palette.copperAccent)
+                        FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
                         Text("正在读取第 \(slot.index + 1) 张…")
                             .font(.system(size: 13))
                             .foregroundStyle(palette.secondaryText)

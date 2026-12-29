@@ -156,7 +156,6 @@ public struct PrivacyAuditSheetView: View {
     private func segmentButton(title: String, tab: Tab) -> some View {
         let isSelected = activeTab == tab
         return Button {
-            FolioHaptics.selection()
             withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) {
                 activeTab = tab
             }
@@ -649,7 +648,6 @@ public struct PrivacyAuditSheetView: View {
 
             HStack(spacing: 10) {
                 Button {
-                    FolioHaptics.selection()
                     dismiss()
                     onUseLocalRelayoutOnly?(prompt)
                 } label: {
@@ -662,7 +660,7 @@ public struct PrivacyAuditSheetView: View {
                 }
 
                 Button {
-                    FolioHaptics.lightImpact()
+                    FolioHaptics.trigger(.detent)
                     _ = store.grantSessionConsent(editorialGoal: prompt, actionId: actionId)
                     dismiss()
                     onApproveRemoteSend?(prompt)
@@ -711,7 +709,6 @@ public struct PrivacyAuditSheetView: View {
                     Rectangle().fill(palette.border).frame(height: hairline)
 
                     Button {
-                        FolioHaptics.selection()
                         withAnimation(.easeOut(duration: 0.18)) {
                             showCulledDescriptions.toggle()
                         }
@@ -743,7 +740,6 @@ public struct PrivacyAuditSheetView: View {
             // Full serialized fields inspector
             VStack(alignment: .leading, spacing: 8) {
                 Button {
-                    FolioHaptics.selection()
                     withAnimation(.easeOut(duration: 0.18)) {
                         showAllSerializedFields.toggle()
                     }
@@ -973,7 +969,7 @@ public struct PrivacyAuditSheetView: View {
                             Spacer(minLength: 4)
 
                             Button("放回") {
-                                FolioHaptics.lightImpact()
+                                FolioHaptics.trigger(.detent)
                                 withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.28)) {
                                     _ = store.restoreCulledFrame(assetToken: frame.assetToken)
                                 }
@@ -1003,7 +999,6 @@ public struct PrivacyAuditSheetView: View {
                     Rectangle().fill(palette.border).frame(height: hairline)
 
                     Button {
-                        FolioHaptics.selection()
                         withAnimation(.easeOut(duration: 0.18)) {
                             showEligibleCullManager.toggle()
                         }
@@ -1066,7 +1061,7 @@ public struct PrivacyAuditSheetView: View {
                                             .padding(.horizontal, 10)
                                     } else {
                                         Button("暂不选") {
-                                            FolioHaptics.lightImpact()
+                                            FolioHaptics.trigger(.detent)
                                             withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.24)) {
                                                 store.cullFrame(assetToken: frame.assetToken, reason: "手动移至暂未选中")
                                             }
@@ -1094,7 +1089,6 @@ public struct PrivacyAuditSheetView: View {
 
             if !eligible.isEmpty && !store.isReadOnlyDemoSession {
                 Button {
-                    FolioHaptics.selection()
                     dismiss()
                     onTriggerExport()
                 } label: {
@@ -1209,9 +1203,7 @@ public struct PrivacyAuditSheetView: View {
             } label: {
                 HStack(spacing: 8) {
                     if isRunningChaos {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(palette.primaryText)
+                        FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .compact)
                     } else {
                         Image(systemName: "shield.checkered")
                     }

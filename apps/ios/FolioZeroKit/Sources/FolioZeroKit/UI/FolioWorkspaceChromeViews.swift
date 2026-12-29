@@ -265,29 +265,35 @@ extension FolioZeroRootView {
                 // Retain toast / undo banner above Contact Sheet or docked darkroom console
                 VStack(spacing: 8) {
                     if let toastMessage {
-                        HStack(spacing: 7) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(chromePalette.emeraldText)
+                        // Editorial darkroom receipt-strip toast (warm darkroom strip + Developing Copper dot + crisp mono copy)
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(chromePalette.studioCopperInk)
+                                .frame(width: 4.5, height: 4.5)
                             Text(toastMessage)
-                                .font(FolioType.labelSemibold)
-                                .foregroundStyle(chromePalette.primaryText)
+                                .font(FolioType.monoSemibold)
+                                .tracking(0.4)
+                                .foregroundStyle(chromePalette.studioPrimaryInk)
                                 .lineLimit(1)
                         }
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(chromePalette.dockSurface)
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(chromePalette.border, lineWidth: hairline))
+                        .padding(.vertical, 7)
+                        .background(chromePalette.studioDeckSurface.opacity(0.95))
+                        .clipShape(RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous)
+                                .stroke(chromePalette.studioCopperInk.opacity(0.32), lineWidth: hairline)
+                        )
                         .shadow(
-                            color: Color.black.opacity(chromePalette.isDark ? 0.38 : 0.10),
-                            radius: 10,
+                            color: Color.black.opacity(chromePalette.isDark ? 0.42 : 0.14),
+                            radius: 8,
                             x: 0,
-                            y: 4
+                            y: 3
                         )
                         .padding(.horizontal, 20)
-                        .padding(.bottom, isShowingContactSheet ? 8 : 0)
+                        .padding(.bottom, isShowingContactSheet ? 8 : 2)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .accessibilityIdentifier("folio_darkroom_receipt_toast")
                     } else if let banner = store.statusBanner,
                               !banner.isEmpty,
                               inlineTextSlot == nil
@@ -775,7 +781,7 @@ extension FolioZeroRootView {
                         onCommit: {
                             FolioHaptics.trigger(.detent)
                             contactSheetPullDownY = 0
-                            withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.30, dampingFraction: 0.86)) {
+                            withAnimation(reduceMotion ? .easeOut(duration: 0.15) : FolioMotion.page) {
                                 isShowingContactSheet = false
                             }
                         }
@@ -785,7 +791,7 @@ extension FolioZeroRootView {
 
             HStack(spacing: 8) {
                 Button {
-                    withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.32, dampingFraction: 0.86)) {
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.15) : FolioMotion.page) {
                         isShowingContactSheet = false
                     }
                 } label: {
@@ -971,7 +977,7 @@ extension FolioZeroRootView {
 
                     Divider()
 
-                    Menu {
+                    Menu("外观", systemImage: "circle.lefthalf.filled") {
                         ForEach(FolioThemePreference.allCases, id: \.self) { pref in
                             Button {
                                 store.setThemePreference(pref)
@@ -983,8 +989,6 @@ extension FolioZeroRootView {
                                 }
                             }
                         }
-                    } label: {
-                        Label("外观", systemImage: "circle.lefthalf.filled")
                     }
 
                     if !store.savedSceneStylePreferences.isEmpty {

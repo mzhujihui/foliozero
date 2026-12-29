@@ -631,8 +631,7 @@ public struct RealPhotoArtboardStageView: View {
                                 .clipShape(Capsule())
                             }
                         } else {
-                            ProgressView()
-                                .tint(palette.copperAccent)
+                            FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
                         }
                     }
                     .frame(width: cardW, height: cardH)

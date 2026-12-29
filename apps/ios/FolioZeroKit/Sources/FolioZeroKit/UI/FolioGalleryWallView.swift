@@ -26,10 +26,9 @@ private struct FolioShutterButtonStyle: ButtonStyle {
 /// - Top bar: sole `零印` brand wordmark + right `⋯` menu (appearance, privacy, demo, recommendation settings)
 /// - Returning users (with saved works): staggered 2-column 3:4 gallery wall (tap -> full-screen stage;
 ///   long-press -> preview / share / delete) + horizontal 35mm film-canister recommendation strip
-/// - Fresh install (empty state): 3 staggered curated showcase prints on the wall, each with one-tap
-///   「用这种冲我的照片 →」 (zero duplicate CTA buttons, zero 200pt empty dead zones)
-/// - Bottom: sole centered 64pt circular shutter button (`＋`) with Developing Copper halo + single-line
-///   `离线冲洗 · 原图不出手机` privacy entry
+/// - Fresh install (empty state): 3 staggered curated showcase prints on the wall (tap any volume for full preview)
+/// - Bottom: sole centered 60pt circular copper-ring shutter button (`＋`) + single-line
+///   `离线付印 · 原图不出手机` privacy entry
 public struct FolioGalleryWallView: View {
     @ObservedObject public var store: SurfaceStore
     @ObservedObject public var recommendationController: PhotoLibraryRecommendationController
@@ -60,7 +59,6 @@ public struct FolioGalleryWallView: View {
     @State private var liveLayoutIdentityByProject: [String: (summarySig: String, layoutId: String)] = [:]
     @State private var longFormOverflowByProject: [String: Bool] = [:]
     @State private var resolvedWallPageCounts: [String: (layoutId: String, count: Int)] = [:]
-    @State private var renderingCoverKeys: Set<String> = []
     @State private var visibleProjectIds: Set<String> = []
     @State private var isScrolledToTop: Bool = true
     @State private var fontRefreshGeneration: Int = ArtboardFontRegistry.fontGeneration
@@ -190,9 +188,9 @@ public struct FolioGalleryWallView: View {
                             }
                         }
                         .padding(.top, 8)
-                        // Generous bottom clearance covering the floating fading shutter + privacy footnote + safe area
-                        // so the last card's title, quick share & privacy entry scroll completely into clear tappable space!
-                        .padding(.bottom, 142)
+                        // Generous bottom clearance covering the floating copper-ring shutter + privacy footnote + safe area
+                        // so the last card's title & quick share always scroll completely above the shutter with zero ghosting!
+                        .padding(.bottom, 168)
                     }
                     .observeListTopIfAvailable { atTop in
                         isScrolledToTop = atTop
@@ -232,7 +230,6 @@ public struct FolioGalleryWallView: View {
         ) {
             if let target = pendingDeleteProject {
                 Button("删除「\(target.title)」", role: .destructive) {
-                    FolioHaptics.trigger(.detent)
                     onDeleteProject(target.projectId)
                     pendingDeleteProject = nil
                 }
@@ -261,7 +258,7 @@ public struct FolioGalleryWallView: View {
             Spacer(minLength: 8)
 
             Menu {
-                Menu {
+                Menu("外观", systemImage: "circle.lefthalf.filled") {
                     ForEach(FolioThemePreference.allCases, id: \.self) { pref in
                         Button {
                             store.setThemePreference(pref)
@@ -273,8 +270,6 @@ public struct FolioGalleryWallView: View {
                             }
                         }
                     }
-                } label: {
-                    Label("外观", systemImage: "circle.lefthalf.filled")
                 }
 
                 Button {
@@ -430,142 +425,64 @@ public struct FolioGalleryWallView: View {
             if let entry = cachedMemEntry {
                 return entry.image
             }
-            if let local = renderedWallThumbnails[project.projectId],
-               local.summarySig == summarySig,
-               expectedCoverId.isEmpty || local.coverId == expectedCoverId
-            {
+            if let local = renderedWallThumbnails[project.projectId] {
+                if local.summarySig == summarySig && (expectedCoverId.isEmpty || local.coverId == expectedCoverId) {
+                    return local.image
+                }
+                // Keep previous valid cover visible while refreshed cover renders asynchronously (zero white-box flash!)
                 return local.image
             }
             return nil
         }()
-        let realDeckPages: Int? = {
-            if let memCount = cachedMemEntry?.resolvedPageCount, memCount > 0 {
-                return memCount
-            }
-            if let local = resolvedWallPageCounts[project.projectId],
-               liveLayoutId.isEmpty || local.layoutId == liveLayoutId
-            {
-                return local.count
-            }
-            if let storeCount = store.resolvedDeckPageCount(
-                forProjectId: project.projectId,
-                expectedIdentity: liveLayoutId.isEmpty ? nil : liveLayoutId
-            ) {
-                return storeCount
-            }
-            return project.resolvedPageCount
-        }()
         let isLongFormOverflow = cachedMemEntry?.isLongFormOverflow ?? (longFormOverflowByProject[project.projectId] ?? false)
-        let isDeckMode = project.publishMode == .xiaohongshuCarousel
         let isLongFormMode = project.publishMode == .longFormZine
-        let countTag: String = {
-            let eligibleCount = max(1, project.selectedPhotoCount)
-            let includedCount = max(1, min(eligibleCount, project.effectiveIncludedPhotoCount))
-            switch project.publishMode {
-            case .xiaohongshuCarousel:
-                if eligibleCount > includedCount {
-                    if let pages = realDeckPages, pages > 0 {
-                        return "可用 \(eligibleCount) · 入册 \(includedCount) · \(pages) 页"
-                    }
-                    return "可用 \(eligibleCount) · 入册 \(includedCount)"
-                }
-                if let pages = realDeckPages, pages > 0 {
-                    return "\(includedCount) 张 · \(pages) 页"
-                }
-                return "\(includedCount) 张 · 编排中"
-            case .artboardPoster:
-                return "\(eligibleCount) 张 · 画报"
-            case .momentsGrid:
-                return eligibleCount > includedCount
-                    ? "可用 \(eligibleCount) · 入册 \(includedCount)"
-                    : "\(includedCount) 张 · 九宫格"
-            case .longFormZine:
-                return isLongFormOverflow ? "\(eligibleCount) 张 · 长图待调整" : "\(eligibleCount) 张 · 长图"
-            }
-        }()
         let dateStr = Self.shortDateFormatter.string(from: project.updatedAt)
         let taskKey = "\(project.projectId)|\(summarySig)|fg\(fontRefreshGeneration)"
 
-        return VStack(alignment: .leading, spacing: 6) {
-            ZStack {
-                Button {
-                    onOpenProject(project.projectId)
-                } label: {
-                    Group {
-                        if let rendered = renderedThumb {
-                            Image(uiImage: rendered)
-                                .resizable()
-                                .interpolation(.high)
-                                .scaledToFill()
-                        } else {
-                            // Never flash raw ungraded photo or wrong-mode cover: show calm darkroom developing plate while rendering
-                            ZStack {
-                                Rectangle()
-                                    .fill(palette.surface)
-                                VStack(spacing: 8) {
-                                    FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
-                                    Text("显影中")
-                                        .font(FolioType.mono)
-                                        .foregroundStyle(palette.secondaryText)
-                                }
+        return VStack(alignment: .leading, spacing: 7) {
+            Button {
+                onOpenProject(project.projectId)
+            } label: {
+                Group {
+                    if let rendered = renderedThumb {
+                        Image(uiImage: rendered)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFill()
+                    } else {
+                        // Calm darkroom developing plate (warm paper / charcoal envelope + grain, never harsh white block)
+                        ZStack {
+                            Rectangle()
+                                .fill(palette.envelopeSurface)
+                            FolioPaperGrainOverlay(palette: palette)
+                            VStack(spacing: 8) {
+                                FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
+                                Text("显影中")
+                                    .font(FolioType.mono)
+                                    .tracking(0.8)
+                                    .foregroundStyle(palette.secondaryText)
                             }
                         }
                     }
-                    .frame(width: width, height: cardH)
-                    .clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous)
-                            .stroke(
-                                palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.05),
-                                lineWidth: 1.0 / max(1.0, displayScale)
-                            )
-                    )
-                    .folioPrintShadow(isDark: palette.isDark)
                 }
-                .buttonStyle(FolioPhotoPressStyle())
-
-                // Top-right badge: genuine multi-page count OR long-form badge (never guessed page count!)
-                if isDeckMode, let pages = realDeckPages, pages > 1 {
-                    VStack {
-                        HStack {
-                            Spacer()
-                            Text("\(pages) 页")
-                                .font(FolioType.monoSemibold)
-                                .monospacedDigit()
-                                .foregroundStyle(palette.studioPrimaryInk)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(Color.black.opacity(0.62))
-                                .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-                                .padding(8)
-                        }
-                        Spacer()
-                    }
-                    .allowsHitTesting(false)
-                } else if isLongFormMode {
-                    VStack {
-                        HStack {
-                            Spacer()
-                            Text(isLongFormOverflow ? "长图 · 待调整" : "长图")
-                                .font(FolioType.monoSemibold)
-                                .foregroundStyle(palette.studioPrimaryInk)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(isLongFormOverflow ? palette.copperAccent.opacity(0.92) : Color.black.opacity(0.62))
-                                .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-                                .padding(8)
-                        }
-                        Spacer()
-                    }
-                    .allowsHitTesting(false)
-                }
+                .frame(width: width, height: cardH)
+                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous)
+                        .stroke(
+                            palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.06),
+                            lineWidth: 1.0 / max(1.0, displayScale)
+                        )
+                )
+                .folioPrintShadow(isDark: palette.isDark)
             }
+            .buttonStyle(FolioPhotoPressStyle())
             .frame(width: width, height: cardH)
 
             // Clean editorial catalog row below the artwork:
-            // Row 1: Developing Copper sequential issue eyebrow (`No.009`) + date (`12.29`)
-            // Row 2: Full-width readable title (zero truncation against issue number!) + metadata count
+            // Row 1: Developing Copper sequential issue eyebrow (`No.050 · 12.29`)
+            // Row 2: Full-width readable publication title (zero dashboard noise!)
             HStack(alignment: .center, spacing: 2) {
                 Button {
                     onOpenProject(project.projectId)
@@ -579,14 +496,20 @@ public struct FolioGalleryWallView: View {
                                     .foregroundStyle(palette.copperAccent)
                                     .lineLimit(1)
                                 Text("·")
-                                    .font(FolioType.micro)
+                                    .font(FolioType.mono)
                                     .foregroundStyle(palette.secondaryText.opacity(0.65))
                             }
                             Text(dateStr)
-                                .font(FolioType.micro)
+                                .font(FolioType.mono)
                                 .monospacedDigit()
                                 .foregroundStyle(palette.secondaryText)
                                 .lineLimit(1)
+                            if isLongFormMode && isLongFormOverflow {
+                                Text("· 待调整")
+                                    .font(FolioType.micro)
+                                    .foregroundStyle(palette.copperAccent)
+                                    .lineLimit(1)
+                            }
                         }
 
                         Text(displayTitle)
@@ -594,12 +517,6 @@ public struct FolioGalleryWallView: View {
                             .foregroundStyle(palette.primaryText)
                             .lineLimit(1)
                             .minimumScaleFactor(0.86)
-
-                        Text(countTag)
-                            .font(FolioType.micro)
-                            .monospacedDigit()
-                            .foregroundStyle(palette.secondaryText)
-                            .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
@@ -610,9 +527,9 @@ public struct FolioGalleryWallView: View {
                     onShareProject(project.projectId)
                 } label: {
                     Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 16, weight: .regular))
+                        .font(.system(size: 15, weight: .regular))
                         .foregroundStyle(palette.secondaryText)
-                        .frame(width: 34, height: 44, alignment: .trailing)
+                        .frame(width: 34, height: 40, alignment: .trailing)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -656,18 +573,19 @@ public struct FolioGalleryWallView: View {
                 priority: isPriority ? .stageHero : .selectedOrVisibleThumb
             )
         }
-        .accessibilityLabel("\(displayTitle)，\(countTag)")
+        .accessibilityLabel("\(displayTitle)，\(project.formattedIssueNumber ?? "") \(dateStr)")
         .accessibilityIdentifier("gallery_wall_project_\(project.projectId)")
     }
 
-    /// Prewarms ONLY the immediate next ~1 screen (up to 4 neighbor cards) at lowest prefetch priority.
+    /// Prewarms ONLY off-screen neighbor cards (strictly skipping already-visible cards so visible `.task` never competes with prefetch).
     private func prewarmAdjacentScreen(around index: Int, in allProjects: [FolioProjectSummary]) {
         guard !allProjects.isEmpty else { return }
-        let start = max(0, index + 1)
-        let end = min(allProjects.count - 1, index + 4)
+        let start = max(0, index + 2)
+        let end = min(allProjects.count - 1, index + 5)
         guard start <= end else { return }
         for neighborIdx in start...end {
             let neighbor = allProjects[neighborIdx]
+            if visibleProjectIds.contains(neighbor.projectId) { continue }
             let nSig = "\(neighbor.outputIdentity ?? "")|\(neighbor.publishMode.rawValue)|\(neighbor.updatedAt.timeIntervalSince1970)"
             if renderedWallThumbnails[neighbor.projectId]?.summarySig == nSig { continue }
             Task {
@@ -709,11 +627,8 @@ public struct FolioGalleryWallView: View {
             return
         }
 
-        let inFlightKey = "\(projectId)|\(coverId)"
-        guard !renderingCoverKeys.contains(inFlightKey) else { return }
-        renderingCoverKeys.insert(inFlightKey)
-        defer { renderingCoverKeys.remove(inFlightKey) }
-
+        // Delegate same-input coalescing & priority elevation directly to FolioRenderScheduler
+        // (avoids stale local key-locks stranding visible cards behind paused prefetches on cold return).
         let writeToken = FolioDiskCoverCache.shared.captureWriteToken(forProjectId: projectId)
         let isEligibleForDisk = FolioDiskCoverCache.isEligibleForDiskCache(
             snapshot: snap,
@@ -837,7 +752,7 @@ public struct FolioGalleryWallView: View {
         }
     }
 
-    // MARK: - Fresh Install Empty State: 3 Honest Flagship Samples Directly Rendered by Core Engine
+    // MARK: - Fresh Install Empty State: 3 Pure Artbook Showcase Volumes (Zero E-Commerce Pills / FAQ Clutter)
 
     private var freshInstallShowcaseWall: some View {
         let samples = honestFirstLaunchSamples
@@ -850,7 +765,7 @@ public struct FolioGalleryWallView: View {
                     .tracking(FolioType.microTracking)
                     .foregroundStyle(palette.secondaryText)
                 Spacer()
-                Text("3 种自有刊格")
+                Text("轻点翻阅 · 3 种刊格")
                     .font(FolioType.mono)
                     .monospacedDigit()
                     .foregroundStyle(palette.secondaryText)
@@ -859,15 +774,14 @@ public struct FolioGalleryWallView: View {
 
             if samples.count >= 3 {
                 HStack(alignment: .top, spacing: wallColumnSpacing) {
-                    VStack(spacing: 18) {
-                        honestSampleWallPrintCard(sample: samples[0], width: colW)
-                        honestSampleWallPrintCard(sample: samples[2], width: colW)
+                    VStack(spacing: 22) {
+                        honestSampleWallPrintCard(sample: samples[0], editionIndex: 1, width: colW)
+                        honestSampleWallPrintCard(sample: samples[2], editionIndex: 3, width: colW)
                     }
                     .frame(maxWidth: .infinity)
 
-                    VStack(spacing: 18) {
-                        honestSampleWallPrintCard(sample: samples[1], width: colW)
-                        firstLaunchPhotoCountRuleCard(width: colW)
+                    VStack(spacing: 22) {
+                        honestSampleWallPrintCard(sample: samples[1], editionIndex: 2, width: colW)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.top, 28)
@@ -880,12 +794,13 @@ public struct FolioGalleryWallView: View {
 
     private func honestSampleWallPrintCard(
         sample: FolioHonestFirstLaunchSample,
+        editionIndex: Int,
         width: CGFloat
     ) -> some View {
         let cardH = (width * (4.0 / 3.0)).rounded()
         let image = renderedSampleThumbnails[sample.id]
 
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 7) {
             Button {
                 let useZoom = !reduceMotion
                 onInspectHonestSample(sample, useZoom)
@@ -898,7 +813,8 @@ public struct FolioGalleryWallView: View {
                             .scaledToFill()
                     } else {
                         ZStack {
-                            Rectangle().fill(palette.surface)
+                            Rectangle().fill(palette.envelopeSurface)
+                            FolioPaperGrainOverlay(palette: palette)
                             FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
                         }
                     }
@@ -909,7 +825,7 @@ public struct FolioGalleryWallView: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous)
                         .stroke(
-                            palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.05),
+                            palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.06),
                             lineWidth: 1.0 / max(1.0, displayScale)
                         )
                 )
@@ -921,104 +837,38 @@ public struct FolioGalleryWallView: View {
                 await renderHonestSampleThumbnailIfNeeded(sample)
             }
 
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(sample.title)
-                    .font(FolioType.labelSemibold)
-                    .foregroundStyle(palette.primaryText)
-                    .lineLimit(1)
-                Spacer(minLength: 2)
-                Text(sample.styleTag)
-                    .font(FolioType.micro)
-                    .foregroundStyle(palette.secondaryText)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 2)
-
             Button {
-                FolioHaptics.trigger(.detent)
-                onUseHonestSampleStyle(sample, .galleryWallCard)
+                let useZoom = !reduceMotion
+                onInspectHonestSample(sample, useZoom)
             } label: {
-                HStack(spacing: 4) {
-                    Text("用这版印我的照片")
-                        .font(FolioType.micro)
-                        .lineLimit(1)
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 9, weight: .bold))
-                }
-                .foregroundStyle(palette.copperAccent)
-                .padding(.horizontal, 10)
-                .frame(minHeight: 30)
-                .background(palette.copperFill)
-                .clipShape(Capsule())
-                .overlay(
-                    Capsule().stroke(palette.copperStroke, lineWidth: hairline)
-                )
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("用「\(sample.styleTag)」印我的照片")
-            .accessibilityIdentifier("honest_sample_use_\(sample.stylePack.rawValue)")
-        }
-    }
-
-    private func firstLaunchPhotoCountRuleCard(width: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("选图规则")
-                    .font(FolioType.micro)
-                    .tracking(FolioType.microTracking)
-                    .foregroundStyle(palette.copperAccent)
-
-                Text(FolioHonestFirstLaunchSample.photoCountRuleHint)
-                    .font(FolioType.labelSemibold)
-                    .foregroundStyle(palette.primaryText)
-                    .lineSpacing(3)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Text(FolioHonestFirstLaunchSample.photoCountRuleFootnote)
-                    .font(FolioType.micro)
-                    .foregroundStyle(palette.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(14)
-            .frame(width: width, alignment: .leading)
-            .background(palette.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(palette.border, lineWidth: hairline)
-            )
-            .accessibilityIdentifier("first_launch_photo_rule_card")
-
-            if !showcaseStore.packs.isEmpty {
-                Button {
-                    FolioHaptics.trigger(.detent)
-                    onOpenConceptGallery()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(palette.secondaryText)
-                        Text("灵感展 · 概念预览")
-                            .font(FolioType.micro)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(String(format: "SPECIMEN %02d", editionIndex))
+                            .font(FolioType.monoSemibold)
+                            .monospacedDigit()
+                            .foregroundStyle(palette.copperAccent)
+                            .lineLimit(1)
+                        Text("·")
+                            .font(FolioType.mono)
+                            .foregroundStyle(palette.secondaryText.opacity(0.65))
+                        Text(sample.styleTag)
+                            .font(FolioType.mono)
                             .foregroundStyle(palette.secondaryText)
                             .lineLimit(1)
-                        Spacer(minLength: 2)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(palette.secondaryText)
                     }
-                    .padding(.horizontal, 12)
-                    .frame(width: width, height: 36)
-                    .background(palette.surface.opacity(0.7))
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(palette.border, lineWidth: hairline)
-                    )
+
+                    Text(sample.title)
+                        .font(FolioType.labelSemibold)
+                        .foregroundStyle(palette.primaryText)
+                        .lineLimit(1)
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("first_launch_concept_gallery_entry")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 2)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("翻阅样册「\(sample.title)」，\(sample.styleTag)")
+            .accessibilityIdentifier("honest_sample_card_\(sample.stylePack.rawValue)")
         }
     }
 
@@ -1044,53 +894,46 @@ public struct FolioGalleryWallView: View {
         }
     }
 
-    // MARK: - Bottom Floating Fading Shutter Dock (`＋`) + Single-Line Offline Privacy Footnote
+    // MARK: - Bottom Floating Minimal Physical Copper-Ring Shutter (`＋`) + Single-Line Offline Privacy Footnote
 
     private var bottomShutterDock: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 6) {
             Button {
+                FolioHaptics.trigger(.detent)
                 onOpenNewPhotoPicker()
             } label: {
                 ZStack {
-                    // Subtle Developing Copper optical glow halo
+                    // Precision outer 60pt Developing Copper mechanical ring
                     Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [
-                                    palette.copperAccent.opacity(palette.isDark ? 0.28 : 0.18),
-                                    Color.clear,
-                                ],
-                                center: .center,
-                                startRadius: 22,
-                                endRadius: 42
-                            )
+                        .fill(palette.canvas.opacity(palette.isDark ? 0.92 : 0.96))
+                        .frame(width: 60, height: 60)
+                        .overlay(
+                            Circle()
+                                .stroke(palette.copperAccent, lineWidth: 1.5)
                         )
-                        .frame(width: 82, height: 82)
-
-                    // Outer 64pt Developing Copper shutter ring
-                    Circle()
-                        .stroke(palette.copperAccent, lineWidth: 1.8)
-                        .frame(width: 64, height: 64)
-                        .background(
-                            Circle().fill(palette.canvas.opacity(0.94))
+                        .shadow(
+                            color: Color.black.opacity(palette.isDark ? 0.45 : 0.10),
+                            radius: 3,
+                            x: 0,
+                            y: 2
+                        )
+                        .shadow(
+                            color: Color.black.opacity(palette.isDark ? 0.36 : 0.12),
+                            radius: 14,
+                            x: 0,
+                            y: 7
                         )
 
-                    // Inner 52pt mechanical shutter plunger
+                    // Inner 48pt matte mechanical shutter plunger
                     Circle()
                         .fill(palette.primaryButtonBg)
-                        .frame(width: 52, height: 52)
-                        .shadow(
-                            color: Color.black.opacity(palette.isDark ? 0.48 : 0.18),
-                            radius: 10,
-                            x: 0,
-                            y: 5
-                        )
+                        .frame(width: 48, height: 48)
 
                     Image(systemName: "plus")
-                        .font(.system(size: 22, weight: .medium))
+                        .font(.system(size: 20, weight: .medium))
                         .foregroundStyle(palette.primaryButtonFg)
                 }
-                .frame(width: 72, height: 72)
+                .frame(width: 64, height: 64)
                 .contentShape(Circle())
             }
             .buttonStyle(FolioShutterButtonStyle())
@@ -1105,23 +948,23 @@ public struct FolioGalleryWallView: View {
                     .tracking(FolioType.microTracking)
                     .foregroundStyle(palette.secondaryText)
                     .padding(.horizontal, 12)
-                    .frame(minHeight: 28)
+                    .frame(minHeight: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("离线付印，原图不出手机，点此查看隐私详情")
             .accessibilityIdentifier("gallery_wall_privacy_footnote")
         }
-        .padding(.top, 26)
+        .padding(.top, 10)
         .padding(.bottom, 6)
         .frame(maxWidth: .infinity)
         .background(alignment: .bottom) {
-            // Soft non-hit-testing gradient veil covering full dock + bottom safe area so scrolled cards never peek under the home indicator
+            // Compact bottom veil covering full shutter dock + bottom safe area so scrolled cards never peek below the home indicator
             LinearGradient(
                 stops: [
                     .init(color: palette.canvas.opacity(0.0), location: 0.0),
-                    .init(color: palette.canvas.opacity(0.86), location: 0.36),
-                    .init(color: palette.canvas.opacity(0.99), location: 0.68),
+                    .init(color: palette.canvas.opacity(0.92), location: 0.36),
+                    .init(color: palette.canvas, location: 0.64),
                     .init(color: palette.canvas, location: 1.0),
                 ],
                 startPoint: .top,

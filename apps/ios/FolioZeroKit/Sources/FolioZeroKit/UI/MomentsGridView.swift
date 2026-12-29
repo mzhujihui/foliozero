@@ -122,7 +122,6 @@ public struct MomentsGridView: View {
 
                 if let suggestion = tidyGridSuggestion {
                     Button {
-                        FolioHaptics.selection()
                         onOpenUnselectedPool()
                     } label: {
                         HStack(spacing: 5) {
@@ -287,7 +286,6 @@ public struct MomentsGridView: View {
         let height = min(maxWidth * 1.25, max(190, (maxWidth / naturalRatio).rounded()))
 
         return Button {
-            FolioHaptics.selection()
             withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.26, dampingFraction: 0.86)) {
                 selectedAssetToken = isSelected ? nil : frame.assetToken
             }
@@ -334,7 +332,6 @@ public struct MomentsGridView: View {
         let accentColor = Color(hex: paper.accentHex)
 
         return Button {
-            FolioHaptics.selection()
             withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.26, dampingFraction: 0.86)) {
                 selectedAssetToken = isSelected ? nil : frame.assetToken
             }
@@ -397,7 +394,7 @@ public struct MomentsGridView: View {
             else {
                 return false
             }
-            FolioHaptics.lightImpact()
+            FolioHaptics.trigger(.detent)
             draggedAssetToken = nil
             return store.swapMomentsGridSlots(fromIndex: fromIdx, toIndex: toIdx)
         }
@@ -419,7 +416,6 @@ public struct MomentsGridView: View {
 
     private var extraCandidatesHintRow: some View {
         Button {
-            FolioHaptics.selection()
             onOpenUnselectedPool()
         } label: {
             HStack(spacing: 4) {
@@ -456,7 +452,6 @@ public struct MomentsGridView: View {
 
             if !store.snapshot.culledFrames.isEmpty {
                 Button("找回照片（\(store.snapshot.culledFrames.count)）") {
-                    FolioHaptics.selection()
                     onOpenUnselectedPool()
                 }
                 .font(FolioFonts.action())

@@ -200,7 +200,6 @@ public struct EditorialCanvasView: View {
             // CoverPlate: clean photo, zero full-bleed dark vignette, only top-right lock toggle
             ZStack(alignment: .topTrailing) {
                 Button {
-                    FolioHaptics.selection()
                     onOpenDarkroom(token)
                 } label: {
                     GradedPhotoView(
@@ -235,7 +234,7 @@ public struct EditorialCanvasView: View {
 
                 // Top-right pin control as sibling inside ZStack (44x44 hit target)
                 Button {
-                    FolioHaptics.lightImpact()
+                    FolioHaptics.trigger(.detent)
                     store.toggleCoverLock()
                 } label: {
                     HStack(spacing: 5) {
@@ -331,7 +330,6 @@ public struct EditorialCanvasView: View {
 
     private func gradeEntryButton(token: String, gradeReadout: String?) -> some View {
         Button {
-            FolioHaptics.selection()
             onOpenDarkroom(token)
         } label: {
             HStack(spacing: 5) {
@@ -400,7 +398,6 @@ public struct EditorialCanvasView: View {
                 ForEach(Array(colors.enumerated()), id: \.offset) { idx, hex in
                     let isSelected = selectedSwatchIndex == idx
                     Button {
-                        FolioHaptics.selection()
                         withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.26, dampingFraction: 0.82)) {
                             if selectedSwatchIndex == idx {
                                 selectedSwatchIndex = nil
@@ -478,7 +475,6 @@ public struct EditorialCanvasView: View {
 
                     if let firstMatch = matchingFrames.first {
                         Button("查看") {
-                            FolioHaptics.selection()
                             onScrollToToken(firstMatch.assetToken)
                         }
                         .font(.system(size: 13, weight: .semibold))
@@ -686,7 +682,6 @@ public struct EditorialCanvasView: View {
         let isMatched = matchedTokensForSelectedSwatch.contains(token)
 
         return Button {
-            FolioHaptics.selection()
             onOpenDarkroom(token)
         } label: {
             GradedPhotoView(
@@ -830,7 +825,6 @@ public struct EditorialCanvasView: View {
                 Spacer()
                 if allEligible.count > maxVisible {
                     Button("查看全部 \(allEligible.count) 张") {
-                        FolioHaptics.selection()
                         showAllFramesSheet = true
                     }
                     .font(.system(size: 13, weight: .semibold))
@@ -858,7 +852,6 @@ public struct EditorialCanvasView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 ZStack(alignment: .topTrailing) {
                                     Button {
-                                        FolioHaptics.selection()
                                         onOpenDarkroom(frame.assetToken)
                                     } label: {
                                         GradedPhotoView(
@@ -982,7 +975,6 @@ public struct EditorialCanvasView: View {
                         Spacer()
                         if !refToken.isEmpty {
                             Button("调颜色") {
-                                FolioHaptics.selection()
                                 onOpenDarkroom(refToken)
                             }
                             .font(FolioFonts.action())
@@ -1042,13 +1034,12 @@ public struct EditorialCanvasView: View {
                 .lineSpacing(3)
 
                 StrategyPreviewRow(slots: slots, palette: palette) { slot in
-                    FolioHaptics.selection()
                     onOpenDarkroom(slot.frame.assetToken)
                 }
 
                 HStack(spacing: 10) {
                     Button {
-                        FolioHaptics.lightImpact()
+                        FolioHaptics.trigger(.detent)
                         _ = store.applyGroupGradeStrategy()
                     } label: {
                         Text(plan.targets.isEmpty ? "没有可统一的照片" : "统一颜色（\(plan.targets.count) 张）")
@@ -1063,7 +1054,6 @@ public struct EditorialCanvasView: View {
 
                     if store.canUndoGrade {
                         Button {
-                            FolioHaptics.selection()
                             _ = store.undoLastGradeSync()
                         } label: {
                             Text("撤回")

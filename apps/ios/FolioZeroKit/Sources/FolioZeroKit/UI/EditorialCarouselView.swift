@@ -950,15 +950,15 @@ public struct EditorialCarouselView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if totalPageCount == 0 {
                 VStack(spacing: 10) {
-                    ProgressView().tint(palette.copperAccent)
+                    FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
                     Text("编排中…")
-                        .font(FolioType.label)
+                        .font(FolioType.mono)
                         .foregroundStyle(palette.secondaryText)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if showContactSheet {
                 contactSheetGridView
-                    .transition(reduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
+                    .transition(.opacity)
             } else {
                 VStack(spacing: 8) {
                     if let alert = store.fallbackAlert {
@@ -988,6 +988,7 @@ public struct EditorialCarouselView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
                 .contentShape(Rectangle())
+                .transition(.opacity)
                 .onTapGesture {
                     onTapEmptyWall()
                 }
@@ -1002,7 +1003,7 @@ public struct EditorialCarouselView: View {
                                 pinchScale = 1.0
                                 return
                             }
-                            withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.32, dampingFraction: 0.86)) {
+                            withAnimation(reduceMotion ? .easeOut(duration: 0.15) : FolioMotion.page) {
                                 pinchScale = 1.0
                                 if value < 0.88 && totalPageCount > 1 {
                                     FolioHaptics.trigger(.detent)
@@ -1026,7 +1027,7 @@ public struct EditorialCarouselView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86), value: showContactSheet)
+        .animation(reduceMotion ? .easeOut(duration: 0.15) : FolioMotion.page, value: showContactSheet)
         .onAppear {
             refreshArtboardCoverIfNeeded()
             refreshCuratedDeckIfNeeded()
@@ -1093,7 +1094,7 @@ public struct EditorialCarouselView: View {
             guard let targetPage else { return }
             jumpToPageRequest = nil
             activeSlideIndex = min(max(0, targetPage), max(0, totalPageCount - 1))
-            withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.32, dampingFraction: 0.86)) {
+            withAnimation(reduceMotion ? .easeOut(duration: 0.15) : FolioMotion.page) {
                 showContactSheet = false
             }
         }
@@ -1141,6 +1142,13 @@ public struct EditorialCarouselView: View {
     }
 
     // MARK: - Full-Book Contact Sheet Grid (Paired Cross-Spreads + Cover / Closing Pin Controls)
+
+    /// Identifies the editorial colophon plate (never mislabelled as an interior photo page).
+    private func isColophonPage(at idx: Int) -> Bool {
+        guard usesArtboardDeckStage, idx >= 0, idx < curatedDeckOutputs.count else { return false }
+        let doc = curatedDeckOutputs[idx].document
+        return doc.direction.axes.layout == "colophon" || doc.id.contains("_colophon_")
+    }
 
     private var contactSheetItems: [ContactSheetGridItem] {
         if usesArtboardDeckStage && !curatedDeckOutputs.isEmpty {
@@ -1225,6 +1233,7 @@ public struct EditorialCarouselView: View {
                     .padding(.top, 4)
             }
 
+            ScrollViewReader { scrollProxy in
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 16) {
                     if store.snapshot.eligibleFrames.count >= 2 {
@@ -1232,6 +1241,7 @@ public struct EditorialCarouselView: View {
                     }
 
                     ForEach(rows) { row in
+                        Group {
                         switch row {
                         case .fullWidthSpread(let leftIdx, let rightIdx, let spreadToken):
                             contactSheetCrossSpreadCard(
@@ -1266,11 +1276,34 @@ public struct EditorialCarouselView: View {
                                 }
                             }
                         }
+                        }
+                        .id(row.id)
                     }
                 }
                 .padding(.horizontal, horizontalPad)
                 .padding(.top, 6)
                 .padding(.bottom, 24)
+            }
+            #if DEBUG
+            .onAppear {
+                if ProcessInfo.processInfo.arguments.contains("--folio-contact-sheet-scroll=bottom"),
+                   let lastRowId = rows.last?.id
+                {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        scrollProxy.scrollTo(lastRowId, anchor: .bottom)
+                    }
+                }
+            }
+            .onChange(of: rows.count) { _, _ in
+                if ProcessInfo.processInfo.arguments.contains("--folio-contact-sheet-scroll=bottom"),
+                   let lastRowId = rows.last?.id
+                {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        scrollProxy.scrollTo(lastRowId, anchor: .bottom)
+                    }
+                }
+            }
+            #endif
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1279,7 +1312,7 @@ public struct EditorialCarouselView: View {
                 .onEnded { value in
                     if value > 1.12 {
                         FolioHaptics.trigger(.detent)
-                        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86)) {
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : FolioMotion.page) {
                             showContactSheet = false
                         }
                     }
@@ -1301,17 +1334,18 @@ public struct EditorialCarouselView: View {
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Image(systemName: pinnedToken != nil ? "pin.fill" : "pin")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(pinnedToken != nil ? palette.copperAccent : palette.secondaryText)
+                Circle()
+                    .fill(pinnedToken != nil ? palette.copperAccent : palette.secondaryText.opacity(0.45))
+                    .frame(width: 5, height: 5)
 
-                Text(pinnedToken != nil ? "本刊主角 · 已钉选" : "本刊主角")
+                Text("本刊主角")
                     .font(FolioType.micro)
-                    .foregroundStyle(pinnedToken != nil ? palette.copperAccent : palette.primaryText)
+                    .tracking(0.6)
+                    .foregroundStyle(palette.primaryText)
                     .lineLimit(1)
 
                 if pinnedToken == nil {
-                    Text("轻点钉选最想记住的一张")
+                    Text("· 轻点钉选")
                         .font(FolioType.micro)
                         .foregroundStyle(palette.secondaryText)
                         .lineLimit(1)
@@ -1325,24 +1359,18 @@ public struct EditorialCarouselView: View {
                         store.unpinArtboardHero()
                         onShowToast("已取消钉选，恢复自动选片")
                     } label: {
-                        Text("取消钉选")
+                        Text("恢复自动")
                             .font(FolioType.micro)
                             .foregroundStyle(palette.copperAccent)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(palette.copperFill)
-                            .clipShape(Capsule())
-                            .overlay(
-                                Capsule()
-                                    .stroke(palette.copperAccent.opacity(0.32), lineWidth: hairline)
-                            )
+                            .frame(minHeight: 28)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("取消钉选主角照，恢复自动选片")
                     .accessibilityIdentifier("contact_sheet_unpin_hero_button")
                 } else {
                     Text("自动选片")
-                        .font(FolioType.micro)
+                        .font(FolioType.mono)
                         .foregroundStyle(palette.secondaryText)
                         .lineLimit(1)
                 }
@@ -1374,36 +1402,31 @@ public struct EditorialCarouselView: View {
                                             .interpolation(.high)
                                             .scaledToFill()
                                     } else {
-                                        Rectangle().fill(palette.surface)
+                                        Rectangle().fill(palette.envelopeSurface)
                                     }
                                 }
                                 .frame(width: 46, height: 60)
                                 .clipped()
 
-                                if isPinned {
-                                    Image(systemName: "pin.fill")
-                                        .font(.system(size: 8, weight: .bold))
-                                        .foregroundStyle(palette.studioPrimaryInk)
-                                        .padding(4)
-                                        .background(palette.copperAccent)
-                                        .clipShape(Circle())
-                                        .padding(3)
-                                } else if isCurrentAutoHero {
+                                if isPinned || isCurrentAutoHero {
                                     Circle()
-                                        .fill(palette.copperAccent.opacity(0.85))
-                                        .frame(width: 6, height: 6)
-                                        .padding(5)
+                                        .fill(palette.copperAccent)
+                                        .frame(width: isPinned ? 6 : 5, height: isPinned ? 6 : 5)
+                                        .overlay(
+                                            Circle().stroke(palette.studioStageBg.opacity(0.65), lineWidth: 1)
+                                        )
+                                        .padding(4)
                                 }
                             }
                             .frame(width: 46, height: 60)
-                            .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous)
                                     .stroke(
                                         isPinned
                                             ? palette.copperAccent
-                                            : (isCurrentAutoHero ? palette.copperAccent.opacity(0.50) : palette.border),
-                                        lineWidth: isPinned ? 2.0 : (isCurrentAutoHero ? 1.2 : hairline)
+                                            : (isCurrentAutoHero ? palette.copperAccent.opacity(0.48) : palette.border),
+                                        lineWidth: isPinned ? 1.8 : (isCurrentAutoHero ? 1.0 : hairline)
                                     )
                             )
                         }
@@ -1418,14 +1441,15 @@ public struct EditorialCarouselView: View {
                 }
                 .padding(.vertical, 2)
             }
+            .folioHorizontalEdgeFade(trailing: 16)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(palette.surface.opacity(palette.isDark ? 0.72 : 0.85))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(palette.surface.opacity(palette.isDark ? 0.68 : 0.82))
+        .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(pinnedToken != nil ? palette.copperAccent.opacity(0.30) : palette.border, lineWidth: hairline)
+            RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
+                .stroke(palette.border.opacity(0.85), lineWidth: hairline)
         )
         .accessibilityIdentifier("contact_sheet_hero_pin_bar")
     }
@@ -1446,9 +1470,8 @@ public struct EditorialCarouselView: View {
         }()
 
         return Button {
-            FolioHaptics.trigger(.detent)
             activeSlideIndex = firstBad
-            withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86)) {
+            withAnimation(reduceMotion ? .easeOut(duration: 0.15) : FolioMotion.page) {
                 showContactSheet = false
             }
         } label: {
@@ -1489,23 +1512,24 @@ public struct EditorialCarouselView: View {
     ) -> some View {
         if case .singlePage(let idx, let primaryToken, let isCover, let isClosing) = item {
             let isCurrent = (idx == currentIdx)
+            let isColophon = isColophonPage(at: idx)
             let isCoverLocked = primaryToken != nil && store.snapshot.userLockedCoverToken == primaryToken
             let isClosingLocked = primaryToken != nil && store.snapshot.userLockedClosingToken == primaryToken
             let pageAudit = deckRenderGuard.pageAudits[idx]
             let isAttention = (pageAudit?.needsAttention == true) || failedDeckPageIndices.contains(idx)
             let attentionBadge = pageAudit?.badgeTitle ?? (failedDeckPageIndices.contains(idx) ? "缺图待补" : nil)
             let roleTag: String = {
-                if isCover { return isCoverLocked ? "主角封面" : "封面" }
+                if isColophon { return "版权页" }
+                if isCover { return isCoverLocked ? "主角" : "封面" }
                 if isClosing { return "尾页" }
                 return "内页"
             }()
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) {
                 Button {
                     // Single tap on ANY single page returns directly to that page on stage!
-                    FolioHaptics.trigger(.detent)
                     activeSlideIndex = idx
-                    withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86)) {
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.15) : FolioMotion.page) {
                         showContactSheet = false
                     }
                 } label: {
@@ -1530,60 +1554,47 @@ public struct EditorialCarouselView: View {
                             .frame(maxWidth: .infinity, alignment: .topLeading)
                             .padding(7)
                         }
-
-                        if isCover || isClosing {
-                            HStack(spacing: 3) {
-                                if isCoverLocked || isClosingLocked {
-                                    Image(systemName: isCoverLocked ? "pin.fill" : "bookmark.fill")
-                                        .font(.system(size: 8, weight: .bold))
-                                }
-                                Text(roleTag)
-                                    .font(FolioType.micro)
-                            }
-                            .foregroundStyle(palette.studioPrimaryInk)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(palette.copperAccent.opacity(0.92))
-                            .clipShape(Capsule())
-                            .padding(7)
-                        }
                     }
                     .frame(width: cellW, height: cellH)
-                    .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous)
                             .stroke(
                                 isAttention
                                     ? palette.dangerStroke
                                     : (isCurrent ? palette.copperAccent : palette.border),
-                                lineWidth: (isCurrent || isAttention) ? 2.0 : hairline
+                                lineWidth: (isCurrent || isAttention) ? 1.8 : hairline
                             )
                     )
-                    .shadow(
-                        color: Color.black.opacity(palette.isDark ? 0.46 : 0.14),
-                        radius: 10,
-                        x: 0,
-                        y: 5
-                    )
+                    .folioPrintShadow(isDark: palette.isDark)
                     .matchedGeometryEffect(id: "zine_page_\(idx)", in: contactSheetNamespace)
                 }
                 .buttonStyle(FolioPhotoPressStyle())
 
-                // Footer caption + visible "更多" menu for pinning cover/closing (VoiceOver + non-long-press discoverable!)
-                HStack(spacing: 4) {
+                // Fixed-height 32pt footer baseline guarantees pixel-exact alignment across pages with or without `...` menu!
+                HStack(alignment: .center, spacing: 5) {
                     Text(String(format: "%02d", idx + 1))
                         .font(FolioType.monoSemibold)
                         .monospacedDigit()
                         .foregroundStyle(isAttention ? palette.dangerText : (isCurrent ? palette.copperAccent : palette.secondaryText))
+
+                    if isCover && isCoverLocked && !isAttention {
+                        Circle()
+                            .fill(palette.copperAccent)
+                            .frame(width: 4.5, height: 4.5)
+                    }
+
                     Text(isAttention ? "待核对" : roleTag)
-                        .font(FolioType.micro)
+                        .font(FolioType.mono)
                         .lineLimit(1)
                         .foregroundStyle(
                             isAttention
                                 ? palette.dangerText
                                 : ((isCover || isClosing) ? palette.copperAccent : (isCurrent ? palette.primaryText : palette.secondaryText))
                         )
+
                     Spacer(minLength: 2)
+
                     if let token = primaryToken, totalPageCount >= 2 {
                         Menu {
                             if isCoverLocked {
@@ -1632,6 +1643,7 @@ public struct EditorialCarouselView: View {
                         .accessibilityIdentifier("contact_sheet_page_more_\(idx)")
                     }
                 }
+                .frame(height: 32, alignment: .center)
                 .padding(.horizontal, 2)
             }
             .contextMenu {
@@ -1675,7 +1687,7 @@ public struct EditorialCarouselView: View {
 
                 Button {
                     activeSlideIndex = idx
-                    withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86)) {
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.15) : FolioMotion.page) {
                         showContactSheet = false
                     }
                 } label: {
@@ -1705,16 +1717,14 @@ public struct EditorialCarouselView: View {
         let hasSpreadAttention = leftBad || rightBad
         let targetReturnIdx = leftBad ? leftIdx : (rightBad ? rightIdx : leftIdx)
         let totalW = halfW * 2
-        let spreadLabel = String(format: "跨页 · %02d–%02d", leftIdx + 1, rightIdx + 1)
 
         // Independent left-half & right-half tap targets returning straight to left or right page (or problem side first)
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 2) {
             ZStack {
                 HStack(spacing: 0) {
                     Button {
-                        FolioHaptics.trigger(.detent)
                         activeSlideIndex = hasSpreadAttention ? targetReturnIdx : leftIdx
-                        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86)) {
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : FolioMotion.page) {
                             showContactSheet = false
                         }
                     } label: {
@@ -1727,9 +1737,8 @@ public struct EditorialCarouselView: View {
                     .accessibilityLabel("第 \(leftIdx + 1) 页，跨页左半，轻点直回该页")
 
                     Button {
-                        FolioHaptics.trigger(.detent)
                         activeSlideIndex = hasSpreadAttention ? targetReturnIdx : rightIdx
-                        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86)) {
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : FolioMotion.page) {
                             showContactSheet = false
                         }
                     } label: {
@@ -1783,42 +1792,35 @@ public struct EditorialCarouselView: View {
                 }
             }
             .frame(width: totalW, height: spreadH)
-            .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous)
                     .stroke(
                         hasSpreadAttention
                             ? palette.dangerStroke
                             : (isCurrent ? palette.copperAccent : palette.border),
-                        lineWidth: (isCurrent || hasSpreadAttention) ? 2.2 : hairline
+                        lineWidth: (isCurrent || hasSpreadAttention) ? 1.8 : hairline
                     )
             )
-            .shadow(
-                color: Color.black.opacity(palette.isDark ? 0.50 : 0.16),
-                radius: 12,
-                x: 0,
-                y: 6
-            )
+            .folioPrintShadow(isDark: palette.isDark)
 
-            HStack(spacing: 8) {
+            // Clean single-line editorial spread caption: `04–05 · 跨页` (zero duplicated page numbers or capsules)
+            HStack(alignment: .center, spacing: 5) {
                 Text(String(format: "%02d–%02d", leftIdx + 1, rightIdx + 1))
                     .font(FolioType.monoSemibold)
                     .monospacedDigit()
                     .foregroundStyle(hasSpreadAttention ? palette.dangerText : (isCurrent ? palette.copperAccent : palette.secondaryText))
 
-                Text(hasSpreadAttention ? "第 \(targetReturnIdx + 1) 页待核对" : spreadLabel)
-                    .font(FolioType.micro)
+                Text("·")
+                    .font(FolioType.mono)
+                    .foregroundStyle(palette.secondaryText.opacity(0.65))
+
+                Text(hasSpreadAttention ? "第 \(targetReturnIdx + 1) 页待核对" : "跨页")
+                    .font(FolioType.mono)
                     .foregroundStyle(hasSpreadAttention ? palette.dangerText : palette.copperAccent)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(hasSpreadAttention ? palette.dangerBg : palette.copperFill)
-                    .clipShape(Capsule())
+                    .lineLimit(1)
 
-                Spacer()
-
-                Text(hasSpreadAttention ? "点此检查 ›" : "点左/右页直回 ›")
-                    .font(FolioType.micro)
-                    .foregroundStyle(hasSpreadAttention ? palette.dangerText : palette.secondaryText)
+                Spacer(minLength: 4)
 
                 Menu {
                     if isCoverLocked {
@@ -1843,12 +1845,13 @@ public struct EditorialCarouselView: View {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(palette.secondaryText)
-                        .frame(width: 28, height: 28, alignment: .trailing)
+                        .frame(width: 32, height: 32, alignment: .trailing)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("跨页更多操作")
                 .accessibilityIdentifier("contact_sheet_spread_more_\(leftIdx)_\(rightIdx)")
             }
+            .frame(height: 32, alignment: .center)
             .padding(.horizontal, 2)
         }
         .contextMenu {
@@ -1884,8 +1887,8 @@ public struct EditorialCarouselView: View {
                     .scaledToFill()
             } else {
                 ZStack {
-                    Rectangle().fill(palette.surface)
-                    ProgressView().controlSize(.small).tint(palette.copperAccent)
+                    Rectangle().fill(palette.envelopeSurface)
+                    FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .compact)
                 }
             }
         } else if idx == 0, usesArtboardCover, let coverUI = artboardCoverImage {
@@ -2178,7 +2181,7 @@ public struct EditorialCarouselView: View {
                     .frame(width: cardWidth, height: cardH)
                     .clipped()
                     .opacity(0.62)
-                ProgressView().tint(palette.copperAccent)
+                FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
             }
             .frame(width: cardWidth, height: cardH)
             .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
@@ -2260,8 +2263,7 @@ public struct EditorialCarouselView: View {
 
                     Button {
                         guard !isFramingPhoto, !isInlineTextActive else { return }
-                        FolioHaptics.trigger(.detent)
-                        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : FolioMotion.settle) {
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : FolioMotion.page) {
                             showContactSheet = true
                         }
                     } label: {

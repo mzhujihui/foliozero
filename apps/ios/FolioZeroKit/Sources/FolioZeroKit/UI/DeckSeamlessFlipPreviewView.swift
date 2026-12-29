@@ -439,12 +439,26 @@ public struct DeckSeamlessFlipPreviewView: View {
                         .transition(.opacity)
                 }
 
-                // 4. Floating Top & Bottom HUD inside Safe Area (hiding HUD NEVER shifts page layout!)
+                // 4. Minimal Floating Top & Bottom HUD inside Safe Area (hiding HUD NEVER shifts page layout!)
                 if zoomTarget == nil {
                     VStack(spacing: 0) {
                         topHUD
                             .padding(.horizontal, FolioChromeLayout.horizontalPadding)
-                            .padding(.top, 8)
+                            .padding(.top, 6)
+                            .padding(.bottom, 16)
+                            .background(
+                                LinearGradient(
+                                    colors: [
+                                        Color.black.opacity(0.56),
+                                        Color.black.opacity(0.18),
+                                        Color.clear,
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                                .ignoresSafeArea(edges: .top)
+                                .allowsHitTesting(false)
+                            )
                             .opacity(effectiveHUDVisible ? 1.0 : 0.0)
                             .allowsHitTesting(effectiveHUDVisible)
                             .accessibilityHidden(!effectiveHUDVisible)
@@ -454,7 +468,21 @@ public struct DeckSeamlessFlipPreviewView: View {
                         if effectiveHUDVisible {
                             bottomHUDDeck(viewportSize: safeSize)
                                 .padding(.horizontal, FolioChromeLayout.horizontalPadding)
-                                .padding(.bottom, 12)
+                                .padding(.top, 14)
+                                .padding(.bottom, 10)
+                                .background(
+                                    LinearGradient(
+                                        colors: [
+                                            Color.clear,
+                                            Color.black.opacity(0.32),
+                                            Color.black.opacity(0.66),
+                                        ],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                    .ignoresSafeArea(edges: .bottom)
+                                    .allowsHitTesting(false)
+                                )
                                 .transition(.opacity)
                         }
                     }
@@ -565,36 +593,30 @@ public struct DeckSeamlessFlipPreviewView: View {
         .accessibilityIdentifier("deck_seamless_flip_preview")
     }
 
-    // MARK: - Top HUD (Dynamic Readout + Explicit Panorama Toggle + Share Whole Book + Close)
+    // MARK: - Minimal Frameless Top HUD (Single-Row Monospaced Page Readout + Restrained Actions + Close)
 
     private var topHUD: some View {
-        HStack(spacing: 6) {
-            HStack(spacing: 5) {
+        HStack(spacing: 12) {
+            HStack(spacing: 6) {
                 if isSpreadActive {
                     Circle()
                         .fill(hudCopper)
-                        .frame(width: 5, height: 5)
+                        .frame(width: 4.5, height: 4.5)
                 }
                 Text(displayReadout)
                     .font(FolioType.monoSemibold)
-                    .tracking(0.3)
+                    .tracking(0.6)
                     .monospacedDigit()
                     .foregroundStyle(isSpreadActive ? hudCopper : hudPrimaryInk)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
-            .padding(.horizontal, 10)
-            .frame(minHeight: 34)
-            .background(isSpreadActive ? hudCopper.opacity(0.16) : hudSurface)
-            .clipShape(Capsule())
-            .overlay(
-                Capsule()
-                    .stroke(isSpreadActive ? hudCopper.opacity(0.45) : hudBorder, lineWidth: isSpreadActive ? 1.0 : 0.75)
-            )
+            .shadow(color: Color.black.opacity(0.65), radius: 4, y: 1)
+            .frame(minHeight: 44, alignment: .leading)
             .accessibilityLabel("当前页 \(displayReadout)")
             .accessibilityIdentifier("seamless_flip_page_readout")
 
-            Spacer(minLength: 2)
+            Spacer(minLength: 4)
 
             if isSpreadActive {
                 Button {
@@ -609,21 +631,15 @@ public struct DeckSeamlessFlipPreviewView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: isPanoramicMode ? "book.closed" : "rectangle.split.2x1")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(isPanoramicMode ? "返回阅读" : "看整幅")
+                            .font(.system(size: 12, weight: .medium))
+                        Text(isPanoramicMode ? "返回阅读" : "整幅")
                             .font(FolioType.labelSemibold)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
-                    .foregroundStyle(isPanoramicMode ? hudCopper : hudPrimaryInk)
-                    .padding(.horizontal, 10)
-                    .frame(height: 34)
-                    .background(isPanoramicMode ? hudCopper.opacity(0.18) : hudSurface)
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule()
-                            .stroke(isPanoramicMode ? hudCopper.opacity(0.55) : hudBorder, lineWidth: 0.75)
-                    )
+                    .foregroundStyle(isPanoramicMode ? hudCopper : hudPrimaryInk.opacity(0.92))
+                    .shadow(color: Color.black.opacity(0.65), radius: 4, y: 1)
+                    .padding(.horizontal, 4)
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
@@ -632,43 +648,34 @@ public struct DeckSeamlessFlipPreviewView: View {
             }
 
             if canShareWholeBook {
-                Button {
-                    triggerShareWholeBook()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text("分享整本")
-                            .font(FolioType.labelSemibold)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+                Menu {
+                    Button {
+                        triggerShareWholeBook()
+                    } label: {
+                        Label("分享整本", systemImage: "square.and.arrow.up")
                     }
-                    .foregroundStyle(hudPrimaryInk)
-                    .padding(.horizontal, 10)
-                    .frame(height: 34)
-                    .background(hudSurface)
-                    .clipShape(Capsule())
-                    .overlay(Capsule().stroke(hudBorder, lineWidth: 0.75))
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+                    .disabled(isSubmittingShare)
+                    .accessibilityIdentifier("seamless_flip_share_whole_book")
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(hudPrimaryInk.opacity(0.92))
+                        .shadow(color: Color.black.opacity(0.65), radius: 4, y: 1)
+                        .frame(width: 40, height: 44)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .disabled(isSubmittingShare)
-                .accessibilityLabel("分享整本画刊成片")
-                .accessibilityIdentifier("seamless_flip_share_whole_book")
+                .accessibilityLabel("更多操作")
+                .accessibilityIdentifier("seamless_flip_more_menu")
             }
 
             Button {
                 triggerSingleClose()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(hudPrimaryInk)
-                    .frame(width: 34, height: 34)
-                    .background(hudSurface)
-                    .clipShape(Circle())
-                    .overlay(Circle().stroke(hudBorder, lineWidth: 0.75))
-                    .frame(minWidth: 40, minHeight: 44)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(hudPrimaryInk.opacity(0.92))
+                    .shadow(color: Color.black.opacity(0.65), radius: 4, y: 1)
+                    .frame(width: 40, height: 44, alignment: .trailing)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -677,12 +684,12 @@ public struct DeckSeamlessFlipPreviewView: View {
         }
     }
 
-    // MARK: - Bottom HUD Deck (Whole-Spread Minimap + Physical Anchor Scrubber Rail + VoiceOver Steppers)
+    // MARK: - Minimal Bottom HUD (Frameless Spread Preview Plate + Slender Anchor Scrubber Rail + VoiceOver Steppers)
 
     @ViewBuilder
     private func bottomHUDDeck(viewportSize: CGSize) -> some View {
-        VStack(spacing: 10) {
-            // Whole-spread minimap with live visible-window reticle (lets portrait viewers see the right wing at a glance!)
+        VStack(spacing: 8) {
+            // Minimal frameless spread reticle thumbnail (zero heavy double black boxes!)
             if let pair = activeSpreadPair,
                pair.left < snapshot.orderedImages.count,
                pair.right < snapshot.orderedImages.count,
@@ -697,7 +704,7 @@ public struct DeckSeamlessFlipPreviewView: View {
                 )
             }
 
-            // Physical Anchor Scrubber Track (cross-spread wide bar = 2x single page, divided into 3 zones)
+            // Slender frameless physical anchor scrubber track
             if let layout = currentLayout, layout.anchors.count > 1, !isPanoramicMode {
                 physicalAnchorScrubberRail(layout: layout)
             }
@@ -716,8 +723,8 @@ public struct DeckSeamlessFlipPreviewView: View {
         rightIndex: Int,
         viewportWidth: CGFloat
     ) -> some View {
-        let halfW: CGFloat = 42
-        let mapH: CGFloat = 56
+        let halfW: CGFloat = 34
+        let mapH: CGFloat = 45
         let totalW = halfW * 2
         let visibleRange: ClosedRange<CGFloat> = currentLayout?.spreadVisibleWindow(
             contentOffsetX: currentScrollOffsetX,
@@ -726,7 +733,7 @@ public struct DeckSeamlessFlipPreviewView: View {
             rightPageIndex: rightIndex
         ) ?? (0.0...0.5)
         let winX = visibleRange.lowerBound * totalW
-        let winW = max(14, (visibleRange.upperBound - visibleRange.lowerBound) * totalW)
+        let winW = max(12, (visibleRange.upperBound - visibleRange.lowerBound) * totalW)
 
         return Button {
             withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.20)) {
@@ -734,56 +741,36 @@ public struct DeckSeamlessFlipPreviewView: View {
             }
             hudAutoFadeTask?.cancel()
         } label: {
-            HStack(spacing: 10) {
-                ZStack(alignment: .leading) {
-                    HStack(spacing: 0) {
-                        Image(uiImage: leftImage)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: halfW, height: mapH)
-                            .clipped()
-                        Image(uiImage: rightImage)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: halfW, height: mapH)
-                            .clipped()
-                    }
-                    .frame(width: totalW, height: mapH)
-                    .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 2, style: .continuous)
-                            .stroke(Color.white.opacity(0.24), lineWidth: 0.75)
-                    )
-
-                    // Dim outside visible viewport and highlight active visible slice with Developing Copper frame
-                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .stroke(hudCopper, lineWidth: 1.8)
-                        .background(hudCopper.opacity(0.12))
-                        .frame(width: min(totalW, winW), height: mapH)
-                        .offset(x: max(0, min(totalW - min(totalW, winW), winX)))
+            ZStack(alignment: .leading) {
+                HStack(spacing: 0) {
+                    Image(uiImage: leftImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: halfW, height: mapH)
+                        .clipped()
+                    Image(uiImage: rightImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: halfW, height: mapH)
+                        .clipped()
                 }
+                .frame(width: totalW, height: mapH)
+                .clipShape(RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous)
+                        .stroke(Color.white.opacity(0.28), lineWidth: 0.75)
+                )
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("跨页整幅小样")
-                        .font(FolioType.labelSemibold)
-                        .foregroundStyle(hudPrimaryInk)
-                    Text("轻点看整幅全貌")
-                        .font(FolioType.micro)
-                        .foregroundStyle(hudCopper)
-                }
-
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(hudCopper)
+                // Active viewport reticle in Developing Copper
+                RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous)
+                    .stroke(hudCopper, lineWidth: 1.5)
+                    .background(hudCopper.opacity(0.10))
+                    .frame(width: min(totalW, winW), height: mapH)
+                    .offset(x: max(0, min(totalW - min(totalW, winW), winX)))
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(hudSurface)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(hudBorder, lineWidth: 0.75)
-            )
+            .shadow(color: Color.black.opacity(0.55), radius: 8, y: 3)
+            .padding(4)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("跨页整幅小样，轻点查看整幅全貌")
@@ -798,7 +785,7 @@ public struct DeckSeamlessFlipPreviewView: View {
 
         return GeometryReader { geo in
             let trackW = max(120, geo.size.width)
-            let gap: CGFloat = 4
+            let gap: CGFloat = 5
             let usableW = max(60, trackW - gap * CGFloat(max(0, specs.count - 1)))
 
             ZStack(alignment: .leading) {
@@ -808,8 +795,8 @@ public struct DeckSeamlessFlipPreviewView: View {
                         let isActiveSeg = spec.anchorIndices.contains(displayedAnchorIdx)
                         ZStack {
                             Capsule()
-                                .fill(isActiveSeg ? hudCopper.opacity(0.42) : Color.white.opacity(0.20))
-                                .frame(width: segW, height: spec.isSpread ? 8 : 6)
+                                .fill(isActiveSeg ? hudCopper.opacity(0.52) : Color.white.opacity(0.24))
+                                .frame(width: segW, height: spec.isSpread ? 4 : 2.5)
 
                             // Cross-spread wide bar shows 3 subtle anchor ticks (left / seam / right)
                             if spec.isSpread {
@@ -817,8 +804,8 @@ public struct DeckSeamlessFlipPreviewView: View {
                                     ForEach(spec.anchorIndices, id: \.self) { aIdx in
                                         let isDotActive = (aIdx == displayedAnchorIdx)
                                         Circle()
-                                            .fill(isDotActive ? hudCopper : Color.white.opacity(0.55))
-                                            .frame(width: isDotActive ? 5 : 3, height: isDotActive ? 5 : 3)
+                                            .fill(isDotActive ? hudCopper : Color.white.opacity(0.60))
+                                            .frame(width: isDotActive ? 4.5 : 2.5, height: isDotActive ? 4.5 : 2.5)
                                             .frame(maxWidth: .infinity)
                                     }
                                 }
@@ -832,12 +819,12 @@ public struct DeckSeamlessFlipPreviewView: View {
                 // Active position thumb knob
                 Circle()
                     .fill(hudCopper)
-                    .frame(width: isScrubbingTrack ? 14 : 10, height: isScrubbingTrack ? 14 : 10)
-                    .shadow(color: Color.black.opacity(0.5), radius: 3, y: 1)
-                    .offset(x: max(0, min(trackW - 14, indicatorProgress * trackW - 7)))
+                    .frame(width: isScrubbingTrack ? 12 : 8, height: isScrubbingTrack ? 12 : 8)
+                    .shadow(color: Color.black.opacity(0.65), radius: 3, y: 1)
+                    .offset(x: max(0, min(trackW - 12, indicatorProgress * trackW - 6)))
                     .animation(.easeOut(duration: 0.12), value: isScrubbingTrack)
             }
-            .frame(height: 44)
+            .frame(height: 36)
             .contentShape(Rectangle())
             .highPriorityGesture(
                 DragGesture(minimumDistance: 0)
@@ -874,11 +861,8 @@ public struct DeckSeamlessFlipPreviewView: View {
                     }
             )
         }
-        .frame(height: 44)
-        .padding(.horizontal, 14)
-        .background(hudSurface)
-        .clipShape(Capsule())
-        .overlay(Capsule().stroke(hudBorder, lineWidth: 0.75))
+        .frame(height: 36)
+        .padding(.horizontal, 4)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("整本物理锚点扫阅轨")
         .accessibilityValue(displayReadout)
@@ -988,19 +972,16 @@ public struct DeckSeamlessFlipPreviewView: View {
             }
 
             HStack(spacing: 10) {
-                HStack(spacing: 5) {
-                    Image(systemName: "plus.magnifyingglass")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(hudCopper)
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(hudCopper)
+                        .frame(width: 4.5, height: 4.5)
                     Text("放大检视 · 双击还原")
-                        .font(FolioType.labelSemibold)
+                        .font(FolioType.mono)
+                        .tracking(0.4)
                         .foregroundStyle(hudPrimaryInk)
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 34)
-                .background(hudSurface)
-                .clipShape(Capsule())
-                .overlay(Capsule().stroke(hudBorder, lineWidth: 0.75))
+                .shadow(color: Color.black.opacity(0.65), radius: 4, y: 1)
 
                 Spacer()
 
@@ -1010,11 +991,8 @@ public struct DeckSeamlessFlipPreviewView: View {
                     Text(target.isFromPanoramic ? "返回整幅" : "退出放大")
                         .font(FolioType.labelSemibold)
                         .foregroundStyle(hudCopper)
-                        .padding(.horizontal, 13)
-                        .frame(height: 34)
-                        .background(hudSurface)
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(hudCopper.opacity(0.45), lineWidth: 0.75))
+                        .shadow(color: Color.black.opacity(0.65), radius: 4, y: 1)
+                        .padding(.horizontal, 4)
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }

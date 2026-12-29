@@ -56,7 +56,6 @@ public struct OneTapStyleStripView: View {
                     .padding(.horizontal, 2)
 
                 Button {
-                    FolioHaptics.selection()
                     onOpenFineTune()
                 } label: {
                     HStack(spacing: 4) {
@@ -87,7 +86,7 @@ public struct OneTapStyleStripView: View {
         let isRecommended = (recommendedPreset == preset) && !isSelected
 
         return Button {
-            FolioHaptics.selection()
+            FolioHaptics.trigger(.detent)
             _ = store.applyOneTapStylePreset(preset)
             onAfterApplyPreset(preset)
         } label: {
@@ -263,7 +262,7 @@ public struct InPlaceTileActionDockView: View {
                     icon: isHero ? "star.fill" : "star",
                     highlighted: isHero
                 ) {
-                    FolioHaptics.lightImpact()
+                    FolioHaptics.trigger(.detent)
                     if isHero {
                         store.setFrameLocked(assetToken: assetToken, locked: !isLocked, isCover: true)
                     } else {
@@ -273,18 +272,16 @@ public struct InPlaceTileActionDockView: View {
                 }
 
                 actionChip(title: "微调这张", icon: "slider.horizontal.3", highlighted: false) {
-                    FolioHaptics.selection()
                     onFineTune(assetToken)
                 }
 
                 actionChip(title: "先收起", icon: "eye.slash", highlighted: false) {
                     if isLocked {
-                        FolioHaptics.selection()
                         withAnimation(.easeOut(duration: 0.16)) {
                             showLockedNotice = true
                         }
                     } else {
-                        FolioHaptics.lightImpact()
+                        FolioHaptics.trigger(.detent)
                         store.cullFrame(assetToken: assetToken, reason: "先收起")
                         onDismiss()
                     }
@@ -293,7 +290,6 @@ public struct InPlaceTileActionDockView: View {
                 Spacer(minLength: 4)
 
                 Button("完成") {
-                    FolioHaptics.selection()
                     onDismiss()
                 }
                 .font(.system(size: 14, weight: .semibold))
@@ -308,7 +304,6 @@ public struct InPlaceTileActionDockView: View {
                         .foregroundStyle(palette.secondaryText)
                     Spacer()
                     Button("取消固定") {
-                        FolioHaptics.selection()
                         store.setFrameLocked(assetToken: assetToken, locked: false, isCover: isHero)
                         showLockedNotice = false
                     }
@@ -344,7 +339,7 @@ public struct InPlaceTileActionDockView: View {
                                 }()
 
                                 Button {
-                                    FolioHaptics.lightImpact()
+                                    FolioHaptics.trigger(.detent)
                                     if store.swapFrameInGrid(replacing: assetToken, with: cand.assetToken) {
                                         onSwapPerformed(cand.assetToken)
                                     }

@@ -228,7 +228,6 @@ public struct ArtboardLiveRawInputStageView: View {
                     ForEach(Array(packs.enumerated()), id: \.element.id) { idx, scenePack in
                         let doc = selectedDoc(for: scenePack)
                         Button {
-                            FolioHaptics.selection()
                             onInspectPack(scenePack)
                         } label: {
                             ZStack(alignment: .bottomTrailing) {
@@ -251,8 +250,8 @@ public struct ArtboardLiveRawInputStageView: View {
                                             )
                                     } else {
                                         ZStack {
-                                            Rectangle().fill(palette.surface)
-                                            ProgressView().tint(palette.copperAccent)
+                                            Rectangle().fill(palette.envelopeSurface)
+                                            FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
                                         }
                                         .frame(width: posterW, height: posterH)
                                     }
@@ -336,7 +335,6 @@ public struct ArtboardLiveRawInputStageView: View {
                         Spacer(minLength: 4)
 
                         Button {
-                            FolioHaptics.selection()
                             onUseMyPhotos()
                         } label: {
                             Text("用我的照片做一张")
@@ -358,7 +356,7 @@ public struct ArtboardLiveRawInputStageView: View {
                             let isSelected = (doc.id == currentDoc.id)
                             Button {
                                 guard !isSelected else { return }
-                                FolioHaptics.selection()
+                                FolioHaptics.trigger(.detent)
                                 withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.32, dampingFraction: 0.85)) {
                                     directionIndexByPack[pack.id] = idx
                                 }
@@ -393,7 +391,6 @@ public struct ArtboardLiveRawInputStageView: View {
                         let isCurrent = (idx == activeSceneIndex)
                         Button {
                             guard idx != activeSceneIndex else { return }
-                            FolioHaptics.selection()
                             withAnimation(reduceMotion ? .none : .easeOut(duration: 0.22)) {
                                 activeSceneIndex = idx
                             }
@@ -506,7 +503,6 @@ public struct ArtboardHomeGallerySection: View {
         let moodSummary = ArtboardWarmCopy.cardMoodSummary(for: pack)
 
         return Button {
-            FolioHaptics.selection()
             onSelectPack(pack)
         } label: {
             VStack(alignment: .leading, spacing: 8) {
@@ -520,9 +516,8 @@ public struct ArtboardHomeGallerySection: View {
                     } else {
                         ZStack {
                             Rectangle()
-                                .fill(palette.surface)
-                            ProgressView()
-                                .tint(palette.copperAccent)
+                                .fill(palette.envelopeSurface)
+                            FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
                         }
                         .frame(width: cardW, height: previewH)
                     }
@@ -874,21 +869,19 @@ public struct ArtboardShowcaseView: View {
                                 )
                         )
                         .onTapGesture {
-                            FolioHaptics.lightImpact()
                             withAnimation(.easeInOut(duration: 0.22)) {
                                 isFullScreenInspect.toggle()
                             }
                         }
                 } else {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(palette.surface)
+                        .fill(palette.envelopeSurface)
                         .frame(width: fitW, height: fitH)
                         .overlay(
                             VStack(spacing: 10) {
-                                ProgressView()
-                                    .tint(palette.copperAccent)
+                                FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
                                 Text("正在铺开画面…")
-                                    .font(.system(size: 13))
+                                    .font(FolioType.mono)
                                     .foregroundStyle(palette.secondaryText)
                             }
                         )
@@ -911,7 +904,7 @@ public struct ArtboardShowcaseView: View {
                             let selected = idx == (directionIndex % currentPack.documents.count)
                             Button {
                                 guard !selected else { return }
-                                FolioHaptics.selection()
+                                FolioHaptics.trigger(.detent)
                                 withAnimation(reduceMotion ? .none : .spring(response: 0.32, dampingFraction: 0.85)) {
                                     directionIndex = idx
                                 }
@@ -936,7 +929,7 @@ public struct ArtboardShowcaseView: View {
                 }
 
                 Button {
-                    FolioHaptics.lightImpact()
+                    FolioHaptics.trigger(.detent)
                     withAnimation(reduceMotion ? .none : .spring(response: 0.32, dampingFraction: 0.85)) {
                         directionIndex = (directionIndex + 1) % max(1, currentPack.documents.count)
                     }
@@ -962,7 +955,6 @@ public struct ArtboardShowcaseView: View {
             HStack(spacing: 10) {
                 if let onUseMyPhotos {
                     Button {
-                        FolioHaptics.selection()
                         dismiss()
                         onUseMyPhotos()
                     } label: {
@@ -1006,9 +998,7 @@ public struct ArtboardShowcaseView: View {
                     } label: {
                         HStack(spacing: 7) {
                             if isExporting {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(palette.primaryButtonFg)
+                                FolioDarkroomDevelopingIndicator(color: palette.primaryButtonFg, style: .compact)
                             } else {
                                 Image(systemName: "arrow.down.to.line")
                                     .font(.system(size: 14, weight: .semibold))
@@ -1180,7 +1170,6 @@ public struct ArtboardShowcaseView: View {
 
     private func saveFullResolutionToPhotos() {
         guard !isExporting else { return }
-        FolioHaptics.selection()
         isExporting = true
         let pack = currentPack
         let doc = currentDoc
@@ -1226,7 +1215,6 @@ public struct ArtboardShowcaseView: View {
 
     private func shareFullResolutionJPEG() {
         guard !isExporting else { return }
-        FolioHaptics.selection()
         isExporting = true
         let pack = currentPack
         let doc = currentDoc
@@ -1374,9 +1362,9 @@ public struct HonestFlagshipSampleDetailView: View {
                                 .frame(width: fitW, height: fitH)
                                 .overlay(
                                     VStack(spacing: 10) {
-                                        ProgressView().tint(palette.copperAccent)
+                                        FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
                                         Text("正在付印高清样片…")
-                                            .font(FolioType.label)
+                                            .font(FolioType.mono)
                                             .foregroundStyle(palette.secondaryText)
                                     }
                                 )

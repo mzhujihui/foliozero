@@ -1114,7 +1114,7 @@ public enum FolioRevealVideoExporter {
 
             drawCenteredText(
                 in: ctx,
-                text: "\(storyboard.editionLabel)  ·  本机暗房离线冲洗",
+                text: "\(storyboard.editionLabel)  ·  本机暗房离线付印",
                 fontName: "PingFangSC-Regular",
                 fallbackSize: 24,
                 size: 24,

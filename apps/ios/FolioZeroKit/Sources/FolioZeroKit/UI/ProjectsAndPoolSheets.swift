@@ -262,7 +262,7 @@ public struct ProjectsLibrarySheetView: View {
 
     private static let dateFormatter: DateFormatter = {
         let f = DateFormatter()
-        f.dateFormat = "M月d日 HH:mm"
+        f.dateFormat = "MM.dd"
         return f
     }()
 
@@ -276,12 +276,12 @@ public struct ProjectsLibrarySheetView: View {
                 onDismiss: { dismiss() }
             )
 
+            ScrollViewReader { scrollProxy in
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 20) {
                     // Primary actions: Create New Roll / Append to Current
                     HStack(spacing: 10) {
                         Button {
-                            FolioHaptics.trigger(.detent)
                             dismiss()
                             onCreateNewProject()
                         } label: {
@@ -300,7 +300,6 @@ public struct ProjectsLibrarySheetView: View {
 
                         if !store.isViewingEmptyLanding && !store.isReadOnlyDemoSession && !store.snapshot.frames.isEmpty {
                             Button {
-                                FolioHaptics.trigger(.detent)
                                 dismiss()
                                 onAppendToCurrentProject()
                             } label: {
@@ -331,12 +330,12 @@ public struct ProjectsLibrarySheetView: View {
                     // User projects list
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("展墙草稿")
+                            Text("书架草稿")
                                 .font(FolioType.micro)
                                 .tracking(FolioType.microTracking)
                                 .foregroundStyle(palette.secondaryText)
                             Spacer()
-                            Text("\(store.projectSummaries.count) 组作品")
+                            Text("共 \(store.projectSummaries.count) 期")
                                 .font(FolioType.mono)
                                 .monospacedDigit()
                                 .foregroundStyle(palette.secondaryText)
@@ -378,7 +377,6 @@ public struct ProjectsLibrarySheetView: View {
                             .foregroundStyle(palette.secondaryText)
 
                         Button {
-                            FolioHaptics.trigger(.detent)
                             store.openReadOnlyDemoShowcase()
                             dismiss()
                         } label: {
@@ -430,10 +428,21 @@ public struct ProjectsLibrarySheetView: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    .id("projects_sheet_bottom_anchor")
                 }
                 .padding(.horizontal, FolioChromeLayout.horizontalPadding)
                 .padding(.top, 18)
                 .padding(.bottom, 28)
+            }
+            #if DEBUG
+            .onAppear {
+                if ProcessInfo.processInfo.arguments.contains("--folio-projects-scroll=bottom") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        scrollProxy.scrollTo("projects_sheet_bottom_anchor", anchor: .bottom)
+                    }
+                }
+            }
+            #endif
             }
         }
         .background(palette.canvas.ignoresSafeArea())
@@ -447,7 +456,6 @@ public struct ProjectsLibrarySheetView: View {
         ) {
             if let target = pendingDeleteProject {
                 Button("删除「\(target.title)」", role: .destructive) {
-                    FolioHaptics.trigger(.detent)
                     _ = store.deleteProject(projectId: target.projectId)
                     pendingDeleteProject = nil
                 }
@@ -465,7 +473,6 @@ public struct ProjectsLibrarySheetView: View {
 
         return HStack(spacing: 12) {
             Button {
-                FolioHaptics.trigger(.detent)
                 _ = store.switchToProject(projectId: project.projectId)
                 dismiss()
             } label: {
@@ -473,9 +480,9 @@ public struct ProjectsLibrarySheetView: View {
                     if let token = project.coverAssetToken, LocalAssetStore.shared.hasAsset(for: token) {
                         GradedPhotoView(assetToken: token, grade: nil, tier: .analysis)
                             .frame(width: 56, height: 56)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous))
                     } else {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous)
                             .fill(palette.ghostButtonBg)
                             .frame(width: 56, height: 56)
                             .overlay {
@@ -485,17 +492,27 @@ public struct ProjectsLibrarySheetView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 3) {
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            if let issueTag = project.formattedIssueNumber {
+                                Text(issueTag)
+                                    .font(FolioType.monoSemibold)
+                                    .monospacedDigit()
+                                    .foregroundStyle(palette.copperAccent)
+                                    .lineLimit(1)
+                                Text("·")
+                                    .font(FolioType.mono)
+                                    .foregroundStyle(palette.secondaryText.opacity(0.65))
+                            }
+                            Text(Self.dateFormatter.string(from: project.updatedAt))
+                                .font(FolioType.mono)
+                                .monospacedDigit()
+                                .foregroundStyle(palette.secondaryText)
+                                .lineLimit(1)
+                        }
+
                         Text(project.title)
                             .font(FolioType.bodySemibold)
                             .foregroundStyle(palette.primaryText)
-                            .lineLimit(1)
-                        Text(
-                            project.selectedPhotoCount > project.effectiveIncludedPhotoCount
-                                ? "可用 \(project.selectedPhotoCount) 张 · 入册 \(project.effectiveIncludedPhotoCount) 张 · \(Self.dateFormatter.string(from: project.updatedAt))"
-                                : "共 \(project.totalPhotoCount) 张 · 可用 \(project.selectedPhotoCount) 张 · \(Self.dateFormatter.string(from: project.updatedAt))"
-                        )
-                            .font(FolioType.label)
-                            .foregroundStyle(palette.secondaryText)
                             .lineLimit(1)
                     }
 

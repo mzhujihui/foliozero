@@ -596,8 +596,8 @@ public enum FolioHaptics {
     }
 
     public static func selection() {
-        let gen = UISelectionFeedbackGenerator()
-        gen.selectionChanged()
+        // Restrained physical haptics: ordinary selection ticks stay silent.
+        trigger(.none)
     }
 
     public static func lightImpact() {
@@ -1301,7 +1301,6 @@ public struct FolioSheetHeader: View {
                 Spacer(minLength: 8)
 
                 Button {
-                    FolioHaptics.trigger(.detent)
                     onDismiss()
                 } label: {
                     Image(systemName: "xmark")

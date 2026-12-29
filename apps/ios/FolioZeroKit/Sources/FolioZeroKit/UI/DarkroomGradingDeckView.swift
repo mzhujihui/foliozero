@@ -550,7 +550,7 @@ public struct DarkroomGradingDeckView: View {
                                     }
                                     let nowNearCenter = abs(next - 0.5) < 0.015
                                     if nowNearCenter && !crossedSplitCenter {
-                                        FolioHaptics.lightImpact()
+                                        FolioHaptics.trigger(.detent)
                                         crossedSplitCenter = true
                                     } else if !nowNearCenter {
                                         crossedSplitCenter = false
@@ -702,7 +702,7 @@ public struct DarkroomGradingDeckView: View {
                     ForEach(DarkroomPreset.allCases) { preset in
                         let isSelected = draftGrade.matchedPreset(isMonochrome: draftMonochrome) == preset
                         Button {
-                            FolioHaptics.selection()
+                            FolioHaptics.trigger(.detent)
                             applyPreset(preset)
                             withAnimation(.easeOut(duration: 0.2)) {
                                 proxy.scrollTo(preset.id, anchor: .center)
