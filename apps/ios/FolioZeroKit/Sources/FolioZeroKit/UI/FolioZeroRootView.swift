@@ -253,13 +253,17 @@ public struct FolioZeroRootView: View {
     }
 
     /// Authoritative real page count for the active multi-page deck (shared by Top Bar, Export Caption, and Gallery Wall).
+    /// Strictly verifies live `layoutIdentity` + `fontGeneration` so photo additions/edits NEVER report a stale page count.
     var resolvedCurrentMultiPageTotal: Int? {
         let currentId = FolioOutputIdentity.compute(from: store.snapshot).layoutIdentity
-        let cachedFromParent = (deckStageCache.buffer.projectId == store.snapshot.tripId && deckStageCache.buffer.hasCommittedDeck)
-            ? deckStageCache.buffer.committedPageCount
-            : nil
-        let cached = activeMultiPageTotal
-            ?? cachedFromParent
+        let currentFG = ArtboardFontRegistry.fontGeneration
+        let cachedFromParent = deckStageCache.buffer.verifiedCommittedPageCount(
+            forProjectId: store.snapshot.tripId,
+            expectedLayoutIdentity: currentId,
+            expectedFontGeneration: currentFG
+        )
+        let cached = cachedFromParent
+            ?? activeMultiPageTotal
             ?? store.resolvedDeckPageCount(forProjectId: store.snapshot.tripId, expectedIdentity: currentId)
         return RealPhotoArtboardEngine.resolvedDeckPageCount(
             for: store.snapshot,
@@ -638,11 +642,24 @@ public struct FolioZeroRootView: View {
                 break
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .folioZeroArtboardFontsDidUpdate)) { _ in
+            // Invalidate parent-lifted caches even when EditorialCarouselView is unmounted (e.g. while viewing Poster/Grid/Zine)
+            ArtboardNativeRenderer.shared.clearCaches()
+            deckStageCache.invalidateForFontUpdate()
+            activeMultiPageTotal = nil
+            deckFlipEntryState = .hidden
+        }
         .onChange(of: store.currentProjectRevision) { _, _ in
             showCompletionCard = false
             copiedCaptionRecently = false
             readyRevealVideoURL = nil
             readyRevealVideoBinding = nil
+            let currentId = FolioOutputIdentity.compute(from: store.snapshot).layoutIdentity
+            activeMultiPageTotal = deckStageCache.buffer.verifiedCommittedPageCount(
+                forProjectId: store.snapshot.tripId,
+                expectedLayoutIdentity: currentId,
+                expectedFontGeneration: ArtboardFontRegistry.fontGeneration
+            )
             store.invalidateTransientExportState()
         }
         .onChange(of: store.snapshot.publishMode) { _, newMode in
@@ -652,13 +669,16 @@ public struct FolioZeroRootView: View {
             highlightedTextTarget = nil
             inlineTextSlot = nil
             isShowingContactSheet = false
-            if newMode == .xiaohongshuCarousel,
-               deckStageCache.buffer.projectId == store.snapshot.tripId,
-               deckStageCache.buffer.hasCommittedDeck
-            {
-                activeMultiPageTotal = deckStageCache.buffer.committedPageCount
-            } else if newMode != .xiaohongshuCarousel {
+            if newMode == .xiaohongshuCarousel {
+                let currentId = FolioOutputIdentity.compute(from: store.snapshot).layoutIdentity
+                activeMultiPageTotal = deckStageCache.buffer.verifiedCommittedPageCount(
+                    forProjectId: store.snapshot.tripId,
+                    expectedLayoutIdentity: currentId,
+                    expectedFontGeneration: ArtboardFontRegistry.fontGeneration
+                )
+            } else {
                 // Keep parent-lifted `deckStageCache` intact so returning to multi-page hits cache with zero flash!
+                activeMultiPageTotal = nil
                 deckFlipEntryState = .hidden
             }
             flipPreviewRequestToken = nil

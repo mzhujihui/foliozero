@@ -292,7 +292,13 @@ public struct RealPhotoArtboardStageView: View {
                             image: singleRenderedImage,
                             lowResImage: lowResSingleImage,
                             fallbackPreviousImage: previousSingleImage
-                                ?? deckStageCache?.fallbackPosterImage(forPack: activeStylePack, projectId: store.snapshot.tripId)
+                                ?? deckStageCache?.fallbackPosterImage(
+                                    forPack: activeStylePack,
+                                    projectId: store.snapshot.tripId,
+                                    expectedPosterSignature: fullSingleSignature,
+                                    expectedDeckLayoutIdentity: FolioOutputIdentity.compute(from: store.snapshot, modeOverride: .xiaohongshuCarousel).layoutIdentity,
+                                    fontGeneration: ArtboardFontRegistry.fontGeneration
+                                )
                                 ?? store.latestImportedPreviewSeed.map(UIImage.init(cgImage:)),
                             output: singleOutput,
                             report: singleReport,
@@ -395,7 +401,13 @@ public struct RealPhotoArtboardStageView: View {
                         image: renderedByPack[pack],
                         lowResImage: lowResByPack[pack],
                         fallbackPreviousImage: previousRenderedByPack[pack]
-                            ?? deckStageCache?.fallbackPosterImage(forPack: pack, projectId: store.snapshot.tripId)
+                            ?? deckStageCache?.fallbackPosterImage(
+                                forPack: pack,
+                                projectId: store.snapshot.tripId,
+                                expectedPosterSignature: sharedPackInputSignature,
+                                expectedDeckLayoutIdentity: FolioOutputIdentity.compute(from: store.snapshot, modeOverride: .xiaohongshuCarousel).layoutIdentity,
+                                fontGeneration: ArtboardFontRegistry.fontGeneration
+                            )
                             ?? (pack == activeStylePack ? store.latestImportedPreviewSeed.map(UIImage.init(cgImage:)) : nil),
                         output: outputByPack[pack],
                         report: reportByPack[pack],
@@ -1128,7 +1140,8 @@ public struct RealPhotoArtboardStageView: View {
                         uiImg,
                         forPack: pack,
                         projectId: baseSnapshot.tripId,
-                        signature: baseSig
+                        signature: baseSig,
+                        fontGeneration: ArtboardFontRegistry.fontGeneration
                     )
                     self.dialThumbByPack[pack] = dialThumbUI
                     self.lowResByPack[pack] = nil
@@ -1244,7 +1257,8 @@ public struct RealPhotoArtboardStageView: View {
                         uiImg,
                         forPack: self.activeStylePack,
                         projectId: snap.tripId,
-                        signature: sig
+                        signature: sig,
+                        fontGeneration: ArtboardFontRegistry.fontGeneration
                     )
                     self.lowResSingleImage = nil
                     self.previousSingleImage = nil

@@ -115,6 +115,8 @@ public enum FolioPublishModeSwitchPolicy {
 public struct DeckStageDoubleBuffer<PageImage> {
     public private(set) var projectId: String = ""
     public private(set) var committedSignature: String? = nil
+    public private(set) var committedLayoutIdentity: String? = nil
+    public private(set) var committedFontGeneration: Int = 0
     public private(set) var committedGeneration: UInt64 = 0
     public private(set) var committedPack: FolioStylePack = .warmCotton
     public private(set) var committedOutputs: [RealPhotoArtboardOutput] = []
@@ -153,13 +155,41 @@ public struct DeckStageDoubleBuffer<PageImage> {
         return (0..<total).allSatisfy { committedImages[$0] != nil || committedFailedIndices.contains($0) }
     }
 
-    /// True when the committed front buffer already matches `(projectId, signature)` and can be displayed immediately.
-    public func shouldReuseCommitted(projectId: String, signature: String) -> Bool {
+    /// True ONLY when the committed front buffer matches project, signature, layoutIdentity, AND fontGeneration.
+    public func shouldReuseCommitted(
+        projectId: String,
+        signature: String,
+        layoutIdentity: String,
+        fontGeneration: Int
+    ) -> Bool {
         !signature.isEmpty
+            && !layoutIdentity.isEmpty
             && self.projectId == projectId
             && committedSignature == signature
+            && committedLayoutIdentity == layoutIdentity
+            && committedFontGeneration == fontGeneration
             && hasCompleteCommittedImages
             && !lastRenderFailed
+    }
+
+    /// Authoritative committed page count ONLY when the front buffer matches the live output identity & font generation
+    /// and no background refresh is in flight (prevents exporting/reporting stale counts during photo additions or edits).
+    public func verifiedCommittedPageCount(
+        forProjectId projectId: String,
+        expectedLayoutIdentity: String,
+        expectedFontGeneration: Int
+    ) -> Int? {
+        guard !isRefreshingInBackground,
+              !expectedLayoutIdentity.isEmpty,
+              hasCommittedDeck,
+              self.projectId == projectId,
+              committedLayoutIdentity == expectedLayoutIdentity,
+              committedFontGeneration == expectedFontGeneration,
+              !lastRenderFailed
+        else {
+            return nil
+        }
+        return committedPageCount
     }
 
     /// True when an identical background render for `(projectId, signature)` is already running.
@@ -174,6 +204,8 @@ public struct DeckStageDoubleBuffer<PageImage> {
         activeGeneration &+= 1
         projectId = newProjectId
         committedSignature = nil
+        committedLayoutIdentity = nil
+        committedFontGeneration = 0
         committedGeneration = 0
         committedOutputs = []
         committedImages = [:]
@@ -201,22 +233,33 @@ public struct DeckStageDoubleBuffer<PageImage> {
         inFlightTotalPages = nil
     }
 
-    /// Invalidates committed signature (e.g. font download completed) while keeping the front buffer intact
+    /// Invalidates committed signature & identity (e.g. font download completed) while keeping the front buffer intact
     /// until the refreshed back buffer commits atomically.
     public mutating func invalidateSignatureKeepingFrontBuffer() {
         activeGeneration &+= 1
         committedSignature = nil
+        committedLayoutIdentity = nil
         inFlightSignature = nil
         inFlightCompletedPages = 0
         inFlightTotalPages = nil
         lastRenderFailed = false
     }
 
-    /// Fast-path for rapid `A -> B (in-flight) -> A`: if the front buffer STILL holds committed `A`,
-    /// cancels `B` and restores `A` cleanly with zero re-render and zero flicker.
+    /// Fast-path for rapid `A -> B (in-flight) -> A`: if the front buffer STILL holds committed `A`
+    /// matching live `layoutIdentity` and `fontGeneration`, cancels `B` and restores `A` cleanly with zero flicker.
     @discardableResult
-    public mutating func cancelInFlightIfMatchingCommitted(projectId: String, signature: String) -> Bool {
-        guard shouldReuseCommitted(projectId: projectId, signature: signature) else {
+    public mutating func cancelInFlightIfMatchingCommitted(
+        projectId: String,
+        signature: String,
+        layoutIdentity: String,
+        fontGeneration: Int
+    ) -> Bool {
+        guard shouldReuseCommitted(
+            projectId: projectId,
+            signature: signature,
+            layoutIdentity: layoutIdentity,
+            fontGeneration: fontGeneration
+        ) else {
             return false
         }
         if inFlightSignature != nil {
@@ -270,6 +313,8 @@ public struct DeckStageDoubleBuffer<PageImage> {
     public mutating func commitAtomically(
         projectId: String,
         signature: String,
+        layoutIdentity: String,
+        fontGeneration: Int,
         generation: UInt64,
         pack: FolioStylePack,
         outputs: [RealPhotoArtboardOutput],
@@ -278,10 +323,15 @@ public struct DeckStageDoubleBuffer<PageImage> {
         audits: [Int: DeckPageRenderAudit],
         failedIndices: Set<Int>
     ) -> Bool {
-        guard canCommit(projectId: projectId, signature: signature, generation: generation), !outputs.isEmpty else {
+        guard canCommit(projectId: projectId, signature: signature, generation: generation),
+              !layoutIdentity.isEmpty,
+              !outputs.isEmpty
+        else {
             return false
         }
         committedSignature = signature
+        committedLayoutIdentity = layoutIdentity
+        committedFontGeneration = fontGeneration
         committedGeneration = generation
         committedPack = pack
         committedOutputs = outputs
@@ -342,22 +392,99 @@ public struct DeckStageDoubleBuffer<PageImage> {
     }
 
     /// Strict readiness check for opening Full-Screen Read-Only Flip Preview.
-    /// Blocks opening stale snapshots while a background refresh is in flight or signature differs.
+    /// Blocks opening stale snapshots while a background refresh is in flight or when signature/identity/fontGeneration differs.
     public func canOpenSeamlessFlip(
         isFramingPhoto: Bool,
         expectedProjectId: String,
-        expectedSignature: String
+        expectedSignature: String,
+        expectedLayoutIdentity: String,
+        expectedFontGeneration: Int
     ) -> Bool {
         guard !isFramingPhoto,
               !isRefreshingInBackground,
+              !expectedLayoutIdentity.isEmpty,
               projectId == expectedProjectId,
               committedSignature == expectedSignature,
+              committedLayoutIdentity == expectedLayoutIdentity,
+              committedFontGeneration == expectedFontGeneration,
               committedOutputs.count > 1,
               isCommittedAllStrictVerified
         else {
             return false
         }
         return true
+    }
+}
+
+/// Platform-independent strict poster fallback cache paired with `DeckStageDoubleBuffer`.
+/// Guarantees that switching `多页刊 <-> 画报` ONLY reuses a cached poster or multi-page cover
+/// when project, signature/layoutIdentity, stylePack, AND fontGeneration ALL match strictly
+/// (never resurfacing culled photos or wrong-pack covers).
+public struct DeckStagePosterCache<PageImage> {
+    public private(set) var projectId: String = ""
+    public private(set) var signature: String? = nil
+    public private(set) var fontGeneration: Int = 0
+    public private(set) var imagesByPack: [FolioStylePack: PageImage] = [:]
+
+    public init() {}
+
+    public mutating func resetForProjectSwitch(projectId newProjectId: String) {
+        guard projectId != newProjectId else { return }
+        projectId = newProjectId
+        signature = nil
+        fontGeneration = 0
+        imagesByPack = [:]
+    }
+
+    public mutating func invalidateForFontUpdate() {
+        signature = nil
+        imagesByPack = [:]
+    }
+
+    public mutating func store(
+        _ image: PageImage,
+        forPack pack: FolioStylePack,
+        projectId: String,
+        signature: String,
+        fontGeneration: Int
+    ) {
+        if self.projectId != projectId || self.signature != signature || self.fontGeneration != fontGeneration {
+            self.projectId = projectId
+            self.signature = signature
+            self.fontGeneration = fontGeneration
+            self.imagesByPack = [:]
+        }
+        imagesByPack[pack] = image
+    }
+
+    /// Returns a verified fallback poster image ONLY when signature, style pack, and font generation strictly match.
+    public func fallbackImage(
+        forPack pack: FolioStylePack,
+        projectId: String,
+        expectedPosterSignature: String,
+        expectedDeckLayoutIdentity: String,
+        fontGeneration: Int,
+        deckBuffer: DeckStageDoubleBuffer<PageImage>
+    ) -> PageImage? {
+        if !expectedPosterSignature.isEmpty,
+           self.projectId == projectId,
+           self.signature == expectedPosterSignature,
+           self.fontGeneration == fontGeneration,
+           let hit = imagesByPack[pack]
+        {
+            return hit
+        }
+        if !expectedDeckLayoutIdentity.isEmpty,
+           !deckBuffer.isRefreshingInBackground,
+           deckBuffer.projectId == projectId,
+           deckBuffer.committedPack == pack,
+           deckBuffer.committedLayoutIdentity == expectedDeckLayoutIdentity,
+           deckBuffer.committedFontGeneration == fontGeneration,
+           let cover = deckBuffer.committedImages[0]
+        {
+            return cover
+        }
+        return nil
     }
 }
 
@@ -381,12 +508,8 @@ public enum DeckFlipDecelerationPolicy {
 @MainActor
 public final class DeckStageRenderCache: ObservableObject {
     @Published public var buffer = DeckStageDoubleBuffer<UIImage>()
+    public var posterCache = DeckStagePosterCache<UIImage>()
     public var activeRenderTask: Task<Void, Never>?
-
-    /// Lightweight parent-lifted single-poster cache keyed by project & signature so `多页刊 <-> 画报` never flashes blank.
-    public var cachedPosterProjectId: String = ""
-    public var cachedPosterSignature: String? = nil
-    public var cachedPosterImagesByPack: [FolioStylePack: UIImage] = [:]
 
     public init() {}
 
@@ -396,11 +519,7 @@ public final class DeckStageRenderCache: ObservableObject {
     }
 
     public func resetForProjectSwitch(projectId: String) {
-        if cachedPosterProjectId != projectId {
-            cachedPosterProjectId = projectId
-            cachedPosterSignature = nil
-            cachedPosterImagesByPack = [:]
-        }
+        posterCache.resetForProjectSwitch(projectId: projectId)
         guard buffer.projectId != projectId else { return }
         cancelActiveTask()
         buffer.resetForProjectSwitch(projectId: projectId)
@@ -409,26 +528,40 @@ public final class DeckStageRenderCache: ObservableObject {
     public func invalidateForFontUpdate() {
         cancelActiveTask()
         buffer.invalidateSignatureKeepingFrontBuffer()
-        cachedPosterSignature = nil
+        posterCache.invalidateForFontUpdate()
     }
 
-    public func storePosterImage(_ image: UIImage, forPack pack: FolioStylePack, projectId: String, signature: String) {
-        if cachedPosterProjectId != projectId || cachedPosterSignature != signature {
-            cachedPosterProjectId = projectId
-            cachedPosterSignature = signature
-            cachedPosterImagesByPack = [:]
-        }
-        cachedPosterImagesByPack[pack] = image
+    public func storePosterImage(
+        _ image: UIImage,
+        forPack pack: FolioStylePack,
+        projectId: String,
+        signature: String,
+        fontGeneration: Int
+    ) {
+        posterCache.store(
+            image,
+            forPack: pack,
+            projectId: projectId,
+            signature: signature,
+            fontGeneration: fontGeneration
+        )
     }
 
-    public func fallbackPosterImage(forPack pack: FolioStylePack, projectId: String) -> UIImage? {
-        if cachedPosterProjectId == projectId, let hit = cachedPosterImagesByPack[pack] {
-            return hit
-        }
-        if buffer.projectId == projectId, let cover = buffer.committedImages[0] {
-            return cover
-        }
-        return nil
+    public func fallbackPosterImage(
+        forPack pack: FolioStylePack,
+        projectId: String,
+        expectedPosterSignature: String,
+        expectedDeckLayoutIdentity: String,
+        fontGeneration: Int
+    ) -> UIImage? {
+        posterCache.fallbackImage(
+            forPack: pack,
+            projectId: projectId,
+            expectedPosterSignature: expectedPosterSignature,
+            expectedDeckLayoutIdentity: expectedDeckLayoutIdentity,
+            fontGeneration: fontGeneration,
+            deckBuffer: buffer
+        )
     }
 }
 #endif

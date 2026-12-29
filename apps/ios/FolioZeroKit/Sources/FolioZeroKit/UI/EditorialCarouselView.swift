@@ -393,12 +393,32 @@ public struct EditorialCarouselView: View {
         return min(max(1, idx + 1), max(1, totalPageCount))
     }
 
+    private var currentFontGeneration: Int {
+        ArtboardFontRegistry.fontGeneration
+    }
+
+    private var currentDeckLayoutIdentity: String {
+        FolioOutputIdentity.compute(from: store.snapshot).layoutIdentity
+    }
+
+    /// Strictly verified page count published to parent / Export / Caption (returns `nil` when refreshing or identity mismatches).
+    private var verifiedPublishedPageCount: Int? {
+        if usesArtboardDeckStage {
+            return deckStageCache.buffer.verifiedCommittedPageCount(
+                forProjectId: store.snapshot.tripId,
+                expectedLayoutIdentity: currentDeckLayoutIdentity,
+                expectedFontGeneration: currentFontGeneration
+            )
+        }
+        return resolvedRealPageCount
+    }
+
     private var usesArtboardCover: Bool {
         !usesArtboardDeckStage && store.snapshot.resolvedArtboardDraft().useAsCarouselCover && !store.snapshot.eligibleFrames.isEmpty
     }
 
     private var artboardCoverSignature: String {
-        "\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|\(store.snapshot.resolvedArtboardDraft().draftSignature)|\(store.snapshot.userLockedCoverToken ?? "")"
+        "\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|fg\(currentFontGeneration)|\(store.snapshot.resolvedArtboardDraft().draftSignature)|\(store.snapshot.userLockedCoverToken ?? "")"
     }
 
     private var curatedDeckSignature: String {
@@ -411,11 +431,11 @@ public struct EditorialCarouselView: View {
         }.joined(separator: ",")
         if let deck = curatedDeck, !deck.pages.isEmpty {
             let pageIds = deck.pages.map(\.id).joined(separator: ",")
-            return "curated|\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|\(deck.id)|\(pageIds)|\(store.snapshot.userLockedCoverToken ?? "")|\(store.snapshot.userLockedClosingToken ?? "")|\(draftSig)|\(gradesSig)"
+            return "curated|\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|fg\(currentFontGeneration)|\(deck.id)|\(pageIds)|\(store.snapshot.userLockedCoverToken ?? "")|\(store.snapshot.userLockedClosingToken ?? "")|\(draftSig)|\(gradesSig)"
         }
         if usesOfflineNativeDeck {
             let rosterSig = activeRoster.map(\.assetToken).joined(separator: ",")
-            return "offline|\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|n\(store.snapshot.eligibleFrames.count)|\(store.snapshot.userLockedCoverToken ?? "")|\(store.snapshot.userLockedClosingToken ?? "")|\(draftSig)|\(rosterSig)|\(gradesSig)"
+            return "offline|\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|fg\(currentFontGeneration)|n\(store.snapshot.eligibleFrames.count)|\(store.snapshot.userLockedCoverToken ?? "")|\(store.snapshot.userLockedClosingToken ?? "")|\(draftSig)|\(rosterSig)|\(gradesSig)"
         }
         return "none"
     }
@@ -455,7 +475,7 @@ public struct EditorialCarouselView: View {
             let toks = s.frames.map(\.assetToken).joined(separator: ",")
             return "\(s.id):\(toks)"
         }.joined(separator: ";")
-        return "legacy|\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|\(usesArtboardCover ? 1 : 0)|\(dna.archetype.rawValue)|\(slideIds)"
+        return "legacy|\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|fg\(currentFontGeneration)|\(usesArtboardCover ? 1 : 0)|\(dna.archetype.rawValue)|\(slideIds)"
     }
 
     private func refreshLegacyFlipVerificationIfNeeded() {
@@ -547,7 +567,9 @@ public struct EditorialCarouselView: View {
             if buffer.canOpenSeamlessFlip(
                 isFramingPhoto: isFramingPhoto,
                 expectedProjectId: store.snapshot.tripId,
-                expectedSignature: curatedDeckSignature
+                expectedSignature: curatedDeckSignature,
+                expectedLayoutIdentity: currentDeckLayoutIdentity,
+                expectedFontGeneration: currentFontGeneration
             ) {
                 return .ready(totalPages: committedCount)
             }
@@ -588,7 +610,9 @@ public struct EditorialCarouselView: View {
             guard buffer.canOpenSeamlessFlip(
                 isFramingPhoto: isFramingPhoto,
                 expectedProjectId: store.snapshot.tripId,
-                expectedSignature: curatedDeckSignature
+                expectedSignature: curatedDeckSignature,
+                expectedLayoutIdentity: identity,
+                expectedFontGeneration: currentFontGeneration
             ),
             let snap = DeckSeamlessFlipSnapshot(
                 projectId: store.snapshot.tripId,
@@ -636,10 +660,17 @@ public struct EditorialCarouselView: View {
         }
         let sig = curatedDeckSignature
         let targetTripId = store.snapshot.tripId
+        let expectedOutputIdentity = currentDeckLayoutIdentity
+        let targetFontGeneration = currentFontGeneration
 
         // Cache hit (including mode round-trip 多页刊 -> 画报/九宫格/长图 -> 多页刊 & rapid A -> B(partial) -> A):
-        // Display committed front buffer immediately on frame 0 with zero clear and zero re-render!
-        if deckStageCache.buffer.cancelInFlightIfMatchingCommitted(projectId: targetTripId, signature: sig) {
+        // Display committed front buffer immediately on frame 0 ONLY when signature, layoutIdentity & fontGeneration match!
+        if deckStageCache.buffer.cancelInFlightIfMatchingCommitted(
+            projectId: targetTripId,
+            signature: sig,
+            layoutIdentity: expectedOutputIdentity,
+            fontGeneration: targetFontGeneration
+        ) {
             deckStageCache.cancelActiveTask()
             let committedCount = deckStageCache.buffer.committedPageCount
             let clampedSlide = min(max(0, activeSlideIndex ?? deckStageCache.buffer.lastActiveSlideIndex), max(0, committedCount - 1))
@@ -648,29 +679,28 @@ public struct EditorialCarouselView: View {
             if let titles = deckStageCache.buffer.committedOutputs.first?.suggestedTitles, !titles.isEmpty {
                 onUpdateSuggestedTitles?(titles)
             }
-            onPageCounterChanged?(currentDisplayPage, committedCount)
+            onPageCounterChanged?(currentDisplayPage, verifiedPublishedPageCount)
             publishFlipEntryState()
             return
         }
 
         // Coalesce identical in-flight background render
         if deckStageCache.buffer.shouldCoalesceInFlight(projectId: targetTripId, signature: sig) {
+            onPageCounterChanged?(currentDisplayPage, nil)
             publishFlipEntryState()
             return
         }
 
         let snap = store.snapshot
         let targetPack = activePack
-        let expectedOutputIdentity = FolioOutputIdentity.compute(from: snap).layoutIdentity
         let hadCommittedBeforeRefresh = (deckStageCache.buffer.projectId == targetTripId && deckStageCache.buffer.hasCommittedDeck)
 
-        // Double-buffered background render: NEVER clear committedOutputs / committedImages before the new batch is ready!
+        // Double-buffered background render: NEVER clear committedOutputs / committedImages before the new batch is ready,
+        // while immediately clearing the external published page count so Export/Caption never reports a stale count during relayout!
         deckStageCache.cancelActiveTask()
         let generation = deckStageCache.buffer.beginBackgroundRender(projectId: targetTripId, signature: sig)
         activeFlipSnapshot = nil
-        if !hadCommittedBeforeRefresh {
-            onPageCounterChanged?(1, nil)
-        }
+        onPageCounterChanged?(currentDisplayPage, nil)
         publishFlipEntryState()
 
         let startVisibleIdx = activeSlideIndex ?? deckStageCache.buffer.lastActiveSlideIndex
@@ -789,6 +819,8 @@ public struct EditorialCarouselView: View {
                       self.deckStageCache.buffer.commitAtomically(
                           projectId: targetTripId,
                           signature: sig,
+                          layoutIdentity: expectedOutputIdentity,
+                          fontGeneration: targetFontGeneration,
                           generation: generation,
                           pack: targetPack,
                           outputs: outputs,
@@ -862,7 +894,7 @@ public struct EditorialCarouselView: View {
                     }
                 }
 
-                self.onPageCounterChanged?(self.currentDisplayPage, outputs.count)
+                self.onPageCounterChanged?(self.currentDisplayPage, self.verifiedPublishedPageCount)
                 self.publishFlipEntryState()
                 #if DEBUG
                 if !self.didAutoOpenDebugFlip,
@@ -1097,7 +1129,7 @@ public struct EditorialCarouselView: View {
             refreshCuratedDeckIfNeeded()
             refreshLegacyFlipVerificationIfNeeded()
             refreshPackCoverThumbnailsIfNeeded()
-            onPageCounterChanged?(currentDisplayPage, resolvedRealPageCount)
+            onPageCounterChanged?(currentDisplayPage, verifiedPublishedPageCount)
             publishFlipEntryState()
         }
         .onDisappear {
@@ -1207,7 +1239,7 @@ public struct EditorialCarouselView: View {
             if let idx = activeSlideIndex, newCount > 0, idx >= newCount {
                 activeSlideIndex = 0
             }
-            onPageCounterChanged?(currentDisplayPage, resolvedRealPageCount)
+            onPageCounterChanged?(currentDisplayPage, verifiedPublishedPageCount)
         }
         .onChange(of: activeSlideIndex) { oldVal, newVal in
             if deckBufferMatchesCurrentProject {
@@ -1216,7 +1248,7 @@ public struct EditorialCarouselView: View {
             if oldVal != nil, newVal != nil, oldVal != newVal {
                 FolioHaptics.trigger(.detent)
             }
-            onPageCounterChanged?(currentDisplayPage, resolvedRealPageCount)
+            onPageCounterChanged?(currentDisplayPage, verifiedPublishedPageCount)
         }
     }
 

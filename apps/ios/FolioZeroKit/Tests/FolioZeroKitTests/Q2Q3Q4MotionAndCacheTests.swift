@@ -189,8 +189,10 @@ final class Q2Q3Q4MotionAndCacheTests: XCTestCase {
         let imagesB = Dictionary(uniqueKeysWithValues: (0..<outputsB.count).map { ($0, "imgB_\($0)") })
 
         var buffer = DeckStageDoubleBuffer<String>()
-        let sigA = "offline|proj_1|r1|warmCotton"
-        let sigB = "offline|proj_1|r2|darkroomNoir"
+        let sigA = "offline|proj_1|r1|fg1|warmCotton"
+        let idA = "layout_id_A_r1_fg1"
+        let sigB = "offline|proj_1|r2|fg1|darkroomNoir"
+        let idB = "layout_id_B_r2_fg1"
 
         // Cold start -> commit generation A atomically
         let genA = buffer.beginBackgroundRender(projectId: "proj_1", signature: sigA)
@@ -200,6 +202,8 @@ final class Q2Q3Q4MotionAndCacheTests: XCTestCase {
             buffer.commitAtomically(
                 projectId: "proj_1",
                 signature: sigA,
+                layoutIdentity: idA,
+                fontGeneration: 1,
                 generation: genA,
                 pack: .warmCotton,
                 outputs: outputsA,
@@ -213,11 +217,20 @@ final class Q2Q3Q4MotionAndCacheTests: XCTestCase {
 
         // Mode switch round-trip (多页刊 -> 画报 -> 九宫格 -> 长图 -> 多页刊):
         // Parent buffer stays intact -> instant cache hit with zero re-render and preserved slide index!
-        XCTAssertTrue(buffer.shouldReuseCommitted(projectId: "proj_1", signature: sigA))
-        XCTAssertTrue(buffer.cancelInFlightIfMatchingCommitted(projectId: "proj_1", signature: sigA))
+        XCTAssertTrue(buffer.shouldReuseCommitted(projectId: "proj_1", signature: sigA, layoutIdentity: idA, fontGeneration: 1))
+        XCTAssertTrue(buffer.cancelInFlightIfMatchingCommitted(projectId: "proj_1", signature: sigA, layoutIdentity: idA, fontGeneration: 1))
         XCTAssertEqual(buffer.committedPageCount, outputsA.count)
+        XCTAssertEqual(buffer.verifiedCommittedPageCount(forProjectId: "proj_1", expectedLayoutIdentity: idA, expectedFontGeneration: 1), outputsA.count)
         XCTAssertEqual(buffer.lastActiveSlideIndex, 2)
-        XCTAssertTrue(buffer.canOpenSeamlessFlip(isFramingPhoto: false, expectedProjectId: "proj_1", expectedSignature: sigA))
+        XCTAssertTrue(
+            buffer.canOpenSeamlessFlip(
+                isFramingPhoto: false,
+                expectedProjectId: "proj_1",
+                expectedSignature: sigA,
+                expectedLayoutIdentity: idA,
+                expectedFontGeneration: 1
+            )
+        )
 
         // Style pack change / Contact Sheet hero pin triggers generation B:
         // Front buffer MUST NOT be cleared while B renders in background!
@@ -226,8 +239,18 @@ final class Q2Q3Q4MotionAndCacheTests: XCTestCase {
         XCTAssertTrue(buffer.hasCommittedDeck, "Starting re-render must NEVER clear committed front-buffer outputs")
         XCTAssertEqual(buffer.committedOutputs.count, outputsA.count)
         XCTAssertEqual(buffer.committedImages[0], "imgA_0", "Previous page image must remain visible until atomic swap")
+        XCTAssertNil(
+            buffer.verifiedCommittedPageCount(forProjectId: "proj_1", expectedLayoutIdentity: idB, expectedFontGeneration: 1),
+            "Must NOT report old committed page count while background refresh for new identity is in flight"
+        )
         XCTAssertFalse(
-            buffer.canOpenSeamlessFlip(isFramingPhoto: false, expectedProjectId: "proj_1", expectedSignature: sigB),
+            buffer.canOpenSeamlessFlip(
+                isFramingPhoto: false,
+                expectedProjectId: "proj_1",
+                expectedSignature: sigB,
+                expectedLayoutIdentity: idB,
+                expectedFontGeneration: 1
+            ),
             "Must block opening stale flip snapshot while new generation is refreshing"
         )
 
@@ -236,6 +259,8 @@ final class Q2Q3Q4MotionAndCacheTests: XCTestCase {
             buffer.commitAtomically(
                 projectId: "proj_1",
                 signature: sigA,
+                layoutIdentity: idA,
+                fontGeneration: 1,
                 generation: genA,
                 pack: .warmCotton,
                 outputs: outputsA,
@@ -251,6 +276,8 @@ final class Q2Q3Q4MotionAndCacheTests: XCTestCase {
             buffer.commitAtomically(
                 projectId: "proj_1",
                 signature: sigB,
+                layoutIdentity: idB,
+                fontGeneration: 1,
                 generation: genB,
                 pack: .darkroomNoir,
                 outputs: outputsB,
@@ -262,22 +289,32 @@ final class Q2Q3Q4MotionAndCacheTests: XCTestCase {
         )
         XCTAssertFalse(buffer.isRefreshingInBackground)
         XCTAssertEqual(buffer.committedSignature, sigB)
+        XCTAssertEqual(buffer.committedLayoutIdentity, idB)
         XCTAssertEqual(buffer.committedPack, .darkroomNoir)
         XCTAssertEqual(buffer.committedImages[0], "imgB_0")
-        XCTAssertTrue(buffer.canOpenSeamlessFlip(isFramingPhoto: false, expectedProjectId: "proj_1", expectedSignature: sigB))
+        XCTAssertTrue(
+            buffer.canOpenSeamlessFlip(
+                isFramingPhoto: false,
+                expectedProjectId: "proj_1",
+                expectedSignature: sigB,
+                expectedLayoutIdentity: idB,
+                expectedFontGeneration: 1
+            )
+        )
 
         // Rapid B -> C(partial) -> B immediately cancels C and restores committed B with zero flash
-        let sigC = "offline|proj_1|r3|silverScope"
+        let sigC = "offline|proj_1|r3|fg1|silverScope"
         _ = buffer.beginBackgroundRender(projectId: "proj_1", signature: sigC)
         XCTAssertTrue(buffer.isRefreshingInBackground)
         XCTAssertEqual(buffer.committedImages[0], "imgB_0")
-        XCTAssertTrue(buffer.cancelInFlightIfMatchingCommitted(projectId: "proj_1", signature: sigB))
+        XCTAssertTrue(buffer.cancelInFlightIfMatchingCommitted(projectId: "proj_1", signature: sigB, layoutIdentity: idB, fontGeneration: 1))
         XCTAssertFalse(buffer.isRefreshingInBackground)
         XCTAssertEqual(buffer.committedSignature, sigB)
 
-        // Font update invalidates signature WITHOUT blanking front buffer
+        // Font update invalidates signature & identity WITHOUT blanking front buffer
         buffer.invalidateSignatureKeepingFrontBuffer()
         XCTAssertNil(buffer.committedSignature)
+        XCTAssertNil(buffer.committedLayoutIdentity)
         XCTAssertEqual(buffer.committedImages[0], "imgB_0")
 
         // Switching to a different project clears buffer cleanly (zero cross-project photo leakage)
@@ -285,6 +322,206 @@ final class Q2Q3Q4MotionAndCacheTests: XCTestCase {
         XCTAssertFalse(buffer.hasCommittedDeck)
         XCTAssertTrue(buffer.committedImages.isEmpty)
         XCTAssertEqual(buffer.lastActiveSlideIndex, 0)
+    }
+
+    // MARK: 2B. Astra R1 P1①: Poster Fallback Strictly Requires Matching Signature, Style Pack, Layout Identity & Font Generation
+
+    func testP1PosterFallbackRequiresExactSignaturePackIdentityAndFontGeneration() throws {
+        let outputs = try makeDeckOutputs(count: 6, pack: .warmCotton)
+        let deckImages = Dictionary(uniqueKeysWithValues: (0..<outputs.count).map { ($0, "deck_cover_\($0)") })
+
+        var deckBuffer = DeckStageDoubleBuffer<String>()
+        let gen = deckBuffer.beginBackgroundRender(projectId: "proj_p1", signature: "deck_sig_r1")
+        XCTAssertTrue(
+            deckBuffer.commitAtomically(
+                projectId: "proj_p1",
+                signature: "deck_sig_r1",
+                layoutIdentity: "deck_id_r1_fg1",
+                fontGeneration: 1,
+                generation: gen,
+                pack: .warmCotton,
+                outputs: outputs,
+                images: deckImages,
+                reports: [:],
+                audits: makeStrictAudits(for: outputs.count),
+                failedIndices: []
+            )
+        )
+
+        var posterCache = DeckStagePosterCache<String>()
+        posterCache.store("poster_warm_r1", forPack: .warmCotton, projectId: "proj_p1", signature: "poster_sig_r1", fontGeneration: 1)
+
+        // Exact match returns cached poster
+        XCTAssertEqual(
+            posterCache.fallbackImage(
+                forPack: .warmCotton,
+                projectId: "proj_p1",
+                expectedPosterSignature: "poster_sig_r1",
+                expectedDeckLayoutIdentity: "deck_id_r1_fg1",
+                fontGeneration: 1,
+                deckBuffer: deckBuffer
+            ),
+            "poster_warm_r1"
+        )
+
+        // After culling a photo (poster signature & deck identity change to r2):
+        // MUST return nil — NEVER resurface culled photo from stale poster cache OR stale deck cover!
+        XCTAssertNil(
+            posterCache.fallbackImage(
+                forPack: .warmCotton,
+                projectId: "proj_p1",
+                expectedPosterSignature: "poster_sig_r2_culled",
+                expectedDeckLayoutIdentity: "deck_id_r2_culled",
+                fontGeneration: 1,
+                deckBuffer: deckBuffer
+            )
+        )
+
+        // Uncached pack (.darkroomNoir) MUST NEVER borrow .warmCotton deck cover even with matching identity!
+        XCTAssertNil(
+            posterCache.fallbackImage(
+                forPack: .darkroomNoir,
+                projectId: "proj_p1",
+                expectedPosterSignature: "poster_sig_r1",
+                expectedDeckLayoutIdentity: "deck_id_r1_fg1",
+                fontGeneration: 1,
+                deckBuffer: deckBuffer
+            )
+        )
+
+        // Same pack (.warmCotton) with empty poster cache + exact matching deck identity & fontGeneration reuses deck cover
+        posterCache.invalidateForFontUpdate()
+        XCTAssertEqual(
+            posterCache.fallbackImage(
+                forPack: .warmCotton,
+                projectId: "proj_p1",
+                expectedPosterSignature: "poster_sig_r1",
+                expectedDeckLayoutIdentity: "deck_id_r1_fg1",
+                fontGeneration: 1,
+                deckBuffer: deckBuffer
+            ),
+            "deck_cover_0"
+        )
+
+        // Font generation bump (fg1 -> fg2) blocks stale deck cover reuse immediately
+        XCTAssertNil(
+            posterCache.fallbackImage(
+                forPack: .warmCotton,
+                projectId: "proj_p1",
+                expectedPosterSignature: "poster_sig_r1",
+                expectedDeckLayoutIdentity: "deck_id_r1_fg1",
+                fontGeneration: 2,
+                deckBuffer: deckBuffer
+            )
+        )
+    }
+
+    // MARK: 2C. Astra R1 P1②: Missed Font Update & Photo-Addition Relayout Never Report Stale Ready/PageCount
+
+    func testP1DeckBufferRejectsStaleFontGenerationAndStalePageCountDuringRelayout() throws {
+        let outputs5 = try makeDeckOutputs(count: 5, pack: .warmCotton)
+        let outputs8 = try makeDeckOutputs(count: 8, pack: .warmCotton)
+        let imgs5 = Dictionary(uniqueKeysWithValues: (0..<outputs5.count).map { ($0, "p5_\($0)") })
+        let imgs8 = Dictionary(uniqueKeysWithValues: (0..<outputs8.count).map { ($0, "p8_\($0)") })
+
+        var buffer = DeckStageDoubleBuffer<String>()
+        let gen1 = buffer.beginBackgroundRender(projectId: "proj_p2", signature: "sig_5_fg1")
+        XCTAssertTrue(
+            buffer.commitAtomically(
+                projectId: "proj_p2",
+                signature: "sig_5_fg1",
+                layoutIdentity: "id_5_fg1",
+                fontGeneration: 1,
+                generation: gen1,
+                pack: .warmCotton,
+                outputs: outputs5,
+                images: imgs5,
+                reports: [:],
+                audits: makeStrictAudits(for: outputs5.count),
+                failedIndices: []
+            )
+        )
+
+        // Font downloaded while user was away on another mode (fg 1 -> fg 2):
+        // Old committed buffer MUST NOT count as reusable, flip-ready, or authoritative page count!
+        XCTAssertFalse(
+            buffer.shouldReuseCommitted(
+                projectId: "proj_p2",
+                signature: "sig_5_fg1",
+                layoutIdentity: "id_5_fg1",
+                fontGeneration: 2
+            )
+        )
+        XCTAssertFalse(
+            buffer.canOpenSeamlessFlip(
+                isFramingPhoto: false,
+                expectedProjectId: "proj_p2",
+                expectedSignature: "sig_5_fg1",
+                expectedLayoutIdentity: "id_5_fg1",
+                expectedFontGeneration: 2
+            )
+        )
+        XCTAssertNil(
+            buffer.verifiedCommittedPageCount(
+                forProjectId: "proj_p2",
+                expectedLayoutIdentity: "id_5_fg1",
+                expectedFontGeneration: 2
+            )
+        )
+
+        // Adding photos changes layoutIdentity (id_5_fg1 -> id_8_fg1) & triggers background relayout:
+        // Front buffer stays intact for zero-flash display, but Export/Caption MUST NOT get old page count!
+        XCTAssertNil(
+            buffer.verifiedCommittedPageCount(
+                forProjectId: "proj_p2",
+                expectedLayoutIdentity: "id_8_fg1",
+                expectedFontGeneration: 1
+            )
+        )
+        let gen2 = buffer.beginBackgroundRender(projectId: "proj_p2", signature: "sig_8_fg1")
+        XCTAssertTrue(buffer.hasCommittedDeck, "Front buffer remains visible during photo-addition relayout")
+        XCTAssertNil(
+            buffer.verifiedCommittedPageCount(
+                forProjectId: "proj_p2",
+                expectedLayoutIdentity: "id_5_fg1",
+                expectedFontGeneration: 1
+            ),
+            "In-flight relayout must return nil verified page count"
+        )
+
+        // Once new 8-photo deck commits atomically, verified page count and flip readiness immediately match!
+        XCTAssertTrue(
+            buffer.commitAtomically(
+                projectId: "proj_p2",
+                signature: "sig_8_fg1",
+                layoutIdentity: "id_8_fg1",
+                fontGeneration: 1,
+                generation: gen2,
+                pack: .warmCotton,
+                outputs: outputs8,
+                images: imgs8,
+                reports: [:],
+                audits: makeStrictAudits(for: outputs8.count),
+                failedIndices: []
+            )
+        )
+        XCTAssertEqual(
+            buffer.verifiedCommittedPageCount(
+                forProjectId: "proj_p2",
+                expectedLayoutIdentity: "id_8_fg1",
+                expectedFontGeneration: 1
+            ),
+            outputs8.count
+        )
+        XCTAssertTrue(
+            buffer.canOpenSeamlessFlip(
+                isFramingPhoto: false,
+                expectedProjectId: "proj_p2",
+                expectedSignature: "sig_8_fg1",
+                expectedLayoutIdentity: "id_8_fg1",
+                expectedFontGeneration: 1
+            )
+        )
     }
 
     // MARK: 3. Q3: First-Launch Honest Samples & Solver Fixtures Remain Healthy After Concept Gallery Removal

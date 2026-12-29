@@ -222,10 +222,20 @@ for name in scenarios:
         continue
 
     # Analyze full-canvas luminance & variance (detect blank/uniform flash frame!)
+    # AND frame-to-frame / net canvas & bar deltas (prevent static/frozen recording false greens!)
     uniform_blank_frames = []
     lumas = []
+    prev_canvas = None
+    first_canvas = None
+    max_canvas_step_delta = 0.0
+    max_canvas_vs_first_delta = 0.0
+    significant_canvas_motion_frames = 0
+
     prev_bar = None
+    first_bar = None
     bar_diffs = []
+    max_bar_vs_first_delta = 0.0
+    significant_bar_motion_frames = 0
     bar_crop = "iw:ih*0.10:0:ih*0.76" if name == "swipe_and_pack" else "iw:ih*0.09:0:ih*0.05"
 
     for idx, fp in enumerate(frames):
@@ -243,14 +253,38 @@ for name in scenarios:
         if var < 45.0:
             uniform_blank_frames.append({"frame": idx + 1, "mean_luma": round(mean, 1), "var": round(var, 1)})
 
+        if first_canvas is None and idx >= 2:
+            first_canvas = canvas
+        elif first_canvas is not None and len(canvas) == len(first_canvas):
+            net_c = sum(abs(a - b) for a, b in zip(canvas, first_canvas)) / len(canvas)
+            if net_c > max_canvas_vs_first_delta:
+                max_canvas_vs_first_delta = net_c
+
+        if prev_canvas is not None and len(canvas) == len(prev_canvas):
+            step_c = sum(abs(a - b) for a, b in zip(canvas, prev_canvas)) / len(canvas)
+            if step_c > max_canvas_step_delta:
+                max_canvas_step_delta = step_c
+            if idx >= 2 and step_c > 2.0:
+                significant_canvas_motion_frames += 1
+        prev_canvas = canvas
+
         bar = load_rgb(fp, bar_crop)
+        if first_bar is None and idx >= 2:
+            first_bar = bar
+        elif first_bar is not None and len(bar) == len(first_bar):
+            net_b = sum(abs(a - b) for a, b in zip(bar, first_bar)) / len(bar)
+            if net_b > max_bar_vs_first_delta:
+                max_bar_vs_first_delta = net_b
+
         if prev_bar is not None and len(bar) == len(prev_bar):
             diff = sum(abs(a - b) for a, b in zip(bar, prev_bar)) / len(bar)
             bar_diffs.append((idx + 1, diff))
+            if idx >= 2 and diff > 1.2:
+                significant_bar_motion_frames += 1
         prev_bar = bar
 
     # Detect high-frequency back-and-forth ping-pong flicker in footer/top bar:
-    # >= 5 consecutive frames each changing noticeably (> 1.8 mean RGB delta) indicates jittering progress counter.
+    # >= 6 consecutive frames each changing noticeably (> 1.8 mean RGB delta) indicates jittering progress counter.
     jitter_runs = 0
     cur_run = 0
     max_jitter_run = 0
@@ -265,9 +299,16 @@ for name in scenarios:
     if cur_run >= 6:
         jitter_runs += 1
 
+    # Anti-false-green assertion: every scenario MUST capture genuine canvas or chrome navigation motion!
+    significant_motion_frames = significant_canvas_motion_frames + significant_bar_motion_frames
+    motion_detected = (
+        significant_motion_frames >= 1
+        and (max_canvas_vs_first_delta >= 4.0 or max_bar_vs_first_delta >= 1.5)
+    )
+
     # Ignore first 2 frames in case recording started mid-cold-boot; any later uniform blank frame is a flash failure!
     post_boot_blanks = [b for b in uniform_blank_frames if b["frame"] > 2]
-    sc_pass = (len(post_boot_blanks) == 0) and (jitter_runs == 0)
+    sc_pass = (len(post_boot_blanks) == 0) and (jitter_runs == 0) and motion_detected
     if not sc_pass:
         report["passed"] = False
 
@@ -276,6 +317,11 @@ for name in scenarios:
         "post_boot_blank_frames": post_boot_blanks,
         "max_bar_consecutive_change_frames": max_jitter_run,
         "bar_pingpong_jitter_runs": jitter_runs,
+        "significant_motion_frames": significant_motion_frames,
+        "max_canvas_step_delta": round(max_canvas_step_delta, 2),
+        "max_canvas_vs_first_delta": round(max_canvas_vs_first_delta, 2),
+        "max_bar_vs_first_delta": round(max_bar_vs_first_delta, 2),
+        "motion_detected": motion_detected,
         "canvas_strip": os.path.join(out_dir, f"{name}_canvas_15fps.png"),
         "bar_strip": os.path.join(out_dir, f"{name}_bar_15fps.png"),
         "passed": sc_pass,

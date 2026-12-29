@@ -758,7 +758,12 @@ extension FolioZeroRootView {
     // MARK: - Strict 3-Item Stage Top Bar (`‹ 画廊 | 形态菜单 ▾ | ⋯`) & Single-Row Contact Sheet Top Bar (`‹ 舞台 | 印样 · N 页 | 试翻`)
 
     func contactSheetUnifiedTopBar(chromePalette: DarkroomPalette, viewportHeight: CGFloat) -> some View {
-        let total = resolvedCurrentMultiPageTotal
+        // Keep Contact Sheet header steady with front-buffer count during double-buffered background updates,
+        // while `resolvedCurrentMultiPageTotal` remains strictly identity-verified for Export & Caption.
+        let frontBufferFallback = (deckStageCache.buffer.projectId == store.snapshot.tripId && deckStageCache.buffer.hasCommittedDeck)
+            ? deckStageCache.buffer.committedPageCount
+            : nil
+        let total = resolvedCurrentMultiPageTotal ?? frontBufferFallback
         let titleText = total.map { "印样 · \($0) 页" } ?? "印样 · 编排中"
 
         return ZStack {
@@ -906,9 +911,10 @@ extension FolioZeroRootView {
         let eligibleCount = store.snapshot.eligibleFrames.count
         let hasCuratedDeck = store.snapshot.curatedArtboardDeck != nil
         let isCompactWidth = metrics.containerWidth < 385
+        let sideSlotMinWidth: CGFloat = isCompactWidth ? 44 : 54
         let segmentHorizontalPad: CGFloat = visibleBarModes.count > 3 ? (isCompactWidth ? 6 : 8) : (isCompactWidth ? 8 : 10)
 
-        return HStack(spacing: 4) {
+        return HStack(spacing: 6) {
             // Left: Framing mode -> "完成构图"; Plain stage -> `‹ 书架`
             Group {
                 if isFramingSelectedPhoto {
@@ -952,102 +958,148 @@ extension FolioZeroRootView {
                     .accessibilityIdentifier("stage_topbar_gallery_back")
                 }
             }
-            .frame(minWidth: isFramingSelectedPhoto ? nil : 54, alignment: .leading)
+            .frame(minWidth: isFramingSelectedPhoto ? nil : sideSlotMinWidth, alignment: .leading)
             .fixedSize(horizontal: true, vertical: false)
 
-            Spacer(minLength: 2)
-
-            // Center: Q2 Scheme A direct-touch darkroom segmented scale bar (`画报｜多页刊｜九宫格`, plus active `长图` when in long-form)
+            // Center: Q2 Scheme A direct-touch darkroom segmented scale bar,
+            // gracefully folding to a compact darkroom menu via ViewThatFits on 375pt 4-segment / large Dynamic Type!
             if !isFramingSelectedPhoto {
-                HStack(spacing: 0) {
-                    ForEach(Array(visibleBarModes.enumerated()), id: \.element.id) { idx, candidateMode in
-                        let isSelected = (candidateMode == mode)
-                        let isBelowThreshold = FolioPublishModeSwitchPolicy.isModeBelowThreshold(
-                            candidateMode,
-                            currentMode: mode,
-                            eligiblePhotoCount: eligibleCount,
-                            hasCuratedDeck: hasCuratedDeck
-                        )
+                ViewThatFits(in: .horizontal) {
+                    // Option 1 (Preferred): Horizontal darkroom segmented scale bar
+                    HStack(spacing: 0) {
+                        ForEach(Array(visibleBarModes.enumerated()), id: \.element.id) { idx, candidateMode in
+                            let isSelected = (candidateMode == mode)
+                            let isBelowThreshold = FolioPublishModeSwitchPolicy.isModeBelowThreshold(
+                                candidateMode,
+                                currentMode: mode,
+                                eligiblePhotoCount: eligibleCount,
+                                hasCuratedDeck: hasCuratedDeck
+                            )
 
-                        if idx > 0 {
-                            Rectangle()
-                                .fill(chromePalette.border.opacity(chromePalette.isDark ? 0.55 : 0.65))
-                                .frame(width: hairline, height: 12)
-                                .allowsHitTesting(false)
-                        }
+                            if idx > 0 {
+                                Rectangle()
+                                    .fill(chromePalette.border.opacity(chromePalette.isDark ? 0.55 : 0.65))
+                                    .frame(width: hairline, height: 12)
+                                    .allowsHitTesting(false)
+                            }
 
-                        Button {
-                            requestPublishModeSwitch(to: candidateMode)
-                        } label: {
-                            ZStack(alignment: .bottom) {
-                                Text(candidateMode.shortTitle)
-                                    .font(isSelected ? FolioType.labelSemibold : FolioType.label)
-                                    .foregroundStyle(
-                                        isSelected
-                                            ? chromePalette.primaryText
-                                            : (isBelowThreshold
-                                                ? chromePalette.secondaryText.opacity(0.54)
-                                                : chromePalette.secondaryText)
-                                    )
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
-                                    .padding(.horizontal, segmentHorizontalPad)
-                                    .frame(height: 30)
+                            Button {
+                                requestPublishModeSwitch(to: candidateMode)
+                            } label: {
+                                ZStack(alignment: .bottom) {
+                                    Text(candidateMode.shortTitle)
+                                        .font(isSelected ? FolioType.labelSemibold : FolioType.label)
+                                        .foregroundStyle(
+                                            isSelected
+                                                ? chromePalette.primaryText
+                                                : (isBelowThreshold
+                                                    ? chromePalette.secondaryText.opacity(0.54)
+                                                    : chromePalette.secondaryText)
+                                        )
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                        .padding(.horizontal, segmentHorizontalPad)
+                                        .frame(height: 30)
 
-                                if isSelected {
-                                    Group {
-                                        if reduceMotion {
-                                            Capsule()
-                                                .fill(chromePalette.copperAccent)
-                                                .frame(width: 18, height: 2)
-                                                .padding(.bottom, 2)
-                                        } else {
-                                            Capsule()
-                                                .fill(chromePalette.copperAccent)
-                                                .frame(width: 18, height: 2)
-                                                .padding(.bottom, 2)
-                                                .matchedGeometryEffect(id: "stage_mode_underline", in: modePillNamespace)
+                                    if isSelected {
+                                        Group {
+                                            if reduceMotion {
+                                                Capsule()
+                                                    .fill(chromePalette.copperAccent)
+                                                    .frame(width: 18, height: 2)
+                                                    .padding(.bottom, 2)
+                                            } else {
+                                                Capsule()
+                                                    .fill(chromePalette.copperAccent)
+                                                    .frame(width: 18, height: 2)
+                                                    .padding(.bottom, 2)
+                                                    .matchedGeometryEffect(id: "stage_mode_underline", in: modePillNamespace)
+                                            }
                                         }
                                     }
                                 }
-                            }
-                            .background(
-                                Group {
-                                    if isSelected {
-                                        RoundedRectangle(cornerRadius: FolioRadius.control - 2, style: .continuous)
-                                            .fill(chromePalette.isDark ? chromePalette.surfaceElevated : chromePalette.surface)
+                                .background(
+                                    Group {
+                                        if isSelected {
+                                            RoundedRectangle(cornerRadius: FolioRadius.control - 2, style: .continuous)
+                                                .fill(chromePalette.isDark ? chromePalette.surfaceElevated : chromePalette.surface)
+                                        }
                                     }
-                                }
+                                )
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(
+                                isSelected
+                                    ? "当前形态 \(candidateMode.shortTitle)"
+                                    : "切换为\(candidateMode.shortTitle)"
                             )
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
+                            .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                            .accessibilityIdentifier("stage_mode_segment_\(candidateMode.rawValue)")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(
-                            isSelected
-                                ? "当前形态 \(candidateMode.shortTitle)"
-                                : "切换为\(candidateMode.shortTitle)"
-                        )
-                        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-                        .accessibilityIdentifier("stage_mode_segment_\(candidateMode.rawValue)")
                     }
+                    .padding(.horizontal, 3)
+                    .frame(height: 34)
+                    .background(
+                        RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
+                            .fill(chromePalette.isDark ? chromePalette.surface : chromePalette.dockSurface)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
+                            .stroke(chromePalette.border.opacity(chromePalette.isDark ? 0.90 : 0.85), lineWidth: hairline)
+                    )
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityIdentifier("stage_topbar_mode_segmented_bar")
+
+                    // Option 2 (Fallback for narrow 375pt 4-segment or large Dynamic Type): Compact darkroom menu
+                    Menu {
+                        ForEach(orderedPublishModes) { candidateMode in
+                            Button {
+                                requestPublishModeSwitch(to: candidateMode)
+                            } label: {
+                                if candidateMode == mode {
+                                    Label(candidateMode.shortTitle, systemImage: "checkmark")
+                                } else {
+                                    Text(candidateMode.shortTitle)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(chromePalette.copperAccent)
+                                .frame(width: 4.5, height: 4.5)
+                            Text(mode.shortTitle)
+                                .font(FolioType.labelSemibold)
+                                .foregroundStyle(chromePalette.primaryText)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(chromePalette.secondaryText)
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
+                        .background(
+                            RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
+                                .fill(chromePalette.isDark ? chromePalette.surface : chromePalette.dockSurface)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
+                                .stroke(chromePalette.border.opacity(chromePalette.isDark ? 0.90 : 0.85), lineWidth: hairline)
+                        )
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("当前形态 \(mode.shortTitle)，轻点切换作品形态")
+                    .accessibilityIdentifier("stage_topbar_mode_compact_menu")
                 }
-                .padding(.horizontal, 3)
-                .frame(height: 34)
-                .background(
-                    RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
-                        .fill(chromePalette.isDark ? chromePalette.surface : chromePalette.dockSurface)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
-                        .stroke(chromePalette.border.opacity(chromePalette.isDark ? 0.90 : 0.85), lineWidth: hairline)
-                )
+                .frame(maxWidth: .infinity, alignment: .center)
                 .disabled(modeDisabled)
                 .opacity(modeDisabled ? 0.42 : 1.0)
-                .accessibilityIdentifier("stage_topbar_mode_segmented_bar")
+            } else {
+                Spacer(minLength: 4)
             }
-
-            Spacer(minLength: 2)
 
             // Right: Tactile `⋯` menu (holds low-frequency 长图 mode + photo & appearance controls)
             Menu {
@@ -1148,7 +1200,7 @@ extension FolioZeroRootView {
                     hitAlignment: .trailing
                 )
             }
-            .frame(minWidth: isFramingSelectedPhoto ? 44 : 54, alignment: .trailing)
+            .frame(minWidth: isFramingSelectedPhoto ? 44 : sideSlotMinWidth, alignment: .trailing)
             .disabled(isFramingSelectedPhoto || inlineTextSlot != nil || isImportInProgress)
             .opacity(isImportInProgress ? 0.42 : 1.0)
             .accessibilityLabel("更多选项")
