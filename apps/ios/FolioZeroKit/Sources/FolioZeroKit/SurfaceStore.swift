@@ -488,6 +488,52 @@ public final class SurfaceStore: ObservableObject {
         }
     }
 
+    /// Commits a Darkroom Grading Deck session for either the whole group or a single frame.
+    /// Routes pure, unmodified-exposure preset selections (with no manual target exclusions) through
+    /// `applyOneTapStylePreset`, while routing any exposure adjustment (adding, modifying, or clearing `exposureEv`),
+    /// custom channel tweak, or target exclusion through `commitDarkroomGradeAndSync` so new exposure values
+    /// are persisted and synced instead of overwritten by prior per-frame exposure.
+    @discardableResult
+    public func commitDarkroomDeckChanges(
+        referenceToken: String,
+        baselineGrade: ManualGrade?,
+        draftGrade: ManualGrade,
+        isMonochrome: Bool,
+        applyToWholeGroup: Bool,
+        excludedTargetTokens: Set<String> = []
+    ) -> Int {
+        let clampedDraft = GradingEngine.clampGrade(draftGrade)
+        let normalizedDraft: ManualGrade? = clampedDraft.isNeutral ? nil : clampedDraft
+        let baseEv = baselineGrade?.exposureEv ?? 0
+        let draftEv = clampedDraft.exposureEv ?? 0
+        let exposureChanged = abs(draftEv - baseEv) >= 0.005
+
+        if applyToWholeGroup {
+            if !exposureChanged,
+               excludedTargetTokens.isEmpty,
+               let matchedPreset = clampedDraft.matchedPreset(isMonochrome: isMonochrome, requireNeutralExposure: true)
+            {
+                return applyOneTapStylePreset(matchedPreset)
+            }
+            if normalizedDraft == nil && !isMonochrome && excludedTargetTokens.isEmpty {
+                return applyOneTapStylePreset(.original)
+            }
+            return commitDarkroomGradeAndSync(
+                referenceToken: referenceToken,
+                grade: clampedDraft,
+                isMonochrome: isMonochrome,
+                excludedTargetTokens: excludedTargetTokens
+            )
+        } else {
+            commitDarkroomGrade(
+                for: referenceToken,
+                grade: normalizedDraft,
+                isMonochrome: isMonochrome
+            )
+            return 1
+        }
+    }
+
     /// Single atomic transaction: saves the edited reference frame (including lock record & monochrome flag)
     /// and syncs all eligible targets within the current mode's active scope using deterministic cross-lighting damping.
     /// When there are 0 other sync targets, delegates to single-frame commit semantics (bumps revision, pushes undo,

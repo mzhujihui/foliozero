@@ -1020,25 +1020,14 @@ public struct DarkroomGradingDeckView: View {
             return
         }
         if hasRealUnsavedChanges {
-            if applyToWholeGroup {
-                if let matchedPreset = draftGrade.matchedPreset(isMonochrome: draftMonochrome) {
-                    _ = store.applyOneTapStylePreset(matchedPreset)
-                } else {
-                    _ = store.commitDarkroomGradeAndSync(
-                        referenceToken: assetToken,
-                        grade: draftGrade,
-                        isMonochrome: draftMonochrome,
-                        excludedTargetTokens: disabledSyncTargets
-                    )
-                }
-            } else {
-                let finalGrade: ManualGrade? = isEffectivelyUngraded ? nil : draftGrade
-                store.commitDarkroomGrade(
-                    for: assetToken,
-                    grade: finalGrade,
-                    isMonochrome: draftMonochrome
-                )
-            }
+            _ = store.commitDarkroomDeckChanges(
+                referenceToken: assetToken,
+                baselineGrade: baselineGrade,
+                draftGrade: draftGrade,
+                isMonochrome: draftMonochrome,
+                applyToWholeGroup: applyToWholeGroup,
+                excludedTargetTokens: disabledSyncTargets
+            )
             didCommitAnyChange = true
         }
         dismiss()

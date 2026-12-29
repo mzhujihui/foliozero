@@ -33,11 +33,13 @@ extension FolioZeroRootView {
     // MARK: - Actions: Direct Save Pipeline (Task-Bound, Paper-DNA-Decoupled, Zero Cross-Contamination)
 
     func openPhotoPicker(createNewProject: Bool) {
+        guard !isImportInProgress else { return }
         pendingImportCreatesNewProject = createNewProject
         showPhotoPicker = true
     }
 
     func openInlineZeroPermissionPicker(createNewProject: Bool) {
+        guard !isImportInProgress else { return }
         pendingImportCreatesNewProject = createNewProject
         showInlinePickerSheet = true
     }
@@ -92,7 +94,17 @@ extension FolioZeroRootView {
         }
     }
 
+    func cancelAllOngoingImports() {
+        photoLoadTask?.cancel()
+        photoLoadTask = nil
+        recommendationImportTask?.cancel()
+        recommendationImportTask = nil
+        recommendationController.cancelActiveImport()
+        store.cancelOngoingImport()
+    }
+
     func triggerRecommendationImport(_ card: RecommendedAlbumCard) {
+        guard !isImportInProgress else { return }
         recommendationImportTask?.cancel()
         recommendationImportTask = Task {
             let ok = await recommendationController.openOrImportRecommendation(card, into: store)

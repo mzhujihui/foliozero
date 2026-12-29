@@ -696,15 +696,24 @@ public struct ManualGrade: Codable, Sendable, Equatable {
     }
 
     /// Exact parameter matching against known darkroom film presets (never guesses brand from temp alone).
-    public func matchedPreset(isMonochrome: Bool = false) -> DarkroomPreset? {
+    /// When `requireNeutralExposure` is true (default), any non-zero `exposureEv` disqualifies a pure preset
+    /// match so exposure tweaks are never silently discarded by one-tap preset application.
+    public func matchedPreset(
+        isMonochrome: Bool = false,
+        requireNeutralExposure: Bool = true
+    ) -> DarkroomPreset? {
+        let hasExposureOffset = abs(exposureEv ?? 0) >= 0.005
         if isMonochrome {
-            if matchesCoreChannels(Self.silverMonoBase) {
+            if matchesCoreChannels(Self.silverMonoBase) && (!requireNeutralExposure || !hasExposureOffset) {
                 return .silverMono
             }
             return nil
         }
-        if matchesCoreChannels(.neutral) && (exposureEv ?? 0) == 0 {
+        if matchesCoreChannels(.neutral) && !hasExposureOffset {
             return .original
+        }
+        if requireNeutralExposure && hasExposureOffset {
+            return nil
         }
         if matchesCoreChannels(.portraCool) {
             return .portraCool

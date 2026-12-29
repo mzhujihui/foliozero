@@ -128,9 +128,7 @@ extension FolioZeroRootView {
                                     activeIncludedTokens = tokens
                                 },
                                 onCancelStreamingImport: {
-                                    photoLoadTask?.cancel()
-                                    photoLoadTask = nil
-                                    store.cancelOngoingImport()
+                                    cancelAllOngoingImports()
                                 }
                             )
                         }
@@ -1350,9 +1348,7 @@ extension FolioZeroRootView {
 
                 if store.isBusy && !isSavingExport {
                     Button("取消") {
-                        photoLoadTask?.cancel()
-                        photoLoadTask = nil
-                        store.cancelOngoingImport()
+                        cancelAllOngoingImports()
                     }
                     .font(FolioType.labelSemibold)
                     .foregroundStyle(palette.studioCopperInk)

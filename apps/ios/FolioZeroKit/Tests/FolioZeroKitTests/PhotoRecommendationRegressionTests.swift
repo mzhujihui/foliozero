@@ -17,6 +17,7 @@ final class MockPhotoRecommendationProvider: PhotoLibraryRecommendationProvider,
     var cancelledIds: Set<String> = []
     var useStagedLocalProbe: Bool = false
     var onFetchOriginal: (@Sendable (_ localIdentifier: String, _ allowNetwork: Bool) -> Void)?
+    var onFetchOriginalAsync: (@Sendable (_ localIdentifier: String, _ allowNetwork: Bool) async -> Void)?
     var fetchDelayNanoseconds: UInt64 = 0
     var probeDelayNanoseconds: UInt64 = 0
 
@@ -154,12 +155,13 @@ final class MockPhotoRecommendationProvider: PhotoLibraryRecommendationProvider,
         localIdentifier: String,
         allowNetwork: Bool
     ) async -> PhotoOriginalFetchResult {
-        let (isCloud, isError, isCancelled, data, hook, currentStatus): (
+        let (isCloud, isError, isCancelled, data, hook, asyncHook, currentStatus): (
             Bool,
             Bool,
             Bool,
             Data?,
             (@Sendable (String, Bool) -> Void)?,
+            (@Sendable (String, Bool) async -> Void)?,
             PhotoRecommendationAccessStatus
         ) = lock.withLock {
             originalFetchCalls.append(OriginalFetchCall(localIdentifier: localIdentifier, allowNetwork: allowNetwork))
@@ -169,10 +171,14 @@ final class MockPhotoRecommendationProvider: PhotoLibraryRecommendationProvider,
                 cancelledIds.contains(localIdentifier),
                 originalDataById[localIdentifier],
                 onFetchOriginal,
+                onFetchOriginalAsync,
                 status
             )
         }
         hook?(localIdentifier, allowNetwork)
+        if let asyncHook {
+            await asyncHook(localIdentifier, allowNetwork)
+        }
         if !currentStatus.canReadLibrary || isCancelled {
             return PhotoOriginalFetchResult(
                 localIdentifier: localIdentifier,
@@ -1215,5 +1221,140 @@ final class PhotoRecommendationRegressionTests: XCTestCase {
                 "Staged temporary file must be deleted when user cancels cloud confirmation"
             )
         }
+    }
+
+    // MARK: 17. Astra R1 P0: Cancelling Streaming Download Never Overwrites Another Project Title or Misbinds Cluster
+
+    func testAstraR1_P0_CancelStreamingRecommendationImportNeverWritesTitleOrBindsOtherProject() async throws {
+        let dir = makeTempDir("AstraR1P0CancelStreaming")
+        let prefs = RecommendationLocalPreferenceStore(fileURL: dir.appendingPathComponent("prefs.json"), defaultEnabled: true)
+        let now = Date()
+        let sampleDatas = try loadBuiltInSampleDatas(count: 4)
+
+        let store = SurfaceStore(
+            storageURL: dir.appendingPathComponent("snapshot.json"),
+            assetStore: LocalAssetStore(baseDirectory: dir.appendingPathComponent("Assets", isDirectory: true)),
+            autoLoadBuiltInIfEmpty: false,
+            startWithEmptyLandingWhenNoUserProject: true
+        )
+
+        // Seed Project A and Project B with distinct user titles, then keep Project A active
+        await store.importPhotoDataBatch([(sampleDatas[0], "jpg")], createNewProject: true)
+        let projectAId = store.snapshot.tripId
+        store.setProjectTitle("旧作品甲")
+
+        await store.importPhotoDataBatch([(sampleDatas[1], "jpg")], createNewProject: true)
+        let projectBId = store.snapshot.tripId
+        store.setProjectTitle("旧作品乙")
+        XCTAssertNotEqual(projectAId, projectBId)
+
+        XCTAssertTrue(store.switchToProject(projectId: projectAId))
+        XCTAssertEqual(store.snapshot.tripId, projectAId)
+
+        let assets = [
+            PhotoCandidateAsset(localIdentifier: "R1_P0_1", creationDate: now.addingTimeInterval(-3600), pixelWidth: 3024, pixelHeight: 4032, isFavorite: true),
+            PhotoCandidateAsset(localIdentifier: "R1_P0_2", creationDate: now.addingTimeInterval(-3300), pixelWidth: 3024, pixelHeight: 4032),
+            PhotoCandidateAsset(localIdentifier: "R1_P0_3", creationDate: now.addingTimeInterval(-3000), pixelWidth: 4032, pixelHeight: 3024),
+        ]
+
+        let provider = MockPhotoRecommendationProvider(
+            status: .authorized,
+            candidates: assets,
+            originalDataById: [
+                "R1_P0_1": sampleDatas[0],
+                "R1_P0_2": sampleDatas[2],
+                "R1_P0_3": sampleDatas[3],
+            ]
+        )
+        provider.cloudOnlyIds = ["R1_P0_1", "R1_P0_2", "R1_P0_3"]
+        provider.useStagedLocalProbe = true
+        provider.onFetchOriginalAsync = { _, allowNetwork in
+            guard allowNetwork else { return }
+            // Keep streaming download in-flight briefly until cancellation triggers
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+        }
+
+        let controller = PhotoLibraryRecommendationController(provider: provider, prefStore: prefs)
+        await controller.performRecommendationScan()
+        let card = try XCTUnwrap(controller.cards.first)
+        XCTAssertNotEqual(card.title, "旧作品乙")
+
+        // Sub-case A: Only `store.cancelOngoingImport()` is triggered during Phase 3C streaming download,
+        // then user opens Project B before the recommendation task unwinds.
+        let taskA = Task {
+            await controller.openOrImportRecommendation(card, into: store)
+        }
+        let awaitingA = await waitUntilAwaitingCloudChoice(on: controller)
+        XCTAssertEqual(awaitingA?.isAwaitingCloudChoice, true)
+        controller.resolveCloudImportChoice(.downloadFromCloud)
+
+        // Wait until Phase 3C enters streaming preview
+        var enteredStreamingA = false
+        for _ in 0..<200 {
+            if store.streamingImportPreview != nil {
+                enteredStreamingA = true
+                break
+            }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertTrue(enteredStreamingA, "Recommendation import should enter Phase 3C streaming preview")
+
+        store.cancelOngoingImport()
+        XCTAssertTrue(store.switchToProject(projectId: projectBId))
+
+        let resultA = await taskA.value
+        XCTAssertFalse(resultA, "Cancelled streaming recommendation import must return false")
+        XCTAssertEqual(store.snapshot.tripId, projectBId)
+        XCTAssertEqual(store.snapshot.title, "旧作品乙", "Cancelled recommendation must NEVER overwrite another project's title")
+        XCTAssertEqual(store.projectSummaries.first(where: { $0.projectId == projectAId })?.title, "旧作品甲")
+        XCTAssertEqual(store.projectSummaries.first(where: { $0.projectId == projectBId })?.title, "旧作品乙")
+        XCTAssertNil(prefs.existingProjectId(forClusterId: card.id), "Cancelled recommendation must NEVER bind cluster to another project")
+
+        // Sub-case B: `controller.cancelActiveImport()` cancels Phase 3C streaming task too and leaves Project B intact
+        XCTAssertTrue(store.switchToProject(projectId: projectAId))
+        let taskB = Task {
+            await controller.openOrImportRecommendation(card, into: store)
+        }
+        let awaitingB = await waitUntilAwaitingCloudChoice(on: controller)
+        XCTAssertEqual(awaitingB?.isAwaitingCloudChoice, true)
+        controller.resolveCloudImportChoice(.downloadFromCloud)
+
+        var enteredStreamingB = false
+        for _ in 0..<200 {
+            if store.streamingImportPreview != nil {
+                enteredStreamingB = true
+                break
+            }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertTrue(enteredStreamingB)
+
+        controller.cancelActiveImport()
+        store.cancelOngoingImport()
+        XCTAssertTrue(store.switchToProject(projectId: projectBId))
+
+        let resultB = await taskB.value
+        XCTAssertFalse(resultB)
+        XCTAssertEqual(store.snapshot.tripId, projectBId)
+        XCTAssertEqual(store.snapshot.title, "旧作品乙")
+        XCTAssertNil(prefs.existingProjectId(forClusterId: card.id))
+
+        // Sub-case C: Normal uncancelled import still creates the dedicated new project, sets its title, and binds it cleanly
+        provider.onFetchOriginalAsync = nil
+        let taskC = Task {
+            await controller.openOrImportRecommendation(card, into: store)
+        }
+        let awaitingC = await waitUntilAwaitingCloudChoice(on: controller)
+        XCTAssertEqual(awaitingC?.isAwaitingCloudChoice, true)
+        controller.resolveCloudImportChoice(.downloadFromCloud)
+
+        let resultC = await taskC.value
+        XCTAssertTrue(resultC, "Uncancelled recommendation import must still succeed")
+        let createdProjectId = store.snapshot.tripId
+        XCTAssertNotEqual(createdProjectId, projectAId)
+        XCTAssertNotEqual(createdProjectId, projectBId)
+        XCTAssertEqual(store.snapshot.title, card.title)
+        XCTAssertEqual(prefs.existingProjectId(forClusterId: card.id), createdProjectId)
+        XCTAssertEqual(store.projectSummaries.first(where: { $0.projectId == projectBId })?.title, "旧作品乙")
     }
 }

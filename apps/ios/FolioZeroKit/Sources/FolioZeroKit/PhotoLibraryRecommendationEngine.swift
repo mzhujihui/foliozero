@@ -2089,33 +2089,48 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
             )
         }
 
-        let prevProjectId = store.snapshot.tripId
         let importTask = store.startStreamingImport(
             sources: streamingSources,
             createNewProject: true,
             externalFailedCount: unavailableCount
         )
-        await importTask.value
+        let expectedImportEpoch = store.currentImportEpoch
+        let expectedTargetTripId = store.streamingImportPreview?.targetTripId
+        activeImportTask = importTask
+        await withTaskCancellationHandler {
+            await importTask.value
+        } onCancel: {
+            Task { @MainActor [weak store] in
+                guard let store, store.currentImportEpoch == expectedImportEpoch else { return }
+                store.cancelOngoingImport()
+            }
+        }
+        if myImportGen == importGeneration {
+            activeImportTask = nil
+        }
         try? FileManager.default.removeItem(at: probeStagingDir)
 
         guard !Task.isCancelled,
               myImportGen == importGeneration,
-              myPermGen == permissionGeneration
+              myPermGen == permissionGeneration,
+              store.currentImportEpoch == expectedImportEpoch,
+              let targetTripId = expectedTargetTripId,
+              !targetTripId.isEmpty,
+              !store.isViewingEmptyLanding,
+              !store.isReadOnlyDemoSession,
+              store.snapshot.tripId == targetTripId
         else {
             return false
         }
 
-        if !store.isViewingEmptyLanding && !store.isReadOnlyDemoSession && store.snapshot.tripId != prevProjectId {
-            // Write recommended cluster name ONLY to project list title (`snapshot.title`),
-            // never hijacking `narrativeAnchor` so the 3 factual artboard title candidates (OCR / color mark / EXIF) remain intact!
-            store.setProjectTitle(card.title)
-            prefStore.recordImportedProject(clusterId: card.id, projectId: store.snapshot.tripId)
-            if card.totalClusterPhotoCount > targetIds.count {
-                store.setStatusBanner("已从 \(card.totalClusterPhotoCount) 张中精选 \(store.snapshot.frames.count) 张排好")
-            }
-            return true
+        // Write recommended cluster name ONLY to project list title (`snapshot.title`),
+        // never hijacking `narrativeAnchor` so the 3 factual artboard title candidates (OCR / color mark / EXIF) remain intact!
+        store.setProjectTitle(card.title)
+        prefStore.recordImportedProject(clusterId: card.id, projectId: targetTripId)
+        if card.totalClusterPhotoCount > targetIds.count {
+            store.setStatusBanner("已从 \(card.totalClusterPhotoCount) 张中精选 \(store.snapshot.frames.count) 张排好")
         }
-        return false
+        return true
     }
 
     // MARK: - Helpers

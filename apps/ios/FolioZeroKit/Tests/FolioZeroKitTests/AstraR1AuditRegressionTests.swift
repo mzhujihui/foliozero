@@ -806,6 +806,128 @@ final class AstraR1AuditRegressionTests: XCTestCase {
         XCTAssertEqual(Set(bodyTokens), Set([tokenB, tokenC, tokenD]))
     }
 
+    // MARK: - Codex R1 P1-②: Non-Original Film Preset + Exposure Adjustment Persists & Syncs Whole Group
+
+    @MainActor
+    func testCodexR1_P1_2_NonOriginalPresetWithExposureEditPersistsAndSyncsWholeGroup() throws {
+        // 1. Unit-check `matchedPreset(isMonochrome:requireNeutralExposure:)`
+        let kyotoPlusEv = ManualGrade(
+            tempDeltaK: ManualGrade.kyotoGold.tempDeltaK,
+            contrast: ManualGrade.kyotoGold.contrast,
+            fade: ManualGrade.kyotoGold.fade,
+            grain: ManualGrade.kyotoGold.grain,
+            exposureEv: 0.65
+        )
+        let monoMinusEv = ManualGrade(
+            tempDeltaK: ManualGrade.silverMonoBase.tempDeltaK,
+            contrast: ManualGrade.silverMonoBase.contrast,
+            fade: ManualGrade.silverMonoBase.fade,
+            grain: ManualGrade.silverMonoBase.grain,
+            exposureEv: -0.50
+        )
+
+        XCTAssertEqual(ManualGrade.kyotoGold.matchedPreset(isMonochrome: false), .kyotoGold)
+        XCTAssertEqual(ManualGrade.silverMonoBase.matchedPreset(isMonochrome: true), .silverMono)
+        XCTAssertNil(
+            kyotoPlusEv.matchedPreset(isMonochrome: false),
+            "Non-original preset with non-zero exposure must NOT match pure preset under default requireNeutralExposure"
+        )
+        XCTAssertNil(
+            monoMinusEv.matchedPreset(isMonochrome: true),
+            "Silver monochrome preset with non-zero exposure must NOT match pure preset under default requireNeutralExposure"
+        )
+        XCTAssertEqual(
+            kyotoPlusEv.matchedPreset(isMonochrome: false, requireNeutralExposure: false),
+            .kyotoGold,
+            "Display helper with requireNeutralExposure=false still identifies base film family"
+        )
+
+        // 2. End-to-end Darkroom deck commit with `applyToWholeGroup: true` persists and syncs new exposure
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZeroCodexR1_P1_2-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let storageURL = tmpDir.appendingPathComponent("snapshot.json")
+        let store = SurfaceStore(storageURL: storageURL)
+
+        let (rawFrames, meta, _) = makeFramesAndImages(prefix: "r1_p1_2_ev", count: 4)
+        var frames = rawFrames
+        frames[0].sceneCategory = .daylight
+        frames[1].sceneCategory = .daylight
+        frames[2].sceneCategory = .goldenHour
+        frames[3].sceneCategory = .portrait
+
+        let refToken = frames[0].assetToken
+        let sameLightToken = frames[1].assetToken
+        let crossLightToken = frames[2].assetToken
+        let portraitToken = frames[3].assetToken
+
+        store.snapshot = FolioSnapshot(
+            tripId: "trip_codex_r1_p1_2",
+            title: "暖阳叠加曝光",
+            publishMode: .xiaohongshuCarousel,
+            frames: frames,
+            frameLocalMetadata: meta,
+            issueNumber: 16
+        )
+        store.isViewingEmptyLanding = false
+        store.isReadOnlyDemoSession = false
+
+        // A. Select non-original preset `.kyotoGold` + dial exposure `+0.65` -> Done (applyToWholeGroup: true)
+        let syncedCount = store.commitDarkroomDeckChanges(
+            referenceToken: refToken,
+            baselineGrade: nil,
+            draftGrade: kyotoPlusEv,
+            isMonochrome: false,
+            applyToWholeGroup: true
+        )
+        XCTAssertEqual(syncedCount, 2, "Daylight + goldenHour targets should sync while portrait stays protected")
+
+        let refGradeAfter = try XCTUnwrap(store.snapshot.frames.first(where: { $0.assetToken == refToken })?.manualGrade)
+        let sameGradeAfter = try XCTUnwrap(store.snapshot.frames.first(where: { $0.assetToken == sameLightToken })?.manualGrade)
+        let crossGradeAfter = try XCTUnwrap(store.snapshot.frames.first(where: { $0.assetToken == crossLightToken })?.manualGrade)
+        let portraitGradeAfter = store.snapshot.frames.first(where: { $0.assetToken == portraitToken })?.manualGrade
+
+        XCTAssertEqual(refGradeAfter.tempDeltaK, ManualGrade.kyotoGold.tempDeltaK)
+        XCTAssertEqual(refGradeAfter.exposureEv ?? 0, 0.65, accuracy: 0.001, "Reference frame must keep new exposure")
+        XCTAssertEqual(sameGradeAfter.exposureEv ?? 0, 0.65, accuracy: 0.001, "Same-lighting group target must sync new exposure")
+        XCTAssertEqual(crossGradeAfter.exposureEv ?? 0, 0.55, accuracy: 0.001, "Cross-lighting group target must sync damped exposure")
+        XCTAssertNil(portraitGradeAfter, "Portrait frame must remain auto-protected")
+        XCTAssertEqual(store.snapshot.gradeStrategy?.referenceGrade.exposureEv ?? 0, 0.65, accuracy: 0.001)
+        XCTAssertEqual(store.snapshot.activeOneTapPreset, .kyotoGold, "Main-canvas active film family should still identify kyotoGold")
+
+        // Verify persistence to disk (reload fresh SurfaceStore)
+        let reloaded = SurfaceStore(storageURL: storageURL)
+        let reloadedRef = try XCTUnwrap(reloaded.snapshot.frames.first(where: { $0.assetToken == refToken })?.manualGrade)
+        let reloadedSame = try XCTUnwrap(reloaded.snapshot.frames.first(where: { $0.assetToken == sameLightToken })?.manualGrade)
+        XCTAssertEqual(reloadedRef.exposureEv ?? 0, 0.65, accuracy: 0.001, "Persisted snapshot must retain reference exposure")
+        XCTAssertEqual(reloadedSame.exposureEv ?? 0, 0.65, accuracy: 0.001, "Persisted snapshot must retain synced target exposure")
+
+        // B. Monochrome preset `.silverMono` + exposure `-0.50` -> Done (applyToWholeGroup: true)
+        _ = store.commitDarkroomDeckChanges(
+            referenceToken: refToken,
+            baselineGrade: refGradeAfter,
+            draftGrade: monoMinusEv,
+            isMonochrome: true,
+            applyToWholeGroup: true
+        )
+        XCTAssertTrue(store.isMonochrome(assetToken: refToken))
+        XCTAssertTrue(store.isMonochrome(assetToken: sameLightToken))
+        XCTAssertEqual(store.snapshot.frames.first(where: { $0.assetToken == refToken })?.manualGrade?.exposureEv ?? 0, -0.50, accuracy: 0.001)
+        XCTAssertEqual(store.snapshot.frames.first(where: { $0.assetToken == sameLightToken })?.manualGrade?.exposureEv ?? 0, -0.50, accuracy: 0.001)
+
+        // C. Reset exposure back to 0 (`nil`) while staying on `.kyotoGold` -> must clear old exposure instead of keeping stale value!
+        let preResetRef = store.snapshot.frames.first(where: { $0.assetToken == refToken })?.manualGrade
+        _ = store.commitDarkroomDeckChanges(
+            referenceToken: refToken,
+            baselineGrade: preResetRef,
+            draftGrade: .kyotoGold,
+            isMonochrome: false,
+            applyToWholeGroup: true
+        )
+        XCTAssertNil(store.snapshot.frames.first(where: { $0.assetToken == refToken })?.manualGrade?.exposureEv, "Resetting exposure to 0 on preset must clear old exposure")
+        XCTAssertNil(store.snapshot.frames.first(where: { $0.assetToken == sameLightToken })?.manualGrade?.exposureEv, "Resetting exposure to 0 must sync cleared exposure to group")
+    }
+
     private func occurrences(of needle: String, in haystack: String) -> Int {
         guard !needle.isEmpty else { return 0 }
         var count = 0

@@ -454,6 +454,7 @@ public struct FolioZeroRootView: View {
                             lastOpenedProjectId: lastOpenedGalleryProjectId,
                             frozenOrderDuringReturn: frozenGalleryOrderDuringReturn,
                             onOpenProject: { projectId in
+                                guard !isImportInProgress else { return }
                                 lastOpenedGalleryProjectId = projectId
                                 galleryOrderSnapshotBeforeOpen = store.projectSummaries
                                 frozenGalleryOrderDuringReturn = nil
@@ -466,6 +467,7 @@ public struct FolioZeroRootView: View {
                                 sharePersistedProjectFromWall(projectId: projectId)
                             },
                             onDeleteProject: { projectId in
+                                guard !isImportInProgress else { return }
                                 if lastOpenedGalleryProjectId == projectId {
                                     lastOpenedGalleryProjectId = nil
                                     galleryOrderSnapshotBeforeOpen = nil
@@ -473,12 +475,14 @@ public struct FolioZeroRootView: View {
                                 _ = store.deleteProject(projectId: projectId)
                             },
                             onOpenNewPhotoPicker: {
+                                guard !isImportInProgress else { return }
                                 lastOpenedGalleryProjectId = nil
                                 galleryOrderSnapshotBeforeOpen = nil
                                 pendingShowcasePreferredPack = nil
                                 openPhotoPicker(createNewProject: true)
                             },
                             onSelectRecommendation: { card in
+                                guard !isImportInProgress else { return }
                                 lastOpenedGalleryProjectId = nil
                                 galleryOrderSnapshotBeforeOpen = nil
                                 triggerRecommendationImport(card)
@@ -498,6 +502,7 @@ public struct FolioZeroRootView: View {
                                 activeHonestSample = sample
                             },
                             onUseHonestSampleStyle: { sample, entry in
+                                guard !isImportInProgress else { return }
                                 lastOpenedGalleryProjectId = nil
                                 galleryOrderSnapshotBeforeOpen = nil
                                 pendingShowcasePreferredPack = FolioHonestFirstLaunchSample.resolvedStylePack(
@@ -515,6 +520,7 @@ public struct FolioZeroRootView: View {
                                 showPrivacySheet = true
                             },
                             onOpenDemoShowcase: {
+                                guard !isImportInProgress else { return }
                                 lastOpenedGalleryProjectId = nil
                                 galleryOrderSnapshotBeforeOpen = nil
                                 isShowingContactSheet = false
@@ -525,8 +531,8 @@ public struct FolioZeroRootView: View {
                         )
                         .scaleEffect(isOnGalleryWall ? 1.0 : (reduceMotion ? 1.0 : (0.96 + stageEdgeBackProgress * 0.04)))
                         .opacity(isOnGalleryWall ? 1.0 : min(1.0, Double(stageEdgeBackProgress) * 1.15))
-                        .allowsHitTesting(isOnGalleryWall)
-                        .accessibilityHidden(!isOnGalleryWall)
+                        .allowsHitTesting(isOnGalleryWall && !isImportInProgress)
+                        .accessibilityHidden(!isOnGalleryWall || isImportInProgress)
 
                         if !isOnGalleryWall {
                             mainWorkspaceView(metrics: metrics, viewportHeight: rootGeo.size.height)
@@ -555,13 +561,10 @@ public struct FolioZeroRootView: View {
                             recommendationController.resolveCloudImportChoice(.localOnly)
                         },
                         onCancel: {
-                            recommendationImportTask?.cancel()
-                            recommendationImportTask = nil
-                            recommendationController.cancelActiveImport()
-                            store.cancelOngoingImport()
+                            cancelAllOngoingImports()
                         }
                     )
-                } else if store.isBusy || isSavingExport {
+                } else if isSavingExport || (store.isBusy && store.streamingImportPreview == nil) {
                     busyOverlay
                 } else if isRelayoutRunning {
                     HStack(spacing: 10) {

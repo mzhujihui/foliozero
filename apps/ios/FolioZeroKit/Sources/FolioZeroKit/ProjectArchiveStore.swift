@@ -620,7 +620,10 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
             return .original
         }
         let mono = monochromeAssets.contains(ref)
-        if let matched = (frame.manualGrade ?? .neutral).matchedPreset(isMonochrome: mono) {
+        if let matched = (frame.manualGrade ?? .neutral).matchedPreset(
+            isMonochrome: mono,
+            requireNeutralExposure: false
+        ) {
             return matched
         }
         return mono ? .silverMono : .original

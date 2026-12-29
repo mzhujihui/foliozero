@@ -133,6 +133,7 @@ public struct DeckSeamlessFlipPreviewView: View {
     public let onRequestShareWholeBook: ((DeckFlipShareRequest) -> Void)?
 
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.scenePhase) private var scenePhase
@@ -442,7 +443,7 @@ public struct DeckSeamlessFlipPreviewView: View {
                 // 4. Minimal Floating Top & Bottom HUD inside Safe Area (hiding HUD NEVER shifts page layout!)
                 if zoomTarget == nil {
                     VStack(spacing: 0) {
-                        topHUD
+                        topHUD(viewportWidth: safeSize.width)
                             .padding(.horizontal, FolioChromeLayout.horizontalPadding)
                             .padding(.top, 6)
                             .padding(.bottom, 16)
@@ -595,13 +596,18 @@ public struct DeckSeamlessFlipPreviewView: View {
 
     // MARK: - Minimal Frameless Top HUD (Single-Row Monospaced Page Readout + Restrained Actions + Close)
 
-    private var topHUD: some View {
-        HStack(spacing: 12) {
+    private func topHUD(viewportWidth: CGFloat) -> some View {
+        let useCompactPanoramaButton = dynamicTypeSize >= .xLarge
+            || viewportWidth < 360
+            || (isPanoramicMode && viewportWidth < 390 && dynamicTypeSize > .large)
+
+        return HStack(spacing: useCompactPanoramaButton ? 6 : 10) {
             HStack(spacing: 6) {
                 if isSpreadActive {
                     Circle()
                         .fill(hudCopper)
                         .frame(width: 4.5, height: 4.5)
+                        .fixedSize()
                 }
                 Text(displayReadout)
                     .font(FolioType.monoSemibold)
@@ -609,10 +615,12 @@ public struct DeckSeamlessFlipPreviewView: View {
                     .monospacedDigit()
                     .foregroundStyle(isSpreadActive ? hudCopper : hudPrimaryInk)
                     .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .minimumScaleFactor(0.75)
+                    .truncationMode(.tail)
             }
             .shadow(color: Color.black.opacity(0.65), radius: 4, y: 1)
             .frame(minHeight: 44, alignment: .leading)
+            .layoutPriority(0)
             .accessibilityLabel("当前页 \(displayReadout)")
             .accessibilityIdentifier("seamless_flip_page_readout")
 
@@ -629,21 +637,31 @@ public struct DeckSeamlessFlipPreviewView: View {
                         scheduleHUDAutoFade()
                     }
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: isPanoramicMode ? "book.closed" : "rectangle.split.2x1")
-                            .font(.system(size: 12, weight: .medium))
-                        Text(isPanoramicMode ? "返回阅读" : "整幅")
-                            .font(FolioType.labelSemibold)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+                    Group {
+                        if useCompactPanoramaButton {
+                            Image(systemName: isPanoramicMode ? "book.closed" : "rectangle.split.2x1")
+                                .font(.system(size: 14, weight: .medium))
+                                .frame(width: 40, height: 44)
+                        } else {
+                            HStack(spacing: 4) {
+                                Image(systemName: isPanoramicMode ? "book.closed" : "rectangle.split.2x1")
+                                    .font(.system(size: 12, weight: .medium))
+                                Text(isPanoramicMode ? "返回阅读" : "整幅")
+                                    .font(FolioType.labelSemibold)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                            }
+                            .padding(.horizontal, 4)
+                            .frame(minHeight: 44)
+                        }
                     }
                     .foregroundStyle(isPanoramicMode ? hudCopper : hudPrimaryInk.opacity(0.92))
                     .shadow(color: Color.black.opacity(0.65), radius: 4, y: 1)
-                    .padding(.horizontal, 4)
-                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .layoutPriority(1)
+                .accessibilityLabel(isPanoramicMode ? "返回阅读" : "查看整幅跨页")
                 .accessibilityIdentifier("seamless_flip_panorama_toggle")
             }
 
@@ -664,6 +682,8 @@ public struct DeckSeamlessFlipPreviewView: View {
                         .frame(width: 40, height: 44)
                         .contentShape(Rectangle())
                 }
+                .fixedSize()
+                .layoutPriority(2)
                 .accessibilityLabel("更多操作")
                 .accessibilityIdentifier("seamless_flip_more_menu")
             }
@@ -679,6 +699,8 @@ public struct DeckSeamlessFlipPreviewView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .fixedSize()
+            .layoutPriority(3)
             .accessibilityLabel("关闭只读试翻，返回原页")
             .accessibilityIdentifier("seamless_flip_close_button")
         }

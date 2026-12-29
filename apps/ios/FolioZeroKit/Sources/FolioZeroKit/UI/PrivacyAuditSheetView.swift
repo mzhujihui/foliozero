@@ -31,7 +31,9 @@ public struct PrivacyAuditSheetView: View {
     @State private var activeTab: Tab
     @State private var showFrameAuditDrawer: Bool = false
     @State private var showCulledDescriptions: Bool = false
+    #if DEBUG
     @State private var showAllSerializedFields: Bool = false
+    #endif
     @State private var showEligibleCullManager: Bool = false
     @State private var showDeveloperOptions: Bool = false
     @State private var devVersionTapCount: Int = 0
@@ -737,7 +739,8 @@ public struct PrivacyAuditSheetView: View {
                 }
             }
 
-            // Full serialized fields inspector
+            #if DEBUG
+            // Full serialized fields inspector (DEBUG builds only; never expose raw JSON to consumer Release builds)
             VStack(alignment: .leading, spacing: 8) {
                 Button {
                     withAnimation(.easeOut(duration: 0.18)) {
@@ -773,6 +776,7 @@ public struct PrivacyAuditSheetView: View {
                     )
                 }
             }
+            #endif
         }
     }
 
@@ -1422,6 +1426,7 @@ public struct PrivacyAuditSheetView: View {
         return raw
     }
 
+    #if DEBUG
     private func prettyJSONString(from data: Data) -> String? {
         guard let obj = try? JSONSerialization.jsonObject(with: data),
               let pretty = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
@@ -1431,6 +1436,7 @@ public struct PrivacyAuditSheetView: View {
         }
         return str
     }
+    #endif
 }
 
 // MARK: - Un-graded Original Thumbnail with Accurate Saliency Box Mapping
