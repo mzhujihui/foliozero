@@ -167,14 +167,14 @@ final class Step1EditorialIdentityTests: XCTestCase {
     // MARK: - 2. Persistent Sequential Issue Number Counter
 
     @MainActor
-    func testSequentialIssueNumbersPersistAcrossStoreRestarts() {
+    func testSequentialIssueNumbersPersistAcrossStoreRestarts() throws {
         let tmpDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("FolioZeroStep1IssueTests-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tmpDir) }
 
-        let n1 = ProjectArchiveStore.allocateNextIssueNumber(in: tmpDir)
-        let n2 = ProjectArchiveStore.allocateNextIssueNumber(in: tmpDir)
-        let n3 = ProjectArchiveStore.allocateNextIssueNumber(in: tmpDir)
+        let n1 = try ProjectArchiveStore.allocateNextIssueNumber(in: tmpDir)
+        let n2 = try ProjectArchiveStore.allocateNextIssueNumber(in: tmpDir)
+        let n3 = try ProjectArchiveStore.allocateNextIssueNumber(in: tmpDir)
         XCTAssertEqual(n1, 1)
         XCTAssertEqual(n2, 2)
         XCTAssertEqual(n3, 3)

@@ -698,7 +698,13 @@ extension SurfaceStore {
                 // Each issue uses the collection's own dominant pigment (`initialPalette`) as its period accent color.
                 let initialStylePack = FolioStylePack.inferred(from: sceneDetection.recommendedLayout)
                 let initialLayoutKind = initialStylePack.primaryLayout
-                let nextIssueNumber = self.allocateNextIssueNumber()
+                let nextIssueNumber: Int?
+                do {
+                    nextIssueNumber = try self.allocateNextIssueNumber()
+                } catch {
+                    nextIssueNumber = nil
+                    self.statusBanner = error.localizedDescription
+                }
                 let initialCarouselOrder: [String] = {
                     guard eligibleImported.count > RealPhotoArtboardEngine.offlineDeckMaxPhotoCount else {
                         return []

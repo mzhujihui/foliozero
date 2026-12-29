@@ -113,6 +113,20 @@ public struct SavedExportRecord: Sendable, Equatable {
     }
 }
 
+/// Exact export / publish endpoint action so in-place retry re-runs the failed action verbatim.
+public enum ExportActionKind: Sendable, Equatable {
+    /// Direct share (WeChat merged wide spread `.spreadMerged` or split `.carouselSplit`).
+    case directShare(deckShareMode: DeckShareLayoutMode)
+    /// Save current publish mode artifact to Photos (Xiaohongshu split pages / poster / grid / long-form).
+    case saveToPhotos(forceRepeatWrite: Bool)
+    /// 4-second darkroom reveal & book-flip MP4 export.
+    case revealVideo
+    /// Save already-rendered 4-second reveal MP4 to Photos library.
+    case saveRevealVideoToPhotos
+    /// 300dpi A5 + 3mm bleed print-ready PDF export.
+    case printPDF
+}
+
 /// Separates "already saved to Photos library" from "temporary share files still exist on disk".
 public enum SaveExportDecision: Sendable, Equatable {
     /// Already saved and temporary files are still intact on disk -> show completion / share directly without writing Photos again.
@@ -201,10 +215,14 @@ extension SurfaceStore {
 
     /// Starts a new export task and IMMEDIATELY clears any previous pending share bundle and error state
     /// so a failed render on Project B can NEVER expose or share stale files from Project A.
-    public func beginExportTask() -> (taskID: UUID, binding: ExportBindingKey) {
+    public func beginExportTask(
+        action: ExportActionKind = .saveToPhotos(forceRepeatWrite: false)
+    ) -> (taskID: UUID, binding: ExportBindingKey) {
         let taskID = UUID()
         let binding = currentExportBindingKey
         activeExportTaskID = taskID
+        activeExportAction = action
+        lastFailedExportAction = nil
         pendingShareBundle = nil
         exportFailureMessage = nil
         exportPermissionDenied = false
@@ -215,6 +233,8 @@ extension SurfaceStore {
     /// Clears transient pending share bundle and error alerts on project/mode/revision switch.
     public func invalidateTransientExportState() {
         activeExportTaskID = nil
+        activeExportAction = nil
+        lastFailedExportAction = nil
         pendingShareBundle = nil
         exportFailureMessage = nil
         exportPermissionDenied = false
@@ -234,21 +254,25 @@ extension SurfaceStore {
         }
         pendingShareBundle = bundle
         exportFailureMessage = nil
+        lastFailedExportAction = nil
         return true
     }
 
     /// Records render/write failure for the active task and guarantees `pendingShareBundle` is wiped if render failed.
+    /// Captures `lastFailedExportAction` so in-place retry re-runs the exact failed export endpoint.
     public func recordExportFailure(forTaskID taskID: UUID, message: String, clearPendingBundle: Bool = true) {
         guard activeExportTaskID == taskID else { return }
         if clearPendingBundle {
             pendingShareBundle = nil
         }
+        lastFailedExportAction = activeExportAction
         exportFailureMessage = message
     }
 
     /// Records Photos permission denied/restricted for the active task (only preserves bundle if it belongs to this exact task).
     public func recordExportPermissionOutcome(forTaskID taskID: UUID, denied: Bool, restrictedMessage: String?) {
         guard activeExportTaskID == taskID else { return }
+        lastFailedExportAction = activeExportAction
         exportPermissionDenied = denied
         exportPermissionRestrictedMessage = restrictedMessage
     }
@@ -320,6 +344,7 @@ extension SurfaceStore {
         else {
             return
         }
+        lastFailedExportAction = nil
         lastSavedExport = SavedExportRecord(
             projectId: existing.projectId,
             projectRevision: existing.projectRevision,
@@ -397,6 +422,7 @@ extension SurfaceStore {
         else {
             return
         }
+        lastFailedExportAction = nil
         lastSavedExport = SavedExportRecord(
             projectId: targetBinding.projectId,
             projectRevision: targetBinding.projectRevision,

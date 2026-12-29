@@ -55,6 +55,8 @@ public enum FolioRevealVideoExporter {
 
     public enum ExportError: LocalizedError, Sendable {
         case noRenderablePages
+        case missingPhotoAsset(Int)
+        case pageRenderFailed(Int)
         case writerSetupFailed(String)
         case pixelBufferPoolUnavailable
         case frameAppendFailed(String)
@@ -64,6 +66,10 @@ public enum FolioRevealVideoExporter {
             switch self {
             case .noRenderablePages:
                 return "当前作品暂时无法生成短视频画面，请确认照片可读取后重试。"
+            case .missingPhotoAsset(let pageNumber):
+                return "第 \(pageNumber) 页存在缺失或无法解码的原图，已中止导出 4 秒短片。"
+            case .pageRenderFailed(let pageNumber):
+                return "第 \(pageNumber) 页严格渲染失败，已中止导出 4 秒短片。"
             case .writerSetupFailed(let reason):
                 return "短视频编码器初始化失败：\(reason)"
             case .pixelBufferPoolUnavailable:
@@ -101,13 +107,18 @@ public enum FolioRevealVideoExporter {
     ) async throws -> ExportResult {
         _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
 
+        try Task.checkCancellation()
+
         let storyboard = try buildStoryboardAssets(
             from: snapshot,
             assetStore: assetStore,
             imageProvider: imageProvider
         )
 
+        try Task.checkCancellation()
+
         let destinationURL: URL
+        let createdTempDir: URL?
         if let outputURL {
             try FileManager.default.createDirectory(
                 at: outputURL.deletingLastPathComponent(),
@@ -117,6 +128,7 @@ public enum FolioRevealVideoExporter {
                 try FileManager.default.removeItem(at: outputURL)
             }
             destinationURL = outputURL
+            createdTempDir = nil
         } else {
             let dir = FileManager.default.temporaryDirectory
                 .appendingPathComponent("FolioZeroExports", isDirectory: true)
@@ -124,13 +136,29 @@ public enum FolioRevealVideoExporter {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let issueSlug = (snapshot.issueNumber.map { String(format: "no%03d", $0) }) ?? "edition"
             destinationURL = dir.appendingPathComponent("foliozero-reveal-\(issueSlug).mp4")
+            createdTempDir = dir
+        }
+
+        func removeTemporaryArtifacts() {
+            try? FileManager.default.removeItem(at: destinationURL)
+            if let createdTempDir {
+                try? FileManager.default.removeItem(at: createdTempDir)
+            }
         }
 
         let writer: AVAssetWriter
         do {
             writer = try AVAssetWriter(outputURL: destinationURL, fileType: .mp4)
         } catch {
+            removeTemporaryArtifacts()
             throw ExportError.writerSetupFailed(error.localizedDescription)
+        }
+
+        func abortWriterAndCleanUp() {
+            if writer.status == .writing {
+                writer.cancelWriting()
+            }
+            removeTemporaryArtifacts()
         }
 
         let videoSettings: [String: Any] = [
@@ -166,107 +194,128 @@ public enum FolioRevealVideoExporter {
         )
 
         guard writer.canAdd(writerInput) else {
+            removeTemporaryArtifacts()
             throw ExportError.writerSetupFailed("无法挂载视频输入轨道")
         }
         writer.add(writerInput)
 
+        guard !Task.isCancelled else {
+            removeTemporaryArtifacts()
+            throw CancellationError()
+        }
+
         guard writer.startWriting() else {
+            removeTemporaryArtifacts()
             throw ExportError.writerSetupFailed(writer.error?.localizedDescription ?? "无法开始写入")
         }
         writer.startSession(atSourceTime: .zero)
 
-        guard let pool = adaptor.pixelBufferPool else {
-            writer.cancelWriting()
-            throw ExportError.pixelBufferPoolUnavailable
-        }
-
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
         let totalFrames = configuration.totalFrames
         let fps = configuration.fps
 
-        for frameIdx in 0..<totalFrames {
-            try Task.checkCancellation()
+        do {
+            guard let pool = adaptor.pixelBufferPool else {
+                throw ExportError.pixelBufferPoolUnavailable
+            }
 
-            var waitSpins = 0
-            while !writerInput.isReadyForMoreMediaData {
+            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+
+            for frameIdx in 0..<totalFrames {
                 try Task.checkCancellation()
-                if writer.status == .failed || writer.status == .cancelled {
-                    throw ExportError.frameAppendFailed(writer.error?.localizedDescription ?? "编码器中断")
+
+                var waitSpins = 0
+                while !writerInput.isReadyForMoreMediaData {
+                    try Task.checkCancellation()
+                    if writer.status == .failed || writer.status == .cancelled {
+                        throw ExportError.frameAppendFailed(writer.error?.localizedDescription ?? "编码器中断")
+                    }
+                    waitSpins += 1
+                    if waitSpins > 2500 {
+                        throw ExportError.frameAppendFailed("视频编码器等待超时")
+                    }
+                    try await Task.sleep(nanoseconds: 4_000_000)
                 }
-                waitSpins += 1
-                if waitSpins > 2500 {
-                    writer.cancelWriting()
-                    throw ExportError.frameAppendFailed("视频编码器等待超时")
+
+                try Task.checkCancellation()
+
+                let appendError: ExportError? = autoreleasepool {
+                    var pixelBufferOpt: CVPixelBuffer?
+                    let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pixelBufferOpt)
+                    guard status == kCVReturnSuccess, let pixelBuffer = pixelBufferOpt else {
+                        return .pixelBufferPoolUnavailable
+                    }
+
+                    CVPixelBufferLockBaseAddress(pixelBuffer, [])
+                    defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
+
+                    guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else {
+                        return .frameAppendFailed("帧缓冲区地址为空")
+                    }
+
+                    let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+                    guard let ctx = CGContext(
+                        data: baseAddress,
+                        width: configuration.width,
+                        height: configuration.height,
+                        bitsPerComponent: 8,
+                        bytesPerRow: bytesPerRow,
+                        space: colorSpace,
+                        bitmapInfo: bitmapInfo.rawValue
+                    ) else {
+                        return .frameAppendFailed("无法创建帧绘制上下文")
+                    }
+
+                    ctx.interpolationQuality = .high
+                    ctx.setAllowsAntialiasing(true)
+                    ctx.setShouldAntialias(true)
+                    ctx.setAllowsFontSmoothing(true)
+                    ctx.setShouldSmoothFonts(true)
+
+                    let timeSeconds = Double(frameIdx) / Double(fps)
+                    drawFrame(
+                        in: ctx,
+                        size: CGSize(width: configuration.width, height: configuration.height),
+                        time: timeSeconds,
+                        duration: configuration.durationSeconds,
+                        storyboard: storyboard,
+                        colorSpace: colorSpace
+                    )
+
+                    let presentationTime = CMTime(value: CMTimeValue(frameIdx), timescale: fps)
+                    if !adaptor.append(pixelBuffer, withPresentationTime: presentationTime) {
+                        return .frameAppendFailed(writer.error?.localizedDescription ?? "append 返回 false")
+                    }
+                    return nil
                 }
-                try await Task.sleep(nanoseconds: 4_000_000)
+
+                if let appendError {
+                    throw appendError
+                }
             }
 
-            let appendError: ExportError? = autoreleasepool {
-                var pixelBufferOpt: CVPixelBuffer?
-                let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pixelBufferOpt)
-                guard status == kCVReturnSuccess, let pixelBuffer = pixelBufferOpt else {
-                    return .pixelBufferPoolUnavailable
-                }
+            try Task.checkCancellation()
+            writerInput.markAsFinished()
+            await writer.finishWriting()
 
-                CVPixelBufferLockBaseAddress(pixelBuffer, [])
-                defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
-
-                guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else {
-                    return .frameAppendFailed("帧缓冲区地址为空")
-                }
-
-                let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-                guard let ctx = CGContext(
-                    data: baseAddress,
-                    width: configuration.width,
-                    height: configuration.height,
-                    bitsPerComponent: 8,
-                    bytesPerRow: bytesPerRow,
-                    space: colorSpace,
-                    bitmapInfo: bitmapInfo.rawValue
-                ) else {
-                    return .frameAppendFailed("无法创建帧绘制上下文")
-                }
-
-                ctx.interpolationQuality = .high
-                ctx.setAllowsAntialiasing(true)
-                ctx.setShouldAntialias(true)
-                ctx.setAllowsFontSmoothing(true)
-                ctx.setShouldSmoothFonts(true)
-
-                let timeSeconds = Double(frameIdx) / Double(fps)
-                drawFrame(
-                    in: ctx,
-                    size: CGSize(width: configuration.width, height: configuration.height),
-                    time: timeSeconds,
-                    duration: configuration.durationSeconds,
-                    storyboard: storyboard,
-                    colorSpace: colorSpace
-                )
-
-                let presentationTime = CMTime(value: CMTimeValue(frameIdx), timescale: fps)
-                if !adaptor.append(pixelBuffer, withPresentationTime: presentationTime) {
-                    return .frameAppendFailed(writer.error?.localizedDescription ?? "append 返回 false")
-                }
-                return nil
+            if Task.isCancelled {
+                throw CancellationError()
             }
 
-            if let appendError {
-                writer.cancelWriting()
-                throw appendError
+            guard writer.status == .completed else {
+                throw ExportError.finishWritingFailed(writer.error?.localizedDescription ?? "状态异常(\(writer.status.rawValue))")
             }
-        }
-
-        writerInput.markAsFinished()
-        await writer.finishWriting()
-
-        guard writer.status == .completed else {
-            throw ExportError.finishWritingFailed(writer.error?.localizedDescription ?? "状态异常(\(writer.status.rawValue))")
+        } catch {
+            abortWriterAndCleanUp()
+            throw error
         }
 
         let attrs = try? FileManager.default.attributesOfItem(atPath: destinationURL.path)
         let sizeBytes = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+        guard sizeBytes > 0 else {
+            removeTemporaryArtifacts()
+            throw ExportError.finishWritingFailed("生成的短视频文件为空")
+        }
 
         return ExportResult(
             fileURL: destinationURL,
@@ -288,8 +337,7 @@ public enum FolioRevealVideoExporter {
     ) throws -> StoryboardAssets {
         let draft = snapshot.resolvedArtboardDraft()
         let pack = draft.stylePack ?? FolioStylePack.inferred(from: draft.layoutKind)
-        let issueNumber = max(1, snapshot.issueNumber ?? 1)
-        let issueLabel = String(format: "No.%03d", issueNumber)
+        let issueLabel = snapshot.formattedIssueNumber
         let resolvedTitle: String = {
             let custom = draft.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !custom.isEmpty { return custom }
@@ -299,27 +347,41 @@ public enum FolioRevealVideoExporter {
             return snapTitle.isEmpty ? "零印私人画刊" : snapTitle
         }()
 
-        // Prefer multi-page deck outputs when available (either active carousel mode or >=5 eligible photos)
-        let deckOutputs: [RealPhotoArtboardOutput]? = {
-            if let existing = RealPhotoArtboardEngine.buildDeckOutputs(
-                from: snapshot,
+        // Strictly respect current publishMode & active selection (single-poster mode never pulls unselected pool photos)
+        let resolvedScope = RealPhotoArtboardEngine.resolvePublishScopedOutputs(
+            from: snapshot,
+            assetStore: assetStore,
+            imageProvider: imageProvider
+        )
+        let outputs = resolvedScope.outputs
+        guard !outputs.isEmpty else {
+            throw ExportError.noRenderablePages
+        }
+
+        // Pre-verify every photo referenced across the active pages is readable & decodable (never draw X placeholder!)
+        for (idx, pageOut) in outputs.enumerated() {
+            if hasMissingOrUndecodablePhoto(
+                in: pageOut.document.nodes,
                 assetStore: assetStore,
                 imageProvider: imageProvider
-            ), !existing.isEmpty {
-                return existing
+            ) {
+                throw ExportError.missingPhotoAsset(idx + 1)
             }
-            return nil
-        }()
+        }
 
-        if let outputs = deckOutputs, !outputs.isEmpty {
+        if resolvedScope.isMultiPageDeck {
             let contactItems = RealPhotoArtboardEngine.buildContactSheetItems(from: outputs)
 
-            // 1. Cover page (index 0)
-            guard let coverCG = renderOutput(outputs[0], scale: 1.0, assetStore: assetStore, imageProvider: imageProvider) else {
-                throw ExportError.noRenderablePages
-            }
+            // 1. Cover page (index 0) — strict render only
+            let coverCG = try renderOutputStrict(
+                outputs[0],
+                pageNumber: 1,
+                scale: 1.0,
+                assetStore: assetStore,
+                imageProvider: imageProvider
+            )
 
-            // 2. Colophon page (last page if colophon)
+            // 2. Colophon page (last page if colophon) — strict render if present
             var colophonCG: CGImage?
             var colophonIdx: Int?
             if let lastIdx = outputs.indices.last,
@@ -327,7 +389,13 @@ public enum FolioRevealVideoExporter {
                 || outputs[lastIdx].document.id.contains("_colophon_")
             {
                 colophonIdx = lastIdx
-                colophonCG = renderOutput(outputs[lastIdx], scale: 1.0, assetStore: assetStore, imageProvider: imageProvider)
+                colophonCG = try renderOutputStrict(
+                    outputs[lastIdx],
+                    pageNumber: lastIdx + 1,
+                    scale: 1.0,
+                    assetStore: assetStore,
+                    imageProvider: imageProvider
+                )
             }
 
             // 3. Best spread (prefer real cross-spread pair; otherwise compose 2 interior pages side-by-side with spine shadow)
@@ -338,15 +406,29 @@ public enum FolioRevealVideoExporter {
 
             for item in contactItems {
                 if case .crossSpreadPair(let leftIdx, let rightIdx, _) = item,
-                   leftIdx < outputs.count, rightIdx < outputs.count,
-                   let leftImg = renderOutput(outputs[leftIdx], scale: 1.0, assetStore: assetStore, imageProvider: imageProvider),
-                   let rightImg = renderOutput(outputs[rightIdx], scale: 1.0, assetStore: assetStore, imageProvider: imageProvider),
-                   let merged = ArtboardNativeRenderer.shared.composeCrossSpreadImage(
-                       left: leftImg,
-                       right: rightImg,
-                       addSpineShadow: true
-                   )
+                   leftIdx < outputs.count, rightIdx < outputs.count
                 {
+                    let leftImg = try renderOutputStrict(
+                        outputs[leftIdx],
+                        pageNumber: leftIdx + 1,
+                        scale: 1.0,
+                        assetStore: assetStore,
+                        imageProvider: imageProvider
+                    )
+                    let rightImg = try renderOutputStrict(
+                        outputs[rightIdx],
+                        pageNumber: rightIdx + 1,
+                        scale: 1.0,
+                        assetStore: assetStore,
+                        imageProvider: imageProvider
+                    )
+                    guard let merged = ArtboardNativeRenderer.shared.composeCrossSpreadImage(
+                        left: leftImg,
+                        right: rightImg,
+                        addSpineShadow: true
+                    ) else {
+                        throw ExportError.pageRenderFailed(leftIdx + 1)
+                    }
                     spreadCG = merged
                     spreadIsWide = true
                     spreadLabel = String(format: "SPREAD · %02d–%02d", leftIdx + 1, rightIdx + 1)
@@ -361,23 +443,40 @@ public enum FolioRevealVideoExporter {
                 if nonCoverNonColophonIndices.count >= 2 {
                     let lIdx = nonCoverNonColophonIndices[0]
                     let rIdx = nonCoverNonColophonIndices[1]
-                    if let lImg = renderOutput(outputs[lIdx], scale: 1.0, assetStore: assetStore, imageProvider: imageProvider),
-                       let rImg = renderOutput(outputs[rIdx], scale: 1.0, assetStore: assetStore, imageProvider: imageProvider),
-                       let merged = ArtboardNativeRenderer.shared.composeCrossSpreadImage(
-                           left: lImg,
-                           right: rImg,
-                           addSpineShadow: true
-                       )
-                    {
-                        spreadCG = merged
-                        spreadIsWide = true
-                        spreadLabel = String(format: "SPREAD · %02d–%02d", lIdx + 1, rIdx + 1)
-                        usedSpreadIndices.insert(lIdx)
-                        usedSpreadIndices.insert(rIdx)
+                    let lImg = try renderOutputStrict(
+                        outputs[lIdx],
+                        pageNumber: lIdx + 1,
+                        scale: 1.0,
+                        assetStore: assetStore,
+                        imageProvider: imageProvider
+                    )
+                    let rImg = try renderOutputStrict(
+                        outputs[rIdx],
+                        pageNumber: rIdx + 1,
+                        scale: 1.0,
+                        assetStore: assetStore,
+                        imageProvider: imageProvider
+                    )
+                    guard let merged = ArtboardNativeRenderer.shared.composeCrossSpreadImage(
+                        left: lImg,
+                        right: rImg,
+                        addSpineShadow: true
+                    ) else {
+                        throw ExportError.pageRenderFailed(lIdx + 1)
                     }
-                } else if let firstInner = nonCoverNonColophonIndices.first,
-                          let img = renderOutput(outputs[firstInner], scale: 1.0, assetStore: assetStore, imageProvider: imageProvider)
-                {
+                    spreadCG = merged
+                    spreadIsWide = true
+                    spreadLabel = String(format: "SPREAD · %02d–%02d", lIdx + 1, rIdx + 1)
+                    usedSpreadIndices.insert(lIdx)
+                    usedSpreadIndices.insert(rIdx)
+                } else if let firstInner = nonCoverNonColophonIndices.first {
+                    let img = try renderOutputStrict(
+                        outputs[firstInner],
+                        pageNumber: firstInner + 1,
+                        scale: 1.0,
+                        assetStore: assetStore,
+                        imageProvider: imageProvider
+                    )
                     spreadCG = img
                     spreadIsWide = false
                     spreadLabel = String(format: "PAGE · %02d", firstInner + 1)
@@ -389,7 +488,18 @@ public enum FolioRevealVideoExporter {
             let featureIdx = nonCoverNonColophonIndices.last(where: { !usedSpreadIndices.contains($0) })
                 ?? nonCoverNonColophonIndices.last
                 ?? 0
-            let featureCG = renderOutput(outputs[featureIdx], scale: 1.0, assetStore: assetStore, imageProvider: imageProvider) ?? coverCG
+            let featureCG: CGImage
+            if featureIdx == 0 {
+                featureCG = coverCG
+            } else {
+                featureCG = try renderOutputStrict(
+                    outputs[featureIdx],
+                    pageNumber: featureIdx + 1,
+                    scale: 1.0,
+                    assetStore: assetStore,
+                    imageProvider: imageProvider
+                )
+            }
             let featureLabel = String(format: "PAGE · %02d / %02d", featureIdx + 1, outputs.count)
 
             return StoryboardAssets(
@@ -406,33 +516,39 @@ public enum FolioRevealVideoExporter {
             )
         }
 
-        // Single poster / small-set fallback: render primary artboard and synthesize a balanced book spread
-        guard let posterOutput = RealPhotoArtboardEngine.buildArtboard(
-            from: snapshot,
+        // Single poster / small-set mode: strictly render the active poster selection (never pull unselected pool photos)
+        let posterOutput = outputs[0]
+        let coverCG = try renderOutputStrict(
+            posterOutput,
+            pageNumber: 1,
+            scale: 1.0,
             assetStore: assetStore,
             imageProvider: imageProvider
-        ),
-            let coverCG = renderOutput(posterOutput, scale: 1.0, assetStore: assetStore, imageProvider: imageProvider)
-        else {
-            throw ExportError.noRenderablePages
-        }
+        )
 
-        // Build an alternate plate (or diptych spread with the cover) for the middle flip act
+        // Build an alternate plate from the EXACT SAME selected poster tokens (never introducing unselected photos)
         let altSnapshot: FolioSnapshot = {
             var copy = snapshot
             var d = copy.resolvedArtboardDraft()
             d.toneVariantIndex = (d.toneVariantIndex + 1) % 3
+            if copy.curatedArtboardDocument == nil && !posterOutput.includedTokens.isEmpty {
+                d.selectedTokens = posterOutput.includedTokens
+            }
             copy.artboardDraft = d
             return copy
         }()
-        let altCG: CGImage = {
-            if let altOut = RealPhotoArtboardEngine.buildArtboard(from: altSnapshot, assetStore: assetStore, imageProvider: imageProvider),
-               let img = renderOutput(altOut, scale: 1.0, assetStore: assetStore, imageProvider: imageProvider)
-            {
-                return img
-            }
-            return coverCG
-        }()
+        let altCG: CGImage
+        if let altOut = RealPhotoArtboardEngine.buildArtboard(from: altSnapshot, assetStore: assetStore, imageProvider: imageProvider) {
+            altCG = try renderOutputStrict(
+                altOut,
+                pageNumber: 1,
+                scale: 1.0,
+                assetStore: assetStore,
+                imageProvider: imageProvider
+            )
+        } else {
+            altCG = coverCG
+        }
         let spreadCG = ArtboardNativeRenderer.shared.composeCrossSpreadImage(
             left: coverCG,
             right: altCG,
@@ -453,20 +569,53 @@ public enum FolioRevealVideoExporter {
         )
     }
 
-    private static func renderOutput(
+    private static func renderOutputStrict(
         _ output: RealPhotoArtboardOutput,
+        pageNumber: Int,
         scale: Double,
         assetStore: LocalAssetStore,
         imageProvider: ((String) -> CGImage?)?
-    ) -> CGImage? {
-        let (cg, _) = RealPhotoArtboardEngine.render(
+    ) throws -> CGImage {
+        let (cg, report) = RealPhotoArtboardEngine.render(
             output: output,
             scale: scale,
-            strict: false,
+            strict: true,
             assetStore: assetStore,
             imageProvider: imageProvider
         )
+        guard let cg else {
+            throw ExportError.missingPhotoAsset(pageNumber)
+        }
+        guard report.unresolvedViolations.isEmpty else {
+            throw ExportError.pageRenderFailed(pageNumber)
+        }
         return cg
+    }
+
+    private static func hasMissingOrUndecodablePhoto(
+        in nodes: [ArtboardNode],
+        assetStore: LocalAssetStore,
+        imageProvider: ((String) -> CGImage?)?
+    ) -> Bool {
+        for node in nodes {
+            switch node {
+            case .photo(let photoNode):
+                if let customProvider = imageProvider {
+                    if customProvider(photoNode.asset) == nil {
+                        return true
+                    }
+                } else if assetStore.loadDownsampledCGImage(for: photoNode.asset, tier: .export) == nil {
+                    return true
+                }
+            case .group(let groupNode):
+                if hasMissingOrUndecodablePhoto(in: groupNode.children, assetStore: assetStore, imageProvider: imageProvider) {
+                    return true
+                }
+            default:
+                break
+            }
+        }
+        return false
     }
 
     // MARK: - Editorial 3-Act Frame Renderer (1080×1920, Restrained Darkroom Rhythm)

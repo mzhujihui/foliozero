@@ -1350,6 +1350,104 @@ extension RealPhotoArtboardEngine {
         )?.pageOutputs
     }
 
+    /// Resolves active editorial page outputs strictly honoring `snapshot.publishMode` and current photo selection:
+    /// - `.artboardPoster`: strictly the single active poster (`buildArtboard`) — never pulls unselected pool photos via multi-page deck.
+    /// - `.xiaohongshuCarousel`: the active multi-page deck (`buildDeckOutputs`) when available, else single artboard for the small set.
+    /// - `.momentsGrid`: strictly scoped to `snapshot.plannedMomentsCells()` so unselected candidate pool photos never leak into PDF/video.
+    /// - `.longFormZine`: uses the active eligible zine frames (`buildDeckOutputs` when >= 5, else `buildArtboard`).
+    public static func resolvePublishScopedOutputs(
+        from snapshot: FolioSnapshot,
+        assetStore: LocalAssetStore = .shared,
+        imageProvider: ((String) -> CGImage?)? = nil
+    ) -> (outputs: [RealPhotoArtboardOutput], isMultiPageDeck: Bool) {
+        switch snapshot.publishMode {
+        case .artboardPoster:
+            if let single = buildArtboard(
+                from: snapshot,
+                assetStore: assetStore,
+                imageProvider: imageProvider
+            ) {
+                return ([single], false)
+            }
+            return ([], false)
+
+        case .xiaohongshuCarousel:
+            if let deck = buildDeckOutputs(
+                from: snapshot,
+                assetStore: assetStore,
+                imageProvider: imageProvider
+            ), !deck.isEmpty {
+                return (deck, true)
+            }
+            if let single = buildArtboard(
+                from: snapshot,
+                assetStore: assetStore,
+                imageProvider: imageProvider
+            ) {
+                return ([single], false)
+            }
+            return ([], false)
+
+        case .momentsGrid:
+            let plannedFrames = snapshot.plannedMomentsCells().map(\.frame)
+            guard !plannedFrames.isEmpty else { return ([], false) }
+            let allowedTokens = Set(plannedFrames.map(\.assetToken))
+            var scoped = snapshot
+            scoped.frames = plannedFrames
+            scoped.activeCarouselOrder = plannedFrames.map(\.assetToken)
+            scoped.curatedArtboardDeck = nil
+            scoped.curatedArtboardDocument = nil
+            if let lockedCover = scoped.userLockedCoverToken, !allowedTokens.contains(lockedCover) {
+                scoped.userLockedCoverToken = nil
+            }
+            if let lockedClosing = scoped.userLockedClosingToken, !allowedTokens.contains(lockedClosing) {
+                scoped.userLockedClosingToken = nil
+            }
+            if plannedFrames.count >= offlineDeckMinPhotoCount,
+               let deck = buildOfflineNativeDeck(
+                   from: scoped,
+                   minimumPhotoCount: offlineDeckMinPhotoCount,
+                   assetStore: assetStore,
+                   imageProvider: imageProvider
+               )?.pageOutputs,
+               !deck.isEmpty
+            {
+                return (deck, true)
+            }
+            if let single = buildArtboard(
+                from: scoped,
+                assetStore: assetStore,
+                imageProvider: imageProvider
+            ) {
+                return ([single], false)
+            }
+            return ([], false)
+
+        case .longFormZine:
+            var scoped = snapshot
+            scoped.curatedArtboardDeck = nil
+            if scoped.eligibleFrames.count >= offlineDeckMinPhotoCount,
+               let deck = buildOfflineNativeDeck(
+                   from: scoped,
+                   minimumPhotoCount: offlineDeckMinPhotoCount,
+                   assetStore: assetStore,
+                   imageProvider: imageProvider
+               )?.pageOutputs,
+               !deck.isEmpty
+            {
+                return (deck, true)
+            }
+            if let single = buildArtboard(
+                from: scoped,
+                assetStore: assetStore,
+                imageProvider: imageProvider
+            ) {
+                return ([single], false)
+            }
+            return ([], false)
+        }
+    }
+
     /// Strict Display P3 multi-page JPEG exporter supporting both curated and offline native decks.
     /// - `.carouselSplit`: Xiaohongshu / carousel mode — exports every page as an individual 1200×1600 0px split plate.
     /// - `.spreadMerged`: WeChat / chat sharing mode — reuses `buildContactSheetItems` cross-spread pairing to merge
@@ -2796,28 +2894,44 @@ extension RealPhotoArtboardEngine {
 
             if bucket.containsCrossSpread, let cf = crossSpreadFrame, !emittedCrossSpread {
                 emittedCrossSpread = true
+                // Codex imposition rule: 1-based page number is `slots.count + 1`.
+                // Cross-spread left page should land on an EVEN 1-based page (`slots.count % 2 == 1`, i.e. 2, 4, 6...)
+                // so double-sided printing opens left+right as facing verso/recto pages.
                 if slices.isEmpty {
                     slots.append(.crossLeft(frame: cf, badge: bucket.badge, domain: bucket.domain))
                     slots.append(.crossRight(frame: cf, badge: bucket.badge, domain: bucket.domain))
                 } else if slices.count == 1 {
-                    // Put the single breather page first when this is the opening chapter, else lead with cross-spread
-                    if bIdx == 0 {
-                        slots.append(.regular(frames: slices[0], badge: bucket.badge, domain: bucket.domain))
+                    let crossStartsOnEvenPageIfImmediate = (slots.count % 2 == 1)
+                    if crossStartsOnEvenPageIfImmediate {
                         slots.append(.crossLeft(frame: cf, badge: bucket.badge, domain: bucket.domain))
                         slots.append(.crossRight(frame: cf, badge: bucket.badge, domain: bucket.domain))
+                        slots.append(.regular(frames: slices[0], badge: bucket.badge, domain: bucket.domain))
                     } else {
+                        slots.append(.regular(frames: slices[0], badge: bucket.badge, domain: bucket.domain))
                         slots.append(.crossLeft(frame: cf, badge: bucket.badge, domain: bucket.domain))
                         slots.append(.crossRight(frame: cf, badge: bucket.badge, domain: bucket.domain))
-                        slots.append(.regular(frames: slices[0], badge: bucket.badge, domain: bucket.domain))
                     }
                 } else {
-                    let ins = min(slices.count - 1, slices.count >= 4 ? 2 : 1)
+                    var ins = min(slices.count - 1, slices.count >= 4 ? 2 : 1)
+                    if (slots.count + ins) % 2 == 0 {
+                        if ins + 1 <= slices.count {
+                            ins += 1
+                        } else if ins > 0 {
+                            ins -= 1
+                        }
+                    }
+                    var inserted = false
                     for (sIdx, slice) in slices.enumerated() {
                         if sIdx == ins {
                             slots.append(.crossLeft(frame: cf, badge: bucket.badge, domain: bucket.domain))
                             slots.append(.crossRight(frame: cf, badge: bucket.badge, domain: bucket.domain))
+                            inserted = true
                         }
                         slots.append(.regular(frames: slice, badge: bucket.badge, domain: bucket.domain))
+                    }
+                    if !inserted {
+                        slots.append(.crossLeft(frame: cf, badge: bucket.badge, domain: bucket.domain))
+                        slots.append(.crossRight(frame: cf, badge: bucket.badge, domain: bucket.domain))
                     }
                 }
             } else {

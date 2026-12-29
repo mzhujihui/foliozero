@@ -403,8 +403,9 @@ extension FolioZeroRootView {
                                 triggerShutterAndSave(forceRepeatWrite: true)
                             },
                             onRetryExport: {
+                                let actionToRetry = store.lastFailedExportAction
                                 store.invalidateTransientExportState()
-                                handleDialSaveToPhotosTap()
+                                handleRetryExportAction(actionToRetry)
                             },
                             onOpenShareSheet: {
                                 if let verifiedURLs = store.validatedShareableFileURLs() {
@@ -645,6 +646,28 @@ extension FolioZeroRootView {
         inlineTextSlot = nil
         highlightedTextTarget = nil
         inlineTextOriginProjectId = ""
+    }
+
+    private func handleRetryExportAction(_ action: ExportActionKind?) {
+        switch action {
+        case .directShare(let deckShareMode):
+            handleDialDirectShareTap(deckShareMode: deckShareMode)
+        case .saveToPhotos(let forceRepeat):
+            if forceRepeat {
+                shouldAutoShareAfterSave = false
+                triggerShutterAndSave(forceRepeatWrite: true)
+            } else {
+                handleDialSaveToPhotosTap()
+            }
+        case .revealVideo:
+            triggerRevealVideoExport()
+        case .saveRevealVideoToPhotos:
+            triggerSaveReadyRevealVideoToPhotos()
+        case .printPDF:
+            triggerPrintPDFExport()
+        case .none:
+            handleDialSaveToPhotosTap()
+        }
     }
 
     private func handleDialSaveToPhotosTap() {

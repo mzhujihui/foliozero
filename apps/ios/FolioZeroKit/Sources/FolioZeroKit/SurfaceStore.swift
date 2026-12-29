@@ -86,6 +86,8 @@ public final class SurfaceStore: ObservableObject {
     @Published public internal(set) var lastSavedExport: SavedExportRecord?
     // Batch 0 Anti-Cross-Contamination Export Session State (strictly separated from lastSavedExport)
     @Published public internal(set) var activeExportTaskID: UUID?
+    @Published public internal(set) var activeExportAction: ExportActionKind?
+    @Published public internal(set) var lastFailedExportAction: ExportActionKind?
     @Published public internal(set) var activeGalleryQuickShareRequest: GalleryQuickShareRequest?
     @Published public internal(set) var pendingShareBundle: RenderedExportBundle?
     @Published public internal(set) var exportFailureMessage: String?
@@ -1286,7 +1288,9 @@ public final class SurfaceStore: ObservableObject {
         statusBanner = "已钉选为本刊主角"
     }
 
-    /// Releases the pinned hero lock so automatic hero selection can resume if desired.
+    /// Releases the pinned hero lock so automatic hero selection can resume if desired,
+    /// synchronizing long-form SplitSpread body slots, Moments order, and curated artboard/deck hero
+    /// so the restored old cover returns cleanly and the new automatic hero is never duplicated.
     public func unpinArtboardHero() {
         guard let pinned = snapshot.userLockedCoverToken else { return }
         pushUndoSnapshot(kind: .relayout, label: "撤回取消钉选主角")
@@ -1296,29 +1300,71 @@ public final class SurfaceStore: ObservableObject {
             updated.frames[idx].locked = false
         }
         updated.lockedAssets.removeValue(forKey: pinned)
+
+        let coverCandidates: [SemanticFrame] = {
+            let eligible = updated.eligibleFrames
+            if let lockedClosing = updated.userLockedClosingToken, eligible.count >= 2 {
+                let nonClosing = eligible.filter { $0.assetToken != lockedClosing }
+                if !nonClosing.isEmpty { return nonClosing }
+            }
+            return eligible
+        }()
         let autoCover = MomentsGridPlanner.selectAutoCover(
-            from: updated.eligibleFrames,
+            from: coverCandidates,
             localMetadata: updated.frameLocalMetadata
         )?.assetToken
-        if let autoCover,
-           let root = updated.components[updated.rootComponentId],
-           root.componentName == "HeroSpread",
-           let autoFrame = updated.frames.first(where: { $0.assetToken == autoCover })
+
+        if let autoCover {
+            // Synchronize HeroSpread + SplitSpread body slots atomically with `lockCover: false`
+            // so `pinned` returns to the body and `autoCover` is never duplicated across HeroSpread & SplitSpread.
+            Self.synchronizeCoverTransaction(
+                to: autoCover,
+                previousCoverOverride: pinned,
+                lockCover: false,
+                on: &updated
+            )
+            if !updated.activeMomentsOrder.isEmpty,
+               let existingPos = updated.activeMomentsOrder.firstIndex(of: autoCover)
+            {
+                let targetIdx = MomentsGridLayoutSpec.heroSlotIndex(for: updated.activeMomentsOrder.count)
+                if existingPos != targetIdx && targetIdx < updated.activeMomentsOrder.count {
+                    updated.activeMomentsOrder.swapAt(existingPos, targetIdx)
+                }
+            }
+            if var curated = updated.curatedArtboardDocument {
+                curated = ArtboardAgUiEnvelopeBuilder.enforceLockedHero(
+                    in: curated,
+                    lockedHeroToken: autoCover,
+                    eligibleFrames: updated.eligibleFrames
+                ).document
+                updated.curatedArtboardDocument = curated
+            }
+            if var deck = updated.curatedArtboardDeck {
+                deck = ArtboardAgUiEnvelopeBuilder.enforceLockedCoverOnDeck(
+                    in: deck,
+                    lockedHeroToken: autoCover,
+                    eligibleFrames: updated.eligibleFrames
+                ).deck
+                updated.curatedArtboardDeck = deck
+            }
+        } else if let root = updated.components[updated.rootComponentId],
+                  root.componentName == "HeroSpread"
         {
             var props = root.props
-            props["assetToken"] = .string(autoCover)
-            props["aspectRatio"] = .double(autoFrame.aspectRatio)
             props["locked"] = .bool(false)
             updated.components[updated.rootComponentId] = A2UIComponentNode(
                 id: root.id,
                 component: ["HeroSpread": .object(props)]
             )
         }
+
         updated.projectRevision &+= 1
         snapshot = updated
         mutationGeneration += 1
         invalidateTransientExportState()
+        invalidateSessionConsent()
         recomputeGradeStrategy(referenceToken: autoCover)
+        refreshAuditReport()
         persistToDisk()
         statusBanner = "已取消钉选，恢复自动选片"
     }
@@ -1465,10 +1511,15 @@ public final class SurfaceStore: ObservableObject {
     }
 
     /// Single atomic transaction synchronizing HeroSpread root, lock flags, and SplitSpread body items
-    /// so promoting a new cover never duplicates it in the body or drops the displaced old cover.
-    static func synchronizeCoverTransaction(to assetToken: String, on updated: inout FolioSnapshot) {
+    /// so promoting or restoring a cover never duplicates it in the body or drops the displaced old cover.
+    static func synchronizeCoverTransaction(
+        to assetToken: String,
+        previousCoverOverride: String? = nil,
+        lockCover: Bool = true,
+        on updated: inout FolioSnapshot
+    ) {
         guard let idx = updated.frames.firstIndex(where: { $0.assetToken == assetToken && !$0.isCulled }) else { return }
-        let prevCover = updated.coverAssetToken
+        let prevCover = previousCoverOverride ?? updated.coverAssetToken
 
         if let prevCover, prevCover != assetToken {
             if let prevIdx = updated.frames.firstIndex(where: { $0.assetToken == prevCover }) {
@@ -1477,19 +1528,25 @@ public final class SurfaceStore: ObservableObject {
             updated.lockedAssets.removeValue(forKey: prevCover)
         }
 
-        updated.frames[idx].locked = true
-        updated.userLockedCoverToken = assetToken
-        updated.lockedAssets[assetToken] = LockedAssetRecord(
-            locked: true,
-            role: "cover",
-            manualGrade: updated.frames[idx].manualGrade
-        )
+        if lockCover {
+            updated.frames[idx].locked = true
+            updated.userLockedCoverToken = assetToken
+            updated.lockedAssets[assetToken] = LockedAssetRecord(
+                locked: true,
+                role: "cover",
+                manualGrade: updated.frames[idx].manualGrade
+            )
+        } else {
+            updated.frames[idx].locked = false
+            updated.userLockedCoverToken = nil
+            updated.lockedAssets.removeValue(forKey: assetToken)
+        }
 
         if let root = updated.components[updated.rootComponentId], root.componentName == "HeroSpread" {
             var props = root.props
             props["assetToken"] = .string(assetToken)
             props["aspectRatio"] = .double(updated.frames[idx].aspectRatio)
-            props["locked"] = .bool(true)
+            props["locked"] = .bool(lockCover)
             updated.components[updated.rootComponentId] = A2UIComponentNode(
                 id: root.id,
                 component: ["HeroSpread": .object(props)]

@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import PDFKit
 
 /// Pure on-device offline print-ready A5 PDF exporter (148×210mm TrimBox + 3mm full bleed -> 154×216mm MediaBox, 300dpi).
 /// Embeds cover, interior pages (with seamless cross-spread spine bleed continuity), and colophon at 300dpi without any network call.
@@ -56,12 +57,40 @@ public enum FolioPrintPDFExporter {
         public let pagePixelWidth: Int
         public let pagePixelHeight: Int
         public let fileSizeBytes: Int64
+        /// 1-based page numbers of any restrained blank paper liner pages inserted for verso/recto cross-spread alignment.
+        public let insertedLinerPageNumbers: [Int]
+        /// 1-based starting (left/verso) page numbers of every cross-spread pair in the emitted PDF (always even: 2, 4, 6...).
+        public let crossSpreadStartPageNumbers: [Int]
+
+        public init(
+            fileURL: URL,
+            pageCount: Int,
+            mediaBoxPoints: CGRect,
+            trimBoxPoints: CGRect,
+            pagePixelWidth: Int,
+            pagePixelHeight: Int,
+            fileSizeBytes: Int64,
+            insertedLinerPageNumbers: [Int] = [],
+            crossSpreadStartPageNumbers: [Int] = []
+        ) {
+            self.fileURL = fileURL
+            self.pageCount = pageCount
+            self.mediaBoxPoints = mediaBoxPoints
+            self.trimBoxPoints = trimBoxPoints
+            self.pagePixelWidth = pagePixelWidth
+            self.pagePixelHeight = pagePixelHeight
+            self.fileSizeBytes = fileSizeBytes
+            self.insertedLinerPageNumbers = insertedLinerPageNumbers
+            self.crossSpreadStartPageNumbers = crossSpreadStartPageNumbers
+        }
     }
 
     public enum ExportError: LocalizedError, Sendable {
         case noRenderablePages
         case contextCreationFailed
+        case missingPhotoAsset(Int)
         case pageRenderFailed(Int)
+        case verificationFailed(String)
 
         public var errorDescription: String? {
             switch self {
@@ -69,10 +98,25 @@ public enum FolioPrintPDFExporter {
                 return "当前作品没有可排印的页面，请确认照片已就绪。"
             case .contextCreationFailed:
                 return "无法创建 A5 印刷 PDF 文档上下文，请重试。"
+            case .missingPhotoAsset(let pageNumber):
+                return "第 \(pageNumber) 页存在缺失或无法解码的原图，已中止导出 A5 印刷 PDF。"
             case .pageRenderFailed(let pageNumber):
-                return "第 \(pageNumber) 页在 300dpi 印刷排版时渲染失败，已中止导出。"
+                return "第 \(pageNumber) 页在 300dpi 严格排版时渲染失败，已中止导出。"
+            case .verificationFailed(let reason):
+                return "A5 印刷 PDF 写盘回读校验失败：\(reason)"
             }
         }
+    }
+
+    enum ImpositionPageEntry: Equatable {
+        case editorial(outputIndex: Int, spreadPartnerOutputIndex: Int?, isLeftSpread: Bool)
+        case paperLiner(backgroundHex: String?)
+    }
+
+    struct ImpositionPlan: Equatable {
+        let entries: [ImpositionPageEntry]
+        let insertedLinerPageNumbers: [Int]
+        let crossSpreadStartPageNumbers: [Int]
     }
 
     // MARK: - Public Entry Point
@@ -91,11 +135,88 @@ public enum FolioPrintPDFExporter {
             assetStore: assetStore,
             imageProvider: imageProvider
         )
+        let issueSlug = (snapshot.issueNumber.map { String(format: "no%03d", $0) }) ?? "edition"
+        let issueText = snapshot.formattedIssueNumber
+        let titleText: String = {
+            let custom = snapshot.resolvedArtboardDraft().customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !custom.isEmpty { return custom }
+            let anchor = snapshot.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !anchor.isEmpty { return anchor }
+            return snapshot.title.isEmpty ? "FolioZero Print Edition" : snapshot.title
+        }()
+
+        return try exportA5PrintPDF(
+            fromOutputs: pageOutputs,
+            titleText: titleText,
+            issueText: issueText,
+            issueSlug: issueSlug,
+            outputURL: outputURL,
+            assetStore: assetStore,
+            imageProvider: imageProvider
+        )
+    }
+
+    /// Plans pre-press codex imposition so every cross-spread pair opens on facing verso (even) + recto (odd) pages.
+    /// Inserts a restrained matching paper liner page whenever a cross-spread would otherwise start on an odd page.
+    static func planImposition(from pageOutputs: [RealPhotoArtboardOutput]) -> ImpositionPlan {
+        let items = RealPhotoArtboardEngine.buildContactSheetItems(from: pageOutputs)
+        let defaultPaperHex = pageOutputs.first?.document.designSystem.palette["bg"]
+            ?? pageOutputs.first?.document.designSystem.palette["paper"]
+
+        var entries: [ImpositionPageEntry] = []
+        var insertedLiners: [Int] = []
+        var spreadStarts: [Int] = []
+
+        for item in items {
+            switch item {
+            case .singlePage(let pageIdx, _, _, _):
+                entries.append(.editorial(outputIndex: pageIdx, spreadPartnerOutputIndex: nil, isLeftSpread: false))
+
+            case .crossSpreadPair(let leftIdx, let rightIdx, _):
+                let nextPageNumber = entries.count + 1 // 1-based PDF page number
+                if nextPageNumber % 2 == 1 {
+                    let spreadPaperHex = pageOutputs[leftIdx].document.designSystem.palette["bg"]
+                        ?? pageOutputs[leftIdx].document.designSystem.palette["paper"]
+                        ?? defaultPaperHex
+                    entries.append(.paperLiner(backgroundHex: spreadPaperHex))
+                    insertedLiners.append(entries.count)
+                }
+                let leftPageNumber = entries.count + 1
+                spreadStarts.append(leftPageNumber)
+                entries.append(.editorial(outputIndex: leftIdx, spreadPartnerOutputIndex: rightIdx, isLeftSpread: true))
+                entries.append(.editorial(outputIndex: rightIdx, spreadPartnerOutputIndex: leftIdx, isLeftSpread: false))
+            }
+        }
+
+        return ImpositionPlan(
+            entries: entries,
+            insertedLinerPageNumbers: insertedLiners,
+            crossSpreadStartPageNumbers: spreadStarts
+        )
+    }
+
+    /// Core pre-press imposition, strict 300dpi rendering, and post-write PDFDocument verification pipeline.
+    static func exportA5PrintPDF(
+        fromOutputs pageOutputs: [RealPhotoArtboardOutput],
+        titleText: String,
+        issueText: String,
+        issueSlug: String,
+        outputURL: URL? = nil,
+        assetStore: LocalAssetStore = .shared,
+        imageProvider: ((String) -> CGImage?)? = nil
+    ) throws -> ExportResult {
+        _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
         guard !pageOutputs.isEmpty else {
             throw ExportError.noRenderablePages
         }
 
+        let plan = planImposition(from: pageOutputs)
+        guard !plan.entries.isEmpty else {
+            throw ExportError.noRenderablePages
+        }
+
         let destinationURL: URL
+        let createdTempDir: URL?
         if let outputURL {
             try FileManager.default.createDirectory(
                 at: outputURL.deletingLastPathComponent(),
@@ -105,23 +226,22 @@ public enum FolioPrintPDFExporter {
                 try FileManager.default.removeItem(at: outputURL)
             }
             destinationURL = outputURL
+            createdTempDir = nil
         } else {
             let dir = FileManager.default.temporaryDirectory
                 .appendingPathComponent("FolioZeroExports", isDirectory: true)
                 .appendingPathComponent("PrintPDF-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let issueSlug = (snapshot.issueNumber.map { String(format: "no%03d", $0) }) ?? "edition"
             destinationURL = dir.appendingPathComponent("foliozero-a5-bleed-\(issueSlug).pdf")
+            createdTempDir = dir
         }
 
-        let issueText = snapshot.issueNumber.map { String(format: "No.%03d", $0) } ?? "FolioZero Edition"
-        let titleText: String = {
-            let custom = snapshot.resolvedArtboardDraft().customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !custom.isEmpty { return custom }
-            let anchor = snapshot.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !anchor.isEmpty { return anchor }
-            return snapshot.title.isEmpty ? "FolioZero Print Edition" : snapshot.title
-        }()
+        func cleanupArtifacts() {
+            try? FileManager.default.removeItem(at: destinationURL)
+            if let createdTempDir {
+                try? FileManager.default.removeItem(at: createdTempDir)
+            }
+        }
 
         var mediaBox = mediaBoxPoints
         let auxiliaryInfo: [CFString: Any] = [
@@ -136,153 +256,185 @@ public enum FolioPrintPDFExporter {
             mediaBox: &mediaBox,
             auxiliaryInfo as CFDictionary
         ) else {
+            cleanupArtifacts()
             throw ExportError.contextCreationFailed
         }
 
-        // Pre-identify paired cross-spreads so spine-side 3mm bleed inherits exact pixels from the opposite spread page!
-        var spreadPartnerMap: [Int: (partnerIndex: Int, isLeft: Bool)] = [:]
-        let items = RealPhotoArtboardEngine.buildContactSheetItems(from: pageOutputs)
-        for item in items {
-            if case .crossSpreadPair(let leftIdx, let rightIdx, _) = item {
-                spreadPartnerMap[leftIdx] = (partnerIndex: rightIdx, isLeft: true)
-                spreadPartnerMap[rightIdx] = (partnerIndex: leftIdx, isLeft: false)
-            }
-        }
-
-        // Render & write each page inside an autoreleasepool to keep peak memory bounded at 300dpi.
+        // Render & write each imposed page inside an autoreleasepool to keep peak memory bounded at 300dpi.
         // For paired cross-spreads, temporarily hold left+right raw CGImages only while emitting the pair.
         var cachedPairImage: [Int: CGImage] = [:]
         let renderScale = 1.52 // 1200 * 1.52 = 1824 px wide (>= 1819 px @ 300dpi)
+        var pdfClosed = false
 
-        for idx in pageOutputs.indices {
-            let output = pageOutputs[idx]
+        do {
+            for (pdfIdx, entry) in plan.entries.enumerated() {
+                let pageNumber = pdfIdx + 1
 
-            let renderedPageCG: CGImage? = autoreleasepool { () -> CGImage? in
-                let rawPage: CGImage
-                if let existing = cachedPairImage[idx] {
-                    rawPage = existing
-                } else {
-                    guard let cg = renderPageCGImage(
-                        output: output,
-                        scale: renderScale,
-                        assetStore: assetStore,
-                        imageProvider: imageProvider
-                    ) else {
-                        return nil
-                    }
-                    rawPage = cg
-                    if let pair = spreadPartnerMap[idx], pair.isLeft {
-                        cachedPairImage[idx] = cg
-                    }
-                }
-
-                // Fetch partner page image if this page belongs to a cross-spread pair so spine bleed is pixel-true
-                var partnerRawCG: CGImage?
-                if let pair = spreadPartnerMap[idx] {
-                    if let cached = cachedPairImage[pair.partnerIndex] {
-                        partnerRawCG = cached
-                    } else if pair.partnerIndex < pageOutputs.count {
-                        let renderedPartner = renderPageCGImage(
-                            output: pageOutputs[pair.partnerIndex],
-                            scale: renderScale,
-                            assetStore: assetStore,
-                            imageProvider: imageProvider
-                        )
-                        if let renderedPartner {
-                            cachedPairImage[pair.partnerIndex] = renderedPartner
-                            partnerRawCG = renderedPartner
+                let plateCG: CGImage = try autoreleasepool {
+                    switch entry {
+                    case .paperLiner(let bgHex):
+                        guard let linerCG = composePaperLiner300DPIPlate(backgroundHex: bgHex) else {
+                            throw ExportError.pageRenderFailed(pageNumber)
                         }
+                        return linerCG
+
+                    case .editorial(let outputIdx, let partnerOutputIdx, let isLeftSpread):
+                        let output = pageOutputs[outputIdx]
+                        let rawPage: CGImage
+                        if let existing = cachedPairImage[outputIdx] {
+                            rawPage = existing
+                        } else {
+                            let cg = try renderPageCGImageStrict(
+                                output: output,
+                                pageNumber: pageNumber,
+                                scale: renderScale,
+                                assetStore: assetStore,
+                                imageProvider: imageProvider
+                            )
+                            rawPage = cg
+                            if partnerOutputIdx != nil && isLeftSpread {
+                                cachedPairImage[outputIdx] = cg
+                            }
+                        }
+
+                        // Fetch partner page image if this page belongs to a cross-spread pair so 3mm spine bleed is pixel-true
+                        var partnerRawCG: CGImage?
+                        if let partnerIdx = partnerOutputIdx {
+                            if let cached = cachedPairImage[partnerIdx] {
+                                partnerRawCG = cached
+                            } else if partnerIdx < pageOutputs.count {
+                                let partnerPageNum = isLeftSpread ? (pageNumber + 1) : max(1, pageNumber - 1)
+                                let renderedPartner = try renderPageCGImageStrict(
+                                    output: pageOutputs[partnerIdx],
+                                    pageNumber: partnerPageNum,
+                                    scale: renderScale,
+                                    assetStore: assetStore,
+                                    imageProvider: imageProvider
+                                )
+                                cachedPairImage[partnerIdx] = renderedPartner
+                                partnerRawCG = renderedPartner
+                            }
+                        }
+
+                        let bgHex = output.document.designSystem.palette["bg"]
+                            ?? output.document.designSystem.palette["paper"]
+                        guard let composed = composeA5FullBleed300DPIPlate(
+                            pageImage: rawPage,
+                            backgroundHex: bgHex,
+                            spreadInfo: partnerOutputIdx != nil
+                                ? (isLeft: isLeftSpread, partnerImage: partnerRawCG)
+                                : nil
+                        ) else {
+                            throw ExportError.pageRenderFailed(pageNumber)
+                        }
+
+                        // Release paired cache immediately once right page completes
+                        if let partnerIdx = partnerOutputIdx, !isLeftSpread {
+                            cachedPairImage.removeValue(forKey: partnerIdx)
+                            cachedPairImage.removeValue(forKey: outputIdx)
+                        }
+
+                        return composed
                     }
                 }
 
-                let bgHex = output.document.designSystem.palette["bg"]
-                    ?? output.document.designSystem.palette["paper"]
-                let composed = composeA5FullBleed300DPIPlate(
-                    pageImage: rawPage,
-                    backgroundHex: bgHex,
-                    spreadInfo: spreadPartnerMap[idx].map { (isLeft: $0.isLeft, partnerImage: partnerRawCG) }
-                )
+                var pageMediaBox = mediaBoxPoints
+                var pageBleedBox = bleedBoxPoints
+                var pageTrimBox = trimBoxPoints
+                let pageInfo: [CFString: Any] = [
+                    kCGPDFContextMediaBox: Data(bytes: &pageMediaBox, count: MemoryLayout<CGRect>.size),
+                    kCGPDFContextBleedBox: Data(bytes: &pageBleedBox, count: MemoryLayout<CGRect>.size),
+                    kCGPDFContextTrimBox: Data(bytes: &pageTrimBox, count: MemoryLayout<CGRect>.size),
+                ]
 
-                // Release paired cache immediately once right page completes
-                if let pair = spreadPartnerMap[idx], !pair.isLeft {
-                    cachedPairImage.removeValue(forKey: pair.partnerIndex)
-                    cachedPairImage.removeValue(forKey: idx)
-                }
-
-                return composed
+                pdfContext.beginPDFPage(pageInfo as CFDictionary)
+                pdfContext.interpolationQuality = .high
+                pdfContext.draw(plateCG, in: mediaBoxPoints)
+                pdfContext.endPDFPage()
             }
 
-            guard let plateCG = renderedPageCG else {
+            pdfContext.closePDF()
+            pdfClosed = true
+        } catch {
+            if !pdfClosed {
                 pdfContext.closePDF()
-                try? FileManager.default.removeItem(at: destinationURL)
-                throw ExportError.pageRenderFailed(idx + 1)
             }
-
-            var pageMediaBox = mediaBoxPoints
-            var pageBleedBox = bleedBoxPoints
-            var pageTrimBox = trimBoxPoints
-            let pageInfo: [CFString: Any] = [
-                kCGPDFContextMediaBox: Data(bytes: &pageMediaBox, count: MemoryLayout<CGRect>.size),
-                kCGPDFContextBleedBox: Data(bytes: &pageBleedBox, count: MemoryLayout<CGRect>.size),
-                kCGPDFContextTrimBox: Data(bytes: &pageTrimBox, count: MemoryLayout<CGRect>.size),
-            ]
-
-            pdfContext.beginPDFPage(pageInfo as CFDictionary)
-            pdfContext.interpolationQuality = .high
-            pdfContext.draw(plateCG, in: mediaBoxPoints)
-            pdfContext.endPDFPage()
+            cleanupArtifacts()
+            throw error
         }
 
-        pdfContext.closePDF()
+        // Post-write readback verification via PDFKit: guarantee document opens cleanly and matches exact page count
+        let expectedPageCount = plan.entries.count
+        guard let verifiedPDF = PDFDocument(url: destinationURL) else {
+            cleanupArtifacts()
+            throw ExportError.verificationFailed("生成的 PDF 文件无法被 PDFKit 正常读取")
+        }
+        guard verifiedPDF.pageCount == expectedPageCount else {
+            let actualCount = verifiedPDF.pageCount
+            cleanupArtifacts()
+            throw ExportError.verificationFailed("预期 \(expectedPageCount) 页，回读得到 \(actualCount) 页")
+        }
+        for pageIndex in 0..<expectedPageCount {
+            guard verifiedPDF.page(at: pageIndex) != nil else {
+                cleanupArtifacts()
+                throw ExportError.verificationFailed("第 \(pageIndex + 1) 页回读损坏")
+            }
+        }
 
         let attrs = try? FileManager.default.attributesOfItem(atPath: destinationURL.path)
         let sizeBytes = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+        guard sizeBytes > 0 else {
+            cleanupArtifacts()
+            throw ExportError.verificationFailed("PDF 文件大小为 0 字节")
+        }
 
         return ExportResult(
             fileURL: destinationURL,
-            pageCount: pageOutputs.count,
+            pageCount: expectedPageCount,
             mediaBoxPoints: mediaBoxPoints,
             trimBoxPoints: trimBoxPoints,
             pagePixelWidth: pagePixelWidth,
             pagePixelHeight: pagePixelHeight,
-            fileSizeBytes: sizeBytes
+            fileSizeBytes: sizeBytes,
+            insertedLinerPageNumbers: plan.insertedLinerPageNumbers,
+            crossSpreadStartPageNumbers: plan.crossSpreadStartPageNumbers
         )
     }
 
     // MARK: - Printable Page Resolution
 
-    private static func resolvePrintableOutputs(
+    static func resolvePrintableOutputs(
         from snapshot: FolioSnapshot,
-        assetStore: LocalAssetStore,
-        imageProvider: ((String) -> CGImage?)?
+        assetStore: LocalAssetStore = .shared,
+        imageProvider: ((String) -> CGImage?)? = nil
     ) throws -> [RealPhotoArtboardOutput] {
-        // Multi-page deck (includes cover, interior + cross-spreads, finale, and colophon)
-        if let deck = RealPhotoArtboardEngine.buildDeckOutputs(
+        let resolved = RealPhotoArtboardEngine.resolvePublishScopedOutputs(
             from: snapshot,
             assetStore: assetStore,
             imageProvider: imageProvider
-        ), !deck.isEmpty {
-            return deck
+        )
+        guard !resolved.outputs.isEmpty else {
+            throw ExportError.noRenderablePages
         }
-
-        // Single poster / small-set fallback: emit the artboard page
-        if let single = RealPhotoArtboardEngine.buildArtboard(
-            from: snapshot,
-            assetStore: assetStore,
-            imageProvider: imageProvider
-        ) {
-            return [single]
-        }
-
-        throw ExportError.noRenderablePages
+        return resolved.outputs
     }
 
-    private static func renderPageCGImage(
+    private static func renderPageCGImageStrict(
         output: RealPhotoArtboardOutput,
+        pageNumber: Int,
         scale: Double,
         assetStore: LocalAssetStore,
         imageProvider: ((String) -> CGImage?)?
-    ) -> CGImage? {
+    ) throws -> CGImage {
+        let missingPhoto = hasMissingOrUndecodablePhoto(
+            in: output.document.nodes,
+            assetStore: assetStore,
+            imageProvider: imageProvider
+        )
+        if missingPhoto {
+            throw ExportError.missingPhotoAsset(pageNumber)
+        }
+
         let (cg, report) = RealPhotoArtboardEngine.render(
             output: output,
             scale: scale,
@@ -290,18 +442,100 @@ public enum FolioPrintPDFExporter {
             assetStore: assetStore,
             imageProvider: imageProvider
         )
-        if let cg, report.unresolvedViolations.isEmpty {
-            return cg
+        guard let cg else {
+            throw ExportError.missingPhotoAsset(pageNumber)
         }
-        // Fallback to non-strict render only if strict solver flagged a non-fatal minor adjustment
-        let (fallbackCG, _) = RealPhotoArtboardEngine.render(
-            output: output,
-            scale: scale,
-            strict: false,
-            assetStore: assetStore,
-            imageProvider: imageProvider
-        )
-        return fallbackCG
+        guard report.unresolvedViolations.isEmpty else {
+            throw ExportError.pageRenderFailed(pageNumber)
+        }
+        return cg
+    }
+
+    private static func hasMissingOrUndecodablePhoto(
+        in nodes: [ArtboardNode],
+        assetStore: LocalAssetStore,
+        imageProvider: ((String) -> CGImage?)?
+    ) -> Bool {
+        for node in nodes {
+            switch node {
+            case .photo(let photoNode):
+                if let customProvider = imageProvider {
+                    if customProvider(photoNode.asset) == nil {
+                        return true
+                    }
+                } else if assetStore.loadDownsampledCGImage(for: photoNode.asset, tier: .export) == nil {
+                    return true
+                }
+            case .group(let groupNode):
+                if hasMissingOrUndecodablePhoto(in: groupNode.children, assetStore: assetStore, imageProvider: imageProvider) {
+                    return true
+                }
+            default:
+                break
+            }
+        }
+        return false
+    }
+
+    /// Composes a restrained blank archival paper liner plate (1819×2551 px @ 300dpi) matching the book's paper stock
+    /// so double-sided printing aligns every cross-spread onto facing verso (even) + recto (odd) pages.
+    private static func composePaperLiner300DPIPlate(backgroundHex: String?) -> CGImage? {
+        let totalW = pagePixelWidth
+        let totalH = pagePixelHeight
+        let colorSpace = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: totalW,
+            height: totalH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+
+        let paperColor: CGColor = {
+            if let hex = backgroundHex {
+                let cleaned = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+                if cleaned.count == 6, let val = UInt64(cleaned, radix: 16) {
+                    let r = CGFloat((val & 0xFF0000) >> 16) / 255.0
+                    let g = CGFloat((val & 0x00FF00) >> 8) / 255.0
+                    let b = CGFloat(val & 0x0000FF) / 255.0
+                    if let c = CGColor(colorSpace: colorSpace, components: [r, g, b, 1.0]) {
+                        return c
+                    }
+                }
+            }
+            return CGColor(colorSpace: colorSpace, components: [0.953, 0.941, 0.914, 1.0])
+                ?? CGColor(gray: 0.95, alpha: 1.0)
+        }()
+
+        ctx.setFillColor(paperColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: totalW, height: totalH))
+
+        // Subtle deterministic cotton-paper tooth texture (restrained, ~1.8% opacity)
+        let srgb = CGColorSpaceCreateDeviceRGB()
+        let comps = paperColor.converted(to: srgb, intent: .defaultIntent, options: nil)?.components ?? [0.95, 0.94, 0.91, 1.0]
+        let luminance = 0.2126 * comps[0] + 0.7152 * comps[1] + 0.0722 * comps[2]
+        let isDarkPaper = luminance < 0.35
+        let grainColor = isDarkPaper
+            ? (CGColor(colorSpace: colorSpace, components: [1.0, 1.0, 1.0, 0.022]) ?? CGColor(gray: 1.0, alpha: 0.022))
+            : (CGColor(colorSpace: colorSpace, components: [0.18, 0.16, 0.14, 0.018]) ?? CGColor(gray: 0.15, alpha: 0.018))
+        ctx.setFillColor(grainColor)
+
+        var seed: UInt64 = 0x9E37_79B9_7F4A_7C15
+        let dotCount = 2400
+        for _ in 0..<dotCount {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            let x = CGFloat((seed >> 33) % UInt64(totalW))
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            let y = CGFloat((seed >> 33) % UInt64(totalH))
+            let sz: CGFloat = ((seed & 3) == 0) ? 3.0 : 2.0
+            ctx.fill(CGRect(x: x, y: y, width: sz, height: sz))
+        }
+
+        return ctx.makeImage()
     }
 
     // MARK: - 300dpi A5 Full-Bleed Plate Composer (1819 × 2551 px)

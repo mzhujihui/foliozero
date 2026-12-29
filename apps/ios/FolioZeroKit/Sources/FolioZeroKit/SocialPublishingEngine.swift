@@ -1084,24 +1084,28 @@ public enum SocialCopyGenerator {
                 hasNight: nightCount > 0,
                 hasGolden: goldenCount > 0
             )
+            var lines: [String] = []
             if let anchor {
                 postTitle = verifiedPageCount.map { "\(anchor) · \($0) 页" } ?? "\(anchor) · 画刊"
-            } else if let timeLabel {
+                if let authentic {
+                    lines.append("\(authentic.monthDay)，\(authentic.weekday)\(authentic.period)，收录 \(count) 帧。")
+                } else {
+                    lines.append("收录 \(count) 帧，本机离线成册。")
+                }
+            } else if let timeLabel, let authentic {
                 postTitle = "\(timeLabel) · 留此 \(count) 帧"
+                if let pages = verifiedPageCount {
+                    lines.append("\(authentic.monthDay)，成册 \(pages) 页，本机离线付印。")
+                } else {
+                    lines.append("\(authentic.monthDay)，本机离线成册。")
+                }
             } else {
                 postTitle = "留此 \(count) 帧"
-            }
-            var lines: [String] = []
-            if let authentic {
                 if let pages = verifiedPageCount {
-                    lines.append("\(authentic.monthDay)，\(authentic.weekday)\(authentic.period)，收录 \(count) 帧成册 \(pages) 页。")
+                    lines.append("成册 \(pages) 页，本机离线付印。")
                 } else {
-                    lines.append("\(authentic.monthDay)，\(authentic.weekday)\(authentic.period)，收录 \(count) 帧。")
+                    lines.append("本机离线成册，安静放好。")
                 }
-            } else if let pages = verifiedPageCount {
-                lines.append("收录 \(count) 帧，成册 \(pages) 页。")
-            } else {
-                lines.append("收录 \(count) 帧，安静放好。")
             }
             if let mood {
                 lines.append(mood)

@@ -108,7 +108,7 @@ extension FolioZeroRootView {
     /// Defaults to `.spreadMerged` for multi-page decks so chat/WeChat shares output whole wide cross-spreads instead of half-cut plates.
     func triggerDirectShareForCurrentMode(deckShareMode: DeckShareLayoutMode = .spreadMerged) {
         guard !isSavingExport, !isImportInProgress, !store.snapshot.eligibleFrames.isEmpty else { return }
-        let (taskID, binding) = store.beginExportTask()
+        let (taskID, binding) = store.beginExportTask(action: .directShare(deckShareMode: deckShareMode))
         isSavingExport = true
         exportProgressMessage = deckShareMode == .spreadMerged ? "正在合成整本分享成片…" : "正在准备轮播成片…"
         let snap = store.snapshot
@@ -172,7 +172,7 @@ extension FolioZeroRootView {
             return
         }
 
-        let (taskID, binding) = store.beginExportTask()
+        let (taskID, binding) = store.beginExportTask(action: .revealVideo)
         isSavingExport = true
         exportProgressMessage = "正在离线冲洗 4 秒翻书短片…"
         let snap = store.snapshot
@@ -219,7 +219,7 @@ extension FolioZeroRootView {
             return
         }
 
-        let (taskID, binding) = store.beginExportTask()
+        let (taskID, binding) = store.beginExportTask(action: .saveRevealVideoToPhotos)
         isSavingExport = true
         exportProgressMessage = "正在存入 4 秒短片到相册…"
 
@@ -261,7 +261,7 @@ extension FolioZeroRootView {
             return
         }
 
-        let (taskID, binding) = store.beginExportTask()
+        let (taskID, binding) = store.beginExportTask(action: .printPDF)
         isSavingExport = true
         exportProgressMessage = "正在排版 A5 印刷 PDF（300dpi）…"
         let snap = store.snapshot
@@ -304,7 +304,7 @@ extension FolioZeroRootView {
             return
         case .alreadySavedRegenerateShareFilesOnly:
             // Already saved to Photos, but temp files were purged -> regenerate share files ONLY (0 extra Photos write!)
-            let (taskID, binding) = store.beginExportTask()
+            let (taskID, binding) = store.beginExportTask(action: .saveToPhotos(forceRepeatWrite: forceRepeatWrite))
             isSavingExport = true
             exportProgressMessage = "已存相册，正在重建分享文件…"
             let snap = store.snapshot
@@ -345,7 +345,7 @@ extension FolioZeroRootView {
         }
 
         // Immediately clear any prior project's pending share bundle & errors!
-        let (taskID, binding) = store.beginExportTask()
+        let (taskID, binding) = store.beginExportTask(action: .saveToPhotos(forceRepeatWrite: forceRepeatWrite))
         isSavingExport = true
         showCompletionCard = false
 
@@ -1028,6 +1028,7 @@ extension FolioZeroRootView {
     // MARK: - Launch Arguments (For 1:1 Simulator Visual QA across All Required Screens)
 
     func applyLaunchOverridesIfPresent() {
+        #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         let explicitModeArg: PublishMode? = {
             if args.contains("--folio-mode=carousel") { return .xiaohongshuCarousel }
@@ -1085,7 +1086,6 @@ extension FolioZeroRootView {
             store.setThemePreference(explicitThemePref)
         }
 
-        #if DEBUG
         if wantsWave2DemoVideo {
             let allSamples = LocalAssetStore.shared.builtInCuratedSampleTokens()
             var deckItems: [(data: Data, fileExtension: String)] = []
@@ -1568,7 +1568,6 @@ extension FolioZeroRootView {
             }
             return
         }
-        #endif
 
         for arg in args {
             if arg == "--folio-landing=1" {
@@ -1633,7 +1632,6 @@ extension FolioZeroRootView {
                     guard let url = LocalAssetStore.shared.builtInSampleURL(for: token),
                           let data = try? Data(contentsOf: url)
                     else { continue }
-                    #if DEBUG
                     if (wantsFramingDrag || wantsFramingFit) && idx == 0,
                        let wideData = Self.makeWideLandscapeJPEGData(from: data, targetSize: CGSize(width: 1600, height: 1000))
                     {
@@ -1646,7 +1644,6 @@ extension FolioZeroRootView {
                         items.append((wideSpread, "jpg"))
                         continue
                     }
-                    #endif
                     items.append((data, "jpg"))
                 }
                 if !items.isEmpty {
@@ -1775,6 +1772,7 @@ extension FolioZeroRootView {
                 }
             }
         }
+        #endif
     }
 
     func presentToast(_ message: String) {

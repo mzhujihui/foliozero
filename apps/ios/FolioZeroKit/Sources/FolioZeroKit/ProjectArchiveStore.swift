@@ -52,6 +52,18 @@ public struct IssueCounterState: Codable, Equatable, Sendable {
     }
 }
 
+/// Error raised when persisting the monotonic sequential issue counter (`issue-counter.json`) fails.
+public enum IssueCounterError: LocalizedError, Sendable, Equatable {
+    case persistenceFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .persistenceFailed(let reason):
+            return "刊号计数器写入失败，已中止发号以避免刊号重复：\(reason)"
+        }
+    }
+}
+
 /// Atomic disk persistence and multi-project index facade for `SurfaceStore`.
 public enum ProjectArchiveStore {
     public static let favoriteFilmSettingFilename = "favorite-film-setting.json"
@@ -81,38 +93,49 @@ public enum ProjectArchiveStore {
 
     /// Atomically allocates and persists the next sequential issue number (`1, 2, 3...`).
     /// Never overwrites lower than `minimumNext` so existing indexed projects never collide.
+    /// Throws `IssueCounterError.persistenceFailed` if reading an existing counter or persisting the updated counter fails,
+    /// guaranteeing we never silently hand out duplicate issue numbers on disk errors.
     @discardableResult
-    public static func allocateNextIssueNumber(in baseDirectory: URL, minimumNext: Int = 1) -> Int {
+    public static func allocateNextIssueNumber(in baseDirectory: URL, minimumNext: Int = 1) throws -> Int {
         issueCounterLock.lock()
         defer { issueCounterLock.unlock() }
+        let fm = FileManager.default
         let url = issueCounterURL(in: baseDirectory)
-        let currentNext: Int = {
-            guard let data = try? Data(contentsOf: url),
-                  let state = try? JSONDecoder().decode(IssueCounterState.self, from: data)
-            else {
-                return 1
+        let currentNext: Int
+        if fm.fileExists(atPath: url.path) {
+            do {
+                let data = try Data(contentsOf: url)
+                let state = try JSONDecoder().decode(IssueCounterState.self, from: data)
+                currentNext = max(1, state.nextIssueNumber)
+            } catch {
+                throw IssueCounterError.persistenceFailed("无法读取现有刊号文件（\(error.localizedDescription)）")
             }
-            return max(1, state.nextIssueNumber)
-        }()
+        } else {
+            currentNext = 1
+        }
         let allocated = max(currentNext, max(1, minimumNext))
         let updated = IssueCounterState(nextIssueNumber: allocated + 1)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? encoder.encode(updated) {
-            let fm = FileManager.default
-            let dir = url.deletingLastPathComponent()
-            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-            let tmp = dir.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
-            do {
-                try data.write(to: tmp, options: [.atomic])
-                if fm.fileExists(atPath: url.path) {
-                    _ = try fm.replaceItemAt(url, withItemAt: tmp)
-                } else {
-                    try fm.moveItem(at: tmp, to: url)
-                }
-            } catch {
-                try? fm.removeItem(at: tmp)
+        let data: Data
+        do {
+            data = try encoder.encode(updated)
+        } catch {
+            throw IssueCounterError.persistenceFailed(error.localizedDescription)
+        }
+        let dir = url.deletingLastPathComponent()
+        let tmp = dir.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try data.write(to: tmp, options: [.atomic])
+            if fm.fileExists(atPath: url.path) {
+                _ = try fm.replaceItemAt(url, withItemAt: tmp)
+            } else {
+                try fm.moveItem(at: tmp, to: url)
             }
+        } catch {
+            try? fm.removeItem(at: tmp)
+            throw IssueCounterError.persistenceFailed(error.localizedDescription)
         }
         return allocated
     }
@@ -316,7 +339,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         if let issueNumber, issueNumber > 0 {
             return ProjectArchiveStore.formatIssueNumber(issueNumber)
         }
-        return isBuiltInDemo ? "No.000" : "No.001"
+        return isBuiltInDemo ? "No.000" : "EDITION"
     }
 
     enum CodingKeys: String, CodingKey {
@@ -657,6 +680,10 @@ extension SurfaceStore {
                     return
                 }
 
+                // Deterministically backfill unique sequential issue numbers for unnumbered legacy projects
+                // BEFORE any snapshot is read, rendered, or exported so legacy rolls never collide on "No.001".
+                backfillMissingIssueNumbersForLegacyProjectsIfNeeded(activeProjectId: index.activeProjectId)
+
                 var candidateIds: [String] = []
                 if let activeId = index.activeProjectId,
                    projectSummaries.contains(where: { $0.projectId == activeId })
@@ -674,7 +701,8 @@ extension SurfaceStore {
                         continue
                     }
                     switch Self.loadFromDiskDetailed(url: snapURL) {
-                    case .loaded(let loaded):
+                    case .loaded(var loaded):
+                        ensurePersistedIssueNumber(for: &loaded)
                         snapshot = loaded
                         isViewingEmptyLanding = false
                         // Phase 2B: Returning users cold-launch cleanly onto the Gallery Wall Home instead of being dropped into last workspace.
@@ -752,10 +780,21 @@ extension SurfaceStore {
                 isViewingEmptyLanding = false
                 isViewingGalleryWall = startWithEmptyLandingWhenNoUserProject
                 isReadOnlyDemoSession = false
-                lastAuditReport = Self.buildAuditReport(for: snapshot)
                 if !snapshot.isBuiltInDemo {
+                    var migrated = snapshot
+                    ensurePersistedIssueNumber(for: &migrated)
+                    snapshot = migrated
+                    let encoder = JSONEncoder()
+                    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                    if let data = try? encoder.encode(snapshot) {
+                        if let projectURL = snapshotFileURL(forProjectId: snapshot.tripId) {
+                            try? Self.writeAtomically(data, to: projectURL)
+                        }
+                        try? Self.writeAtomically(data, to: storageURL)
+                    }
                     syncSnapshotIntoMultiProjectIndex()
                 }
+                lastAuditReport = Self.buildAuditReport(for: snapshot)
                 return
 
             case .corrupted(let fileURL, let detail):
@@ -904,12 +943,134 @@ extension SurfaceStore {
     }
 
     /// Allocates the next persistent sequential issue number (`No.001`, `No.002`...) in this store's archive directory.
-    public func allocateNextIssueNumber() -> Int {
-        let maxExisting = projectSummaries.compactMap(\.issueNumber).max() ?? 0
-        return ProjectArchiveStore.allocateNextIssueNumber(
+    /// Throws if persisting `issue-counter.json` fails so duplicate issue numbers are never handed out silently.
+    public func allocateNextIssueNumber() throws -> Int {
+        let maxExisting = max(
+            projectSummaries.compactMap(\.issueNumber).max() ?? 0,
+            snapshot.issueNumber ?? 0
+        )
+        return try ProjectArchiveStore.allocateNextIssueNumber(
             in: storageURL.deletingLastPathComponent(),
             minimumNext: maxExisting + 1
         )
+    }
+
+    /// Assigns and persists unique sequential issue numbers in stable chronological order (`updatedAt` asc, then `projectId` asc)
+    /// for all legacy user projects that do not yet carry an `issueNumber`.
+    func backfillMissingIssueNumbersForLegacyProjectsIfNeeded(activeProjectId: String?) {
+        guard !projectSummaries.isEmpty else { return }
+        var updatedSummaries = projectSummaries
+        var indexDirty = false
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+
+        // Pass 1: Adopt any valid issueNumber already stored in a project's snapshot.json but absent from the index.
+        for idx in updatedSummaries.indices {
+            if let existing = updatedSummaries[idx].issueNumber, existing > 0 { continue }
+            let projectId = updatedSummaries[idx].projectId
+            if let snapURL = snapshotFileURL(forProjectId: projectId),
+               case .loaded(let snap) = Self.loadFromDiskDetailed(url: snapURL),
+               let snapIssue = snap.issueNumber, snapIssue > 0
+            {
+                updatedSummaries[idx].issueNumber = snapIssue
+                indexDirty = true
+            }
+        }
+
+        // Pass 2: Deterministically allocate unique issue numbers for truly unnumbered legacy projects (oldest first).
+        var usedNumbers = Set(updatedSummaries.compactMap(\.issueNumber).filter { $0 > 0 })
+        let unnumberedIndices = updatedSummaries.indices
+            .filter { (updatedSummaries[$0].issueNumber ?? 0) <= 0 }
+            .sorted { lhs, rhs in
+                let a = updatedSummaries[lhs]
+                let b = updatedSummaries[rhs]
+                if a.updatedAt != b.updatedAt { return a.updatedAt < b.updatedAt }
+                return a.projectId < b.projectId
+            }
+
+        for idx in unnumberedIndices {
+            let nextMin = (usedNumbers.max() ?? 0) + 1
+            let assigned: Int
+            do {
+                assigned = try ProjectArchiveStore.allocateNextIssueNumber(
+                    in: storageURL.deletingLastPathComponent(),
+                    minimumNext: nextMin
+                )
+            } catch {
+                statusBanner = error.localizedDescription
+                break
+            }
+            usedNumbers.insert(assigned)
+            updatedSummaries[idx].issueNumber = assigned
+            indexDirty = true
+
+            let projectId = updatedSummaries[idx].projectId
+            if let snapURL = snapshotFileURL(forProjectId: projectId),
+               case .loaded(var snap) = Self.loadFromDiskDetailed(url: snapURL)
+            {
+                snap.issueNumber = assigned
+                if let data = try? encoder.encode(snap) {
+                    try? Self.writeAtomically(data, to: snapURL)
+                }
+            }
+        }
+
+        if indexDirty {
+            projectSummaries = updatedSummaries
+            let index = ProjectsIndex(
+                version: 1,
+                activeProjectId: activeProjectId ?? updatedSummaries.first?.projectId,
+                projects: updatedSummaries
+            )
+            if let data = try? encoder.encode(index) {
+                try? Self.writeAtomically(data, to: projectsIndexURL)
+            }
+        }
+    }
+
+    /// Ensures a non-demo snapshot has a unique persisted issue number on first load/output,
+    /// adopting any valid index assignment or allocating & persisting a new monotonic issue number.
+    func ensurePersistedIssueNumber(for target: inout FolioSnapshot) {
+        guard !target.isBuiltInDemo else { return }
+        if let existing = target.issueNumber, existing > 0 { return }
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+
+        if let summaryIssue = projectSummaries.first(where: { $0.projectId == target.tripId })?.issueNumber,
+           summaryIssue > 0
+        {
+            target.issueNumber = summaryIssue
+            if let snapURL = snapshotFileURL(forProjectId: target.tripId),
+               let data = try? encoder.encode(target)
+            {
+                try? Self.writeAtomically(data, to: snapURL)
+            }
+            return
+        }
+
+        do {
+            let assigned = try allocateNextIssueNumber()
+            target.issueNumber = assigned
+            if let snapURL = snapshotFileURL(forProjectId: target.tripId),
+               let data = try? encoder.encode(target)
+            {
+                try? Self.writeAtomically(data, to: snapURL)
+            }
+            if let idx = projectSummaries.firstIndex(where: { $0.projectId == target.tripId }) {
+                projectSummaries[idx].issueNumber = assigned
+                let index = ProjectsIndex(
+                    version: 1,
+                    activeProjectId: snapshot.isBuiltInDemo ? projectSummaries.first?.projectId : snapshot.tripId,
+                    projects: projectSummaries
+                )
+                if let indexData = try? encoder.encode(index) {
+                    try? Self.writeAtomically(indexData, to: projectsIndexURL)
+                }
+            }
+        } catch {
+            statusBanner = error.localizedDescription
+        }
     }
 
     public func persistToDisk() {
@@ -923,7 +1084,11 @@ extension SurfaceStore {
             {
                 snapshot.issueNumber = existingSummaryIssue
             } else {
-                snapshot.issueNumber = allocateNextIssueNumber()
+                do {
+                    snapshot.issueNumber = try allocateNextIssueNumber()
+                } catch {
+                    statusBanner = error.localizedDescription
+                }
             }
         }
         snapshot.updatedAt = Date()
@@ -1170,6 +1335,7 @@ extension SurfaceStore {
             corruptedArchiveError = nil
             corruptedArchiveURL = nil
             loaded.projectRevision = max(1, loaded.projectRevision)
+            ensurePersistedIssueNumber(for: &loaded)
             snapshot = loaded
             applyBundleDefaultServerURLIfNeeded()
             isViewingEmptyLanding = false
@@ -1227,10 +1393,18 @@ extension SurfaceStore {
     /// Loads a persisted user project snapshot from disk for quick gallery-wall preview or sharing.
     public func loadPersistedSnapshot(projectId: String) -> FolioSnapshot? {
         if !isReadOnlyDemoSession && !isViewingEmptyLanding && snapshot.tripId == projectId {
+            if !snapshot.isBuiltInDemo && snapshot.issueNumber == nil {
+                var updated = snapshot
+                ensurePersistedIssueNumber(for: &updated)
+                snapshot = updated
+            }
             return snapshot
         }
-        guard let url = snapshotFileURL(forProjectId: projectId) else { return nil }
-        return Self.loadFromDisk(url: url)
+        guard let url = snapshotFileURL(forProjectId: projectId),
+              var loaded = Self.loadFromDisk(url: url)
+        else { return nil }
+        ensurePersistedIssueNumber(for: &loaded)
+        return loaded
     }
 
     /// Deletes a user project directory, cleans up orphaned working-copy assets not referenced by other projects,
