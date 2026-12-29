@@ -145,7 +145,6 @@ public struct DarkroomGradingDeckView: View {
     @State private var fillViewport: Bool = false
     @State private var manualShowOriginal: Bool = false
     @GestureState private var isLongPressingOriginal: Bool = false
-    @GestureState private var isRevealingNumericReadout: Bool = false
 
     // Dial & haptics state
     @State private var activeChannel: DialChannel = .temperature
@@ -232,8 +231,8 @@ public struct DarkroomGradingDeckView: View {
         GeometryReader { rootGeo in
             let safeHeight = rootGeo.size.height
             let isCompactHeight = safeHeight < 704
-            let controlDeckHeight: CGFloat = isCompactHeight ? 296 : 344
-            let photoHeight = max(220, safeHeight - controlDeckHeight - FolioChromeLayout.topBarHeight - 8)
+            let controlDeckHeight: CGFloat = isCompactHeight ? 276 : 312
+            let photoHeight = max(230, safeHeight - controlDeckHeight - FolioChromeLayout.topBarHeight - 8)
 
             ZStack(alignment: .bottom) {
                 stageBg
@@ -277,33 +276,33 @@ public struct DarkroomGradingDeckView: View {
                             )
                         )
 
-                    // Fixed bottom control deck (streamlined Layer 2 Fine-Tune)
+                    // Fixed bottom control deck (streamlined darkroom console)
                     VStack(spacing: 0) {
                         viewportToolbar(compact: isCompactHeight)
-                            .frame(height: 44)
-                            .padding(.horizontal, 16)
+                            .frame(height: 40)
+                            .padding(.horizontal, FolioChromeLayout.horizontalPadding)
 
                         Rectangle().fill(deckHairline).frame(height: 0.5)
 
                         groupApplyToggleRow
-                            .frame(height: isCompactHeight ? 42 : 46)
-                            .padding(.horizontal, 16)
+                            .frame(height: isCompactHeight ? 38 : 42)
+                            .padding(.horizontal, FolioChromeLayout.horizontalPadding)
 
                         Rectangle().fill(deckHairline).frame(height: 0.5)
 
                         presetStrip
-                            .frame(height: isCompactHeight ? 44 : 48)
+                            .frame(height: isCompactHeight ? 42 : 46)
 
                         vernierReadoutRow
-                            .frame(height: 42)
-                            .padding(.horizontal, 16)
+                            .frame(height: 36)
+                            .padding(.horizontal, FolioChromeLayout.horizontalPadding)
 
                         vernierRulerView
-                            .frame(height: 58)
+                            .frame(height: 54)
 
                         channelTabBar
-                            .frame(height: 48)
-                            .padding(.horizontal, 16)
+                            .frame(height: 46)
+                            .padding(.horizontal, FolioChromeLayout.horizontalPadding)
                     }
                     .background(deckSurface)
                 }
@@ -355,11 +354,10 @@ public struct DarkroomGradingDeckView: View {
         }
     }
 
-    // MARK: - Top Bar (52pt: Cancel/Close on Left | Optically Centered 01 / 04 Readout; "好了" Moved to Thumb Row!)
+    // MARK: - Top Bar (52pt: Frameless Cancel Left | Optically Centered 01 / 04 | Aligned Done Right)
 
     private var darkroomTopBar: some View {
-        let studioDark = DarkroomPalette(isDark: true)
-        return ZStack {
+        ZStack {
             // Optically centered monospaced position readout + current stock/state tag
             VStack(spacing: 2) {
                 Text(framePositionLabel)
@@ -383,14 +381,6 @@ public struct DarkroomGradingDeckView: View {
                     Text(didCommitAnyChange ? "关闭" : "取消")
                         .font(FolioType.body)
                         .foregroundStyle(palette.studioSoftInk)
-                        .padding(.horizontal, 12)
-                        .frame(height: 34)
-                        .background(studioDark.surface.opacity(0.90))
-                        .clipShape(Capsule())
-                        .overlay(
-                            Capsule()
-                                .stroke(deckHairline, lineWidth: 0.75)
-                        )
                         .frame(minWidth: 44, minHeight: 44, alignment: .leading)
                         .contentShape(Rectangle())
                 }
@@ -398,6 +388,19 @@ public struct DarkroomGradingDeckView: View {
                 .accessibilityIdentifier("darkroom_topbar_cancel")
 
                 Spacer()
+
+                Button {
+                    commitAndDismiss()
+                } label: {
+                    Text("完成")
+                        .font(FolioType.bodySemibold)
+                        .foregroundStyle(copperInk)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("完成调色并保存")
+                .accessibilityIdentifier("darkroom_thumb_done")
             }
         }
     }
@@ -571,8 +574,7 @@ public struct DarkroomGradingDeckView: View {
                         }
                     }
                 } else {
-                    ProgressView()
-                        .tint(deckSecondary)
+                    FolioDarkroomDevelopingIndicator(color: copperInk, style: .standard)
                 }
             }
             .coordinateSpace(name: "darkroom_viewport")
@@ -598,25 +600,24 @@ public struct DarkroomGradingDeckView: View {
         }
     }
 
-    // MARK: - Thumb-Reachable Viewport Toolbar ([分屏] | [原图] | [铺满] | Copper [好了])
+    // MARK: - Clean Viewport Toolbar ([分屏] | [原图对比] | [铺满])
 
     private func viewportToolbar(compact: Bool) -> some View {
-        let studioDark = DarkroomPalette(isDark: true)
-        return HStack(spacing: compact ? 8 : 10) {
+        HStack(spacing: compact ? 12 : 16) {
             Button {
                 manualShowOriginal = false
-                withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) {
+                withAnimation(reduceMotion ? .easeOut(duration: 0.12) : FolioMotion.snap) {
                     splitEnabled.toggle()
                 }
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "rectangle.split.2x1")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 13, weight: .medium))
                     Text("分屏")
                         .font(FolioType.labelSemibold)
                 }
                 .foregroundStyle(splitEnabled ? copperInk : deckInk)
-                .frame(minWidth: 48, minHeight: 44, alignment: .leading)
+                .frame(minWidth: 48, minHeight: 40, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -624,69 +625,72 @@ public struct DarkroomGradingDeckView: View {
             .opacity(originalImage == nil ? 0.4 : 1.0)
             .accessibilityLabel(splitEnabled ? "关闭分屏对比" : "开启分屏对比")
 
-            // Accessible toggle + hint for hold-to-compare
             Button {
                 manualShowOriginal.toggle()
             } label: {
                 Text(manualShowOriginal ? "看调整后" : (compact ? "原图" : "原图对比"))
                     .font(FolioType.label)
                     .foregroundStyle(manualShowOriginal ? copperInk : deckSecondary)
-                    .frame(minWidth: 44, minHeight: 44)
+                    .frame(minWidth: 44, minHeight: 40)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(manualShowOriginal ? "切回调整后画面" : "查看原图")
 
+            Spacer(minLength: 4)
+
             Button {
-                withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.2)) {
+                withAnimation(reduceMotion ? .easeOut(duration: 0.12) : FolioMotion.snap) {
                     fillViewport.toggle()
                 }
             } label: {
-                HStack(spacing: 3) {
+                HStack(spacing: 4) {
                     Image(systemName: fillViewport ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 11, weight: .medium))
                     Text(fillViewport ? "适应" : "铺满")
                         .font(FolioType.labelSemibold)
                 }
                 .foregroundStyle(fillViewport ? copperInk : deckInk)
-                .frame(minWidth: 48, minHeight: 44)
+                .frame(minWidth: 48, minHeight: 40, alignment: .trailing)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-
-            Spacer(minLength: 4)
-
-            // Primary commit CTA positioned directly in the thumb-reachable tool row (Wave 2 ADA ergonomics)
-            Button {
-                commitAndDismiss()
-            } label: {
-                Text("好了")
-                    .font(FolioType.bodySemibold)
-                    .foregroundStyle(studioDark.studioButtonFg)
-                    .padding(.horizontal, 16)
-                    .frame(height: 34)
-                    .background(copperInk)
-                    .clipShape(Capsule())
-                    .frame(minWidth: 56, minHeight: 44, alignment: .trailing)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("完成调色并保存")
-            .accessibilityIdentifier("darkroom_thumb_done")
         }
     }
 
-    // MARK: - Streamlined Whole-Group Toggle (Replaces Complex Upward Sync Drawer)
+    // MARK: - Restrained Tactile Whole-Group Switch (Replaces Bulky System Toggle)
 
     private var groupApplyToggleRow: some View {
-        Toggle(isOn: $applyToWholeGroup) {
-            Text("同时应用到整组（自动护人像和夜景）")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(deckInk)
-                .lineLimit(1)
+        Button {
+            FolioHaptics.trigger(.detent)
+            withAnimation(reduceMotion ? .none : FolioMotion.snap) {
+                applyToWholeGroup.toggle()
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Text(applyToWholeGroup ? "☑" : "☐")
+                    .font(FolioType.labelMono)
+                    .foregroundStyle(applyToWholeGroup ? copperInk : deckSecondary)
+
+                Text("同时应用到整组")
+                    .font(FolioType.labelSemibold)
+                    .foregroundStyle(applyToWholeGroup ? deckInk : deckSecondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 6)
+
+                Text("自动护人像与夜景")
+                    .font(FolioType.mono)
+                    .foregroundStyle(deckSecondary.opacity(0.85))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .tint(copperInk)
+        .buttonStyle(.plain)
         .accessibilityLabel("同时应用到整组，自动护住人像肤色和夜景暖光")
+        .accessibilityValue(applyToWholeGroup ? "已开启" : "已关闭")
+        .accessibilityAddTraits(applyToWholeGroup ? .isSelected : [])
     }
 
     // MARK: - Film Preset Strip (5 Curated Presets with Live Same-Photo Thumbs)
@@ -747,74 +751,48 @@ public struct DarkroomGradingDeckView: View {
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+                .padding(.trailing, 18)
             }
+            .folioHorizontalEdgeFade(trailing: 22)
         }
     }
 
-    // MARK: - Vernier Readout Row (Intuitive Position Bar + Warm/Cool Cue; Long Press Reveals Exact Value, Zero Kelvin)
+    // MARK: - Vernier Readout Row (Clean Single Precision Readout — Redundant Mini Slider Removed)
 
     private var vernierReadoutRow: some View {
-        let revealNumberGesture = LongPressGesture(minimumDuration: 0.25)
-            .sequenced(before: DragGesture(minimumDistance: 0))
-            .updating($isRevealingNumericReadout) { value, state, _ in
-                switch value {
-                case .second(true, _):
-                    state = true
-                default:
-                    state = false
-                }
-            }
-
-        return HStack(alignment: .center, spacing: 8) {
+        HStack(alignment: .center, spacing: 8) {
             Text(activeChannel.rawValue)
-                .font(.system(size: 13, weight: .medium))
+                .font(FolioType.labelSemibold)
                 .foregroundStyle(deckSecondary)
-                .frame(minWidth: 52, alignment: .leading)
+                .frame(minWidth: 48, alignment: .leading)
 
             Spacer()
 
-            // Center intuitive position bar + warm/cool hint; long-press reveals exact step readout without "K"
-            Group {
-                if isRevealingNumericReadout {
+            HStack(spacing: 6) {
+                Text(intuitiveDirectionCue)
+                    .font(FolioType.labelSemibold)
+                    .foregroundStyle(isChannelNeutral ? deckSecondary : copperInk)
+
+                if !isChannelNeutral {
+                    Text("·")
+                        .font(FolioType.mono)
+                        .foregroundStyle(deckSecondary.opacity(0.6))
                     Text(longPressNumericReadout)
-                        .font(.system(size: 18, weight: .medium, design: .monospaced))
+                        .font(FolioType.labelMono)
                         .monospacedDigit()
-                        .foregroundStyle(isChannelNeutral ? deckInk : copperInk)
-                } else {
-                    HStack(spacing: 8) {
-                        if activeChannel == .temperature {
-                            Text("冷")
-                                .font(FolioType.mono)
-                                .foregroundStyle(palette.studioCoolHint.opacity(0.85))
-                        }
-
-                        intuitivePositionBar
-                            .frame(width: 84, height: 6)
-
-                        if activeChannel == .temperature {
-                            Text("暖")
-                                .font(FolioType.mono)
-                                .foregroundStyle(palette.studioWarmHint.opacity(0.85))
-                        }
-
-                        Text(intuitiveDirectionCue)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(isChannelNeutral ? deckSecondary : copperInk)
-                            .frame(minWidth: 36, alignment: .leading)
-                    }
+                        .foregroundStyle(copperInk)
                 }
             }
-            .frame(minHeight: 40)
+            .frame(minHeight: 36)
             .contentShape(Rectangle())
             .onTapGesture(count: 2) {
                 resetCurrentChannel()
             }
-            .gesture(revealNumberGesture)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(activeChannel.rawValue)调节读数")
             .accessibilityValue(voiceOverReadout)
-            .accessibilityHint("长按可查看数值，双击还原当前项")
+            .accessibilityHint("双击还原当前项")
 
             Spacer()
 
@@ -822,10 +800,10 @@ public struct DarkroomGradingDeckView: View {
                 Button("还原") {
                     resetCurrentChannel()
                 }
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(isChannelNeutral ? deckSecondary.opacity(0.45) : deckInk)
+                .font(FolioType.label)
+                .foregroundStyle(isChannelNeutral ? deckSecondary.opacity(0.42) : deckInk)
                 .disabled(isChannelNeutral)
-                .frame(minWidth: 40, minHeight: 44, alignment: .trailing)
+                .frame(minWidth: 36, minHeight: 36, alignment: .trailing)
 
                 Menu {
                     Button("还原当前项（\(activeChannel.rawValue)）") {
@@ -835,59 +813,13 @@ public struct DarkroomGradingDeckView: View {
                         applyPreset(.original)
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 14, weight: .medium))
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(deckSecondary)
-                        .frame(width: 28, height: 44)
+                        .frame(width: 28, height: 36)
                 }
                 .accessibilityLabel("更多还原选项")
             }
-        }
-    }
-
-    private var intuitivePositionBar: some View {
-        let minS = Double(activeChannel.minStep)
-        let maxS = Double(activeChannel.maxStep)
-        let cur = currentChannelStepFloat()
-        let fraction = max(0.0, min(1.0, (cur - minS) / max(1.0, maxS - minS)))
-
-        return GeometryReader { geo in
-            let w = max(1, geo.size.width)
-            let h = geo.size.height
-            ZStack(alignment: .leading) {
-                if activeChannel == .temperature {
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    palette.studioCoolHint.opacity(0.45),
-                                    Color.white.opacity(0.16),
-                                    palette.studioWarmHint.opacity(0.45),
-                                ],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .frame(height: 3)
-                } else {
-                    Capsule()
-                        .fill(Color.white.opacity(0.16))
-                        .frame(height: 3)
-                }
-
-                if activeChannel.isBipolar {
-                    Rectangle()
-                        .fill(Color.white.opacity(0.45))
-                        .frame(width: 1, height: h)
-                        .offset(x: w * 0.5 - 0.5)
-                }
-
-                Circle()
-                    .fill(isChannelNeutral ? deckInk : copperInk)
-                    .frame(width: 8, height: 8)
-                    .offset(x: max(0, min(w - 8, w * CGFloat(fraction) - 4)))
-            }
-            .frame(maxHeight: .infinity)
         }
     }
 

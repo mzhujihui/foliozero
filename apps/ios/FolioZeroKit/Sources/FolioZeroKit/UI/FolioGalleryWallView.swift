@@ -261,7 +261,7 @@ public struct FolioGalleryWallView: View {
             Spacer(minLength: 8)
 
             Menu {
-                Menu("外观") {
+                Menu {
                     ForEach(FolioThemePreference.allCases, id: \.self) { pref in
                         Button {
                             store.setThemePreference(pref)
@@ -273,6 +273,8 @@ public struct FolioGalleryWallView: View {
                             }
                         }
                     }
+                } label: {
+                    Label("外观", systemImage: "circle.lefthalf.filled")
                 }
 
                 Button {
@@ -496,16 +498,14 @@ public struct FolioGalleryWallView: View {
                                 .interpolation(.high)
                                 .scaledToFill()
                         } else {
-                            // Never flash raw ungraded photo or wrong-mode cover: show clean same-size paper card while rendering
+                            // Never flash raw ungraded photo or wrong-mode cover: show calm darkroom developing plate while rendering
                             ZStack {
                                 Rectangle()
                                     .fill(palette.surface)
-                                VStack(spacing: 6) {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                        .tint(palette.secondaryText)
-                                    Text("更新中")
-                                        .font(FolioType.micro)
+                                VStack(spacing: 8) {
+                                    FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
+                                    Text("显影中")
+                                        .font(FolioType.mono)
                                         .foregroundStyle(palette.secondaryText)
                                 }
                             }
@@ -513,20 +513,15 @@ public struct FolioGalleryWallView: View {
                     }
                     .frame(width: width, height: cardH)
                     .clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous)
                             .stroke(
                                 palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.05),
                                 lineWidth: 1.0 / max(1.0, displayScale)
                             )
                     )
-                    .shadow(
-                        color: Color.black.opacity(palette.isDark ? 0.36 : 0.10),
-                        radius: 10,
-                        x: 0,
-                        y: 6
-                    )
+                    .folioPrintShadow(isDark: palette.isDark)
                 }
                 .buttonStyle(FolioPhotoPressStyle())
 
@@ -810,163 +805,35 @@ public struct FolioGalleryWallView: View {
         }
     }
 
-    // MARK: - Horizontal 35mm Film Canister Strip ("最近 · 可冲洗胶卷")
+    // MARK: - Unified 35mm Film Strip & Film Tongue Entry ("最近 · 待付印胶卷")
 
     @ViewBuilder
     private var filmCanisterRecommendationSection: some View {
         let canRead = recommendationController.accessStatus.canReadLibrary
             && recommendationController.isFeatureEnabled
             && !recommendationController.isMaskedInBackground
-        if canRead && !recommendationController.cards.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Text("最近 · \(recommendationController.cards.count) 卷待付印")
-                        .font(FolioType.micro)
-                        .tracking(FolioType.microTracking)
-                        .foregroundStyle(palette.secondaryText)
-                    Rectangle()
-                        .fill(palette.border)
-                        .frame(height: hairline)
-                }
-                .padding(.horizontal, wallHorizontalPadding)
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
-                        ForEach(Array(recommendationController.cards.enumerated()), id: \.element.id) { idx, card in
-                            filmCanisterCard(card: card, rollNumber: idx + 1)
-                        }
-                    }
-                    .padding(.horizontal, wallHorizontalPadding)
-                    .padding(.vertical, 2)
-                }
-            }
+        if canRead && (recommendationController.isScanning || !recommendationController.cards.isEmpty) {
+            RecommendedAlbumCarouselSection(
+                controller: recommendationController,
+                palette: palette,
+                containerWidth: metrics.containerWidth,
+                horizontalMargin: wallHorizontalPadding,
+                hairline: hairline,
+                compact: false,
+                onSelectCard: onSelectRecommendation,
+                onManualPickFallback: onOpenNewPhotoPicker
+            )
             .accessibilityIdentifier("gallery_wall_film_canisters")
         } else if recommendationController.accessStatus == .notDetermined {
-            Button {
-                FolioHaptics.trigger(.detent)
-                onRequestEnableRecommendation()
-            } label: {
-                HStack(spacing: 10) {
-                    filmSpoolGlyph
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("最近 · 自动发现待付印胶卷")
-                            .font(FolioType.labelSemibold)
-                            .foregroundStyle(palette.primaryText)
-                        Text("按时间地点自动成卷，点一卷直进校样台")
-                            .font(FolioType.micro)
-                            .foregroundStyle(palette.secondaryText)
-                    }
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.copperAccent)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(palette.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(palette.border, lineWidth: hairline)
-                )
-            }
-            .buttonStyle(.plain)
+            Folio35mmFilmTongueEntryView(
+                palette: palette,
+                headline: "相册里有几卷没付印的胶卷",
+                edgeLeftCode: "FOLIO 400 · 待付印",
+                edgeRightCode: "AUTO ROLL",
+                onTap: onRequestEnableRecommendation
+            )
             .padding(.horizontal, wallHorizontalPadding)
             .accessibilityIdentifier("gallery_wall_rec_opt_in")
-        }
-    }
-
-    private func filmCanisterCard(card: RecommendedAlbumCard, rollNumber: Int) -> some View {
-        Button {
-            FolioHaptics.trigger(.detent)
-            onSelectRecommendation(card)
-        } label: {
-            HStack(spacing: 0) {
-                // Left darkroom film canister cap (clean sprocket markers without cryptic `R01` jargon)
-                VStack(spacing: 4) {
-                    ForEach(0..<3, id: \.self) { _ in
-                        RoundedRectangle(cornerRadius: 1, style: .continuous)
-                            .fill(palette.studioPrimaryInk.opacity(0.28))
-                            .frame(width: 6, height: 4)
-                    }
-                    Spacer(minLength: 2)
-                    Text(String(format: "%02d", rollNumber))
-                        .font(FolioType.monoSemibold)
-                        .monospacedDigit()
-                        .foregroundStyle(palette.studioCopperInk)
-                }
-                .padding(.vertical, 8)
-                .frame(width: 30, height: 76)
-                .background(palette.filmStripRail)
-
-                // Film tongue preview strip
-                HStack(spacing: 10) {
-                    Group {
-                        if let thumbCG = recommendationController.cachedThumbnail(for: card.coverLocalIdentifier) {
-                            Image(uiImage: UIImage(cgImage: thumbCG))
-                                .resizable()
-                                .scaledToFill()
-                        } else {
-                            Rectangle()
-                                .fill(palette.ghostButtonBg)
-                                .overlay(
-                                    Image(systemName: "film")
-                                        .font(.system(size: 14, weight: .light))
-                                        .foregroundStyle(palette.secondaryText)
-                                )
-                        }
-                    }
-                    .frame(width: 48, height: 60)
-                    .clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
-
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(card.title)
-                            .font(FolioType.labelSemibold)
-                            .foregroundStyle(palette.primaryText)
-                            .lineLimit(1)
-
-                        Text(Self.filmCanisterMetaLine(for: card))
-                            .font(FolioType.mono)
-                            .monospacedDigit()
-                            .foregroundStyle(palette.secondaryText)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .frame(minWidth: 108, alignment: .leading)
-                    .padding(.trailing, 4)
-                }
-                .padding(.horizontal, 10)
-                .frame(height: 76)
-                .background(palette.surface)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .stroke(palette.border, lineWidth: hairline)
-            )
-            .shadow(
-                color: Color.black.opacity(palette.isDark ? 0.34 : 0.08),
-                radius: 10,
-                x: 0,
-                y: 5
-            )
-        }
-        .buttonStyle(FolioPhotoPressStyle())
-        .accessibilityLabel("付印胶卷：\(card.title)，\(card.totalClusterPhotoCount) 张")
-    }
-
-    private var filmSpoolGlyph: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(palette.filmStripRail)
-                .frame(width: 30, height: 34)
-            Circle()
-                .stroke(palette.studioCopperInk, lineWidth: 1.5)
-                .frame(width: 14, height: 14)
-            Circle()
-                .fill(palette.studioCopperInk)
-                .frame(width: 4, height: 4)
         }
     }
 
@@ -1032,26 +899,21 @@ public struct FolioGalleryWallView: View {
                     } else {
                         ZStack {
                             Rectangle().fill(palette.surface)
-                            ProgressView().tint(palette.copperAccent)
+                            FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
                         }
                     }
                 }
                 .frame(width: width, height: cardH)
                 .clipped()
-                .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous)
                         .stroke(
                             palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.05),
                             lineWidth: 1.0 / max(1.0, displayScale)
                         )
                 )
-                .shadow(
-                    color: Color.black.opacity(palette.isDark ? 0.44 : 0.14),
-                    radius: 14,
-                    x: 0,
-                    y: 8
-                )
+                .folioPrintShadow(isDark: palette.isDark)
             }
             .sampleSource(sample.id, in: sampleZoomNamespace, enabled: !reduceMotion)
             .buttonStyle(FolioPhotoPressStyle())

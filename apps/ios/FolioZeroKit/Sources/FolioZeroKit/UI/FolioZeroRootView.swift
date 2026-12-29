@@ -38,6 +38,7 @@ public struct FolioZeroRootView: View {
     @State var showPhotoPicker: Bool = false
     @State var showInlinePickerSheet: Bool = false
     @State var showRecommendationExplainerSheet: Bool = false
+    @State var recExplainerSheetHeight: CGFloat = 432
     @State var pendingImportCreatesNewProject: Bool = false
     @State var selectedPhotoItems: [PhotosPickerItem] = []
     @State var photoLoadTask: Task<Void, Never>?
@@ -436,86 +437,112 @@ public struct FolioZeroRootView: View {
                     .animation(reduceMotion ? .none : .easeInOut(duration: 0.36), value: currentDNA.paperTheme.themeHash)
                     .animation(reduceMotion ? .none : .easeInOut(duration: 0.36), value: store.snapshot.publishMode)
 
+                let isOnGalleryWall = (store.isViewingGalleryWall || store.isViewingEmptyLanding) && store.streamingImportPreview == nil
+
                 if let corruptMsg = store.corruptedArchiveError {
                     corruptedArchiveRecoveryView(message: corruptMsg, metrics: metrics)
-                } else if (store.isViewingGalleryWall || store.isViewingEmptyLanding) && store.streamingImportPreview == nil {
-                    FolioGalleryWallView(
-                        store: store,
-                        recommendationController: recommendationController,
-                        palette: palette,
-                        metrics: metrics,
-                        hairline: hairline,
-                        sampleZoomNamespace: sampleZoomNamespace,
-                        lastOpenedProjectId: lastOpenedGalleryProjectId,
-                        frozenOrderDuringReturn: frozenGalleryOrderDuringReturn,
-                        onOpenProject: { projectId in
-                            lastOpenedGalleryProjectId = projectId
-                            galleryOrderSnapshotBeforeOpen = store.projectSummaries
-                            frozenGalleryOrderDuringReturn = nil
-                            resetStageTransientState()
-                            _ = store.switchToProject(projectId: projectId)
-                        },
-                        onShareProject: { projectId in
-                            sharePersistedProjectFromWall(projectId: projectId)
-                        },
-                        onDeleteProject: { projectId in
-                            if lastOpenedGalleryProjectId == projectId {
+                } else {
+                    ZStack {
+                        // Gallery shelf stays mounted underneath so scroll offset persists and stage zooms smoothly in/out
+                        FolioGalleryWallView(
+                            store: store,
+                            recommendationController: recommendationController,
+                            palette: palette,
+                            metrics: metrics,
+                            hairline: hairline,
+                            sampleZoomNamespace: sampleZoomNamespace,
+                            lastOpenedProjectId: lastOpenedGalleryProjectId,
+                            frozenOrderDuringReturn: frozenGalleryOrderDuringReturn,
+                            onOpenProject: { projectId in
+                                lastOpenedGalleryProjectId = projectId
+                                galleryOrderSnapshotBeforeOpen = store.projectSummaries
+                                frozenGalleryOrderDuringReturn = nil
+                                resetStageTransientState()
+                                withAnimation(reduceMotion ? .easeOut(duration: 0.14) : FolioMotion.page) {
+                                    _ = store.switchToProject(projectId: projectId)
+                                }
+                            },
+                            onShareProject: { projectId in
+                                sharePersistedProjectFromWall(projectId: projectId)
+                            },
+                            onDeleteProject: { projectId in
+                                if lastOpenedGalleryProjectId == projectId {
+                                    lastOpenedGalleryProjectId = nil
+                                    galleryOrderSnapshotBeforeOpen = nil
+                                }
+                                _ = store.deleteProject(projectId: projectId)
+                            },
+                            onOpenNewPhotoPicker: {
                                 lastOpenedGalleryProjectId = nil
                                 galleryOrderSnapshotBeforeOpen = nil
+                                pendingShowcasePreferredPack = nil
+                                openPhotoPicker(createNewProject: true)
+                            },
+                            onSelectRecommendation: { card in
+                                lastOpenedGalleryProjectId = nil
+                                galleryOrderSnapshotBeforeOpen = nil
+                                triggerRecommendationImport(card)
+                            },
+                            onRequestEnableRecommendation: {
+                                showRecommendationExplainerSheet = true
+                            },
+                            onInspectShowcasePack: { pack in
+                                activeArtboardPack = pack
+                            },
+                            onInspectHonestSample: { sample, useNativeZoom in
+                                if #available(iOS 18.0, *) {
+                                    activeHonestSampleUsesNativeZoom = useNativeZoom && !reduceMotion
+                                } else {
+                                    activeHonestSampleUsesNativeZoom = false
+                                }
+                                activeHonestSample = sample
+                            },
+                            onUseHonestSampleStyle: { sample, entry in
+                                lastOpenedGalleryProjectId = nil
+                                galleryOrderSnapshotBeforeOpen = nil
+                                pendingShowcasePreferredPack = FolioHonestFirstLaunchSample.resolvedStylePack(
+                                    for: sample,
+                                    entry: entry
+                                )
+                                openPhotoPicker(createNewProject: true)
+                            },
+                            onOpenConceptGallery: {
+                                if let firstPack = ArtboardShowcaseStore.shared.packs.first {
+                                    activeArtboardPack = firstPack
+                                }
+                            },
+                            onOpenPrivacy: {
+                                showPrivacySheet = true
+                            },
+                            onOpenDemoShowcase: {
+                                lastOpenedGalleryProjectId = nil
+                                galleryOrderSnapshotBeforeOpen = nil
+                                isShowingContactSheet = false
+                                withAnimation(reduceMotion ? .easeOut(duration: 0.14) : FolioMotion.page) {
+                                    store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk)
+                                }
                             }
-                            _ = store.deleteProject(projectId: projectId)
-                        },
-                        onOpenNewPhotoPicker: {
-                            lastOpenedGalleryProjectId = nil
-                            galleryOrderSnapshotBeforeOpen = nil
-                            pendingShowcasePreferredPack = nil
-                            openPhotoPicker(createNewProject: true)
-                        },
-                        onSelectRecommendation: { card in
-                            lastOpenedGalleryProjectId = nil
-                            galleryOrderSnapshotBeforeOpen = nil
-                            triggerRecommendationImport(card)
-                        },
-                        onRequestEnableRecommendation: {
-                            showRecommendationExplainerSheet = true
-                        },
-                        onInspectShowcasePack: { pack in
-                            activeArtboardPack = pack
-                        },
-                        onInspectHonestSample: { sample, useNativeZoom in
-                            if #available(iOS 18.0, *) {
-                                activeHonestSampleUsesNativeZoom = useNativeZoom && !reduceMotion
-                            } else {
-                                activeHonestSampleUsesNativeZoom = false
-                            }
-                            activeHonestSample = sample
-                        },
-                        onUseHonestSampleStyle: { sample, entry in
-                            lastOpenedGalleryProjectId = nil
-                            galleryOrderSnapshotBeforeOpen = nil
-                            pendingShowcasePreferredPack = FolioHonestFirstLaunchSample.resolvedStylePack(
-                                for: sample,
-                                entry: entry
-                            )
-                            openPhotoPicker(createNewProject: true)
-                        },
-                        onOpenConceptGallery: {
-                            if let firstPack = ArtboardShowcaseStore.shared.packs.first {
-                                activeArtboardPack = firstPack
-                            }
-                        },
-                        onOpenPrivacy: {
-                            showPrivacySheet = true
-                        },
-                        onOpenDemoShowcase: {
-                            lastOpenedGalleryProjectId = nil
-                            galleryOrderSnapshotBeforeOpen = nil
-                            isShowingContactSheet = false
-                            store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk)
+                        )
+                        .scaleEffect(isOnGalleryWall ? 1.0 : (reduceMotion ? 1.0 : (0.96 + stageEdgeBackProgress * 0.04)))
+                        .opacity(isOnGalleryWall ? 1.0 : min(1.0, Double(stageEdgeBackProgress) * 1.15))
+                        .allowsHitTesting(isOnGalleryWall)
+                        .accessibilityHidden(!isOnGalleryWall)
+
+                        if !isOnGalleryWall {
+                            mainWorkspaceView(metrics: metrics, viewportHeight: rootGeo.size.height)
+                                .background(palette.stageCanvas.ignoresSafeArea())
+                                .transition(
+                                    reduceMotion
+                                        ? .opacity
+                                        : .asymmetric(
+                                            insertion: .scale(scale: 0.94).combined(with: .opacity),
+                                            removal: .scale(scale: 0.94).combined(with: .opacity)
+                                        )
+                                )
+                                .zIndex(1)
                         }
-                    )
-                } else {
-                    mainWorkspaceView(metrics: metrics, viewportHeight: rootGeo.size.height)
+                    }
+                    .animation(reduceMotion ? .easeOut(duration: 0.14) : FolioMotion.page, value: isOnGalleryWall)
                 }
 
                 if let recProgress = recommendationController.activeImportProgress {
@@ -534,52 +561,11 @@ public struct FolioZeroRootView: View {
                             store.cancelOngoingImport()
                         }
                     )
-                } else if let streamingPreview = store.streamingImportPreview, !isSavingExport {
-                    // Phase 2A: Non-blocking stage developing status pill (replaces heavy full-screen import cover).
-                    // The 384px first frame develops directly inside the 3:4 gallery stage behind this quiet floating capsule.
-                    HStack(spacing: 10) {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(palette.studioCopperInk)
-                        Text(streamingPreview.progressCounterText)
-                            .font(FolioType.label)
-                            .monospacedDigit()
-                            .foregroundStyle(palette.studioPrimaryInk)
-                            .lineLimit(1)
-                        Spacer(minLength: 6)
-                        Button("取消") {
-                            FolioHaptics.trigger(.detent)
-                            photoLoadTask?.cancel()
-                            photoLoadTask = nil
-                            store.cancelOngoingImport()
-                        }
-                        .font(FolioType.labelSemibold)
-                        .foregroundStyle(palette.studioCopperInk)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 30)
-                        .background(palette.copperFill)
-                        .clipShape(Capsule())
-                        .accessibilityLabel("取消导入")
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(palette.studioOverlaySurface.opacity(0.94))
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule()
-                            .stroke(palette.dialHairline, lineWidth: 0.75)
-                    )
-                    .padding(.horizontal, metrics.horizontalMargin)
-                    .padding(.bottom, 92)
-                    .transition(.opacity)
-                    .accessibilityIdentifier("streaming_developing_status_pill")
                 } else if store.isBusy || isSavingExport {
                     busyOverlay
                 } else if isRelayoutRunning {
                     HStack(spacing: 10) {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(palette.studioCopperInk)
+                        FolioDarkroomDevelopingIndicator(color: palette.studioCopperInk, style: .compact)
                         Text(relayoutStatusMessage)
                             .font(FolioType.label)
                             .foregroundStyle(palette.studioPrimaryInk)
@@ -595,15 +581,13 @@ public struct FolioZeroRootView: View {
                         .foregroundStyle(palette.studioCopperInk)
                         .padding(.horizontal, 10)
                         .frame(minHeight: 28)
-                        .background(Color.white.opacity(0.12))
-                        .clipShape(Capsule())
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .background(palette.studioOverlaySurface.opacity(0.95))
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
                             .stroke(Color.white.opacity(0.14), lineWidth: 0.75)
                     )
                     .padding(.horizontal, metrics.horizontalMargin)
@@ -789,10 +773,20 @@ public struct FolioZeroRootView: View {
                 },
                 onChooseManuallyInstead: {
                     openInlineZeroPermissionPicker(createNewProject: true)
+                },
+                onMeasuredHeight: { measured in
+                    let clamped = max(408, min(620, ceil(measured) + 4))
+                    if abs(clamped - recExplainerSheetHeight) > 3 {
+                        recExplainerSheetHeight = clamped
+                    }
                 }
             )
             .preferredColorScheme(preferredScheme)
-            .folioSheetChrome(palette: palette, detents: [.medium])
+            .folioSheetChrome(
+                palette: palette,
+                detents: [.height(max(408, min(620, recExplainerSheetHeight))), .large],
+                backgroundColor: palette.envelopeSurface
+            )
         }
         .sheet(isPresented: $showInlinePickerSheet) {
             InlineZeroPermissionPickerSheet(

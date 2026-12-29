@@ -246,6 +246,14 @@ public struct RecommendedAlbumCard: Identifiable, Sendable, Equatable {
         let mm = comps.minute ?? 0
         return String(format: "%d 张 · %02d:%02d", totalClusterPhotoCount, hh, mm)
     }
+
+    /// 35mm film-strip edge code printed along the lower perforation track (e.g. `ROLL 01 · 12.28 · 06 EXP`).
+    public func filmStripEdgeCode(rollNumber: Int, calendar: Calendar = .current) -> String {
+        let comps = calendar.dateComponents([.month, .day], from: earliestCreationDate)
+        let month = comps.month ?? 1
+        let day = comps.day ?? 1
+        return String(format: "ROLL %02d · %02d.%02d · %02d EXP", max(1, rollNumber), month, day, max(1, totalClusterPhotoCount))
+    }
 }
 
 // MARK: - Stage 3 Import Progress & Cloud Choice State
@@ -1064,7 +1072,7 @@ public enum PhotoRecommendationClusterer {
         let badgeLabel = "\(dna.archetype.displayName) · \(curatedIds.count) 张"
 
         var previewIds = [bestCover.localIdentifier]
-        for p in rankedCovers.dropFirst() where previewIds.count < 4 {
+        for p in rankedCovers.dropFirst() where previewIds.count < 6 {
             previewIds.append(p.localIdentifier)
         }
 

@@ -458,7 +458,7 @@ public enum RealPhotoArtboardEngine {
                 return RealPhotoSceneDetection(
                     kind: .outing,
                     recommendedLayout: .typologyGrid,
-                    badgeText: "已识别同质画组 · 已选「标本方阵」",
+                    badgeText: "已按这组画面配好「等距方阵」",
                     matchedSignals: outingSignals + ["typology"],
                     confidence: conf
                 )
@@ -511,7 +511,7 @@ public enum RealPhotoArtboardEngine {
             return RealPhotoSceneDetection(
                 kind: .general,
                 recommendedLayout: chosen,
-                badgeText: "已匹配旗舰版式 · 已选「\(chosen.displayTitle)」",
+                badgeText: "已按画面节奏配好「\(chosen.displayTitle)」",
                 matchedSignals: ["balanced_multi"],
                 confidence: 0.70
             )

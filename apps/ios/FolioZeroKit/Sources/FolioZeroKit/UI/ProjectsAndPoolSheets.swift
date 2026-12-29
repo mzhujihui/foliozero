@@ -270,7 +270,8 @@ public struct ProjectsLibrarySheetView: View {
         VStack(spacing: 0) {
             FolioSheetHeader(
                 title: "我的作品",
-                subtitle: "轻点切换草稿，原图始终留在系统相册",
+                subtitle: "轻点切换草稿 · 原图始终留在系统相册",
+                eyebrow: "FOLIO ARCHIVE",
                 palette: palette,
                 onDismiss: { dismiss() }
             )
@@ -293,7 +294,7 @@ public struct ProjectsLibrarySheetView: View {
                             .frame(maxWidth: .infinity, minHeight: 46)
                             .background(palette.primaryButtonBg)
                             .foregroundStyle(palette.primaryButtonFg)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
                         }
                         .buttonStyle(.plain)
 
@@ -312,9 +313,9 @@ public struct ProjectsLibrarySheetView: View {
                                 .frame(maxWidth: .infinity, minHeight: 46)
                                 .background(palette.surface)
                                 .foregroundStyle(palette.primaryText)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
                                         .stroke(palette.border, lineWidth: hairline)
                                 )
                             }
@@ -529,9 +530,9 @@ public struct ProjectsLibrarySheetView: View {
         .padding(.trailing, 6)
         .padding(.vertical, 10)
         .background(palette.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
                 .stroke(isCurrent ? palette.copperAccent : palette.border, lineWidth: isCurrent ? 1.2 : hairline)
         )
     }

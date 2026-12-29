@@ -465,30 +465,48 @@ public struct FolioDialRail: View {
             ZStack {
                 if palette.isDark {
                     Rectangle().fill(.ultraThinMaterial)
+                } else {
+                    Rectangle().fill(.thinMaterial)
                 }
                 Rectangle().fill(palette.dialAluminumTint)
+                if palette.isDark {
+                    FolioPaperGrainOverlay(palette: palette)
+                }
             }
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(alignment: .top) {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(palette.dialTopHighlight, lineWidth: hairline)
-                .mask(
-                    VStack(spacing: 0) {
-                        Rectangle().frame(height: 1.5)
-                        Spacer(minLength: 0)
-                    }
+            .clipShape(
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 20,
+                    bottomLeadingRadius: 0,
+                    bottomTrailingRadius: 0,
+                    topTrailingRadius: 20,
+                    style: .continuous
                 )
-        }
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(palette.dialHairline, lineWidth: hairline)
+            )
+            .ignoresSafeArea(edges: .bottom)
         )
+        .overlay(alignment: .top) {
+            // Crisp 0.5pt top specular highlight along the console shoulder
+            UnevenRoundedRectangle(
+                topLeadingRadius: 20,
+                bottomLeadingRadius: 0,
+                bottomTrailingRadius: 0,
+                topTrailingRadius: 20,
+                style: .continuous
+            )
+            .stroke(palette.dialTopHighlight, lineWidth: 0.5)
+            .mask(
+                VStack(spacing: 0) {
+                    Rectangle().frame(height: 18)
+                    Spacer(minLength: 0)
+                }
+            )
+            .allowsHitTesting(false)
+        }
         .shadow(
-            color: Color.black.opacity(palette.isDark ? 0.42 : 0.10),
-            radius: 16,
+            color: Color.black.opacity(palette.isDark ? 0.34 : 0.06),
+            radius: 12,
             x: 0,
-            y: 6
+            y: -4
         )
         .onChange(of: selectedPhotoToken) { _, newVal in
             if newVal == nil {
@@ -629,7 +647,7 @@ public struct FolioDialRail: View {
         }()
 
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Text(activeStylePack.displayName)
                     .font(FolioType.labelSemibold)
                     .foregroundStyle(palette.primaryText)
@@ -637,30 +655,30 @@ public struct FolioDialRail: View {
                     .fixedSize(horizontal: true, vertical: false)
 
                 Text(currentShortMaterial)
-                    .font(FolioType.micro)
+                    .font(FolioType.mono)
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)
 
                 Spacer(minLength: 4)
 
-                // Restrained foreground whitespace density control (更满 / 适中 / 更呼吸)
-                HStack(spacing: 4) {
+                // Restrained frameless density switcher (copper underline replaces bordered capsules)
+                HStack(spacing: 12) {
                     ForEach(densityOptions, id: \.density) { opt in
                         let selected = (currentDensity == opt.density)
                         Button {
                             FolioHaptics.trigger(.detent)
                             store.setArtboardLayoutDensity(opt.density)
                         } label: {
-                            Text(opt.label)
-                                .font(FolioType.micro)
-                                .foregroundStyle(selected ? palette.copperAccent : palette.secondaryText)
-                                .padding(.horizontal, 8)
-                                .frame(minHeight: 26)
-                                .background(selected ? palette.copperFill : palette.surface.opacity(0.65))
-                                .clipShape(Capsule())
-                                .overlay(
-                                    Capsule().stroke(selected ? palette.copperAccent.opacity(0.72) : palette.border, lineWidth: hairline)
-                                )
+                            VStack(spacing: 3) {
+                                Text(opt.label)
+                                    .font(selected ? FolioType.labelSemibold : FolioType.label)
+                                    .foregroundStyle(selected ? palette.copperAccent : palette.secondaryText)
+                                Rectangle()
+                                    .fill(selected ? palette.copperAccent : Color.clear)
+                                    .frame(width: 14, height: 1.5)
+                            }
+                            .frame(minHeight: 30)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .fixedSize(horizontal: true, vertical: false)
@@ -670,8 +688,8 @@ public struct FolioDialRail: View {
                 }
             }
 
-            // 3 Proprietary FolioZero Paper & Print Editions + quiet custom-direction button (14 underlying skeletons stay automated)
-            HStack(spacing: 8) {
+            // 3 Proprietary FolioZero Editions — full-bleed thumbnails without box-in-box white borders
+            HStack(alignment: .top, spacing: 12) {
                 ForEach(FolioStylePack.allCases) { pack in
                     let isSelected = (activeStylePack == pack)
                     Button {
@@ -691,70 +709,73 @@ public struct FolioDialRail: View {
                                         VStack(spacing: 3) {
                                             RoundedRectangle(cornerRadius: 1, style: .continuous)
                                                 .fill((pack.isDarkBackdrop ? Color.white : Color.black).opacity(0.16))
-                                                .frame(width: 24, height: 22)
+                                                .frame(width: 30, height: 28)
                                             RoundedRectangle(cornerRadius: 1, style: .continuous)
                                                 .fill(palette.copperAccent.opacity(0.65))
-                                                .frame(width: 16, height: 2)
+                                                .frame(width: 18, height: 2)
                                         }
                                     }
                                 }
                             }
-                            .frame(width: 36, height: 46)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 62)
                             .clipped()
-                            .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                                    .stroke(isSelected ? palette.copperAccent : palette.border, lineWidth: isSelected ? 1.5 : hairline)
+                                RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous)
+                                    .stroke(isSelected ? palette.copperAccent : palette.border.opacity(0.65), lineWidth: isSelected ? 1.5 : hairline)
                             )
 
-                            Text(pack.displayName)
-                                .font(isSelected ? FolioType.labelSemibold : FolioType.label)
-                                .foregroundStyle(isSelected ? palette.copperAccent : palette.primaryText)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
+                            VStack(spacing: 3) {
+                                Text(pack.displayName)
+                                    .font(isSelected ? FolioType.labelSemibold : FolioType.label)
+                                    .foregroundStyle(isSelected ? palette.copperAccent : palette.primaryText)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+
+                                Rectangle()
+                                    .fill(isSelected ? palette.copperAccent : Color.clear)
+                                    .frame(width: 16, height: 1.5)
+                            }
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 7)
-                        .background(isSelected ? palette.copperFill : palette.surface.opacity(0.72))
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .stroke(isSelected ? palette.copperAccent : palette.border, lineWidth: isSelected ? 1.2 : hairline)
-                        )
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("dial_style_pack_\(pack.rawValue)")
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
 
-                // Quiet custom layout instruction trigger
+                // Quiet frameless custom layout instruction trigger
                 Button {
                     onOpenMoreLayouts()
                 } label: {
                     VStack(spacing: 5) {
-                        Image(systemName: "wand.and.stars")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(palette.primaryText)
-                        Text("重排")
-                            .font(FolioType.micro)
-                            .foregroundStyle(palette.secondaryText)
+                        ZStack {
+                            RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous)
+                                .fill(palette.ghostButtonBg.opacity(0.65))
+                            Image(systemName: "wand.and.stars")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(palette.primaryText)
+                        }
+                        .frame(width: 48, height: 62)
+
+                        VStack(spacing: 3) {
+                            Text("重排")
+                                .font(FolioType.label)
+                                .foregroundStyle(palette.secondaryText)
+                            Color.clear.frame(width: 16, height: 1.5)
+                        }
                     }
-                    .frame(width: 52, height: 80)
-                    .background(palette.surface.opacity(0.65))
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(palette.border, lineWidth: hairline)
-                    )
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("dial_style_more_button")
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 12)
-        .padding(.bottom, 10)
+        .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
     }
 
     // MARK: - Tab 2: 胶片 / 调色 (Native Film LUTs + VernierRuler for Artboard/Deck; Authentic 5 DarkroomPresets for Moments/Long-Form)
@@ -787,17 +808,12 @@ public struct FolioDialRail: View {
                         onOpenDarkroom(target)
                     }
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text("微调 ›")
-                            .font(FolioType.label)
-                    }
-                    .foregroundStyle(palette.copperAccent)
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 30)
-                    .background(palette.copperFill)
-                    .clipShape(Capsule())
+                    Text("微调 ›")
+                        .font(FolioType.labelSemibold)
+                        .foregroundStyle(palette.copperAccent)
+                        .padding(.horizontal, 4)
+                        .frame(minHeight: 32)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("dial_film_finetune_button")
@@ -818,11 +834,13 @@ public struct FolioDialRail: View {
                         }
                     }
                 }
+                .padding(.trailing, 16)
             }
+            .folioHorizontalEdgeFade(trailing: 18)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, FolioChromeLayout.horizontalPadding)
         .padding(.top, 8)
-        .padding(.bottom, 10)
+        .padding(.bottom, 8)
     }
 
     private var nativeFilmDialPanel: some View {
@@ -924,12 +942,9 @@ public struct FolioDialRail: View {
                                 .font(FolioType.micro)
                                 .lineLimit(1)
                         }
-                        .foregroundStyle(palette.primaryText)
-                        .padding(.horizontal, 9)
-                        .frame(minHeight: 28)
-                        .background(palette.surface.opacity(0.85))
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(palette.border, lineWidth: hairline))
+                        .foregroundStyle(palette.secondaryText)
+                        .padding(.horizontal, 6)
+                        .frame(minHeight: 30)
                     }
                     .accessibilityIdentifier("dial_film_compact_menu")
                 } else if shouldShowQuartzDateToggle {
@@ -937,20 +952,16 @@ public struct FolioDialRail: View {
                     Button {
                         store.setQuartzDateImprintEnabled(!isDateOn)
                     } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: isDateOn ? "calendar.badge.checkmark" : "calendar")
-                                .font(.system(size: 10, weight: .semibold))
-                            Text("角落印日期")
-                                .font(FolioType.micro)
+                        HStack(spacing: 4) {
+                            Text(isDateOn ? "☑" : "☐")
+                                .font(FolioType.monoSemibold)
+                            Text("印日期")
+                                .font(FolioType.label)
                         }
                         .foregroundStyle(isDateOn ? palette.copperAccent : palette.secondaryText)
-                        .padding(.horizontal, 8)
-                        .frame(minHeight: 28)
-                        .background(isDateOn ? palette.copperFill : palette.surface.opacity(0.65))
-                        .clipShape(Capsule())
-                        .overlay(
-                            Capsule().stroke(isDateOn ? palette.copperAccent.opacity(0.65) : palette.border, lineWidth: hairline)
-                        )
+                        .padding(.horizontal, 6)
+                        .frame(minHeight: 30)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("dial_film_quartz_date_toggle")
@@ -963,17 +974,12 @@ public struct FolioDialRail: View {
                         onOpenDarkroom(target)
                     }
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text("微调 ›")
-                            .font(FolioType.label)
-                    }
-                    .foregroundStyle(palette.copperAccent)
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 28)
-                    .background(palette.copperFill)
-                    .clipShape(Capsule())
+                    Text("微调 ›")
+                        .font(FolioType.labelSemibold)
+                        .foregroundStyle(palette.copperAccent)
+                        .padding(.horizontal, 4)
+                        .frame(minHeight: 30)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("dial_film_finetune_button")
@@ -1092,14 +1098,14 @@ public struct FolioDialRail: View {
             .frame(height: 38)
             .accessibilityIdentifier("dial_film_vernier_ruler")
 
-            // Row 4: Local-only Favorite Film Capsule (inline on wide screens; compact screens surface it via labeled Menu above)
+            // Row 4: Local-only Favorite Film Bar (lightweight text controls, zero bordered capsules)
             if store.supportsFavoriteFilmActions && !isCompactLayout {
                 favoriteFilmCapsuleBar
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, FolioChromeLayout.horizontalPadding)
         .padding(.top, 8)
-        .padding(.bottom, 8)
+        .padding(.bottom, 6)
     }
 
     @ViewBuilder
@@ -1122,30 +1128,20 @@ public struct FolioDialRail: View {
                     }
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: isAlreadyUsingFavorite ? "checkmark.circle.fill" : "bookmark.fill")
-                            .font(.system(size: 11, weight: .semibold))
+                        Image(systemName: isAlreadyUsingFavorite ? "checkmark" : "bookmark.fill")
+                            .font(.system(size: 10, weight: .semibold))
                         Text(
                             isAlreadyUsingFavorite
                                 ? "已用常用 · \(fav.filmLUT.dialShortName) \(fav.intensityPercent)%"
                                 : "套用常用 · \(fav.filmLUT.dialShortName) \(fav.intensityPercent)%"
                         )
-                        .font(FolioType.labelSemibold)
+                        .font(FolioType.label)
                         .monospacedDigit()
                         .lineLimit(1)
                         .minimumScaleFactor(0.84)
                     }
-                    .foregroundStyle(isAlreadyUsingFavorite ? palette.primaryText : palette.copperAccent)
-                    .padding(.horizontal, 12)
-                    .frame(height: 32)
-                    .background(isAlreadyUsingFavorite ? palette.surface.opacity(palette.isDark ? 0.85 : 0.94) : palette.copperFill)
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule().stroke(
-                            isAlreadyUsingFavorite ? palette.border : palette.copperAccent.opacity(0.62),
-                            lineWidth: hairline
-                        )
-                    )
-                    .frame(minHeight: 44)
+                    .foregroundStyle(isAlreadyUsingFavorite ? palette.secondaryText : palette.copperAccent)
+                    .frame(minHeight: 34)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1179,11 +1175,8 @@ public struct FolioDialRail: View {
                         Text("撤回")
                             .font(FolioType.labelSemibold)
                             .foregroundStyle(palette.copperAccent)
-                            .padding(.horizontal, 10)
-                            .frame(height: 30)
-                            .background(palette.copperFill.opacity(0.8))
-                            .clipShape(Capsule())
-                            .frame(minHeight: 44)
+                            .padding(.horizontal, 6)
+                            .frame(minHeight: 34)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1196,15 +1189,11 @@ public struct FolioDialRail: View {
                             onShowToast("已更新常用 · \(saved.shortSummary)")
                         }
                     } label: {
-                        Text("更新")
+                        Text("更新常用")
                             .font(FolioType.label)
-                            .foregroundStyle(palette.primaryText)
-                            .padding(.horizontal, 10)
-                            .frame(height: 30)
-                            .background(palette.surface.opacity(palette.isDark ? 0.78 : 0.92))
-                            .clipShape(Capsule())
-                            .overlay(Capsule().stroke(palette.border, lineWidth: hairline))
-                            .frame(minHeight: 44)
+                            .foregroundStyle(palette.secondaryText)
+                            .padding(.horizontal, 6)
+                            .frame(minHeight: 34)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1217,13 +1206,9 @@ public struct FolioDialRail: View {
                     onShowToast("已清除常用胶片")
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(palette.secondaryText)
-                        .frame(width: 30, height: 30)
-                        .background(palette.surface.opacity(palette.isDark ? 0.72 : 0.90))
-                        .clipShape(Circle())
-                        .overlay(Circle().stroke(palette.border, lineWidth: hairline))
-                        .frame(minWidth: 44, minHeight: 44)
+                        .frame(width: 34, height: 34)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1235,7 +1220,7 @@ public struct FolioDialRail: View {
         } else {
             HStack(spacing: 8) {
                 Text("本机常用胶片")
-                    .font(FolioType.micro)
+                    .font(FolioType.mono)
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)
 
@@ -1249,11 +1234,10 @@ public struct FolioDialRail: View {
                         }
                     } label: {
                         Text("撤回清除")
-                            .font(FolioType.micro)
+                            .font(FolioType.label)
                             .foregroundStyle(palette.secondaryText)
-                            .padding(.horizontal, 8)
-                            .frame(height: 30)
-                            .frame(minHeight: 44)
+                            .padding(.horizontal, 6)
+                            .frame(minHeight: 34)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1267,19 +1251,14 @@ public struct FolioDialRail: View {
                         onShowToast("已记住常用 · \(saved.shortSummary)")
                     }
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Image(systemName: "bookmark")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 11, weight: .medium))
                         Text("记住这卷")
                             .font(FolioType.labelSemibold)
                     }
-                    .foregroundStyle(palette.primaryText)
-                    .padding(.horizontal, 12)
-                    .frame(height: 32)
-                    .background(palette.surface.opacity(palette.isDark ? 0.78 : 0.94))
-                    .clipShape(Capsule())
-                    .overlay(Capsule().stroke(palette.border, lineWidth: hairline))
-                    .frame(minHeight: 44)
+                    .foregroundStyle(palette.copperAccent)
+                    .frame(minHeight: 34)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1309,20 +1288,25 @@ public struct FolioDialRail: View {
                         Rectangle().fill(palette.ghostButtonBg)
                     }
                 }
-                .frame(width: flexibleWidth ? nil : 44, height: 34)
+                .frame(width: flexibleWidth ? nil : 46, height: 36)
                 .frame(maxWidth: flexibleWidth ? .infinity : nil)
                 .clipped()
-                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .stroke(isSelected ? palette.copperAccent : palette.border, lineWidth: isSelected ? 1.8 : hairline)
+                    RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous)
+                        .stroke(isSelected ? palette.copperAccent : palette.border.opacity(0.65), lineWidth: isSelected ? 1.5 : hairline)
                 )
 
-                Text(title)
-                    .font(FolioType.micro)
-                    .foregroundStyle(isSelected ? palette.copperAccent : palette.secondaryText)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
+                VStack(spacing: 2) {
+                    Text(title)
+                        .font(FolioType.micro)
+                        .foregroundStyle(isSelected ? palette.copperAccent : palette.secondaryText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                    Rectangle()
+                        .fill(isSelected ? palette.copperAccent : Color.clear)
+                        .frame(width: 12, height: 1.5)
+                }
             }
             .frame(width: flexibleWidth ? nil : 52)
             .frame(maxWidth: flexibleWidth ? .infinity : nil)
@@ -1348,23 +1332,23 @@ public struct FolioDialRail: View {
         let isVerticalOn = draft.isVerticalTitlePreferred
 
         return VStack(alignment: .leading, spacing: 10) {
-            // Row 1: Pure Photo (no headline) + 3 restrained candidates + Vertical toggle + Custom write
+            // Row 1: Pure Photo + 3 restrained candidates + Vertical toggle + Custom write (edge-faded, zero hard-clipped text!)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 7) {
+                HStack(spacing: 14) {
                     Button {
                         FolioHaptics.trigger(.detent)
                         store.setArtboardCustomTitle(nil)
                     } label: {
-                        Text("无大字纯图")
-                            .font(isPureNoTitle ? FolioType.labelSemibold : FolioType.label)
-                            .foregroundStyle(isPureNoTitle ? palette.copperAccent : palette.primaryText)
-                            .padding(.horizontal, 11)
-                            .frame(minHeight: 34)
-                            .background(isPureNoTitle ? palette.copperFill : palette.surface.opacity(0.75))
-                            .clipShape(Capsule())
-                            .overlay(
-                                Capsule().stroke(isPureNoTitle ? palette.copperAccent : palette.border, lineWidth: isPureNoTitle ? 1.2 : hairline)
-                            )
+                        VStack(spacing: 3) {
+                            Text("无大字纯图")
+                                .font(isPureNoTitle ? FolioType.labelSemibold : FolioType.label)
+                                .foregroundStyle(isPureNoTitle ? palette.copperAccent : palette.primaryText)
+                            Rectangle()
+                                .fill(isPureNoTitle ? palette.copperAccent : Color.clear)
+                                .frame(width: 18, height: 1.5)
+                        }
+                        .frame(minHeight: 34)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("dial_text_hide_title_button")
@@ -1375,16 +1359,16 @@ public struct FolioDialRail: View {
                             FolioHaptics.trigger(.detent)
                             store.setArtboardCustomTitle(candidate)
                         } label: {
-                            Text(candidate)
-                                .font(selected ? FolioType.labelSemibold : FolioType.label)
-                                .foregroundStyle(selected ? palette.copperAccent : palette.primaryText)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 34)
-                                .background(selected ? palette.copperFill : palette.surface.opacity(0.75))
-                                .clipShape(Capsule())
-                                .overlay(
-                                    Capsule().stroke(selected ? palette.copperAccent : palette.border, lineWidth: selected ? 1.2 : hairline)
-                                )
+                            VStack(spacing: 3) {
+                                Text(candidate)
+                                    .font(selected ? FolioType.labelSemibold : FolioType.label)
+                                    .foregroundStyle(selected ? palette.copperAccent : palette.primaryText)
+                                Rectangle()
+                                    .fill(selected ? palette.copperAccent : Color.clear)
+                                    .frame(width: 18, height: 1.5)
+                            }
+                            .frame(minHeight: 34)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -1393,44 +1377,44 @@ public struct FolioDialRail: View {
                         FolioHaptics.trigger(.detent)
                         store.setPreferVerticalTitle(!isVerticalOn)
                     } label: {
-                        Text("竖排")
-                            .font(isVerticalOn ? FolioType.labelSemibold : FolioType.label)
-                            .foregroundStyle(isVerticalOn ? palette.copperAccent : palette.primaryText)
-                            .padding(.horizontal, 11)
-                            .frame(minHeight: 34)
-                            .background(isVerticalOn ? palette.copperFill : palette.surface.opacity(0.75))
-                            .clipShape(Capsule())
-                            .overlay(
-                                Capsule().stroke(isVerticalOn ? palette.copperAccent : palette.border, lineWidth: isVerticalOn ? 1.2 : hairline)
-                            )
+                        VStack(spacing: 3) {
+                            Text(isVerticalOn ? "☑ 竖排" : "竖排")
+                                .font(isVerticalOn ? FolioType.labelSemibold : FolioType.label)
+                                .foregroundStyle(isVerticalOn ? palette.copperAccent : palette.secondaryText)
+                            Rectangle()
+                                .fill(isVerticalOn ? palette.copperAccent : Color.clear)
+                                .frame(width: 14, height: 1.5)
+                        }
+                        .frame(minHeight: 34)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("dial_text_vertical_toggle")
 
                     Button {
                         inlineTextDraft = activeTitle ?? ""
-                        withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
+                        withAnimation(reduceMotion ? .none : FolioMotion.snap) {
                             inlineTextSlot = .posterTitle
                         }
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "pencil")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 11, weight: .medium))
                             Text("自己写")
                                 .font(FolioType.labelSemibold)
                         }
                         .foregroundStyle(palette.copperAccent)
-                        .padding(.horizontal, 12)
                         .frame(minHeight: 34)
-                        .background(palette.copperFill)
-                        .clipShape(Capsule())
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("dial_text_custom_button")
                 }
+                .padding(.trailing, 22)
             }
+            .folioHorizontalEdgeFade(trailing: 24)
 
-            // Row 2: All editable text slots on stage (solves fat-finger tapping on small notes)
+            // Row 2: All editable text slots on stage
             HStack(spacing: 8) {
                 textSlotChip(
                     title: "标题",
@@ -1459,9 +1443,9 @@ public struct FolioDialRail: View {
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 12)
-        .padding(.bottom, 10)
+        .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
     }
 
     private func textSlotChip(title: String, preview: String, action: @escaping () -> Void) -> some View {
@@ -1685,15 +1669,15 @@ public struct FolioDialRail: View {
                     let pageSubtitle: String = {
                         if isCarousel {
                             if let total = resolvedMultiPageTotal, total > 0 {
-                                return "\(total) 页 0px 拆页 · 存相册"
+                                return "共 \(total) 页单图 · 存到相册"
                             }
-                            return "逐页 0px 拆页 · 存相册"
+                            return "逐页单图 · 存到相册"
                         }
                         switch store.snapshot.publishMode {
-                        case .artboardPoster: return "1 张高清画报 · 存相册"
-                        case .momentsGrid: return "\(max(1, store.snapshot.plannedMomentsCells().count)) 张九宫格 · 存相册"
-                        case .longFormZine: return "1 张成品长图 · 存相册"
-                        case .xiaohongshuCarousel: return "逐页 0px 拆页 · 存相册"
+                        case .artboardPoster: return "高清单页 · 存到相册"
+                        case .momentsGrid: return "共 \(max(1, store.snapshot.plannedMomentsCells().count)) 张九宫格 · 存相册"
+                        case .longFormZine: return "完整长图 · 存到相册"
+                        case .xiaohongshuCarousel: return "逐页单图 · 存到相册"
                         }
                     }()
 
@@ -1706,7 +1690,7 @@ public struct FolioDialRail: View {
                     ) {
                         publishEndpointTile(
                             title: isCarousel ? "微信跨页整图" : "直接分享成片",
-                            subtitle: isCarousel ? "跨页不拆半 · 2400px" : "Display P3 · 系统分享",
+                            subtitle: isCarousel ? "完整双页 · 适合微信发图" : "高清原彩 · 直接发送",
                             iconName: isCarousel ? "rectangle.split.2x1" : "square.and.arrow.up",
                             emphasized: false,
                             identifier: "dial_export_direct_share_button"
@@ -1719,7 +1703,7 @@ public struct FolioDialRail: View {
                         }
 
                         publishEndpointTile(
-                            title: isCarousel ? "小红书无缝拆页" : "存到系统相册",
+                            title: isCarousel ? "小红书逐页存图" : "存到系统相册",
                             subtitle: pageSubtitle,
                             iconName: isCarousel ? "rectangle.portrait.on.rectangle.portrait" : "arrow.down.to.line.compact",
                             emphasized: true,
@@ -1730,7 +1714,7 @@ public struct FolioDialRail: View {
 
                         publishEndpointTile(
                             title: "4 秒翻书短片",
-                            subtitle: "9:16 竖屏 · 离线 MP4",
+                            subtitle: "竖屏自动翻页 · 离线成片",
                             iconName: "film",
                             emphasized: false,
                             identifier: "dial_export_reveal_video_button"
@@ -1739,8 +1723,8 @@ public struct FolioDialRail: View {
                         }
 
                         publishEndpointTile(
-                            title: "A5 印刷 PDF",
-                            subtitle: "300dpi · +3mm 出血",
+                            title: "A5 印刷书页",
+                            subtitle: "标准装订尺寸 · 可直接打印",
                             iconName: "doc.richtext",
                             emphasized: false,
                             identifier: "dial_export_print_pdf_button"
@@ -1753,11 +1737,11 @@ public struct FolioDialRail: View {
                 }
             }
 
-            // Row 2: Single calm editor-in-chief caption (zero 3-way template switcher, zero social clichés)
-            VStack(alignment: .leading, spacing: 8) {
+            // Row 2: Single calm editor-in-chief caption (zero bordered capsule)
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     Button {
-                        withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.26, dampingFraction: 0.88)) {
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.14) : FolioMotion.snap) {
                             isCaptionExpanded.toggle()
                         }
                     } label: {
@@ -1773,7 +1757,7 @@ public struct FolioDialRail: View {
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(palette.secondaryText)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                        .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1784,15 +1768,14 @@ public struct FolioDialRail: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: copiedCaptionRecently ? "checkmark" : "doc.on.doc")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 11, weight: .medium))
                             Text(copiedCaptionRecently ? "已复制" : "复制")
                                 .font(FolioType.labelSemibold)
                         }
-                        .padding(.horizontal, 11)
-                        .frame(minHeight: 32)
-                        .background(copiedCaptionRecently ? palette.emeraldFill : palette.ghostButtonBg)
-                        .foregroundStyle(copiedCaptionRecently ? palette.emeraldText : palette.primaryText)
-                        .clipShape(Capsule())
+                        .foregroundStyle(copiedCaptionRecently ? palette.emeraldText : palette.copperAccent)
+                        .padding(.horizontal, 4)
+                        .frame(minHeight: 34)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -1808,9 +1791,9 @@ public struct FolioDialRail: View {
                 }
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, FolioChromeLayout.horizontalPadding)
         .padding(.top, 8)
-        .padding(.bottom, 10)
+        .padding(.bottom, 8)
     }
 
     private func publishEndpointTile(
@@ -1825,10 +1808,10 @@ public struct FolioDialRail: View {
             FolioHaptics.trigger(.detent)
             action()
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Image(systemName: iconName)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(emphasized ? palette.primaryButtonFg : palette.copperAccent)
                     Text(title)
                         .font(FolioType.labelSemibold)
@@ -1849,14 +1832,14 @@ public struct FolioDialRail: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.84)
             }
-            .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
             .padding(.horizontal, 11)
-            .padding(.vertical, 9)
-            .background(emphasized ? palette.primaryButtonBg : palette.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(.vertical, 8)
+            .background(emphasized ? palette.primaryButtonBg : palette.surface.opacity(palette.isDark ? 0.72 : 0.85))
+            .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(emphasized ? Color.clear : palette.border, lineWidth: hairline)
+                RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
+                    .stroke(emphasized ? Color.clear : palette.border.opacity(0.75), lineWidth: hairline)
             )
         }
         .buttonStyle(.plain)

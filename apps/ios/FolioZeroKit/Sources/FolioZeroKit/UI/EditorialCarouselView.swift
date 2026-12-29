@@ -2209,9 +2209,9 @@ public struct EditorialCarouselView: View {
                 .frame(width: cardWidth, height: cardH)
                 .overlay(
                     VStack(spacing: 8) {
-                        ProgressView().tint(palette.copperAccent)
+                        FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
                         Text(pageTitle)
-                            .font(FolioType.label)
+                            .font(FolioType.mono)
                             .foregroundStyle(palette.secondaryText)
                     }
                 )
@@ -2230,26 +2230,27 @@ public struct EditorialCarouselView: View {
             return "编排中"
         }()
 
-        return HStack(spacing: 6) {
+        return HStack(spacing: 4) {
             if !compactWidth {
                 Text(activePack.displayName)
                     .font(FolioType.micro)
                     .tracking(FolioType.microTracking)
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)
+                    .layoutPriority(0)
             }
 
             Spacer(minLength: 4)
 
             if totalPageCount > 1 {
-                HStack(spacing: 2) {
+                HStack(spacing: 0) {
                     Button {
                         stepPage(by: -1)
                     } label: {
                         Image(systemName: "chevron.up")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(currentDisplayPage > 1 ? palette.primaryText : palette.secondaryText.opacity(0.32))
-                            .frame(width: 44, height: 44)
+                            .frame(width: 40, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -2260,7 +2261,7 @@ public struct EditorialCarouselView: View {
                     Button {
                         guard !isFramingPhoto, !isInlineTextActive else { return }
                         FolioHaptics.trigger(.detent)
-                        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.86)) {
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : FolioMotion.settle) {
                             showContactSheet = true
                         }
                     } label: {
@@ -2268,18 +2269,17 @@ public struct EditorialCarouselView: View {
                             Text(pageLabel)
                                 .font(FolioType.labelMono)
                                 .monospacedDigit()
+                                .lineLimit(1)
                             Image(systemName: "square.grid.2x2")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(palette.secondaryText)
                             Text("印样")
                                 .font(FolioType.labelSemibold)
                                 .lineLimit(1)
                         }
+                        .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(palette.primaryText)
-                        .padding(.horizontal, 12)
-                        .frame(height: 34)
-                        .background(palette.surface.opacity(palette.isDark ? 0.90 : 0.96))
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(palette.border, lineWidth: hairline))
+                        .padding(.horizontal, 10)
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                     }
@@ -2294,7 +2294,7 @@ public struct EditorialCarouselView: View {
                         Image(systemName: "chevron.down")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(currentDisplayPage < totalPageCount ? palette.primaryText : palette.secondaryText.opacity(0.32))
-                            .frame(width: 44, height: 44)
+                            .frame(width: 40, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -2302,27 +2302,29 @@ public struct EditorialCarouselView: View {
                     .accessibilityLabel("下一页")
                     .accessibilityIdentifier("multipage_footer_next_button")
                 }
+                .layoutPriority(2)
             }
 
             Spacer(minLength: 4)
 
-            // Direct Flip Preview button on stage footer (hidden for legacy multi-page & triptych in Wave 1)
+            // Direct Flip Preview button on stage footer (ultra-compact preparing indicator never wraps center page readout!)
             switch flipState {
             case .hidden:
                 EmptyView()
             case .preparing(let completed, let total):
-                HStack(spacing: 4) {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(palette.secondaryText)
-                    Text("准备中 \(completed)/\(total)")
+                HStack(spacing: 5) {
+                    FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .compact)
+                    Text("\(completed)/\(total)")
                         .font(FolioType.mono)
                         .monospacedDigit()
                         .foregroundStyle(palette.secondaryText)
                         .lineLimit(1)
                 }
-                .padding(.horizontal, 10)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 4)
                 .frame(minHeight: 44)
+                .layoutPriority(1)
+                .accessibilityLabel("正在准备试翻页面，已完成 \(completed) 共 \(total) 页")
                 .accessibilityIdentifier("multipage_footer_flip_preparing")
             case .attention(let badIdx):
                 Button {
@@ -2332,12 +2334,13 @@ public struct EditorialCarouselView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 11, weight: .semibold))
-                        Text("查看第 \(badIdx + 1) 页")
+                        Text("第 \(badIdx + 1) 页")
                             .font(FolioType.labelSemibold)
                             .lineLimit(1)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(palette.dangerText)
-                    .padding(.horizontal, 11)
+                    .padding(.horizontal, 6)
                     .frame(height: 34)
                     .background(palette.dangerBg)
                     .clipShape(Capsule())
@@ -2353,23 +2356,21 @@ public struct EditorialCarouselView: View {
                 Button {
                     openSeamlessFlipPreview(focusCrossSpread: false)
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Image(systemName: "book.pages")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 13, weight: .medium))
                         Text("试翻")
                             .font(FolioType.labelSemibold)
                             .lineLimit(1)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(palette.copperAccent)
-                    .padding(.horizontal, 12)
-                    .frame(height: 34)
-                    .background(palette.copperFill)
-                    .clipShape(Capsule())
-                    .overlay(Capsule().stroke(palette.copperStroke, lineWidth: 1.0))
+                    .padding(.horizontal, 6)
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .layoutPriority(1)
                 .accessibilityLabel("打开整本只读横滑试翻")
                 .accessibilityIdentifier("multipage_footer_flip_button")
             }

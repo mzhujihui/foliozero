@@ -93,6 +93,7 @@ public struct PrivacyAuditSheetView: View {
             FolioSheetHeader(
                 title: "隐私与安心",
                 subtitle: "本机离线付印 · 原图 0 字节离机",
+                eyebrow: "FOLIO PRIVACY SEAL",
                 palette: palette,
                 onDismiss: { dismiss() }
             )
@@ -170,19 +171,32 @@ public struct PrivacyAuditSheetView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Tab 1: Privacy Summary Booth (Calm Editorial Cards, Zero Engineering Clutter)
+    // MARK: - Tab 1: Privacy Seal Page (Compact Editorial Stamp, Zero Accordion White-Card Stack)
 
     private var summaryContent: some View {
         let inspection = preflightInspection
         let report = inspection.report
         let hasPendingRequest = pendingRemotePrompt != nil
 
-        return VStack(alignment: .leading, spacing: 18) {
-            zeroBytesHeroStage(report: report, hasPendingRequest: hasPendingRequest)
+        return VStack(alignment: .leading, spacing: 16) {
+            // Unified Editorial Privacy Seal Sheet (combines 0-byte stamp + promises + photo library access status)
+            VStack(alignment: .leading, spacing: 16) {
+                zeroBytesHeroStage(report: report, hasPendingRequest: hasPendingRequest)
 
-            if let recController = recommendationController {
-                photoLibraryRecommendationPrivacyCard(controller: recController)
+                if let recController = recommendationController {
+                    Rectangle()
+                        .fill(palette.border.opacity(0.7))
+                        .frame(height: hairline)
+                    photoLibraryRecommendationPrivacyCard(controller: recController)
+                }
             }
+            .padding(18)
+            .background(palette.surface)
+            .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
+                    .stroke(palette.copperStroke.opacity(0.65), lineWidth: hairline)
+            )
 
             if let prompt = pendingRemotePrompt {
                 pendingRemoteApprovalCard(prompt: prompt, report: report)
@@ -192,33 +206,30 @@ public struct PrivacyAuditSheetView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Button {
                         FolioHaptics.trigger(.detent)
-                        withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.20)) {
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.12) : FolioMotion.snap) {
                             showFrameAuditDrawer.toggle()
                         }
                     } label: {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                Circle()
-                                    .fill(palette.copperFill)
-                                    .frame(width: 34, height: 34)
-                                Image(systemName: "doc.text.magnifyingglass")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(palette.copperAccent)
-                            }
+                        HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("查看当前这组的本地分析摘要")
+                                Text("当前这组的本地分析摘要")
                                     .font(FolioType.bodySemibold)
                                     .foregroundStyle(palette.primaryText)
                                 Text("共 \(report.totalFrameCount) 张 · 原图均未离开手机")
-                                    .font(FolioType.label)
+                                    .font(FolioType.mono)
+                                    .monospacedDigit()
                                     .foregroundStyle(palette.secondaryText)
                             }
                             Spacer(minLength: 6)
+                            Text(showFrameAuditDrawer ? "收起" : "查看")
+                                .font(FolioType.labelSemibold)
+                                .foregroundStyle(palette.copperAccent)
                             Image(systemName: showFrameAuditDrawer ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(palette.secondaryText)
                         }
-                        .padding(16)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -230,9 +241,9 @@ public struct PrivacyAuditSheetView: View {
                     }
                 }
                 .background(palette.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
                         .stroke(palette.border, lineWidth: hairline)
                 )
             }
@@ -241,7 +252,7 @@ public struct PrivacyAuditSheetView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Button {
                     FolioHaptics.trigger(.detent)
-                    withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.20)) {
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.12) : FolioMotion.snap) {
                         showDeveloperOptions.toggle()
                     }
                 } label: {
@@ -256,10 +267,11 @@ public struct PrivacyAuditSheetView: View {
                         }
                         Spacer(minLength: 6)
                         Image(systemName: showDeveloperOptions ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(palette.secondaryText)
                     }
-                    .padding(16)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 13)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -276,10 +288,10 @@ public struct PrivacyAuditSheetView: View {
                     .padding(16)
                 }
             }
-            .background(palette.surface.opacity(0.72))
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(palette.surface.opacity(0.68))
+            .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
                     .stroke(palette.border, lineWidth: hairline)
             )
             #endif
@@ -288,7 +300,7 @@ public struct PrivacyAuditSheetView: View {
             HStack {
                 Spacer()
                 Text(appVersionFooterLabel)
-                    .font(FolioType.micro)
+                    .font(FolioType.mono)
                     .foregroundStyle(palette.secondaryText.opacity(0.72))
                     .padding(.vertical, 6)
                     .contentShape(Rectangle())
@@ -298,7 +310,7 @@ public struct PrivacyAuditSheetView: View {
                         devVersionTapCount += 1
                         if devVersionTapCount >= 5 {
                             FolioHaptics.trigger(.detent)
-                            withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.20)) {
+                            withAnimation(reduceMotion ? .easeOut(duration: 0.12) : FolioMotion.snap) {
                                 isLanDebugUnlockedInRelease = true
                                 showDeveloperOptions = true
                             }
@@ -324,21 +336,22 @@ public struct PrivacyAuditSheetView: View {
         return "零印 v\(shortVersion) (\(buildVersion)) · 纯本机离线暗房"
     }
 
-    // MARK: - 0 Bytes Raw Image Hero Booth (Gallery-Grade Reassurance Card)
+    // MARK: - 0 Bytes Raw Image Editorial Seal (Sharp Monospaced Numeral + Processing Slip Promises)
 
     private func zeroBytesHeroStage(report: PrivacyAuditReport, hasPendingRequest: Bool) -> some View {
         let statusPresentation = resolveStatusPresentation(report: report, hasPendingRequest: hasPendingRequest)
 
-        return VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
                         Text("0")
                             .font(FolioType.displayMono)
                             .monospacedDigit()
                             .foregroundStyle(palette.copperAccent)
-                        Text("字节原图外发")
-                            .font(FolioType.bodySemibold)
+                        Text("BYTES · 原图零离机")
+                            .font(FolioType.labelMono)
+                            .tracking(0.6)
                             .foregroundStyle(palette.primaryText)
                     }
                     Text(statusPresentation.detail)
@@ -349,51 +362,49 @@ public struct PrivacyAuditSheetView: View {
 
                 Spacer(minLength: 6)
 
-                HStack(spacing: 5) {
+                // Editorial verification stamp (crisp plate corners instead of puffy capsule)
+                HStack(spacing: 4) {
                     Image(systemName: statusPresentation.icon)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                     Text(statusPresentation.shortPill)
-                        .font(FolioType.micro)
+                        .font(FolioType.monoSemibold)
                         .lineLimit(1)
                 }
                 .foregroundStyle(statusPresentation.tint)
-                .padding(.horizontal, 10)
-                .frame(height: 28)
+                .padding(.horizontal, 9)
+                .frame(height: 26)
                 .background(statusPresentation.pillBackground)
-                .clipShape(Capsule())
+                .clipShape(RoundedRectangle(cornerRadius: FolioRadius.plate + 2, style: .continuous))
                 .overlay(
-                    Capsule()
+                    RoundedRectangle(cornerRadius: FolioRadius.plate + 2, style: .continuous)
                         .stroke(statusPresentation.pillStroke, lineWidth: hairline)
                 )
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("原图不离手机，上传原图 0 字节，\(statusPresentation.heading)")
 
-            Rectangle().fill(palette.border.opacity(0.8)).frame(height: hairline)
+            Rectangle().fill(palette.border.opacity(0.75)).frame(height: hairline)
 
-            VStack(alignment: .leading, spacing: 12) {
-                privacyPromiseRow(
-                    icon: "iphone",
-                    title: "选片、调色与成片全在手机内完成",
-                    detail: "无需登录账号，也不用把原片上传到任何云端。"
+            VStack(alignment: .leading, spacing: 9) {
+                privacyStampLine(
+                    title: "选片、调色与成片全在本机完成",
+                    tag: "无需账号"
                 )
-                privacyPromiseRow(
-                    icon: "photo.on.rectangle.angled",
-                    title: "永不改动或删除系统相册里的原片",
-                    detail: dynamicPermissionHeadline
+                privacyStampLine(
+                    title: "永不改动或删除系统相册原片",
+                    tag: recommendationController?.accessStatus.shortBadgeText ?? "未开启"
                 )
-                privacyPromiseRow(
-                    icon: "checkmark.shield",
-                    title: "默认零联网 · 外部排版须你逐次确认",
-                    detail: "即使主动连接自建服务，也只会发送文字构图描述，不含原图。"
+                privacyStampLine(
+                    title: "默认零联网 · 外部排版须逐次确认",
+                    tag: "仅发摘要"
                 )
             }
 
             if let anchor = store.snapshot.narrativeAnchor, !anchor.isEmpty {
                 HStack(spacing: 6) {
-                    Text("当前主题")
-                        .font(FolioType.micro)
-                        .tracking(FolioType.microTracking)
+                    Text("CURRENT ISSUE")
+                        .font(FolioType.mono)
+                        .tracking(0.8)
                         .foregroundStyle(palette.secondaryText)
                     Text("「\(anchor)」")
                         .font(FolioType.labelSemibold)
@@ -402,37 +413,22 @@ public struct PrivacyAuditSheetView: View {
                 .padding(.top, 2)
             }
         }
-        .padding(18)
-        .background(palette.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(palette.copperStroke.opacity(0.7), lineWidth: 1.0)
-        )
     }
 
-    private func privacyPromiseRow(icon: String, title: String, detail: String) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(palette.copperFill)
-                    .frame(width: 28, height: 28)
-                Image(systemName: icon)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.copperAccent)
-            }
-            .padding(.top, 1)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(FolioType.labelSemibold)
-                    .foregroundStyle(palette.primaryText)
-                Text(detail)
-                    .font(FolioType.label)
-                    .foregroundStyle(palette.secondaryText)
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+    private func privacyStampLine(title: String, tag: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("☑")
+                .font(FolioType.labelMono)
+                .foregroundStyle(palette.copperAccent)
+            Text(title)
+                .font(FolioType.label)
+                .foregroundStyle(palette.primaryText)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Text(tag)
+                .font(FolioType.mono)
+                .foregroundStyle(palette.secondaryText)
+                .lineLimit(1)
         }
     }
 

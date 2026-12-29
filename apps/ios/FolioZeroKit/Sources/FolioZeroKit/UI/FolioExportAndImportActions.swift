@@ -174,7 +174,7 @@ extension FolioZeroRootView {
 
         let (taskID, binding) = store.beginExportTask(action: .revealVideo)
         isSavingExport = true
-        exportProgressMessage = "正在离线冲洗 4 秒翻书短片…"
+        exportProgressMessage = "正在离线合成 4 秒翻书短片…"
         let snap = store.snapshot
 
         Task.detached(priority: .userInitiated) {
@@ -1730,14 +1730,26 @@ extension FolioZeroRootView {
                 store.setThemePreference(.dark)
             } else if arg == "--folio-theme=light" {
                 store.setThemePreference(.light)
+            } else if arg == "--folio-open-first-project=1" {
+                if let firstId = store.projectSummaries.first?.projectId {
+                    _ = store.switchToProject(projectId: firstId)
+                }
             } else if arg == "--folio-dial=style" {
-                activeDialTab = .style
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                    activeDialTab = .style
+                }
             } else if arg == "--folio-dial=film" {
-                activeDialTab = .film
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                    activeDialTab = .film
+                }
             } else if arg == "--folio-dial=text" {
-                activeDialTab = .text
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                    activeDialTab = .text
+                }
             } else if arg == "--folio-dial=export" {
-                activeDialTab = .export
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                    activeDialTab = .export
+                }
             } else if arg == "--folio-select-slot=0" {
                 if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
                 if let firstToken = store.snapshot.plannedMomentsCells().first?.frame.assetToken {
@@ -1752,6 +1764,37 @@ extension FolioZeroRootView {
                 if !args.contains("--folio-real-artboard=1") {
                     showPrivacySheet = true
                 }
+            } else if arg == "--folio-sheet=rec-explainer" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    showRecommendationExplainerSheet = true
+                }
+            } else if arg == "--folio-streaming-preview=1" {
+                let sampleTokens = [
+                    "asset://kyoto_citywalk_01/museum_concrete_sky",
+                    "asset://kyoto_citywalk_01/kyoto_alley_hero",
+                    "asset://kyoto_citywalk_01/cafe_travertine_sun",
+                    "asset://kyoto_citywalk_01/riverside_portrait",
+                ]
+                let slots: [StreamingPreviewSlot] = sampleTokens.enumerated().map { idx, token in
+                    StreamingPreviewSlot(
+                        index: idx,
+                        previewImage: LocalAssetStore.shared.loadDownsampledCGImage(for: token, tier: .analysis),
+                        isFromFastLocalThumbnail: true,
+                        registeredToken: token
+                    )
+                }
+                store.streamingImportPreview = StreamingImportPreviewState(
+                    epoch: 999,
+                    totalCount: 50,
+                    targetTripId: store.snapshot.tripId,
+                    isCreatingNewProject: true,
+                    loadedCount: 8,
+                    analyzedCount: 0,
+                    analyzableTotal: 50,
+                    firstArrivedIndex: 0,
+                    slots: slots,
+                    phase: .loading
+                )
             } else if arg == "--folio-sheet=more-layouts" {
                 if !args.contains("--folio-real-artboard=1") {
                     if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }

@@ -20,10 +20,22 @@ public struct DarkroomPalette: Sendable {
     public var dockSurface: Color { isDark ? Color(hex: "#18181B") : Color(hex: "#FAF8F3") }
     public var darkroomStage: Color { isDark ? Color(hex: "#0B0B0C") : Color(hex: "#101011") }
 
-    // Bottom Dial Rail: opaque warm paper white (#FFFEFA) in Light Mode; deep charcoal in Dark Mode
-    public var dialAluminumTint: Color { isDark ? Color(hex: "#141416").opacity(0.94) : Color(hex: "#FFFEFA") }
-    public var dialTopHighlight: Color { isDark ? Color.white.opacity(0.14) : Color.white }
-    public var dialHairline: Color { isDark ? Color.white.opacity(0.10) : Color(hex: "#1A1918").opacity(0.09) }
+    // Bottom Dial Rail: warm cotton frosted console (#F4EFE6) in Light Mode; deep charcoal metal in Dark Mode
+    public var dialAluminumTint: Color { isDark ? Color(hex: "#131315").opacity(0.92) : Color(hex: "#F4EFE6").opacity(0.94) }
+    public var dialTopHighlight: Color { isDark ? Color.white.opacity(0.18) : Color.white.opacity(0.86) }
+    public var dialHairline: Color { isDark ? Color.white.opacity(0.10) : Color(hex: "#1A1918").opacity(0.08) }
+
+    // 35mm Film Strip & Darkroom Envelope Materials (Consistent physical film stock in both Light & Dark modes)
+    public var envelopeSurface: Color { isDark ? Color(hex: "#141312") : Color(hex: "#EFE9DC") }
+    public var envelopeInnerSurface: Color { isDark ? Color(hex: "#1C1B19") : Color(hex: "#F7F3EB") }
+    public var filmStockBase: Color { Color(hex: "#141312") }
+    public var filmStockBorder: Color { isDark ? Color(hex: "#D9A066").opacity(0.32) : Color(hex: "#1A1918").opacity(0.22) }
+    public var filmSprocket: Color { Color(hex: "#F3F0E9").opacity(0.26) }
+    public var filmLatentA: Color { Color(hex: "#4B3B2E") }
+    public var filmLatentB: Color { Color(hex: "#2E3A44") }
+    public var filmLatentC: Color { Color(hex: "#6B472E") }
+    public var filmLatentD: Color { Color(hex: "#394136") }
+    public var paperGrainDot: Color { isDark ? Color.white.opacity(0.036) : Color(hex: "#1A1918").opacity(0.032) }
 
     // Fixed Darkroom / Fullscreen Overlay Tokens (used by DarkroomGradingDeck, busy/import overlays & photo badges)
     public var studioStageBg: Color { Color(hex: "#0B0B0C") }
@@ -133,13 +145,32 @@ public struct FolioMetrics: Sendable {
     }
 }
 
-/// 6-tier FolioZero Design System Type Scale (strictly eliminates 0.5pt fractional drift).
-/// - Display: 34pt Songti (collection / showcase hero)
-/// - Title:   20pt Semibold (screen / section titles)
-/// - Body:    15pt Regular / Semibold (primary actions & copy)
-/// - Label:   13pt Medium / Semibold (controls & secondary metadata)
-/// - Mono:    11pt Medium Monospaced (vernier readouts `FUJI · 88`, page `01 / 05`)
-/// - Micro:   10pt Semibold (dial tabs & captions, pair with `.tracking(1.2)`)
+/// Canonical 3-tier corner radius tokens (eliminates ad-hoc radius drift across views).
+/// Capsules are reserved strictly for lightweight HUD readouts.
+public enum FolioRadius {
+    /// Print plates, 35mm frames, and editorial cover cards.
+    public static let plate: CGFloat = 2
+    /// Controls, primary actions, cards, and segmented containers.
+    public static let control: CGFloat = 10
+    /// Modal sheets and docked darkroom console top shoulders.
+    public static let sheet: CGFloat = 26
+}
+
+/// Canonical 3-tier spring motion tokens.
+public enum FolioMotion {
+    /// Crisp mechanical detent: toggles, underlines, quick switches.
+    public static let snap: Animation = .spring(response: 0.24, dampingFraction: 0.88)
+    /// Tactile panel settle: console expansion, cards, subtle reveals.
+    public static let settle: Animation = .spring(response: 0.32, dampingFraction: 0.86)
+    /// Full-stage transitions: gallery shelf <-> proof stage, sheet glides.
+    public static let page: Animation = .spring(response: 0.38, dampingFraction: 0.88)
+}
+
+/// 6-tier FolioZero Design System Type Scale (strictly eliminates 0.5pt fractional drift)
+/// with 3 unified typographic voices:
+/// 1. Editorial Songti Serif: titles, sheet headers, brand & publication names
+/// 2. Restrained Sans: interface controls and concise labels
+/// 3. Sharp Monospaced Numerals: all counters, page indices, film edge codes & readouts (zero SF Pro Rounded)
 public enum FolioType {
     public static let displaySize: CGFloat = 34
     public static let titleSize: CGFloat = 20
@@ -150,8 +181,19 @@ public enum FolioType {
 
     #if canImport(UIKit)
     private static let resolvedDisplaySerifName: String? = {
+        _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
         for candidate in ["SourceHanSerifSC-Heavy", "SongtiSC-Regular", "STSongti-SC-Regular", "STSong"] {
             if UIFont(name: candidate, size: 17) != nil {
+                return candidate
+            }
+        }
+        return nil
+    }()
+
+    private static let resolvedEditorialSerifName: String? = {
+        _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
+        for candidate in ["SongtiSC-Bold", "STSongti-SC-Bold", "SongtiSC-Regular", "STSongti-SC-Regular", "STSong"] {
+            if UIFont(name: candidate, size: 20) != nil {
                 return candidate
             }
         }
@@ -162,6 +204,26 @@ public enum FolioType {
         _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
         for candidate in ["SourceHanSerifSC-Heavy", "SongtiSC-Black", "SongtiSC-Bold", "STSongti-SC-Bold"] {
             if UIFont(name: candidate, size: 22) != nil {
+                return candidate
+            }
+        }
+        return nil
+    }()
+
+    private static let resolvedSharpMonoName: String? = {
+        _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
+        for candidate in ["JetBrainsMono-Medium", "JetBrainsMono-Regular"] {
+            if UIFont(name: candidate, size: 13) != nil {
+                return candidate
+            }
+        }
+        return nil
+    }()
+
+    private static let resolvedSharpMonoBoldName: String? = {
+        _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
+        for candidate in ["JetBrainsMono-Bold", "JetBrainsMono-Medium"] {
+            if UIFont(name: candidate, size: 13) != nil {
                 return candidate
             }
         }
@@ -188,8 +250,28 @@ public enum FolioType {
         return .system(.largeTitle, design: .serif, weight: .regular)
     }
 
+    /// Editorial Songti title used by sheet headers, publication headings, and section heroes.
+    public static var editorialTitle: Font {
+        #if canImport(UIKit)
+        if let name = resolvedEditorialSerifName {
+            return .custom(name, size: titleSize, relativeTo: .title3)
+        }
+        #endif
+        return .system(.title3, design: .serif, weight: .semibold)
+    }
+
+    /// Secondary Songti subheading (17pt) for cards and publication callouts.
+    public static var editorialSubhead: Font {
+        #if canImport(UIKit)
+        if let name = resolvedEditorialSerifName {
+            return .custom(name, size: 17, relativeTo: .headline)
+        }
+        #endif
+        return .system(.headline, design: .serif, weight: .semibold)
+    }
+
     public static var title: Font {
-        .system(.title3, design: .default, weight: .semibold)
+        editorialTitle
     }
 
     public static var body: Font {
@@ -209,19 +291,40 @@ public enum FolioType {
     }
 
     public static var labelMono: Font {
-        .system(.footnote, design: .monospaced, weight: .semibold)
+        #if canImport(UIKit)
+        if let name = resolvedSharpMonoBoldName {
+            return .custom(name, size: labelSize, relativeTo: .footnote)
+        }
+        #endif
+        return .system(.footnote, design: .monospaced, weight: .semibold)
     }
 
+    /// Sharp monospaced hero numeral (e.g. privacy seal `0` bytes — strictly replaces SF Pro Rounded).
     public static var displayMono: Font {
-        .system(.largeTitle, design: .rounded, weight: .semibold)
+        #if canImport(UIKit)
+        if let name = resolvedSharpMonoBoldName {
+            return .custom(name, size: displaySize, relativeTo: .largeTitle)
+        }
+        #endif
+        return .system(.largeTitle, design: .monospaced, weight: .semibold)
     }
 
     public static var mono: Font {
-        .system(.caption2, design: .monospaced, weight: .medium)
+        #if canImport(UIKit)
+        if let name = resolvedSharpMonoName {
+            return .custom(name, size: monoSize, relativeTo: .caption2)
+        }
+        #endif
+        return .system(.caption2, design: .monospaced, weight: .medium)
     }
 
     public static var monoSemibold: Font {
-        .system(.caption2, design: .monospaced, weight: .semibold)
+        #if canImport(UIKit)
+        if let name = resolvedSharpMonoBoldName {
+            return .custom(name, size: monoSize, relativeTo: .caption2)
+        }
+        #endif
+        return .system(.caption2, design: .monospaced, weight: .semibold)
     }
 
     public static var micro: Font {
@@ -922,26 +1025,183 @@ public struct StrategyPreviewRow: View {
 public enum FolioChromeLayout {
     public static let topBarHeight: CGFloat = 52
     public static let horizontalPadding: CGFloat = 20
-    public static let sheetCornerRadius: CGFloat = 26
+    public static let sheetCornerRadius: CGFloat = FolioRadius.sheet
     public static let topBarCircleSize: CGFloat = 36
     public static let sheetCloseCircleSize: CGFloat = 32
 }
 
-/// Tactile 36x36pt circular chrome button visual (inside a >=44x44pt hit target) for top-bar actions (`⋯`, info, close).
+// MARK: - 3-Layer Physical Material & Darkroom Developing Components
+
+/// Subtle 2% deterministic paper-fiber grain overlay (Layer 1: Paper). Zero disk IO, non-interactive.
+public struct FolioPaperGrainOverlay: View {
+    public let palette: DarkroomPalette
+
+    public init(palette: DarkroomPalette) {
+        self.palette = palette
+    }
+
+    public var body: some View {
+        Canvas { ctx, size in
+            guard size.width > 1, size.height > 1 else { return }
+            let dotColor = palette.paperGrainDot
+            var state: UInt64 = 0x517CC1B727220A95
+            for _ in 0..<180 {
+                state = state &* 6364136223846793005 &+ 1442695040888963407
+                let rx = Double((state >> 16) & 0xFFFF) / 65535.0
+                state = state &* 6364136223846793005 &+ 1442695040888963407
+                let ry = Double((state >> 16) & 0xFFFF) / 65535.0
+                let d: CGFloat = (state & 1 == 0) ? 1.0 : 1.5
+                let rect = CGRect(x: rx * size.width, y: ry * size.height, width: d, height: d)
+                ctx.fill(Path(rect), with: .color(dotColor))
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Lightweight darkroom film-developing waiting indicator replacing generic system `ProgressView()` spinners.
+public struct FolioDarkroomDevelopingIndicator: View {
+    public enum Style {
+        case compact
+        case standard
+    }
+
+    public let color: Color
+    public var style: Style = .standard
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var phase: Int = 0
+
+    public init(color: Color, style: Style = .standard) {
+        self.color = color
+        self.style = style
+    }
+
+    private var frameSize: CGSize {
+        switch style {
+        case .compact: return CGSize(width: 4, height: 6)
+        case .standard: return CGSize(width: 6, height: 9)
+        }
+    }
+
+    private var spacing: CGFloat {
+        style == .compact ? 2.5 : 3.5
+    }
+
+    public var body: some View {
+        HStack(spacing: spacing) {
+            ForEach(0..<3, id: \.self) { idx in
+                let active = reduceMotion ? (idx == 1) : (phase == idx)
+                RoundedRectangle(cornerRadius: 1, style: .continuous)
+                    .fill(color.opacity(active ? 0.96 : 0.26))
+                    .frame(width: frameSize.width, height: frameSize.height)
+                    .scaleEffect(y: active ? 1.12 : 0.88)
+            }
+        }
+        .animation(reduceMotion ? .none : .easeInOut(duration: 0.28), value: phase)
+        .task {
+            guard !reduceMotion else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 280_000_000)
+                guard !Task.isCancelled else { break }
+                phase = (phase + 1) % 3
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Soft trailing (and optional leading) alpha fade mask so horizontal scroll strips never hard-clip mid-character.
+public struct FolioHorizontalEdgeFade: ViewModifier {
+    public var leadingFade: CGFloat
+    public var trailingFade: CGFloat
+
+    public init(leadingFade: CGFloat = 0, trailingFade: CGFloat = 20) {
+        self.leadingFade = leadingFade
+        self.trailingFade = trailingFade
+    }
+
+    public func body(content: Content) -> some View {
+        content.mask(
+            GeometryReader { geo in
+                let w = max(1, geo.size.width)
+                let leadFrac = min(0.18, leadingFade / w)
+                let trailFrac = min(0.18, trailingFade / w)
+                LinearGradient(
+                    stops: [
+                        .init(color: leadFrac > 0 ? .clear : .black, location: 0),
+                        .init(color: .black, location: leadFrac),
+                        .init(color: .black, location: max(leadFrac, 1 - trailFrac)),
+                        .init(color: trailFrac > 0 ? .clear : .black, location: 1),
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            }
+        )
+    }
+}
+
+/// Measured content-height preference key for adaptive-height bottom sheets (zero `.medium` clipping!).
+private struct FolioSheetHeightPreferenceKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 1 {
+            value = next
+        }
+    }
+}
+
+public extension View {
+    /// Two-layer physical print shadow (Layer 2: crisp contact shadow + soft ambient lift).
+    func folioPrintShadow(isDark: Bool) -> some View {
+        self
+            .shadow(
+                color: Color.black.opacity(isDark ? 0.42 : 0.08),
+                radius: 2.5,
+                x: 0,
+                y: 1.5
+            )
+            .shadow(
+                color: Color.black.opacity(isDark ? 0.36 : 0.11),
+                radius: 14,
+                x: 0,
+                y: 8
+            )
+    }
+
+    /// Soft edge gradient fade for horizontal strips so labels/chips never shear mid-character.
+    func folioHorizontalEdgeFade(leading: CGFloat = 0, trailing: CGFloat = 20) -> some View {
+        modifier(FolioHorizontalEdgeFade(leadingFade: leading, trailingFade: trailing))
+    }
+
+    /// Reports intrinsic height upward for self-sizing editorial sheets.
+    func folioMeasureSheetHeight(_ onHeightChange: @escaping (CGFloat) -> Void) -> some View {
+        background(
+            GeometryReader { geo in
+                Color.clear
+                    .preference(key: FolioSheetHeightPreferenceKey.self, value: geo.size.height)
+            }
+        )
+        .onPreferenceChange(FolioSheetHeightPreferenceKey.self, perform: onHeightChange)
+    }
+}
+
+/// Restrained frameless top-bar action glyph (`⋯`, info, close) inside a >=44x44pt hit target (zero heavy bordered circle).
 public struct FolioTopBarCircleGlyph: View {
     public let systemName: String
     public let palette: DarkroomPalette
-    public var iconSize: CGFloat = 15
-    public var iconWeight: Font.Weight = .semibold
+    public var iconSize: CGFloat = 17
+    public var iconWeight: Font.Weight = .medium
     public var iconColor: Color? = nil
     public var hitAlignment: Alignment = .center
-    @Environment(\.displayScale) private var displayScale
 
     public init(
         systemName: String,
         palette: DarkroomPalette,
-        iconSize: CGFloat = 15,
-        iconWeight: Font.Weight = .semibold,
+        iconSize: CGFloat = 17,
+        iconWeight: Font.Weight = .medium,
         iconColor: Color? = nil,
         hitAlignment: Alignment = .center
     ) {
@@ -953,82 +1213,61 @@ public struct FolioTopBarCircleGlyph: View {
         self.hitAlignment = hitAlignment
     }
 
-    private var hairline: CGFloat { 1.0 / max(1.0, displayScale) }
-
     public var body: some View {
-        ZStack {
-            Circle()
-                .fill(palette.surface.opacity(palette.isDark ? 0.92 : 0.88))
-                .frame(width: FolioChromeLayout.topBarCircleSize, height: FolioChromeLayout.topBarCircleSize)
-                .overlay(
-                    Circle()
-                        .stroke(palette.border.opacity(palette.isDark ? 0.95 : 0.85), lineWidth: hairline)
-                )
-            Image(systemName: systemName)
-                .font(.system(size: iconSize, weight: iconWeight))
-                .foregroundStyle(iconColor ?? palette.primaryText)
-        }
-        .frame(width: 44, height: 44, alignment: hitAlignment)
-        .contentShape(Rectangle())
+        Image(systemName: systemName)
+            .font(.system(size: iconSize, weight: iconWeight))
+            .foregroundStyle(iconColor ?? palette.primaryText)
+            .frame(width: 44, height: 44, alignment: hitAlignment)
+            .contentShape(Rectangle())
     }
 }
 
-/// Sculpted low-contrast micro-capsule back control (`‹ 画廊`) with >=44x44pt touch target
-/// and visual weight balanced against the 36pt circular trailing action button.
+/// Frameless high-contrast editorial back action (`‹ 书架`) with >=44x44pt hit target (zero bordered white capsule).
 public struct FolioTopBarBackCapsule: View {
     public let title: String
     public let palette: DarkroomPalette
-    @Environment(\.displayScale) private var displayScale
 
     public init(title: String = "书架", palette: DarkroomPalette) {
         self.title = title
         self.palette = palette
     }
 
-    private var hairline: CGFloat { 1.0 / max(1.0, displayScale) }
-
     public var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
             Image(systemName: "chevron.backward")
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold))
             Text(title)
                 .font(FolioType.bodySemibold)
                 .lineLimit(1)
         }
         .foregroundStyle(palette.primaryText)
-        .padding(.leading, 10)
-        .padding(.trailing, 13)
-        .frame(height: FolioChromeLayout.topBarCircleSize)
-        .background(palette.surface.opacity(palette.isDark ? 0.92 : 0.88))
-        .clipShape(Capsule())
-        .overlay(
-            Capsule()
-                .stroke(palette.border.opacity(palette.isDark ? 0.95 : 0.85), lineWidth: hairline)
-        )
         .frame(minWidth: 44, minHeight: 44, alignment: .leading)
         .contentShape(Rectangle())
     }
 }
 
-/// Unified gallery/darkroom sheet header replacing fragmented default iOS navigation bars.
-/// Left-aligned crisp title (+ optional muted subtitle) paired with a 32pt circular `xmark` close button (>=44pt hit area).
+/// Unified publication-style sheet header:
+/// Songti editorial title + monospaced subtitle + borderless lightweight close button (`×`).
 public struct FolioSheetHeader: View {
     public let title: String
     public var subtitle: String? = nil
+    public var eyebrow: String? = nil
     public let palette: DarkroomPalette
-    public var showDivider: Bool = true
+    public var showDivider: Bool = false
     public let onDismiss: () -> Void
     @Environment(\.displayScale) private var displayScale
 
     public init(
         title: String,
         subtitle: String? = nil,
+        eyebrow: String? = nil,
         palette: DarkroomPalette,
-        showDivider: Bool = true,
+        showDivider: Bool = false,
         onDismiss: @escaping () -> Void
     ) {
         self.title = title
         self.subtitle = subtitle
+        self.eyebrow = eyebrow
         self.palette = palette
         self.showDivider = showDivider
         self.onDismiss = onDismiss
@@ -1039,14 +1278,21 @@ public struct FolioSheetHeader: View {
     public var body: some View {
         VStack(spacing: 0) {
             HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
+                    if let eyebrow, !eyebrow.isEmpty {
+                        Text(eyebrow)
+                            .font(FolioType.monoSemibold)
+                            .tracking(1.2)
+                            .foregroundStyle(palette.copperAccent)
+                            .lineLimit(1)
+                    }
                     Text(title)
-                        .font(FolioType.title)
+                        .font(FolioType.editorialTitle)
                         .foregroundStyle(palette.primaryText)
                         .lineLimit(1)
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
-                            .font(FolioType.label)
+                            .font(FolioType.mono)
                             .foregroundStyle(palette.secondaryText)
                             .lineLimit(1)
                     }
@@ -1058,23 +1304,11 @@ public struct FolioSheetHeader: View {
                     FolioHaptics.trigger(.detent)
                     onDismiss()
                 } label: {
-                    ZStack {
-                        Circle()
-                            .fill(palette.ghostButtonBg)
-                            .frame(
-                                width: FolioChromeLayout.sheetCloseCircleSize,
-                                height: FolioChromeLayout.sheetCloseCircleSize
-                            )
-                            .overlay(
-                                Circle()
-                                    .stroke(palette.border.opacity(0.85), lineWidth: hairline)
-                            )
-                        Image(systemName: "xmark")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(palette.secondaryText)
-                    }
-                    .frame(width: 44, height: 44, alignment: .trailing)
-                    .contentShape(Rectangle())
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(width: 44, height: 44, alignment: .trailing)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("关闭")
@@ -1082,12 +1316,12 @@ public struct FolioSheetHeader: View {
             }
             .padding(.horizontal, FolioChromeLayout.horizontalPadding)
             .padding(.top, 18)
-            .padding(.bottom, 12)
-            .frame(minHeight: FolioChromeLayout.topBarHeight + 16)
+            .padding(.bottom, 10)
+            .frame(minHeight: FolioChromeLayout.topBarHeight + 12)
 
             if showDivider {
                 Rectangle()
-                    .fill(palette.border.opacity(0.65))
+                    .fill(palette.border.opacity(0.45))
                     .frame(height: hairline)
             }
         }
@@ -1099,13 +1333,14 @@ public extension View {
     /// Applies unified Paper Day / Gallery Night sheet presentation chrome across every secondary sheet.
     func folioSheetChrome(
         palette: DarkroomPalette,
-        detents: Set<PresentationDetent>
+        detents: Set<PresentationDetent>,
+        backgroundColor: Color? = nil
     ) -> some View {
         self
             .presentationDetents(detents)
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(FolioChromeLayout.sheetCornerRadius)
-            .presentationBackground(palette.canvas)
+            .presentationBackground(backgroundColor ?? palette.canvas)
     }
 }
 #endif

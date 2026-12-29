@@ -44,6 +44,7 @@ public struct RealPhotoArtboardStageView: View {
     public let onUpdateSuggestedTitles: ([String]) -> Void
     public let onUpdatePackThumbnails: ([FolioStylePack: UIImage]) -> Void
     public let onUpdateIncludedTokens: ([String]) -> Void
+    public let onCancelStreamingImport: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var displayScale
@@ -103,7 +104,8 @@ public struct RealPhotoArtboardStageView: View {
         onOpenUnselectedPool: @escaping () -> Void,
         onUpdateSuggestedTitles: @escaping ([String]) -> Void,
         onUpdatePackThumbnails: @escaping ([FolioStylePack: UIImage]) -> Void,
-        onUpdateIncludedTokens: @escaping ([String]) -> Void
+        onUpdateIncludedTokens: @escaping ([String]) -> Void,
+        onCancelStreamingImport: (() -> Void)? = nil
     ) {
         self.store = store
         self.palette = palette
@@ -122,6 +124,7 @@ public struct RealPhotoArtboardStageView: View {
         self.onUpdateSuggestedTitles = onUpdateSuggestedTitles
         self.onUpdatePackThumbnails = onUpdatePackThumbnails
         self.onUpdateIncludedTokens = onUpdateIncludedTokens
+        self.onCancelStreamingImport = onCancelStreamingImport
     }
 
     private var draft: RealPhotoArtboardDraft {
@@ -226,14 +229,45 @@ public struct RealPhotoArtboardStageView: View {
             }
 
             if let streamingPreview = store.streamingImportPreview {
-                VStack(spacing: 10) {
+                VStack(spacing: 12) {
                     Spacer(minLength: 0)
                     streamingDevelopingStageCard(preview: streamingPreview, cardSize: stageCardSize)
-                    Text("暗房显影中")
-                        .font(FolioType.micro)
-                        .tracking(FolioType.microTracking)
-                        .foregroundStyle(palette.secondaryText)
-                        .frame(height: 18)
+
+                    // Single unified darkroom developing micro-rail (eliminates colliding pill over text!)
+                    HStack(spacing: 10) {
+                        FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .compact)
+
+                        Text("暗房显影 · \(streamingPreview.progressCounterText)")
+                            .font(FolioType.mono)
+                            .monospacedDigit()
+                            .foregroundStyle(palette.primaryText)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 6)
+
+                        if let onCancelStreamingImport {
+                            Button("取消") {
+                                FolioHaptics.trigger(.detent)
+                                onCancelStreamingImport()
+                            }
+                            .font(FolioType.labelSemibold)
+                            .foregroundStyle(palette.copperAccent)
+                            .frame(minWidth: 40, minHeight: 32, alignment: .trailing)
+                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("取消导入")
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(width: stageCardSize.width, height: 38)
+                    .background(palette.surface.opacity(palette.isDark ? 0.90 : 0.95))
+                    .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
+                            .stroke(palette.border, lineWidth: 1.0 / max(1.0, displayScale))
+                    )
+                    .accessibilityIdentifier("streaming_developing_status_pill")
+
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -486,10 +520,9 @@ public struct RealPhotoArtboardStageView: View {
                 }
             } else {
                 VStack(spacing: 10) {
-                    ProgressView()
-                        .tint(palette.copperAccent)
+                    FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
                     Text("准备显影首帧…")
-                        .font(FolioType.micro)
+                        .font(FolioType.mono)
                         .foregroundStyle(palette.secondaryText)
                 }
                 .frame(width: cardW, height: cardH)

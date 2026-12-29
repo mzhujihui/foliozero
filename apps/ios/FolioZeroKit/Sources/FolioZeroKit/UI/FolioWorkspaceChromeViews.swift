@@ -126,6 +126,11 @@ extension FolioZeroRootView {
                                 },
                                 onUpdateIncludedTokens: { tokens in
                                     activeIncludedTokens = tokens
+                                },
+                                onCancelStreamingImport: {
+                                    photoLoadTask?.cancel()
+                                    photoLoadTask = nil
+                                    store.cancelOngoingImport()
                                 }
                             )
                         }
@@ -257,7 +262,7 @@ extension FolioZeroRootView {
                 .offset(y: isShowingContactSheet ? contactSheetPullDownY : 0)
 
                 // Conditionally remove bottom Dial Rail while in Contact Sheet (reclaims full height & a11y focus!)
-                // Retain toast / undo banner above Contact Sheet or Dial Rail
+                // Retain toast / undo banner above Contact Sheet or docked darkroom console
                 VStack(spacing: 8) {
                     if let toastMessage {
                         HStack(spacing: 7) {
@@ -280,7 +285,8 @@ extension FolioZeroRootView {
                             x: 0,
                             y: 4
                         )
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, isShowingContactSheet ? 8 : 0)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                     } else if let banner = store.statusBanner,
                               !banner.isEmpty,
@@ -298,10 +304,8 @@ extension FolioZeroRootView {
                                 }
                                 .font(FolioType.labelSemibold)
                                 .foregroundStyle(chromePalette.copperAccent)
-                                .padding(.horizontal, 10)
+                                .padding(.horizontal, 8)
                                 .frame(minHeight: 30)
-                                .background(chromePalette.copperFill)
-                                .clipShape(Capsule())
                             }
                             Button {
                                 store.setStatusBanner(nil)
@@ -317,15 +321,19 @@ extension FolioZeroRootView {
                         .padding(.trailing, 8)
                         .padding(.vertical, 6)
                         .background(chromePalette.dockSurface)
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(chromePalette.border, lineWidth: hairline))
+                        .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
+                                .stroke(chromePalette.border, lineWidth: hairline)
+                        )
                         .shadow(
                             color: Color.black.opacity(chromePalette.isDark ? 0.34 : 0.08),
                             radius: 8,
                             x: 0,
                             y: 3
                         )
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, isShowingContactSheet ? 8 : 0)
                         .transition(.opacity)
                     }
 
@@ -443,9 +451,7 @@ extension FolioZeroRootView {
                         )
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.top, isShowingContactSheet ? 0 : 4)
-                .padding(.bottom, 6)
+                .padding(.top, isShowingContactSheet ? 0 : 2)
             }
             .offset(x: stageEdgeBackProgress * metrics.containerWidth * 0.42)
             .scaleEffect(max(0.95, 1.0 - stageEdgeBackProgress * 0.05))
@@ -796,16 +802,15 @@ extension FolioZeroRootView {
                 case .hidden, .blockedByFraming:
                     Color.clear.frame(width: 44, height: 44)
                 case .preparing(let completed, let expectedTotal):
-                    HStack(spacing: 4) {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .tint(chromePalette.secondaryText)
-                        Text("准备中 \(completed)/\(expectedTotal)")
+                    HStack(spacing: 5) {
+                        FolioDarkroomDevelopingIndicator(color: chromePalette.copperAccent, style: .compact)
+                        Text("\(completed)/\(expectedTotal)")
                             .font(FolioType.mono)
                             .monospacedDigit()
                             .foregroundStyle(chromePalette.secondaryText)
                             .lineLimit(1)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                     .frame(minHeight: 44)
                     .accessibilityIdentifier("contact_sheet_flip_preview_button")
                 case .attention(let firstBad):
@@ -813,14 +818,10 @@ extension FolioZeroRootView {
                         FolioHaptics.trigger(.detent)
                         jumpToDeckPageRequest = firstBad
                     } label: {
-                        Text("查看第 \(firstBad + 1) 页")
+                        Text("第 \(firstBad + 1) 页")
                             .font(FolioType.labelSemibold)
                             .foregroundStyle(chromePalette.dangerText)
-                            .padding(.horizontal, 12)
-                            .frame(height: 34)
-                            .background(chromePalette.dangerBg)
-                            .clipShape(Capsule())
-                            .overlay(Capsule().stroke(chromePalette.dangerStroke, lineWidth: hairline))
+                            .padding(.horizontal, 8)
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
                     }
@@ -830,19 +831,15 @@ extension FolioZeroRootView {
                     Button {
                         flipPreviewRequestToken = UUID()
                     } label: {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 4) {
                             Image(systemName: "book.pages")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.system(size: 13, weight: .medium))
                             Text("试翻")
                                 .font(FolioType.labelSemibold)
                                 .lineLimit(1)
                         }
                         .foregroundStyle(chromePalette.copperAccent)
-                        .padding(.horizontal, 13)
-                        .frame(height: 34)
-                        .background(chromePalette.copperFill)
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(chromePalette.copperStroke, lineWidth: 1.0))
+                        .padding(.horizontal, 6)
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                     }
@@ -878,22 +875,15 @@ extension FolioZeroRootView {
                     }
                 }
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     Text(mode.shortTitle)
-                        .font(FolioType.labelSemibold)
+                        .font(FolioType.bodySemibold)
                         .foregroundStyle(modeDisabled ? chromePalette.secondaryText : chromePalette.primaryText)
                     Image(systemName: "chevron.down")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(chromePalette.secondaryText)
                 }
-                .padding(.horizontal, 14)
-                .frame(height: 34)
-                .background(chromePalette.surface.opacity(chromePalette.isDark ? 0.90 : 0.92))
-                .clipShape(Capsule())
-                .overlay(
-                    Capsule()
-                        .stroke(chromePalette.border.opacity(0.85), lineWidth: hairline)
-                )
+                .padding(.horizontal, 10)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
@@ -981,7 +971,7 @@ extension FolioZeroRootView {
 
                     Divider()
 
-                    Menu("外观") {
+                    Menu {
                         ForEach(FolioThemePreference.allCases, id: \.self) { pref in
                             Button {
                                 store.setThemePreference(pref)
@@ -993,6 +983,8 @@ extension FolioZeroRootView {
                                 }
                             }
                         }
+                    } label: {
+                        Label("外观", systemImage: "circle.lefthalf.filled")
                     }
 
                     if !store.savedSceneStylePreferences.isEmpty {
@@ -1165,16 +1157,18 @@ extension FolioZeroRootView {
                                             .padding(.horizontal, 12)
                                             .frame(minHeight: 34)
                                             .background(palette.surface)
-                                            .clipShape(Capsule())
+                                            .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
                                             .overlay(
-                                                Capsule()
+                                                RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
                                                     .stroke(palette.border, lineWidth: hairline)
                                             )
                                     }
                                     .buttonStyle(.plain)
                                 }
                             }
+                            .padding(.trailing, 18)
                         }
+                        .folioHorizontalEdgeFade(trailing: 22)
                     }
 
                     if let customComposePromptError {
@@ -1338,10 +1332,9 @@ extension FolioZeroRootView {
 
     var busyOverlay: some View {
         ZStack {
-            Color.black.opacity(0.42).ignoresSafeArea()
+            Color.black.opacity(0.38).ignoresSafeArea()
             VStack(spacing: 12) {
-                ProgressView()
-                    .tint(palette.studioPrimaryInk)
+                FolioDarkroomDevelopingIndicator(color: palette.studioCopperInk, style: .standard)
                 Text(
                     isSavingExport
                         ? exportProgressMessage
@@ -1359,18 +1352,16 @@ extension FolioZeroRootView {
                     }
                     .font(FolioType.labelSemibold)
                     .foregroundStyle(palette.studioCopperInk)
-                    .padding(.horizontal, 18)
-                    .frame(minHeight: 36)
-                    .background(Color.white.opacity(0.10))
-                    .clipShape(Capsule())
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 34)
                 }
             }
             .padding(.horizontal, 24)
             .padding(.vertical, 18)
             .background(palette.studioOverlaySurface)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
                     .stroke(Color.white.opacity(0.14), lineWidth: 0.75)
             )
         }

@@ -149,7 +149,7 @@ public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable
         case .coverBleed: return "满幅封面"
         case .atmosphericPlate: return "暗房相纸"
         case .colorField: return "期色对撞"
-        case .typologyGrid: return "标本方阵"
+        case .typologyGrid: return "等距方阵"
         case .cinemaSequence: return "银盐宽幅"
         case .polaroidNote: return "白边印样"
         case .editorialDiptych: return "双联对页"
