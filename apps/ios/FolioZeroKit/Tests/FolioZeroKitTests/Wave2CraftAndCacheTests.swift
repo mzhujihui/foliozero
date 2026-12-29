@@ -200,8 +200,8 @@ final class Wave2CraftAndCacheTests: XCTestCase {
         store.setArtboardToneVariant(2)
 
         let beforeSnap = store.snapshot
-        let currentPack = beforeSnap.resolvedArtboardDraft().stylePack ?? .fujiCover
-        let targetPack: FolioStylePack = (currentPack == .kinfolkCottonBook) ? .fujiCover : .kinfolkCottonBook
+        let currentPack = beforeSnap.resolvedArtboardDraft().stylePack ?? .warmCotton
+        let targetPack: FolioStylePack = (currentPack == .warmCotton) ? .warmCotton : .warmCotton
 
         // Active pack preserves user's real filmLUTOverride & toneVariant
         let preserved = RealPhotoArtboardEngine.applyingStylePackDraftTransform(

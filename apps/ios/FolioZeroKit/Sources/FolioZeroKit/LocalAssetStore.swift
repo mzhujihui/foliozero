@@ -162,6 +162,58 @@ public final class LocalAssetStore: @unchecked Sendable {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
+    /// Local-only authentic EXIF optical readout (35mm focal length & aperture; never fabricated or sent outbound).
+    public struct AuthenticCameraOptics: Sendable, Equatable {
+        public let focalLengthMm: Double?
+        public let aperture: Double?
+
+        public var isEmpty: Bool { focalLengthMm == nil && aperture == nil }
+
+        public init(focalLengthMm: Double?, aperture: Double?) {
+            self.focalLengthMm = focalLengthMm
+            self.aperture = aperture
+        }
+    }
+
+    private static func extractCameraOptics(from source: CGImageSource) -> AuthenticCameraOptics {
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any]
+        else {
+            return AuthenticCameraOptics(focalLengthMm: nil, aperture: nil)
+        }
+        let fl35 = (exif[kCGImagePropertyExifFocalLenIn35mmFilm] as? NSNumber)?.doubleValue
+        let flRaw = (exif[kCGImagePropertyExifFocalLength] as? NSNumber)?.doubleValue
+        let focal: Double? = {
+            if let v = fl35, v >= 8 && v <= 1200 { return v }
+            if let v = flRaw, v >= 1 && v <= 1200 { return v }
+            return nil
+        }()
+        let fNum = (exif[kCGImagePropertyExifFNumber] as? NSNumber)?.doubleValue
+        let aperture: Double? = (fNum.map { $0 >= 0.7 && $0 <= 64.0 } == true) ? fNum : nil
+        return AuthenticCameraOptics(focalLengthMm: focal, aperture: aperture)
+    }
+
+    public static func extractCameraOptics(from url: URL) -> AuthenticCameraOptics {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            return AuthenticCameraOptics(focalLengthMm: nil, aperture: nil)
+        }
+        return extractCameraOptics(from: source)
+    }
+
+    public static func extractCameraOptics(from data: Data) -> AuthenticCameraOptics {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return AuthenticCameraOptics(focalLengthMm: nil, aperture: nil)
+        }
+        return extractCameraOptics(from: source)
+    }
+
+    public func authenticCameraOptics(for assetToken: String) -> AuthenticCameraOptics {
+        guard let url = fileURL(for: assetToken) else {
+            return AuthenticCameraOptics(focalLengthMm: nil, aperture: nil)
+        }
+        return Self.extractCameraOptics(from: url)
+    }
+
     /// Extracts authentic EXIF DateTimeOriginal directly from an image file URL via ImageIO without full decode.
     private static func extractCaptureDate(fromFileAt url: URL) -> Date? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -221,6 +273,7 @@ public final class LocalAssetStore: @unchecked Sendable {
         }
 
         let exifDate = Self.extractCaptureDate(fromFileAt: sourceURL)
+        let exifOptics = Self.extractCameraOptics(from: sourceURL)
 
         let workingBytes: Data = try autoreleasepool {
             guard let workingCG = Self.downsampleImage(at: sourceURL, maxPixelSize: maxWorkingPixelSize) else {
@@ -231,7 +284,7 @@ public final class LocalAssetStore: @unchecked Sendable {
             {
                 onPreviewReady(previewCG)
             }
-            return try Self.encodeDisplayP3WorkingJPEG(from: workingCG, captureDate: exifDate)
+            return try Self.encodeDisplayP3WorkingJPEG(from: workingCG, captureDate: exifDate, optics: exifOptics)
         }
 
         return try finalizeWorkingCopyRegistration(
@@ -398,8 +451,9 @@ public final class LocalAssetStore: @unchecked Sendable {
             }
         }
 
-        // Extract authentic EXIF capture date before transcoding working copy
+        // Extract authentic EXIF capture date & optics before transcoding working copy
         let exifDate = Self.extractCaptureDate(from: data)
+        let exifOptics = Self.extractCameraOptics(from: data)
 
         // Downsample -> immediately emit 384px preview from oriented workingCG -> re-encode 2048px Display P3 JPEG
         let workingBytes: Data = try autoreleasepool {
@@ -411,7 +465,7 @@ public final class LocalAssetStore: @unchecked Sendable {
             {
                 onPreviewReady(previewCG)
             }
-            return try Self.encodeDisplayP3WorkingJPEG(from: workingCG, captureDate: exifDate)
+            return try Self.encodeDisplayP3WorkingJPEG(from: workingCG, captureDate: exifDate, optics: exifOptics)
         }
 
         lock.lock()
@@ -607,8 +661,12 @@ public final class LocalAssetStore: @unchecked Sendable {
         return ctx.makeImage()
     }
 
-    /// Encodes a downsampled CGImage into a high-quality Display P3 JPEG working copy, preserving EXIF DateTimeOriginal.
-    private static func encodeDisplayP3WorkingJPEG(from image: CGImage, captureDate: Date?) throws -> Data {
+    /// Encodes a downsampled CGImage into a high-quality Display P3 JPEG working copy, preserving authentic EXIF date & optics.
+    private static func encodeDisplayP3WorkingJPEG(
+        from image: CGImage,
+        captureDate: Date?,
+        optics: AuthenticCameraOptics = AuthenticCameraOptics(focalLengthMm: nil, aperture: nil)
+    ) throws -> Data {
         let p3ColorSpace = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
         let outputImage: CGImage
         if image.colorSpace?.name == CGColorSpace.displayP3 {
@@ -641,15 +699,22 @@ public final class LocalAssetStore: @unchecked Sendable {
         var props: [CFString: Any] = [
             kCGImageDestinationLossyCompressionQuality: 0.88,
         ]
+        var exifDict: [CFString: Any] = [:]
         if let captureDate {
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.timeZone = TimeZone.current
             formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
-            let exifStr = formatter.string(from: captureDate)
-            props[kCGImagePropertyExifDictionary] = [
-                kCGImagePropertyExifDateTimeOriginal: exifStr,
-            ]
+            exifDict[kCGImagePropertyExifDateTimeOriginal] = formatter.string(from: captureDate)
+        }
+        if let fl = optics.focalLengthMm {
+            exifDict[kCGImagePropertyExifFocalLenIn35mmFilm] = Int(fl.rounded())
+        }
+        if let ap = optics.aperture {
+            exifDict[kCGImagePropertyExifFNumber] = ap
+        }
+        if !exifDict.isEmpty {
+            props[kCGImagePropertyExifDictionary] = exifDict
         }
 
         CGImageDestinationAddImage(dest, outputImage, props as CFDictionary)

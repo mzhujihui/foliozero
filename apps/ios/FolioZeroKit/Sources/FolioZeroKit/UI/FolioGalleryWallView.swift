@@ -344,12 +344,12 @@ public struct FolioGalleryWallView: View {
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                Text("展墙作品")
+                Text("我的书架")
                     .font(FolioType.micro)
                     .tracking(FolioType.microTracking)
                     .foregroundStyle(palette.secondaryText)
                 Spacer()
-                Text("\(projects.count) 组作品")
+                Text("共 \(projects.count) 期")
                     .font(FolioType.mono)
                     .monospacedDigit()
                     .foregroundStyle(palette.secondaryText)
@@ -574,10 +574,19 @@ public struct FolioGalleryWallView: View {
                     onOpenProject(project.projectId)
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(displayTitle)
-                            .font(FolioType.labelSemibold)
-                            .foregroundStyle(palette.primaryText)
-                            .lineLimit(1)
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            if let issueTag = project.formattedIssueNumber {
+                                Text(issueTag)
+                                    .font(FolioType.monoSemibold)
+                                    .monospacedDigit()
+                                    .foregroundStyle(palette.copperAccent)
+                                    .lineLimit(1)
+                            }
+                            Text(displayTitle)
+                                .font(FolioType.labelSemibold)
+                                .foregroundStyle(palette.primaryText)
+                                .lineLimit(1)
+                        }
 
                         HStack(spacing: 4) {
                             Text(countTag)
@@ -809,7 +818,7 @@ public struct FolioGalleryWallView: View {
         if canRead && !recommendationController.cards.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    Text("最近 · \(recommendationController.cards.count) 卷可冲洗")
+                    Text("最近 · \(recommendationController.cards.count) 卷待付印")
                         .font(FolioType.micro)
                         .tracking(FolioType.microTracking)
                         .foregroundStyle(palette.secondaryText)
@@ -838,10 +847,10 @@ public struct FolioGalleryWallView: View {
                 HStack(spacing: 10) {
                     filmSpoolGlyph
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("最近 · 自动发现可冲洗胶卷")
+                        Text("最近 · 自动发现待付印胶卷")
                             .font(FolioType.labelSemibold)
                             .foregroundStyle(palette.primaryText)
-                        Text("按时间地点自动成卷，点一卷直进舞台")
+                        Text("按时间地点自动成卷，点一卷直进校样台")
                             .font(FolioType.micro)
                             .foregroundStyle(palette.secondaryText)
                     }
@@ -942,7 +951,7 @@ public struct FolioGalleryWallView: View {
             )
         }
         .buttonStyle(FolioPhotoPressStyle())
-        .accessibilityLabel("冲洗胶卷：\(card.title)，\(card.totalClusterPhotoCount) 张")
+        .accessibilityLabel("付印胶卷：\(card.title)，\(card.totalClusterPhotoCount) 张")
     }
 
     private var filmSpoolGlyph: some View {
@@ -967,12 +976,12 @@ public struct FolioGalleryWallView: View {
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
-                Text("可复刻样片")
+                Text("零印刊格样册")
                     .font(FolioType.micro)
                     .tracking(FolioType.microTracking)
                     .foregroundStyle(palette.secondaryText)
                 Spacer()
-                Text("3 套旗舰流派")
+                Text("3 种自有刊格")
                     .font(FolioType.mono)
                     .monospacedDigit()
                     .foregroundStyle(palette.secondaryText)
@@ -1066,7 +1075,7 @@ public struct FolioGalleryWallView: View {
                 onUseHonestSampleStyle(sample, .galleryWallCard)
             } label: {
                 HStack(spacing: 4) {
-                    Text("用这种冲我的照片")
+                    Text("用这版印我的照片")
                         .font(FolioType.micro)
                         .lineLimit(1)
                     Image(systemName: "arrow.right")
@@ -1082,7 +1091,7 @@ public struct FolioGalleryWallView: View {
                 )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("用「\(sample.styleTag)」冲我的照片")
+            .accessibilityLabel("用「\(sample.styleTag)」印我的照片")
             .accessibilityIdentifier("honest_sample_use_\(sample.stylePack.rawValue)")
         }
     }
@@ -1221,13 +1230,13 @@ public struct FolioGalleryWallView: View {
                 .contentShape(Circle())
             }
             .buttonStyle(FolioShutterButtonStyle())
-            .accessibilityLabel("挑选照片，开始冲洗")
+            .accessibilityLabel("挑选照片，开始付印")
             .accessibilityIdentifier("gallery_wall_shutter_button")
 
             Button {
                 onOpenPrivacy()
             } label: {
-                Text("离线冲洗 · 原图不出手机")
+                Text("离线付印 · 原图不出手机")
                     .font(FolioType.micro)
                     .tracking(FolioType.microTracking)
                     .foregroundStyle(palette.secondaryText)
@@ -1236,7 +1245,7 @@ public struct FolioGalleryWallView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("离线冲洗，原图不出手机，点此查看隐私详情")
+            .accessibilityLabel("离线付印，原图不出手机，点此查看隐私详情")
             .accessibilityIdentifier("gallery_wall_privacy_footnote")
         }
         .padding(.top, 26)

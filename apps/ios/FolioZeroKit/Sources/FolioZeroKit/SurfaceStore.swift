@@ -1024,18 +1024,48 @@ public final class SurfaceStore: ObservableObject {
         persistToDisk()
     }
 
-    /// Applies one of the 5 flagship all-in-one Style Packs (synchronizing Film LUT + Layout + Tactile Material + Typography)
+    /// Applies one of the 3 proprietary FolioZero paper & print editions (synchronizing Film LUT + Layout + Tactile Material + Typography)
     /// across both single-page poster and whole-book multi-page deck.
     public func setStylePack(_ pack: FolioStylePack) {
         var draft = snapshot.resolvedArtboardDraft()
         guard draft.stylePack != pack || draft.layoutKind != pack.primaryLayout || snapshot.curatedArtboardDocument != nil || snapshot.curatedArtboardDeck != nil else {
             return
         }
-        pushUndoSnapshot(kind: .relayout, label: "撤回切换流派")
+        pushUndoSnapshot(kind: .relayout, label: "撤回切换刊格")
         draft.stylePack = pack
         draft.layoutKind = pack.primaryLayout
         draft.toneVariantIndex = pack.defaultToneVariant
         draft.filmLUTOverride = nil
+        snapshot.artboardDraft = draft
+        snapshot.curatedArtboardDocument = nil
+        snapshot.curatedArtboardDeck = nil
+        snapshot.projectRevision &+= 1
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        persistToDisk()
+    }
+
+    /// Updates the foreground whitespace density (`dense` 更满 / `balanced` 适中 / `airy` 更呼吸).
+    public func setArtboardLayoutDensity(_ density: ArtboardDensity) {
+        var draft = snapshot.resolvedArtboardDraft()
+        guard draft.resolvedLayoutDensity != density else { return }
+        pushUndoSnapshot(kind: .relayout, label: "撤回调整留白")
+        draft.layoutDensity = density
+        snapshot.artboardDraft = draft
+        snapshot.curatedArtboardDocument = nil
+        snapshot.curatedArtboardDeck = nil
+        snapshot.projectRevision &+= 1
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        persistToDisk()
+    }
+
+    /// Toggles vertical Chinese title rendering preference for offline single-page & multi-page layouts.
+    public func setPreferVerticalTitle(_ enabled: Bool) {
+        var draft = snapshot.resolvedArtboardDraft()
+        guard draft.isVerticalTitlePreferred != enabled else { return }
+        pushUndoSnapshot(kind: .relayout, label: enabled ? "撤回竖排标题" : "撤回横排标题")
+        draft.preferVerticalTitle = enabled
         snapshot.artboardDraft = draft
         snapshot.curatedArtboardDocument = nil
         snapshot.curatedArtboardDeck = nil

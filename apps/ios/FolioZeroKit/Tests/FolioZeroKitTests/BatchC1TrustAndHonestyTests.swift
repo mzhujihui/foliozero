@@ -66,7 +66,7 @@ final class BatchC1TrustAndHonestyTests: XCTestCase {
             tripId: "c1_six_single",
             publishMode: .artboardPoster,
             frames: frames,
-            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .fujiCover)
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
         )
         XCTAssertTrue(
             RealPhotoArtboardEngine.shouldUseOfflineNativeDeck(for: singlePosterSnap),
@@ -110,9 +110,9 @@ final class BatchC1TrustAndHonestyTests: XCTestCase {
         let detected = RealPhotoArtboardEngine.detectScene(frames: coffeeFrames, localMetadata: coffeeMeta)
         XCTAssertEqual(detected.recommendedLayout, .typologyGrid)
 
-        // Reproduce StreamingImportCoordinator's exact draft state: layoutKind = .typologyGrid, stylePack = inferred(.typologyGrid) = .kinfolkCottonBook (whose primaryLayout is .magazinePage)
+        // Reproduce StreamingImportCoordinator's exact draft state: layoutKind = .typologyGrid, stylePack = inferred(.typologyGrid) = .warmCotton (whose primaryLayout is .magazinePage)
         let inferredPack = FolioStylePack.inferred(from: detected.recommendedLayout)
-        XCTAssertEqual(inferredPack, .kinfolkCottonBook)
+        XCTAssertEqual(inferredPack, .warmCotton)
         XCTAssertNotEqual(inferredPack.primaryLayout, detected.recommendedLayout)
 
         let snap = FolioSnapshot(
@@ -153,7 +153,7 @@ final class BatchC1TrustAndHonestyTests: XCTestCase {
             tripId: "c1_deck_sync",
             publishMode: .xiaohongshuCarousel,
             frames: frames,
-            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .fujiCover)
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
         )
 
         // 3A. Before real pagination finishes, resolvedDeckPageCount returns nil and caption NEVER guesses "3 页" via ceil(6/2)
@@ -196,11 +196,11 @@ final class BatchC1TrustAndHonestyTests: XCTestCase {
         // 3C. Stale async callback from pack A (Fuji) completing after switching to pack B (WongKarWai) MUST be rejected
         var guardState = DeckRenderRevisionGuard()
         let sigA = "offline|c1_deck_sync|r1|fuji"
-        let genA = guardState.beginRender(signature: sigA, pack: .fujiCover)
+        let genA = guardState.beginRender(signature: sigA, pack: .warmCotton)
 
         // User rapidly switches to Wong Kar-Wai Darkroom before pack A finishes rendering
         let sigB = "offline|c1_deck_sync|r2|wkw"
-        let genB = guardState.beginRender(signature: sigB, pack: .wongKarWaiDarkroom)
+        let genB = guardState.beginRender(signature: sigB, pack: .silverScope)
 
         // Pack B commits real page count & page 0
         XCTAssertTrue(guardState.commitPageCount(realCount, signature: sigB, generation: genB))
@@ -212,7 +212,7 @@ final class BatchC1TrustAndHonestyTests: XCTestCase {
         XCTAssertFalse(guardState.commitPage(index: 0, signature: sigA, generation: genA))
         XCTAssertEqual(guardState.committedPageCount, realCount)
         XCTAssertEqual(guardState.committedPageVersions[0], genB)
-        XCTAssertEqual(guardState.activePack, .wongKarWaiDarkroom)
+        XCTAssertEqual(guardState.activePack, .silverScope)
     }
 
     // MARK: 4A. Film Intensity 92 -> 70 -> 92 Is 100% Reproducible
@@ -227,7 +227,7 @@ final class BatchC1TrustAndHonestyTests: XCTestCase {
             frames: [f0],
             artboardDraft: RealPhotoArtboardDraft(
                 layoutKind: .cinemaSequence,
-                stylePack: .wongKarWaiDarkroom,
+                stylePack: .silverScope,
                 filmIntensityScale: nil
             )
         )
@@ -237,7 +237,7 @@ final class BatchC1TrustAndHonestyTests: XCTestCase {
             frames: [f0],
             artboardDraft: RealPhotoArtboardDraft(
                 layoutKind: .cinemaSequence,
-                stylePack: .wongKarWaiDarkroom,
+                stylePack: .silverScope,
                 filmIntensityScale: 0.92
             )
         )
@@ -247,7 +247,7 @@ final class BatchC1TrustAndHonestyTests: XCTestCase {
             frames: [f0],
             artboardDraft: RealPhotoArtboardDraft(
                 layoutKind: .cinemaSequence,
-                stylePack: .wongKarWaiDarkroom,
+                stylePack: .silverScope,
                 filmIntensityScale: 0.70
             )
         )
@@ -279,8 +279,8 @@ final class BatchC1TrustAndHonestyTests: XCTestCase {
         XCTAssertEqual(samples.count, 3)
         XCTAssertEqual(
             samples.map(\.stylePack),
-            [.fujiCover, .atmosphericPlate, .wongKarWaiDarkroom],
-            "First-launch samples must showcase the 3 reproducible flagship packs"
+            [.warmCotton, .darkroomNoir, .silverScope],
+            "First-launch samples must showcase the 3 proprietary FolioZero editions"
         )
 
         let cg = try makeSyntheticCGImage(width: 900, height: 1200, r: 150, g: 125, b: 105)

@@ -74,12 +74,15 @@ extension FolioZeroRootView {
             defer {
                 Task { await FolioRenderScheduler.shared.resumePrefetch(reason: .exporting) }
             }
-            let urls: [URL]? = try? RealPhotoArtboardEngine.exportArtifactForCurrentPublishMode(from: snap).fileURLs
+            let urls: [URL]? = try? RealPhotoArtboardEngine.exportArtifactForCurrentPublishMode(
+                from: snap,
+                deckShareMode: .spreadMerged
+            ).fileURLs
             await MainActor.run {
                 self.isSavingExport = false
                 guard let urls, !urls.isEmpty else {
                     self.store.cancelGalleryQuickShare()
-                    self.presentToast("暂时无法导出这张作品，请点进舞台后重试")
+                    self.presentToast("暂时无法导出这期刊物，请点进校样台后重试")
                     return
                 }
                 if self.store.validateGalleryQuickShareCompletion(request: request, fileURLs: urls) {
@@ -102,11 +105,12 @@ extension FolioZeroRootView {
     }
 
     /// Directly renders & opens the system share sheet for the current `publishMode` without forcing a Photos write.
-    func triggerDirectShareForCurrentMode() {
+    /// Defaults to `.spreadMerged` for multi-page decks so chat/WeChat shares output whole wide cross-spreads instead of half-cut plates.
+    func triggerDirectShareForCurrentMode(deckShareMode: DeckShareLayoutMode = .spreadMerged) {
         guard !isSavingExport, !isImportInProgress, !store.snapshot.eligibleFrames.isEmpty else { return }
         let (taskID, binding) = store.beginExportTask()
         isSavingExport = true
-        exportProgressMessage = "正在准备分享成片…"
+        exportProgressMessage = deckShareMode == .spreadMerged ? "正在合成整本分享成片…" : "正在准备轮播成片…"
         let snap = store.snapshot
 
         Task.detached(priority: .userInitiated) {
@@ -115,7 +119,10 @@ extension FolioZeroRootView {
                 Task { await FolioRenderScheduler.shared.resumePrefetch(reason: .exporting) }
             }
             do {
-                let artifact = try RealPhotoArtboardEngine.exportArtifactForCurrentPublishMode(from: snap)
+                let artifact = try RealPhotoArtboardEngine.exportArtifactForCurrentPublishMode(
+                    from: snap,
+                    deckShareMode: deckShareMode
+                )
                 let bundle = RenderedExportBundle(
                     id: taskID,
                     binding: binding,
@@ -534,7 +541,7 @@ extension FolioZeroRootView {
         }
         let effectivePrompt = (prompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
             ? prompt!.trimmingCharacters(in: .whitespacesAndNewlines)
-            : "按画面语义自由现画零印画报，不套固定模板，严格保留已钉住的主角照片与调色参数"
+            : "按画面节奏重新编排校样，严格保留已钉住的主角照片与调色参数"
 
         // 1. Connected BYOK LLM server -> stream full free-form `foliozero.artboard/1.0` document (with zero-pixel consent audit)
         if store.serverConnected && eligibleCount <= 60 {
@@ -566,7 +573,7 @@ extension FolioZeroRootView {
                 let res = try await store.runArtboardDirector(director, prompt: prompt)
                 if res.committed {
                     FolioHaptics.notifySuccess()
-                    presentToast(director.backendKind == .onDeviceFoundationModels ? "本机模型已自由现画一版" : "已在本机离线排好画报")
+                    presentToast("已在本机离线排好校样")
                 } else {
                     FolioHaptics.notifyError()
                 }
@@ -586,7 +593,7 @@ extension FolioZeroRootView {
         }
         let effectivePrompt = (prompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
             ? prompt!.trimmingCharacters(in: .whitespacesAndNewlines)
-            : "按这组照片的节奏自由现画一套 3:4 多页独立画刊，每页独立自由构图，严格保留第 1 页已钉住的封面与调色参数"
+            : "按这组照片的节奏编排 3:4 多页独立画刊，严格保留第 1 页已钉住的封面与调色参数"
 
         if store.serverConnected && eligibleCount <= 60 {
             let isRelayout = store.hasActiveVerifiedRemoteSessionForCurrentHost && store.snapshot.curatedArtboardDeck != nil
@@ -657,7 +664,7 @@ extension FolioZeroRootView {
             }
 
             isRelayoutRunning = true
-            relayoutStatusMessage = "正在连向 \(store.normalizedServerHost) 自由现画…"
+            relayoutStatusMessage = "正在重新编排校样…"
             let host = store.normalizedServerHost
             let baseURL = store.snapshot.serverBaseURL
             let remoteDirector = RemoteAgUiArtboardDirector(client: agUiClient)
@@ -671,12 +678,12 @@ extension FolioZeroRootView {
                 store.setServerConnected(reachable)
                 guard !Task.isCancelled else { return }
                 guard reachable else {
-                    store.setOutboundState(.unconfirmedTimeout(host: host, reason: "2 秒探测未连通，请确认手机与 Mac 在同一 Wi-Fi 且已允许本地网络权限"))
-                    store.setStatusBanner("连不上 \(host)，请确认手机与 Mac 在同一 Wi-Fi 并允许本地网络")
+                    store.setOutboundState(.unconfirmedTimeout(host: host, reason: "远端编排暂不可用，已切换本机离线模式"))
+                    store.setStatusBanner("远端编排暂不可用，保留当前校样")
                     FolioHaptics.notifyError()
                     return
                 }
-                relayoutStatusMessage = "大模型正在自由现画（约 15–25 秒 · 0 原图外发）…"
+                relayoutStatusMessage = "正在重新编排校样（原图 0 字节离机）…"
                 do {
                     let res = try await store.runArtboardDirector(
                         remoteDirector,
@@ -724,7 +731,7 @@ extension FolioZeroRootView {
             }
 
             isRelayoutRunning = true
-            relayoutStatusMessage = "正在连向 \(store.normalizedServerHost) 现画多页刊…"
+            relayoutStatusMessage = "正在重新编排多页刊…"
             let host = store.normalizedServerHost
             let baseURL = store.snapshot.serverBaseURL
             let remoteDeckDirector = RemoteAgUiArtboardDeckDirector(client: agUiClient)
@@ -738,12 +745,12 @@ extension FolioZeroRootView {
                 store.setServerConnected(reachable)
                 guard !Task.isCancelled else { return }
                 guard reachable else {
-                    store.setOutboundState(.unconfirmedTimeout(host: host, reason: "2 秒探测未连通，请确认手机与 Mac 在同一 Wi-Fi 且已允许本地网络权限"))
-                    store.setStatusBanner("连不上 \(host)，请确认手机与 Mac 在同一 Wi-Fi 并允许本地网络")
+                    store.setOutboundState(.unconfirmedTimeout(host: host, reason: "远端编排暂不可用，已切换本机离线模式"))
+                    store.setStatusBanner("远端编排暂不可用，保留当前多页刊")
                     FolioHaptics.notifyError()
                     return
                 }
-                relayoutStatusMessage = "大模型正在自由现画多页刊（0 原图外发）…"
+                relayoutStatusMessage = "正在重新编排多页刊（原图 0 字节离机）…"
                 do {
                     let res = try await store.runArtboardDeckDirector(
                         remoteDeckDirector,
@@ -903,11 +910,9 @@ extension FolioZeroRootView {
                     return matched
                 }
                 switch raw {
-                case "wongKarWaiDarkroom", "darkroom": return .wongKarWaiDarkroom
-                case "fujiCover": return .fujiCover
-                case "atmosphericPlate": return .atmosphericPlate
-                case "colorFieldZine": return .colorFieldZine
-                case "kinfolkCottonBook": return .kinfolkCottonBook
+                case "wongKarWaiDarkroom", "darkroom", "silverScope", "silver_scope": return .silverScope
+                case "fujiCover", "kinfolkCottonBook", "colorFieldZine", "warmCotton", "warm_cotton": return .warmCotton
+                case "atmosphericPlate", "darkroomNoir", "darkroom_noir": return .darkroomNoir
                 default: break
                 }
             }
@@ -959,7 +964,7 @@ extension FolioZeroRootView {
                     await store.importStreamingPhotoBatch(items: deckItems, createNewProject: true)
                     let projId = await MainActor.run { () -> String in
                         store.setPublishMode(.xiaohongshuCarousel)
-                        store.setStylePack(.fujiCover)
+                        store.setStylePack(.warmCotton)
                         _ = store.setNarrativeAnchor("暖陶午后")
                         store.setStatusBanner(nil)
                         return store.snapshot.tripId
@@ -1077,7 +1082,7 @@ extension FolioZeroRootView {
                     await store.importStreamingPhotoBatch(items: items, createNewProject: true)
                     await MainActor.run {
                         store.setPublishMode(.artboardPoster)
-                        store.setStylePack(explicitPackArg ?? .fujiCover)
+                        store.setStylePack(explicitPackArg ?? .warmCotton)
                         _ = store.setNarrativeAnchor("晴日街角")
                         store.saveFavoriteFilmSetting(
                             SavedFavoriteFilmSetting(filmLUT: .cinema2383TealAmber, intensityPercent: 70)
@@ -1119,7 +1124,7 @@ extension FolioZeroRootView {
                     await store.importStreamingPhotoBatch(items: projectBItems, createNewProject: true)
                     let projectBId = await MainActor.run { () -> String in
                         store.setPublishMode(.artboardPoster)
-                        store.setStylePack(.kinfolkCottonBook)
+                        store.setStylePack(.warmCotton)
                         _ = store.setNarrativeAnchor("午后微光")
                         store.setStatusBanner(nil)
                         return store.snapshot.tripId
@@ -1131,7 +1136,7 @@ extension FolioZeroRootView {
                         store.clearFavoriteFilmSetting()
                         store.previousFavoriteFilmSettingForUndo = nil
                         store.setPublishMode(.xiaohongshuCarousel)
-                        store.setStylePack(.fujiCover)
+                        store.setStylePack(.warmCotton)
                         if let first = store.snapshot.eligibleFrames.first {
                             store.pinArtboardHero(assetToken: first.assetToken)
                         }
@@ -1251,7 +1256,7 @@ extension FolioZeroRootView {
                 await store.importStreamingPhotoBatch(items: items, createNewProject: true)
                 await MainActor.run {
                     store.setPublishMode(.xiaohongshuCarousel)
-                    store.setStylePack(explicitPackArg ?? .fujiCover)
+                    store.setStylePack(explicitPackArg ?? .warmCotton)
                     _ = store.setNarrativeAnchor("秋日环城长卷")
                     // Ensure all 50 items are marked eligible & non-culled so exact 50 eligible -> 18 included + 32 replaceable is showcased
                     let baseTime = Date(timeIntervalSince1970: 1_760_000_000)
@@ -1288,9 +1293,9 @@ extension FolioZeroRootView {
         if wantsDaylightWall {
             let allTokens = LocalAssetStore.shared.builtInCuratedSampleTokens()
             let batches: [(tokens: [String], pack: FolioStylePack, mode: PublishMode)] = [
-                (Array(allTokens.prefix(4)), .fujiCover, .artboardPoster),
-                (Array(allTokens.prefix(6)), .kinfolkCottonBook, .xiaohongshuCarousel),
-                (Array(allTokens.dropFirst(1).prefix(3)), .atmosphericPlate, .artboardPoster),
+                (Array(allTokens.prefix(4)), .warmCotton, .artboardPoster),
+                (Array(allTokens.prefix(6)), .warmCotton, .xiaohongshuCarousel),
+                (Array(allTokens.dropFirst(1).prefix(3)), .darkroomNoir, .artboardPoster),
             ]
             Task {
                 for batch in batches {
@@ -1348,7 +1353,7 @@ extension FolioZeroRootView {
                     await store.importStreamingPhotoBatch(items: items, createNewProject: true)
                     await MainActor.run {
                         store.setPublishMode(.xiaohongshuCarousel)
-                        store.setStylePack(.fujiCover)
+                        store.setStylePack(.warmCotton)
                         if let first = store.snapshot.eligibleFrames.first {
                             store.pinArtboardHero(assetToken: first.assetToken)
                         }
@@ -1431,9 +1436,9 @@ extension FolioZeroRootView {
                 if store.projectSummaries.count < 3 {
                     let allTokens = LocalAssetStore.shared.builtInCuratedSampleTokens()
                     let batches: [(title: String, tokens: [String], pack: FolioStylePack)] = [
-                        ("雨夜电车", Array(allTokens.suffix(3)), .wongKarWaiDarkroom),
-                        ("京都六帧", Array(allTokens.prefix(6)), .kinfolkCottonBook),
-                        ("午后斜阳", Array(allTokens.prefix(4)), .fujiCover),
+                        ("雨夜电车", Array(allTokens.suffix(3)), .silverScope),
+                        ("京都六帧", Array(allTokens.prefix(6)), .warmCotton),
+                        ("午后斜阳", Array(allTokens.prefix(4)), .darkroomNoir),
                     ]
                     Task {
                         for batch in batches {
@@ -1478,7 +1483,7 @@ extension FolioZeroRootView {
             } else if arg == "--folio-real-artboard=1" {
                 let targetCount = (explicitModeArg == .xiaohongshuCarousel || wantsContactSheet) ? 6 : 4
                 let allSamples = LocalAssetStore.shared.builtInCuratedSampleTokens()
-                let sampleTokens: [String] = (explicitPackArg == .wongKarWaiDarkroom && targetCount == 4)
+                let sampleTokens: [String] = (explicitPackArg == .silverScope && targetCount == 4)
                     ? Array(allSamples.suffix(3))
                     : Array(allSamples.prefix(targetCount))
                 var items: [(data: Data, fileExtension: String)] = []
@@ -1504,7 +1509,7 @@ extension FolioZeroRootView {
                 }
                 if !items.isEmpty {
                     let targetMode: PublishMode = explicitModeArg ?? (targetCount >= 5 ? .xiaohongshuCarousel : .artboardPoster)
-                    let targetPack = explicitPackArg ?? .fujiCover
+                    let targetPack = explicitPackArg ?? .warmCotton
                     Task {
                         await store.importStreamingPhotoBatch(items: items, createNewProject: true)
                         await MainActor.run {

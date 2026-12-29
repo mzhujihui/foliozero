@@ -92,7 +92,7 @@ public struct PrivacyAuditSheetView: View {
         VStack(spacing: 0) {
             FolioSheetHeader(
                 title: "隐私与安心",
-                subtitle: "离线暗房冲洗 · 原图始终留在手机里",
+                subtitle: "本机离线付印 · 原图 0 字节离机",
                 palette: palette,
                 onDismiss: { dismiss() }
             )
@@ -237,6 +237,7 @@ public struct PrivacyAuditSheetView: View {
                 )
             }
 
+            #if DEBUG
             VStack(alignment: .leading, spacing: 0) {
                 Button {
                     FolioHaptics.trigger(.detent)
@@ -246,10 +247,10 @@ public struct PrivacyAuditSheetView: View {
                 } label: {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("进阶与安全校验")
+                            Text("开发者调试与安全自检（DEBUG）")
                                 .font(FolioType.labelSemibold)
                                 .foregroundStyle(palette.secondaryText)
-                            Text(shouldExposeLanServerTools ? "本机隐私防线自检与可选局域网服务，日常无需操心" : "本机隐私防线自检，离线运行日常无需操心")
+                            Text("仅调试版可见：本机拦截自检与局域网联调")
                                 .font(FolioType.micro)
                                 .foregroundStyle(palette.secondaryText.opacity(0.85))
                         }
@@ -281,6 +282,7 @@ public struct PrivacyAuditSheetView: View {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .stroke(palette.border, lineWidth: hairline)
             )
+            #endif
 
             // Quiet footer version caption — tap 5 times in Release builds to unlock developer LAN debugging.
             HStack {
@@ -509,7 +511,7 @@ public struct PrivacyAuditSheetView: View {
         switch store.outboundState {
         case .localPreflight:
             let label = hasPendingRequest ? "待确认 · 尚未发送" : "本机运行 · 尚未联网"
-            let sizeLine = "当前 \(report.totalFrameCount) 张照片均在手机内离线冲洗"
+            let sizeLine = "当前 \(report.totalFrameCount) 张照片均在手机内离线付印"
             return StatusPresentation(
                 heading: label,
                 shortPill: hasPendingRequest ? "待确认" : "纯离线",

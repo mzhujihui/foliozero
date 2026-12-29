@@ -980,7 +980,7 @@ public struct FolioTopBarBackCapsule: View {
     public let palette: DarkroomPalette
     @Environment(\.displayScale) private var displayScale
 
-    public init(title: String = "画廊", palette: DarkroomPalette) {
+    public init(title: String = "书架", palette: DarkroomPalette) {
         self.title = title
         self.palette = palette
     }

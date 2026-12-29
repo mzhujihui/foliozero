@@ -14,7 +14,7 @@ public enum FolioDialTab: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .style: return "流派"
+        case .style: return "刊格"
         case .film: return "胶片"
         case .text: return "文字"
         case .export: return "导出"
@@ -62,25 +62,25 @@ public enum FolioInlineTextSlot: Equatable, Identifiable, Sendable {
     }
 }
 
-/// Concise monospaced film-stock codes for the Vernier readout (e.g. `FUJI · 88`).
+/// Concise monospaced proprietary film-stock codes for the Vernier readout (e.g. `FZ-01 · 86`).
 public extension ArtboardFilmLUT {
     var dialShortCode: String {
         switch self {
-        case .fujiClassicNeg, .fujiClean: return "FUJI"
-        case .kodakPortra400, .portraWarm: return "PORTRA"
-        case .cinema2383TealAmber, .kodakCinema: return "2383"
-        case .kinfolkAiryMist: return "MIST"
-        case .ilfordHP5Darkroom: return "HP5"
+        case .fujiClassicNeg, .fujiClean: return "FZ-01"
+        case .kodakPortra400, .portraWarm: return "FZ-02"
+        case .cinema2383TealAmber, .kodakCinema: return "FZ-03"
+        case .kinfolkAiryMist: return "FZ-04"
+        case .ilfordHP5Darkroom: return "FZ-BW"
         }
     }
 
     var dialShortName: String {
         switch self {
-        case .fujiClassicNeg, .fujiClean: return "富士负片"
-        case .kodakPortra400, .portraWarm: return "柯达暖阳"
-        case .cinema2383TealAmber, .kodakCinema: return "电影2383"
-        case .kinfolkAiryMist: return "日系清透"
-        case .ilfordHP5Darkroom: return "暗房银盐"
+        case .fujiClassicNeg, .fujiClean: return "清负 01"
+        case .kodakPortra400, .portraWarm: return "暖肤 02"
+        case .cinema2383TealAmber, .kodakCinema: return "银盐 03"
+        case .kinfolkAiryMist: return "雾白 04"
+        case .ilfordHP5Darkroom: return "黑白 05"
         }
     }
 
@@ -132,6 +132,7 @@ public struct FolioDialRail: View {
     public let onCancelInlineText: () -> Void
     public let onTriggerSaveAndShare: () -> Void
     public let onTriggerDirectShare: () -> Void
+    public let onTriggerDirectShareWithMode: ((DeckShareLayoutMode) -> Void)?
     public let onTriggerRepeatSave: () -> Void
     public let onRetryExport: () -> Void
     public let onOpenShareSheet: () -> Void
@@ -194,6 +195,7 @@ public struct FolioDialRail: View {
         onCancelInlineText: @escaping () -> Void = {},
         onTriggerSaveAndShare: @escaping () -> Void,
         onTriggerDirectShare: @escaping () -> Void = {},
+        onTriggerDirectShareWithMode: ((DeckShareLayoutMode) -> Void)? = nil,
         onTriggerRepeatSave: @escaping () -> Void,
         onRetryExport: @escaping () -> Void = {},
         onOpenShareSheet: @escaping () -> Void,
@@ -234,6 +236,7 @@ public struct FolioDialRail: View {
         self.onCancelInlineText = onCancelInlineText
         self.onTriggerSaveAndShare = onTriggerSaveAndShare
         self.onTriggerDirectShare = onTriggerDirectShare
+        self.onTriggerDirectShareWithMode = onTriggerDirectShareWithMode
         self.onTriggerRepeatSave = onTriggerRepeatSave
         self.onRetryExport = onRetryExport
         self.onOpenShareSheet = onOpenShareSheet
@@ -598,137 +601,143 @@ public struct FolioDialRail: View {
             (2, "暗房", palette.paperSwatchDarkroom),
         ]
 
+        let densityOptions: [(density: ArtboardDensity, label: String)] = [
+            (.dense, "更满"),
+            (.balanced, "适中"),
+            (.airy, "更呼吸"),
+        ]
+        let currentDensity = draft.resolvedLayoutDensity
+
+        let currentShortMaterial: String = {
+            switch activeStylePack {
+            case .warmCotton: return "暖棉纸"
+            case .darkroomNoir: return "深炭雾面"
+            case .silverScope: return "2.35:1 宽幅"
+            }
+        }()
+
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text(isPackMode ? activeStylePack.displayName : draft.layoutKind.displayTitle)
+            HStack(spacing: 6) {
+                Text(activeStylePack.displayName)
                     .font(FolioType.labelSemibold)
                     .foregroundStyle(palette.primaryText)
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
 
-                Text(isPackMode ? activeStylePack.subtitle : "自定义版式")
-                    .font(FolioType.mono)
+                Text(currentShortMaterial)
+                    .font(FolioType.micro)
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)
 
                 Spacer(minLength: 4)
 
-                // 3 explicit paper mood swatches with high-contrast luminance ring & checkmark for darkroom dot
+                // Restrained foreground whitespace density control (更满 / 适中 / 更呼吸)
                 HStack(spacing: 4) {
-                    ForEach(toneOptions, id: \.index) { opt in
-                        let selected = (draft.toneVariantIndex % 3) == opt.index
-                        let isDarkDot = (opt.index == 2)
+                    ForEach(densityOptions, id: \.density) { opt in
+                        let selected = (currentDensity == opt.density)
                         Button {
                             FolioHaptics.trigger(.detent)
-                            store.setArtboardToneVariant(opt.index)
+                            store.setArtboardLayoutDensity(opt.density)
                         } label: {
-                            ZStack {
-                                Circle()
-                                    .fill(opt.color)
-                                    .frame(width: 20, height: 20)
-                                    .overlay(
-                                        Circle().stroke(
-                                            selected
-                                                ? palette.copperAccent
-                                                : (isDarkDot ? Color.white.opacity(palette.isDark ? 0.42 : 0.18) : palette.strongBorder),
-                                            lineWidth: selected ? 2.0 : 1.0
-                                        )
-                                    )
-                                if selected {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .foregroundStyle(isDarkDot ? palette.studioPrimaryInk : palette.studioButtonFg)
-                                }
-                            }
-                            .frame(width: 30, height: 30)
-                            .contentShape(Rectangle())
+                            Text(opt.label)
+                                .font(FolioType.micro)
+                                .foregroundStyle(selected ? palette.copperAccent : palette.secondaryText)
+                                .padding(.horizontal, 8)
+                                .frame(minHeight: 26)
+                                .background(selected ? palette.copperFill : palette.surface.opacity(0.65))
+                                .clipShape(Capsule())
+                                .overlay(
+                                    Capsule().stroke(selected ? palette.copperAccent.opacity(0.72) : palette.border, lineWidth: hairline)
+                                )
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("纸感：\(opt.name)")
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityIdentifier("dial_density_\(opt.density.rawValue)")
                         .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(FolioStylePack.allCases) { pack in
-                        let isSelected = (draft.stylePack == pack) || (draft.stylePack == nil && draft.layoutKind == pack.primaryLayout)
-                        Button {
-                            FolioHaptics.trigger(.detent)
-                            onSelectStylePack(pack)
-                        } label: {
-                            VStack(spacing: 5) {
-                                ZStack {
-                                    if let thumb = packThumbnails[pack] {
-                                        Image(uiImage: thumb)
-                                            .resizable()
-                                            .scaledToFill()
-                                    } else {
-                                        // Clean paper-tone placeholder with miniature layout motif (NEVER truncated 2-char strings like "王家"!)
-                                        ZStack {
-                                            Rectangle()
-                                                .fill(pack.isDarkBackdrop ? palette.studioDeckSurface : palette.paperSwatchWarm)
-                                            VStack(spacing: 4) {
-                                                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                                                    .fill((pack.isDarkBackdrop ? Color.white : Color.black).opacity(0.14))
-                                                    .frame(width: 32, height: 32)
-                                                RoundedRectangle(cornerRadius: 1, style: .continuous)
-                                                    .fill((pack.isDarkBackdrop ? Color.white : Color.black).opacity(0.18))
-                                                    .frame(width: 22, height: 3)
-                                            }
+            // 3 Proprietary FolioZero Paper & Print Editions + quiet custom-direction button (14 underlying skeletons stay automated)
+            HStack(spacing: 8) {
+                ForEach(FolioStylePack.allCases) { pack in
+                    let isSelected = (activeStylePack == pack)
+                    Button {
+                        FolioHaptics.trigger(.detent)
+                        onSelectStylePack(pack)
+                    } label: {
+                        VStack(spacing: 5) {
+                            ZStack {
+                                if let thumb = packThumbnails[pack] {
+                                    Image(uiImage: thumb)
+                                        .resizable()
+                                        .scaledToFill()
+                                } else {
+                                    ZStack {
+                                        Rectangle()
+                                            .fill(pack.isDarkBackdrop ? palette.studioDeckSurface : palette.paperSwatchWarm)
+                                        VStack(spacing: 3) {
+                                            RoundedRectangle(cornerRadius: 1, style: .continuous)
+                                                .fill((pack.isDarkBackdrop ? Color.white : Color.black).opacity(0.16))
+                                                .frame(width: 24, height: 22)
+                                            RoundedRectangle(cornerRadius: 1, style: .continuous)
+                                                .fill(palette.copperAccent.opacity(0.65))
+                                                .frame(width: 16, height: 2)
                                         }
                                     }
                                 }
-                                .frame(width: 50, height: 66)
-                                .clipped()
-                                .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                        .stroke(isSelected ? palette.copperAccent : palette.border, lineWidth: isSelected ? 1.8 : hairline)
-                                )
-
-                                Text(pack.displayName)
-                                    .font(FolioType.micro)
-                                    .foregroundStyle(isSelected ? palette.copperAccent : palette.secondaryText)
-                                    .lineLimit(1)
                             }
-                            .frame(width: 60)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("dial_style_pack_\(pack.rawValue)")
-                        .accessibilityAddTraits(isSelected ? .isSelected : [])
-                    }
-
-                    // More long-tail layouts & paper moods
-                    Button {
-                        onOpenMoreLayouts()
-                    } label: {
-                        VStack(spacing: 5) {
-                            VStack(spacing: 4) {
-                                Image(systemName: "ellipsis")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(palette.primaryText)
-                                Text("更多")
-                                    .font(FolioType.micro)
-                                    .foregroundStyle(palette.secondaryText)
-                            }
-                            .frame(width: 50, height: 66)
-                            .background(palette.surface.opacity(0.65))
-                            .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                            .frame(width: 36, height: 46)
+                            .clipped()
+                            .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                    .stroke(palette.border, lineWidth: hairline)
+                                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                    .stroke(isSelected ? palette.copperAccent : palette.border, lineWidth: isSelected ? 1.5 : hairline)
                             )
 
-                            Text("版式 ›")
-                                .font(FolioType.micro)
-                                .foregroundStyle(palette.secondaryText)
+                            Text(pack.displayName)
+                                .font(isSelected ? FolioType.labelSemibold : FolioType.label)
+                                .foregroundStyle(isSelected ? palette.copperAccent : palette.primaryText)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
-                        .frame(width: 56)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 7)
+                        .background(isSelected ? palette.copperFill : palette.surface.opacity(0.72))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(isSelected ? palette.copperAccent : palette.border, lineWidth: isSelected ? 1.2 : hairline)
+                        )
                     }
                     .buttonStyle(.plain)
-                    .accessibilityIdentifier("dial_style_more_button")
+                    .accessibilityIdentifier("dial_style_pack_\(pack.rawValue)")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
+
+                // Quiet custom layout instruction trigger
+                Button {
+                    onOpenMoreLayouts()
+                } label: {
+                    VStack(spacing: 5) {
+                        Image(systemName: "wand.and.stars")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(palette.primaryText)
+                        Text("重排")
+                            .font(FolioType.micro)
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                    .frame(width: 52, height: 80)
+                    .background(palette.surface.opacity(0.65))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(palette.border, lineWidth: hairline)
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("dial_style_more_button")
             }
         }
         .padding(.horizontal, 14)
@@ -1318,16 +1327,36 @@ public struct FolioDialRail: View {
             if let custom = draft.customTitle, !custom.isEmpty { return custom }
             if let anchor = store.snapshot.narrativeAnchor, !anchor.isEmpty { return anchor }
             if draft.hideAutoTitle { return nil }
-            return suggestedTitles.first
+            return nil
         }()
         let heroToken = heroReferenceToken
         let heroNote = heroToken.flatMap { draft.notesByAssetToken[$0] } ?? ""
         let footNote = draft.customFootNote ?? ""
+        let isPureNoTitle = (activeTitle == nil)
+        let isVerticalOn = draft.isVerticalTitlePreferred
 
         return VStack(alignment: .leading, spacing: 10) {
-            // Row 1: 3 Factual Candidates + ✎ 自己写
+            // Row 1: Pure Photo (no headline) + 3 restrained candidates + Vertical toggle + Custom write
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 7) {
+                    Button {
+                        FolioHaptics.trigger(.detent)
+                        store.setArtboardCustomTitle(nil)
+                    } label: {
+                        Text("无大字纯图")
+                            .font(isPureNoTitle ? FolioType.labelSemibold : FolioType.label)
+                            .foregroundStyle(isPureNoTitle ? palette.copperAccent : palette.primaryText)
+                            .padding(.horizontal, 11)
+                            .frame(minHeight: 34)
+                            .background(isPureNoTitle ? palette.copperFill : palette.surface.opacity(0.75))
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule().stroke(isPureNoTitle ? palette.copperAccent : palette.border, lineWidth: isPureNoTitle ? 1.2 : hairline)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("dial_text_hide_title_button")
+
                     ForEach(suggestedTitles.prefix(3), id: \.self) { candidate in
                         let selected = (activeTitle == candidate)
                         Button {
@@ -1347,6 +1376,24 @@ public struct FolioDialRail: View {
                         }
                         .buttonStyle(.plain)
                     }
+
+                    Button {
+                        FolioHaptics.trigger(.detent)
+                        store.setPreferVerticalTitle(!isVerticalOn)
+                    } label: {
+                        Text("竖排")
+                            .font(isVerticalOn ? FolioType.labelSemibold : FolioType.label)
+                            .foregroundStyle(isVerticalOn ? palette.copperAccent : palette.primaryText)
+                            .padding(.horizontal, 11)
+                            .frame(minHeight: 34)
+                            .background(isVerticalOn ? palette.copperFill : palette.surface.opacity(0.75))
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule().stroke(isVerticalOn ? palette.copperAccent : palette.border, lineWidth: isVerticalOn ? 1.2 : hairline)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("dial_text_vertical_toggle")
 
                     Button {
                         inlineTextDraft = activeTitle ?? ""
@@ -1579,34 +1626,68 @@ public struct FolioDialRail: View {
                     .accessibilityIdentifier("dial_export_save_share_button")
 
                     if !store.isReadOnlyDemoSession {
-                        Button {
-                            onTriggerDirectShare()
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "square.and.arrow.up")
-                                    .font(.system(size: 13, weight: .semibold))
-                                Text("直接分享")
-                                    .font(FolioType.labelSemibold)
-                                    .lineLimit(1)
+                        if store.snapshot.publishMode == .xiaohongshuCarousel, let shareWithMode = onTriggerDirectShareWithMode {
+                            Menu {
+                                Button {
+                                    shareWithMode(.spreadMerged)
+                                } label: {
+                                    Label("微信 / 聊天整图（跨页不拆半）", systemImage: "rectangle.split.2x1.fill")
+                                }
+                                Button {
+                                    shareWithMode(.carouselSplit)
+                                } label: {
+                                    Label("小红书 / 轮播图（逐页 0px 拆页）", systemImage: "rectangle.portrait.on.rectangle.portrait")
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "square.and.arrow.up")
+                                        .font(.system(size: 13, weight: .semibold))
+                                    Text("分享")
+                                        .font(FolioType.labelSemibold)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 48)
+                                .background(palette.surface)
+                                .foregroundStyle(palette.primaryText)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(palette.border, lineWidth: hairline)
+                                )
                             }
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 48)
-                            .background(palette.surface)
-                            .foregroundStyle(palette.primaryText)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .stroke(palette.border, lineWidth: hairline)
-                            )
+                            .disabled(isSavingExport)
+                            .accessibilityIdentifier("dial_export_direct_share_button")
+                        } else {
+                            Button {
+                                onTriggerDirectShare()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "square.and.arrow.up")
+                                        .font(.system(size: 13, weight: .semibold))
+                                    Text("直接分享")
+                                        .font(FolioType.labelSemibold)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 48)
+                                .background(palette.surface)
+                                .foregroundStyle(palette.primaryText)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(palette.border, lineWidth: hairline)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isSavingExport)
+                            .accessibilityIdentifier("dial_export_direct_share_button")
                         }
-                        .buttonStyle(.plain)
-                        .disabled(isSavingExport)
-                        .accessibilityIdentifier("dial_export_direct_share_button")
                     }
                 }
             }
 
-            // Row 2: Compact collapsible caption row (copy with 1 tap; expand for tone switcher & preview)
+            // Row 2: Single calm editor-in-chief caption (zero 3-way template switcher, zero social clichés)
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Button {
@@ -1615,7 +1696,7 @@ public struct FolioDialRail: View {
                         }
                     } label: {
                         HStack(spacing: 5) {
-                            Text("配文")
+                            Text("刊记")
                                 .font(FolioType.labelSemibold)
                                 .foregroundStyle(palette.primaryText)
                             Text(currentCaption.replacingOccurrences(of: "\n", with: " "))
@@ -1651,41 +1732,13 @@ public struct FolioDialRail: View {
                 }
 
                 if isCaptionExpanded {
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack(spacing: 6) {
-                            ForEach(MomentsCopyStyle.allCases) { tone in
-                                let isToneSelected = (tone == activeCopyStyle)
-                                Button {
-                                    guard !isToneSelected else { return }
-                                    FolioHaptics.trigger(.detent)
-                                    onSelectCopyStyle(tone)
-                                } label: {
-                                    Text(tone.label)
-                                        .font(FolioType.micro)
-                                        .foregroundStyle(isToneSelected ? palette.copperAccent : palette.secondaryText)
-                                        .padding(.horizontal, 9)
-                                        .frame(minHeight: 26)
-                                        .background(isToneSelected ? palette.copperFill : palette.surface)
-                                        .clipShape(Capsule())
-                                        .overlay(
-                                            Capsule()
-                                                .stroke(isToneSelected ? palette.copperAccent.opacity(0.65) : palette.border, lineWidth: hairline)
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("export_caption_tone_\(tone.rawValue)")
-                            }
-                            Spacer(minLength: 4)
-                        }
-
-                        Text(currentCaption.replacingOccurrences(of: "\n\n", with: " · ").replacingOccurrences(of: "\n", with: " "))
-                            .font(FolioType.micro)
-                            .foregroundStyle(palette.secondaryText)
-                            .lineLimit(3)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("export_prepared_caption_preview")
-                    }
-                    .transition(.opacity)
+                    Text(currentCaption.replacingOccurrences(of: "\n\n", with: " · ").replacingOccurrences(of: "\n", with: " "))
+                        .font(FolioType.micro)
+                        .foregroundStyle(palette.secondaryText)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("export_prepared_caption_preview")
+                        .transition(.opacity)
                 }
             }
         }
@@ -1705,7 +1758,7 @@ public struct FolioDialRail: View {
 
     private var exportActionTitle: String {
         if store.isReadOnlyDemoSession {
-            return "用我的照片开始冲洗"
+            return "用我的照片开始付印"
         }
         switch store.snapshot.publishMode {
         case .artboardPoster:
@@ -2207,13 +2260,10 @@ public struct FolioMoreLayoutsSheet: View {
 
     private func layoutIconName(for kind: RealPhotoArtboardLayoutKind) -> String {
         switch kind {
-        case .diningReceipt: return "doc.text"
         case .polaroidNote: return "photo.on.rectangle.angled"
         case .contactSheet: return "film"
-        case .petJournal: return "pawprint"
         case .typologyGrid: return "square.grid.2x2"
         case .editorialDiptych: return "rectangle.split.2x1"
-        case .outingTicket: return "ticket"
         case .fromStart: return "clock.arrow.circlepath"
         case .magazinePage: return "book.pages"
         case .thisMoment: return "sparkles.rectangle.stack"

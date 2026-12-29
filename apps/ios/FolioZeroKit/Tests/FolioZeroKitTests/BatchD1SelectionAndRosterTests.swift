@@ -175,7 +175,7 @@ final class BatchD1SelectionAndRosterTests: XCTestCase {
                 frames: frames,
                 frameLocalMetadata: metaByToken,
                 activeCarouselOrder: initialOrder,
-                artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .fujiCover)
+                artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
             )
 
             let provider: (String) -> CGImage? = { tok in
@@ -256,7 +256,7 @@ final class BatchD1SelectionAndRosterTests: XCTestCase {
             frames: frames,
             frameLocalMetadata: metaByToken,
             activeCarouselOrder: order,
-            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .fujiCover)
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
         )
 
         let portraitCG = try makeSyntheticCGImage(width: 1000, height: 1400, seed: 3)
@@ -317,7 +317,7 @@ final class BatchD1SelectionAndRosterTests: XCTestCase {
             publishMode: .xiaohongshuCarousel,
             frames: frames,
             userLockedCoverToken: f1,
-            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .fujiCover)
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
         )
         snap.frames[0].locked = true
         snap.lockedAssets[f1] = LockedAssetRecord(locked: true, role: "cover", manualGrade: nil)
@@ -357,7 +357,7 @@ final class BatchD1SelectionAndRosterTests: XCTestCase {
         let renderedNodeTokens = collectPhotoTokens(from: deckResult.deck.pages)
         XCTAssertEqual(renderedNodeTokens, rosterSet)
         XCTAssertEqual(deckResult.pageOutputs.first?.heroToken, f20, "#20 must render as P1 cover")
-        XCTAssertEqual(deckResult.pageOutputs.last?.heroToken, f19, "#19 must render as final closing page")
+        XCTAssertEqual(deckResult.pageOutputs.last(where: { !$0.heroToken.isEmpty })?.heroToken, f19, "#19 must render as closing photo page")
 
         // 3) Pool / replacement candidates: EXACTLY 2 remaining (#18 overflow + #1 culled) and NEITHER #20 nor #19
         let activeCarouselSet = RealPhotoArtboardEngine.activeCarouselTokens(for: currentSnap)
@@ -441,7 +441,7 @@ final class BatchD1SelectionAndRosterTests: XCTestCase {
             userLockedCoverToken: coverTok,
             userLockedClosingToken: closingTok,
             activeCarouselOrder: frames.map(\.assetToken),
-            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .fujiCover)
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
         )
 
         let deckResult = try XCTUnwrap(
@@ -512,7 +512,7 @@ final class BatchD1SelectionAndRosterTests: XCTestCase {
             frames: frames,
             userLockedCoverToken: nil,
             userLockedClosingToken: lockedClosing,
-            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .fujiCover)
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
         )
 
         XCTAssertNotEqual(snap.coverAssetToken, lockedClosing, "Snapshot auto cover must exclude locked closing")
@@ -521,7 +521,7 @@ final class BatchD1SelectionAndRosterTests: XCTestCase {
             RealPhotoArtboardEngine.buildOfflineNativeDeck(from: snap, imageProvider: { _ in portraitCG })
         )
         XCTAssertNotEqual(deckResult.pageOutputs.first?.heroToken, lockedClosing, "Auto P1 cover must exclude locked closing")
-        XCTAssertEqual(deckResult.pageOutputs.last?.heroToken, lockedClosing, "Locked closing must stay on final page")
+        XCTAssertEqual(deckResult.pageOutputs.last(where: { !$0.heroToken.isEmpty })?.heroToken, lockedClosing, "Locked closing must stay on closing photo page")
         XCTAssertEqual(deckResult.droppedPhotoCount, 0)
         XCTAssertEqual(collectPhotoTokens(from: deckResult.deck.pages), Set(frames.map(\.assetToken)))
     }
@@ -633,7 +633,7 @@ final class BatchD1SelectionAndRosterTests: XCTestCase {
             publishMode: .xiaohongshuCarousel,
             frames: frames,
             activeCarouselOrder: segOrder,
-            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .fujiCover)
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
         )
         env.store.persistToDisk()
 

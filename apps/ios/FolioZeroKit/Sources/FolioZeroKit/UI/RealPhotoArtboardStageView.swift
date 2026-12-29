@@ -584,7 +584,7 @@ public struct RealPhotoArtboardStageView: View {
                                     .foregroundStyle(palette.secondaryText)
                                     .multilineTextAlignment(.center)
                                     .padding(.horizontal, 20)
-                                Button("重新冲洗") {
+                                Button("重新付印") {
                                     packCacheSignature = nil
                                     singleRenderedKey = nil
                                     renderFailedMessage = nil

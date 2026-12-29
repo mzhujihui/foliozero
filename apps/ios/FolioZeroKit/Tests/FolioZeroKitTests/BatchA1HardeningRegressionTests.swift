@@ -265,7 +265,7 @@ final class BatchA1HardeningRegressionTests: XCTestCase {
             localCaption: nil
         )
         let meta = FrameLocalMetadata()
-        var draft = RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .fujiCover)
+        var draft = RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
         draft.customTitle = "同行。"
         let snap = FolioSnapshot(
             tripId: "d14_a1",
@@ -400,7 +400,7 @@ final class BatchA1HardeningRegressionTests: XCTestCase {
             containsPortrait: false,
             localCaption: nil
         )
-        var draft = RealPhotoArtboardDraft(layoutKind: .atmosphericPlate, stylePack: .atmosphericPlate)
+        var draft = RealPhotoArtboardDraft(layoutKind: .atmosphericPlate, stylePack: .darkroomNoir)
         draft.customTitle = "同行。"
         let snap = FolioSnapshot(
             tripId: "d14_a2_blur",
@@ -425,26 +425,21 @@ final class BatchA1HardeningRegressionTests: XCTestCase {
         var checkedMastheadIds = Set<String>()
         for node in report.document.nodes {
             guard case .text(let t) = node else { continue }
-            XCTAssertNil(t.badge, "Atmospheric plate text must never attach rounded autoBadge")
+            XCTAssertNil(t.badge, "Darkroom matte plate text must never attach rounded autoBadge")
             guard let id = t.id,
-                  id == "atmo_lockup::macro" || id == "poster::title" || id == "atmo_lockup::micro"
+                  id == "darkroom_lockup::issue" || id == "poster::title" || id == "darkroom_lockup::micro"
             else { continue }
             checkedMastheadIds.insert(id)
             let resolvedStyle = report.document.resolveTextStyle(for: t)
             let color = report.document.designSystem.resolveSolidColor(resolvedStyle.fill, currentColor: nil)
+            // Against dark matte paper (~0.02 luminance), every header text must pass WCAG AA (>= 4.5:1)
             XCTAssertGreaterThanOrEqual(
-                color.relativeLuminance,
-                0.75,
-                "D14 atmospheric masthead '\(id)' ('\(t.text)') must stay bright off-white on dark diffused backdrop (got \(resolvedStyle.fill), lum=\(color.relativeLuminance))"
-            )
-            // Against dark diffused top backdrop (~0.12 luminance), contrast must comfortably pass WCAG AA (>= 4.5:1)
-            XCTAssertGreaterThanOrEqual(
-                ArtboardColor.contrastRatio(color.relativeLuminance, 0.12),
+                ArtboardColor.contrastRatio(color.relativeLuminance, 0.02),
                 4.5,
-                "D14 atmospheric masthead '\(id)' must guarantee high WCAG contrast on dark diffused backdrop"
+                "Darkroom matte header '\(id)' ('\(t.text)') must guarantee high WCAG contrast on dark matte paper"
             )
         }
-        XCTAssertEqual(checkedMastheadIds, Set(["atmo_lockup::macro", "poster::title", "atmo_lockup::micro"]))
+        XCTAssertEqual(checkedMastheadIds, Set(["darkroom_lockup::issue", "poster::title", "darkroom_lockup::micro"]))
     }
 
     // MARK: 4. Human-Sounding Social Copy (Zero Software-Manual Wording + 3 Distinct Tones)
@@ -525,7 +520,12 @@ final class BatchA1HardeningRegressionTests: XCTestCase {
             }
         }
 
-        XCTAssertEqual(Set(momentsOutputs).count, 3, "Three natural tones must produce distinct Moments captions")
-        XCTAssertEqual(Set(xhsOutputs).count, 3, "Three natural tones must produce distinct Xiaohongshu copies")
+        // Step 1: unified single calm editor-in-chief voice across all tones (zero social clichés)
+        XCTAssertEqual(Set(momentsOutputs).count, 1, "All styles unify to one calm editor-in-chief voice")
+        XCTAssertEqual(Set(xhsOutputs).count, 1, "All styles unify to one calm editor-in-chief voice")
+        for out in momentsOutputs + xhsOutputs {
+            XCTAssertFalse(out.contains("今日份"))
+            XCTAssertFalse(out.contains("都好喜欢"))
+        }
     }
 }

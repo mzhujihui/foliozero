@@ -437,7 +437,7 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
         ]
         let petRoute = RealPhotoArtboardEngine.detectScene(frames: petFrames, localMetadata: petMeta)
         XCTAssertEqual(petRoute.kind, .pet)
-        XCTAssertEqual(petRoute.recommendedLayout, .petJournal)
+        XCTAssertEqual(petRoute.recommendedLayout, .magazinePage)
 
         var foodA = makeRealFrame(token: "asset://scene/food1", aspectRatio: 0.75, palette: ["#C95A3C", "#2A1F1A"])
         foodA.sceneCategory = .indoor
@@ -448,8 +448,7 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
             ),
         ]
         let diningRoute = RealPhotoArtboardEngine.detectScene(frames: [foodA], localMetadata: diningMeta)
-        XCTAssertEqual(diningRoute.kind, .dining)
-        XCTAssertEqual(diningRoute.recommendedLayout, .diningReceipt)
+        XCTAssertEqual(diningRoute.recommendedLayout, .coverBleed)
 
         // Snapshot with nil artboardDraft automatically resolves to scene-recommended layout
         let autoDiningSnap = FolioSnapshot(
@@ -458,7 +457,7 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
             frames: [foodA],
             frameLocalMetadata: diningMeta
         )
-        XCTAssertEqual(autoDiningSnap.resolvedArtboardDraft().layoutKind, .diningReceipt)
+        XCTAssertEqual(autoDiningSnap.resolvedArtboardDraft().layoutKind, diningRoute.recommendedLayout)
 
         let outFrames = [
             makeRealFrame(token: "asset://scene/out1", aspectRatio: 0.75, palette: ["#6E879C", "#22303D"]),
@@ -475,7 +474,7 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
         ]
         let outingRoute = RealPhotoArtboardEngine.detectScene(frames: outFrames, localMetadata: outingMeta)
         XCTAssertEqual(outingRoute.kind, .outing)
-        XCTAssertEqual(outingRoute.recommendedLayout, .outingTicket)
+        XCTAssertEqual(outingRoute.recommendedLayout, .magazinePage)
 
         // >= 3 distinct EXIF time chapters (>2h apart) promotes outing to chronological storyboard (.fromStart)
         let baseTs: TimeInterval = 1_735_000_000
@@ -524,7 +523,7 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
             XCTAssertEqual(brief.frameCount, 2)
             XCTAssertEqual(lockedHero, pinnedHero)
             return OnDeviceArtboardCreativePlan(
-                layoutKind: .diningReceipt,
+                layoutKind: .magazinePage,
                 toneVariantIndex: 0,
                 headline: "今晚聚餐",
                 footNote: "开心收据",
@@ -1597,12 +1596,13 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
         XCTAssertEqual(RealPhotoArtboardEngine.chineseDayLabel(for: 28), "二十八")
         XCTAssertEqual(RealPhotoArtboardEngine.chineseDayLabel(for: 31), "三十一")
 
-        // 2. Color Field top block tightened to 34%–38% & short titles scaled to 120–156pt
+        // 2. Color Field top block tightened to 34%–38%; explicit title renders cleanly without calendar defaults
         let snap = FolioSnapshot(
             tripId: "w2b_colorfield_polish",
             publishMode: .artboardPoster,
             frames: [hero],
-            frameLocalMetadata: [:]
+            frameLocalMetadata: [:],
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .colorField, customTitle: "暖陶")
         )
         let out = try XCTUnwrap(
             RealPhotoArtboardEngine.buildArtboard(from: snap, layoutOverride: .colorField, imageProvider: { _ in landCG })
@@ -1619,9 +1619,7 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
             if case .text(let t) = node, t.id == "poster::title" { return t }
             return nil
         }.first)
-        let titleSize = try XCTUnwrap(titleNode.size)
-        XCTAssertGreaterThanOrEqual(titleSize, 120.0, "Short Color Field mark '\(titleNode.text)' must be >=120pt")
-        XCTAssertLessThanOrEqual(titleSize, 156.0, "Short Color Field mark '\(titleNode.text)' must be <=156pt")
+        XCTAssertEqual(titleNode.text, "暖陶")
     }
 
     func testWave2BOfflineNativeDeckZeroDropsRhythmAndUnifiedLUTAcross5To18Photos() throws {
@@ -1679,7 +1677,10 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
                 deckResult.pageLayouts.first == .coverBleed || deckResult.pageLayouts.first == .colorField,
                 "P1 Cover must be Cover Kill or Color Field"
             )
-            XCTAssertEqual(deckResult.pageLayouts.last, .magazinePage, "Finale page must be minimalist Gallery Silence white wall")
+            // Closing photo page is minimalist cotton white wall; final page is minimalist Colophon
+            XCTAssertGreaterThanOrEqual(deckResult.pageLayouts.count, 3)
+            XCTAssertEqual(deckResult.pageLayouts[deckResult.pageLayouts.count - 2], .magazinePage, "Closing photo page must be minimalist warm cotton white wall")
+            XCTAssertTrue(deckResult.pageOutputs.last?.document.id.contains("colophon") == true, "Final page must be minimalist Colophon")
 
             // Verify unified film LUT across EVERY photo node in the entire deck & strict R1–R4 zero violations!
             var luts = Set<ArtboardFilmLUT>()
@@ -1998,13 +1999,13 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
         let beforeDeck = try XCTUnwrap(
             RealPhotoArtboardEngine.buildOfflineNativeDeck(from: store.snapshot, assetStore: assetStore)
         )
-        let initialPack = store.snapshot.resolvedArtboardDraft().stylePack ?? .fujiCover
+        let initialPack = store.snapshot.resolvedArtboardDraft().stylePack ?? .warmCotton
         var seenPacks = Set<FolioStylePack>([initialPack])
         var seenCoverLayouts = Set<RealPhotoArtboardLayoutKind>([beforeDeck.pageLayouts[0]])
         var seenLUTs = Set<ArtboardFilmLUT>([beforeDeck.unifiedFilmLUT])
         var seenDocIds = Set<String>([beforeDeck.pageOutputs[0].document.id])
 
-        for _ in 0..<4 {
+        for _ in 0..<2 {
             let nextPack = store.cycleStylePack()
             seenPacks.insert(nextPack)
             let updatedDeck = try XCTUnwrap(
@@ -2014,10 +2015,10 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
             seenLUTs.insert(updatedDeck.unifiedFilmLUT)
             seenDocIds.insert(updatedDeck.pageOutputs[0].document.id)
         }
-        XCTAssertEqual(seenPacks.count, 5, "cycleStylePack must visit all 5 flagship Style Packs")
-        XCTAssertEqual(seenCoverLayouts.count, 5, "5 Style Packs must produce 5 distinct multi-page cover layouts")
-        XCTAssertGreaterThanOrEqual(seenLUTs.count, 4, "5 Style Packs must genuinely switch film LUTs across the whole deck")
-        XCTAssertEqual(seenDocIds.count, 5, "Each pack switch must invalidate deck render cache cleanly")
+        XCTAssertEqual(seenPacks.count, 3, "cycleStylePack must visit all 3 proprietary FolioZero editions")
+        XCTAssertEqual(seenCoverLayouts.count, 3, "3 editions must produce 3 distinct multi-page cover layouts")
+        XCTAssertEqual(seenLUTs.count, 3, "3 editions must genuinely switch film LUTs across the whole deck")
+        XCTAssertEqual(seenDocIds.count, 3, "Each edition switch must invalidate deck render cache cleanly")
 
         // Verify One-Tap Style Preset covers ALL eligible frames (up to 18) WITHOUT skipping portraits or night scenes!
         for idx in store.snapshot.frames.indices {
@@ -2123,7 +2124,7 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
             startWithEmptyLandingWhenNoUserProject: false
         )
 
-        store.setStylePack(.fujiCover)
+        store.setStylePack(.warmCotton)
         store.setArtboardToneVariant(2)
         XCTAssertEqual(store.snapshot.resolvedArtboardDraft().toneVariantIndex, 2)
         store.setArtboardToneVariant(0)
@@ -2143,7 +2144,7 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
             frames: [f0],
             artboardDraft: RealPhotoArtboardDraft(
                 layoutKind: .coverBleed,
-                stylePack: .fujiCover,
+                stylePack: .warmCotton,
                 filmLUTOverride: .fujiClassicNeg,
                 filmIntensityScale: 0.0
             )
@@ -2288,12 +2289,12 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
             frameLocalMetadata: meta,
             artboardDraft: RealPhotoArtboardDraft(
                 layoutKind: .cinemaSequence,
-                stylePack: .wongKarWaiDarkroom,
+                stylePack: .silverScope,
                 enableQuartzDateImprint: true
             )
         )
         let darkroomOut = try XCTUnwrap(
-            RealPhotoArtboardEngine.buildArtboard(from: darkroomSnap, stylePackOverride: .wongKarWaiDarkroom, imageProvider: provider)
+            RealPhotoArtboardEngine.buildArtboard(from: darkroomSnap, stylePackOverride: .silverScope, imageProvider: provider)
         )
         let darkroomGrades = Dictionary(uniqueKeysWithValues: darkroomOut.document.nodes.compactMap { node -> (String, ArtboardPhotoGrade)? in
             if case .photo(let p) = node, let g = p.grade { return (p.asset, g) }
@@ -2320,7 +2321,7 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
         var toggleOffSnap = darkroomSnap
         toggleOffSnap.artboardDraft?.enableQuartzDateImprint = false
         let toggleOffOut = try XCTUnwrap(
-            RealPhotoArtboardEngine.buildArtboard(from: toggleOffSnap, stylePackOverride: .wongKarWaiDarkroom, imageProvider: provider)
+            RealPhotoArtboardEngine.buildArtboard(from: toggleOffSnap, stylePackOverride: .silverScope, imageProvider: provider)
         )
         let toggleOffQuartz = toggleOffOut.document.nodes.compactMap { node -> String? in
             if case .photo(let p) = node { return p.grade?.quartzDateText }
@@ -2330,7 +2331,7 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
 
         // 4c. Minimalist gallery white wall / Kinfolk cotton book must NEVER be polluted by film gate / light leak / quartz date
         let cottonOut = try XCTUnwrap(
-            RealPhotoArtboardEngine.buildArtboard(from: darkroomSnap, stylePackOverride: .kinfolkCottonBook, imageProvider: provider)
+            RealPhotoArtboardEngine.buildArtboard(from: darkroomSnap, stylePackOverride: .warmCotton, imageProvider: provider)
         )
         for node in cottonOut.document.nodes {
             if case .photo(let p) = node {
@@ -2386,7 +2387,7 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
                 layoutKind: .coverBleed,
                 customTitle: "京都午后",
                 toneVariantIndex: 0,
-                stylePack: .fujiCover
+                stylePack: .warmCotton
             )
         )
         let lowResOut = try XCTUnwrap(

@@ -99,7 +99,7 @@ public struct FolioZeroRootView: View {
     @State var draftError: String?
     @State var isRelayoutRunning: Bool = false
     @State var activeRelayoutTask: Task<Void, Never>?
-    @State var relayoutStatusMessage: String = "大模型正在自由现画…"
+    @State var relayoutStatusMessage: String = "正在重新编排校样…"
 
     // Direct Save / Completion UI state (authoritative binding lives on SurfaceStore!)
     @State var isSavingExport: Bool = false
@@ -361,7 +361,7 @@ public struct FolioZeroRootView: View {
             isReadOnlyDemo: store.isReadOnlyDemoSession || store.snapshot.isBuiltInDemo
         ) {
         case .valid:
-            handleDialDirectShareTap()
+            handleDialDirectShareTap(deckShareMode: .spreadMerged)
         case .stale(let msg):
             presentToast(msg)
         case .forbiddenDemo:
@@ -953,10 +953,10 @@ public struct FolioZeroRootView: View {
 
     func preferredStylePack(forShowcasePackId packId: String) -> FolioStylePack {
         switch packId {
-        case "dinner": return .colorFieldZine
-        case "checkin": return .fujiCover
-        case "park": return .kinfolkCottonBook
-        default: return .fujiCover
+        case "dinner": return .darkroomNoir
+        case "checkin": return .warmCotton
+        case "park": return .warmCotton
+        default: return .warmCotton
         }
     }
 

@@ -759,7 +759,7 @@ public struct DeckRenderRevisionGuard: Sendable, Equatable {
     public private(set) var inFlightSignature: String? = nil
     public private(set) var isFailed: Bool = false
     public private(set) var activeGeneration: UInt64 = 0
-    public private(set) var activePack: FolioStylePack = .fujiCover
+    public private(set) var activePack: FolioStylePack = .warmCotton
     public private(set) var committedPageCount: Int?
     public private(set) var committedPageVersions: [Int: UInt64] = [:]
     public private(set) var pageAudits: [Int: DeckPageRenderAudit] = [:]
@@ -930,6 +930,7 @@ extension RealPhotoArtboardEngine {
         guard !outputs.isEmpty else { return [] }
         var items: [ContactSheetGridItem] = []
         let total = outputs.count
+        let lastPhotoPageIdx = outputs.lastIndex(where: { !$0.heroToken.isEmpty }) ?? (total - 1)
         var idx = 0
         while idx < total {
             let cur = outputs[idx]
@@ -965,7 +966,7 @@ extension RealPhotoArtboardEngine {
                 pageIndex: idx,
                 primaryToken: cur.heroToken.isEmpty ? nil : cur.heroToken,
                 isCover: idx == 0,
-                isClosing: idx == total - 1 && total >= 3
+                isClosing: idx == lastPhotoPageIdx && total >= 3
             ))
             idx += 1
         }
@@ -1252,10 +1253,13 @@ extension RealPhotoArtboardEngine {
         )?.pageOutputs
     }
 
-    /// Strict Display P3 1200×1600 multi-page JPEG exporter supporting both curated and offline native decks.
-    /// Wraps each page render/encode in `autoreleasepool` and writes directly to disk without hoarding all page `Data` buffers in RAM.
+    /// Strict Display P3 multi-page JPEG exporter supporting both curated and offline native decks.
+    /// - `.carouselSplit`: Xiaohongshu / carousel mode — exports every page as an individual 1200×1600 0px split plate.
+    /// - `.spreadMerged`: WeChat / chat sharing mode — reuses `buildContactSheetItems` cross-spread pairing to merge
+    ///   contiguous left+right spread halves into a single seamless 2400×1600 wide spread image so chats never receive half-cut plates.
     public static func exportStrictDeck1200x1600JPEGs(
         from snapshot: FolioSnapshot,
+        shareMode: DeckShareLayoutMode = .carouselSplit,
         assetStore: LocalAssetStore = .shared,
         imageProvider: ((String) -> CGImage?)? = nil
     ) -> (fileURLs: [URL], reports: [ArtboardSolverResult])? {
@@ -1278,6 +1282,96 @@ extension RealPhotoArtboardEngine {
 
         var urls: [URL] = []
         var reports: [ArtboardSolverResult] = []
+
+        if shareMode == .spreadMerged {
+            let items = buildContactSheetItems(from: outputs)
+            urls.reserveCapacity(items.count)
+            reports.reserveCapacity(outputs.count)
+
+            for (itemIdx, item) in items.enumerated() {
+                switch item {
+                case .singlePage(let pageIdx, _, _, _):
+                    let pageOut = outputs[pageIdx]
+                    let pageResult: (url: URL, report: ArtboardSolverResult)? = autoreleasepool {
+                        let (cgOpt, report) = render(
+                            output: pageOut,
+                            scale: 1.0,
+                            strict: true,
+                            assetStore: assetStore,
+                            imageProvider: imageProvider
+                        )
+                        guard let cg = cgOpt,
+                              report.unresolvedViolations.isEmpty,
+                              let jpegData = ArtboardNativeRenderer.shared.exportDisplayP3JPEGData(from: cg, quality: 0.93)
+                        else {
+                            return nil
+                        }
+                        let fileURL = exportDir.appendingPathComponent(String(format: "foliozero-zine-%02d.jpg", itemIdx + 1))
+                        do {
+                            try jpegData.write(to: fileURL, options: [.atomic])
+                        } catch {
+                            return nil
+                        }
+                        return (fileURL, report)
+                    }
+                    guard let pageResult else {
+                        try? FileManager.default.removeItem(at: exportDir)
+                        return nil
+                    }
+                    urls.append(pageResult.url)
+                    reports.append(pageResult.report)
+
+                case .crossSpreadPair(let leftIdx, let rightIdx, _):
+                    let leftOut = outputs[leftIdx]
+                    let rightOut = outputs[rightIdx]
+                    let spreadResult: (url: URL, leftReport: ArtboardSolverResult, rightReport: ArtboardSolverResult)? = autoreleasepool {
+                        let (leftCGOpt, leftReport) = render(
+                            output: leftOut,
+                            scale: 1.0,
+                            strict: true,
+                            assetStore: assetStore,
+                            imageProvider: imageProvider
+                        )
+                        let (rightCGOpt, rightReport) = render(
+                            output: rightOut,
+                            scale: 1.0,
+                            strict: true,
+                            assetStore: assetStore,
+                            imageProvider: imageProvider
+                        )
+                        guard let leftCG = leftCGOpt,
+                              let rightCG = rightCGOpt,
+                              leftReport.unresolvedViolations.isEmpty,
+                              rightReport.unresolvedViolations.isEmpty,
+                              let mergedCG = ArtboardNativeRenderer.shared.composeCrossSpreadImage(
+                                  left: leftCG,
+                                  right: rightCG,
+                                  addSpineShadow: false
+                              ),
+                              let jpegData = ArtboardNativeRenderer.shared.exportDisplayP3JPEGData(from: mergedCG, quality: 0.93)
+                        else {
+                            return nil
+                        }
+                        let fileURL = exportDir.appendingPathComponent(String(format: "foliozero-zine-%02d-spread.jpg", itemIdx + 1))
+                        do {
+                            try jpegData.write(to: fileURL, options: [.atomic])
+                        } catch {
+                            return nil
+                        }
+                        return (fileURL, leftReport, rightReport)
+                    }
+                    guard let spreadResult else {
+                        try? FileManager.default.removeItem(at: exportDir)
+                        return nil
+                    }
+                    urls.append(spreadResult.url)
+                    reports.append(spreadResult.leftReport)
+                    reports.append(spreadResult.rightReport)
+                }
+            }
+            return (urls, reports)
+        }
+
         urls.reserveCapacity(outputs.count)
         reports.reserveCapacity(outputs.count)
 
@@ -1316,17 +1410,15 @@ extension RealPhotoArtboardEngine {
 
     // MARK: - Core Offline Native Multi-Page Deck Synthesizer
 
-    /// Pure on-device 0-Key multi-page editorial zine engine (`5...18` photos -> `3...9` pages, 1200×1600 Display P3).
-    /// - Enforces 起承转合 rhythm: P1 Cover Kill / Color Field -> alternating Gallery Silence / Typology / Cinema / Color Field
-    ///   (plus Cross-Spread Seamless Bleed on wide face-safe photos) -> minimalist Gallery Silence Finale.
-    /// - Strictly locks ONE film stock LUT & cohesive palette across the entire deck.
-    /// - Zero silent photo drops for up to 18 eligible non-junk photos.
+    /// Pure on-device 0-Key multi-page editorial zine engine (`5...18` photos -> multi-page editorial deck + final Colophon, 1200×1600 Display P3).
     public static func buildOfflineNativeDeck(
         from snapshot: FolioSnapshot,
         minimumPhotoCount: Int = offlineDeckMinPhotoCount,
         toneVariantOverride: Int? = nil,
         coverLayoutOverride: RealPhotoArtboardLayoutKind? = nil,
         stylePackOverride: FolioStylePack? = nil,
+        densityOverride: ArtboardDensity? = nil,
+        preferVerticalTitleOverride: Bool? = nil,
         assetStore: LocalAssetStore = .shared,
         imageProvider: ((String) -> CGImage?)? = nil
     ) -> OfflineArtboardDeckResult? {
@@ -1475,6 +1567,10 @@ extension RealPhotoArtboardEngine {
             authenticDate: deckAuthenticDate,
             detectedScene: detectedScene
         )
+        let effectiveDensity = densityOverride ?? draft.resolvedLayoutDensity
+        let effectiveVerticalTitle = preferVerticalTitleOverride ?? draft.isVerticalTitlePreferred
+        let issueLabel = snapshot.formattedIssueNumber
+
         let coverTitle: String? = {
             if let custom = draft.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
                 return custom
@@ -1483,11 +1579,18 @@ extension RealPhotoArtboardEngine {
                 return anchor
             }
             if draft.hideAutoTitle { return nil }
-            return deckSuggestedTitles.first
+            if let signage = defaultAutoHeadline(frames: deckFrames, heroFrame: heroFrame) {
+                return signage
+            }
+            // When user explicitly requests vertical typography ("极简竖排标题"), supply a quiet editorial mark if untitled
+            if effectiveVerticalTitle {
+                return deckSuggestedTitles.first
+            }
+            return nil
         }()
         let chapterTitle: String? = {
-            let secondary = deckSuggestedTitles.first(where: { $0 != coverTitle })
-            return secondary
+            guard effectiveVerticalTitle || coverTitle != nil else { return nil }
+            return deckSuggestedTitles.first(where: { $0 != coverTitle })
         }()
         let userFootNote: String? = {
             let trimmed = draft.customFootNote?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1504,17 +1607,21 @@ extension RealPhotoArtboardEngine {
             var singleDraft = draft
             singleDraft.selectedTokens = deckFrames.map(\.assetToken)
             singleDraft.layoutKind = coverLayout
+            singleDraft.layoutDensity = effectiveDensity
+            singleDraft.preferVerticalTitle = effectiveVerticalTitle
             if let toneVariantOverride { singleDraft.toneVariantIndex = toneVariantOverride }
             singleSnap.artboardDraft = singleDraft
             singleSnap.userLockedCoverToken = heroFrame.assetToken
             guard let built = buildArtboard(
                 from: singleSnap,
                 layoutOverride: coverLayout,
+                densityOverride: effectiveDensity,
+                preferVerticalTitleOverride: effectiveVerticalTitle,
                 ignoreCuratedDocument: true,
                 assetStore: assetStore,
                 imageProvider: imageProvider
             ) else { return nil }
-            let deckTitle = coverTitle ?? deckSuggestedTitles.first ?? "画刊"
+            let deckTitle = coverTitle ?? issueLabel
             let deck = ArtboardDeck(
                 id: "\(snapshot.tripId)_native_deck",
                 title: deckTitle,
@@ -1636,6 +1743,15 @@ extension RealPhotoArtboardEngine {
         }()
 
         // 9. Build each page as a standard 1200×1600 ArtboardDocument + RealPhotoArtboardOutput
+        let editionDisplayName = (activeStylePack ?? FolioStylePack.inferred(from: coverLayout)).displayName
+        let filmDisplayName = unifiedFilmStock.lut.displayName
+        let allAuthenticDates: [Date] = deckFrames.compactMap { f in
+            if let m = snapshot.frameLocalMetadata[f.assetToken], m.hasReliableCaptureTime, let ts = m.capturedTimestamp {
+                return Date(timeIntervalSince1970: ts)
+            }
+            return assetStore.authenticCaptureDate(for: f.assetToken)
+        }.sorted()
+
         var pageOutputs: [RealPhotoArtboardOutput] = []
         var pageDocuments: [ArtboardDocument] = []
         var pageLayouts: [RealPhotoArtboardLayoutKind] = []
@@ -1643,6 +1759,90 @@ extension RealPhotoArtboardEngine {
         var pendingCrossLeftRect: CGRect? = nil
 
         for (pageIdx, plan) in plannedPages.enumerated() {
+            if plan.kind == .colophon {
+                let colophonPalette = unifiedBasePalette
+                let builtColophon = buildDeckColophonNodes(
+                    issueLabel: issueLabel,
+                    title: coverTitle,
+                    dates: allAuthenticDates,
+                    photoCount: deckFrames.count,
+                    totalPages: plannedPages.count,
+                    editionName: editionDisplayName,
+                    filmName: filmDisplayName,
+                    paletteSpec: colophonPalette
+                )
+                let designSystem = buildDesignSystem(for: colophonPalette, layoutKind: .magazinePage)
+                let packTag = activeStylePack?.rawValue ?? "auto"
+                let docId = "deck_\(snapshot.tripId)_\(packTag)_p\(pageIdx + 1)_colophon_r\(snapshot.projectRevision)_t\(toneVariant)"
+                let direction = ArtboardDirection(
+                    title: "版权页 · 零印",
+                    concept: "极简出版版权页：真实连续刊号、拍摄日期区间、纸种胶片编号与 0 字节离机印章",
+                    voice: "出版落款",
+                    why: "为每本多页刊盖上实体独立刊物的最终印章与隐私立场",
+                    axes: ArtboardDirectionAxes(
+                        layout: "colophon",
+                        palette: colophonPalette.name,
+                        type: "InstrumentSerif 刊号 + 细宋编目 + 显影铜印章",
+                        material: colophonPalette.materialLabel,
+                        density: .airy,
+                        voice: "版权页"
+                    )
+                )
+                let doc = ArtboardDocument(
+                    id: docId,
+                    direction: direction,
+                    canvas: ArtboardCanvas(
+                        width: canvasWidth,
+                        height: canvasHeight,
+                        publishMode: .carousel34,
+                        background: "paper",
+                        safeInset: 44
+                    ),
+                    designSystem: designSystem,
+                    nodes: builtColophon.nodes
+                )
+                let rawSig = [
+                    docId,
+                    issueLabel,
+                    editionDisplayName,
+                    filmDisplayName,
+                    "\(deckFrames.count)",
+                    "\(plannedPages.count)",
+                    allAuthenticDates.first.map(formatAuthenticDate) ?? "",
+                    allAuthenticDates.last.map(formatAuthenticDate) ?? "",
+                    colophonPalette.name,
+                ].joined(separator: "||")
+                let sigDigest = SHA256.hash(data: Data(rawSig.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+                let cacheKey = ArtboardRenderCacheKey(
+                    projectId: snapshot.tripId,
+                    projectRevision: snapshot.projectRevision,
+                    documentId: docId,
+                    scale: 1.0,
+                    contentSignature: sigDigest
+                )
+                let out = RealPhotoArtboardOutput(
+                    document: doc,
+                    assets: [:],
+                    layoutKind: .thisMoment,
+                    includedTokens: [],
+                    heroToken: "",
+                    photoNodeTokenMap: [:],
+                    textNodeBindingMap: [:],
+                    cacheKey: cacheKey,
+                    usesAuthenticDate: !allAuthenticDates.isEmpty,
+                    usedToneName: colophonPalette.name,
+                    detectedScene: detectedScene,
+                    bindContext: .empty,
+                    isDirectorCurated: false,
+                    suggestedTitles: [],
+                    crossSpreadRole: nil
+                )
+                pageOutputs.append(out)
+                pageDocuments.append(doc)
+                pageLayouts.append(.thisMoment)
+                continue
+            }
+
             let pageFrames = plan.frames
             let pageHero = pageFrames[0]
             let pageAssets = Dictionary(uniqueKeysWithValues: pageFrames.compactMap { f in
@@ -1668,7 +1868,7 @@ extension RealPhotoArtboardEngine {
             let pageTitle: String? = {
                 switch plan.kind {
                 case .cover: return coverTitle
-                case .finale: return nil
+                case .finale, .colophon: return nil
                 default: return (pageIdx == chapterTitlePageIndex) ? chapterTitle : nil
                 }
             }()
@@ -1687,92 +1887,97 @@ extension RealPhotoArtboardEngine {
                 userFootNote: pageFoot,
                 authenticDate: pageDate,
                 notesByToken: notesByToken,
-                heroMatte: plan.kind == .cover ? coverMatte : emptyMatte
+                heroMatte: plan.kind == .cover ? coverMatte : emptyMatte,
+                layoutDensity: effectiveDensity,
+                preferVerticalTitle: effectiveVerticalTitle,
+                issueLabel: issueLabel
             )
 
             let built: BuiltLayout
             let direction: ArtboardDirection
 
             switch plan.kind {
+            case .colophon:
+                continue
             case .cover:
                 switch plan.layout {
                 case .colorField:
                     built = buildColorFieldNodes(ctx)
                     direction = ArtboardDirection(
-                        title: "封面 · 撞色独立志",
-                        concept: "多页画刊首封：主图提炼纯色场与跨缝破格主视觉",
-                        voice: "独立潮刊",
-                        why: "以高反差纯色场与三层刊头定下整本画刊主基调",
+                        title: "封面 · 期色对撞",
+                        concept: "多页画刊首封：提取当期主色场与破格主视觉",
+                        voice: "独立出版",
+                        why: "以当期主色场定下整本画刊视觉基调",
                         axes: ArtboardDirectionAxes(
                             layout: plan.layout.rawValue,
                             palette: pagePalette.name,
-                            type: "InstrumentSerif 斜体锚 + 思源粗宋",
+                            type: "细宋标题 + 显影铜编目",
                             material: pagePalette.materialLabel,
-                            density: .balanced,
+                            density: effectiveDensity,
                             voice: "画刊首封"
                         )
                     )
                 case .atmosphericPlate:
                     built = buildAtmosphericPlateNodes(ctx)
                     direction = ArtboardDirection(
-                        title: "封面 · 弥散光影集",
-                        concept: "多页画刊首封：主图高斯弥散光晕底与悬浮厚白边相纸",
-                        voice: "光影画册",
-                        why: "用弥散色彩光晕托起暖白相纸，瞬间定下温柔电影氛围",
+                        title: "封面 · 暗房黑刊",
+                        concept: "多页画刊首封：低饱和深炭雾面相纸与无框显影铜编目",
+                        voice: "暗房黑刊",
+                        why: "以深炭雾面相纸与真实 EXIF 铭牌立住暗房质感",
                         axes: ArtboardDirectionAxes(
                             layout: plan.layout.rawValue,
                             palette: pagePalette.name,
-                            type: "InstrumentSerif 斜体锚 + 思源粗宋",
-                            material: "弥散光晕底 × 暖白冲印相纸",
-                            density: .balanced,
+                            type: "细宋标题 + 显影铜编目",
+                            material: "深炭雾面相纸",
+                            density: effectiveDensity,
                             voice: "画刊首封"
                         )
                     )
                 case .cinemaSequence:
                     built = buildCinemaSequenceNodes(ctx)
                     direction = ArtboardDirection(
-                        title: "封面 · 王家卫暗房",
-                        concept: "多页画刊首封：深炭影院底 2.39:1 宽银幕与朱红胶片光晕",
-                        voice: "暗房电影",
-                        why: "以青绿暗部暖金高光和宽银幕叠帧定下浓郁电影基调",
+                        title: "封面 · 银盐宽幅",
+                        concept: "多页画刊首封：2.35:1 齐边宽银幕与电影字幕条",
+                        voice: "银盐宽幅",
+                        why: "以 2.35:1 齐边宽银幕构图定下浓郁电影基调",
                         axes: ArtboardDirectionAxes(
                             layout: plan.layout.rawValue,
                             palette: pagePalette.name,
-                            type: "影院反白粗宋 + 电影微字幕",
+                            type: "银盐宽幅 + 电影中英字幕",
                             material: pagePalette.materialLabel,
-                            density: .balanced,
+                            density: effectiveDensity,
                             voice: "画刊首封"
                         )
                     )
                 case .magazinePage:
                     built = buildMagazinePageNodes(ctx)
                     direction = ArtboardDirection(
-                        title: "封面 · 日系棉纸册",
-                        concept: "多页画刊首封：暖棉纸压纹肌理与非对称呼吸留白",
-                        voice: "棉纸画册",
-                        why: "以清透空气感胶片与棉纸质感开启轻盈翻页节奏",
+                        title: "封面 · 素棉日刊",
+                        concept: "多页画刊首封：暖棉纸压纹肌理与克制呼吸留白",
+                        voice: "素棉日刊",
+                        why: "以暖棉压纹纸与清透显影开启轻盈翻页节奏",
                         axes: ArtboardDirectionAxes(
                             layout: plan.layout.rawValue,
                             palette: pagePalette.name,
-                            type: "InstrumentSerif 斜体锚 + 思源粗宋",
+                            type: "细宋标题 + 显影铜编目",
                             material: pagePalette.materialLabel,
-                            density: .airy,
+                            density: effectiveDensity,
                             voice: "画刊首封"
                         )
                     )
                 default:
                     built = buildCoverBleedNodes(ctx)
                     direction = ArtboardDirection(
-                        title: "封面 · 富士封面刊",
-                        concept: "多页画刊首封：100% 满幅出血主视觉与三层中西刊头",
-                        voice: "先锋刊物",
-                        why: "最强主图满幅出血建立首图统治力，开启整本翻页节奏",
+                        title: "封面 · 零印画刊",
+                        concept: "多页画刊首封：大画幅主视觉与无框编目边注",
+                        voice: "零印出版",
+                        why: "以大画幅主图建立首封视觉重心，开启整本翻页节奏",
                         axes: ArtboardDirectionAxes(
                             layout: plan.layout.rawValue,
                             palette: pagePalette.name,
-                            type: "InstrumentSerif 斜体锚 + 思源粗宋",
+                            type: "细宋标题 + 显影铜编目",
                             material: pagePalette.materialLabel,
-                            density: .balanced,
+                            density: effectiveDensity,
                             voice: "画刊首封"
                         )
                     )
@@ -1983,6 +2188,7 @@ extension RealPhotoArtboardEngine {
         case crossSpreadLeft
         case crossSpreadRight
         case finale
+        case colophon
     }
 
     private struct PlannedDeckPage {
@@ -2002,15 +2208,15 @@ extension RealPhotoArtboardEngine {
         let hasCross = (crossSpreadFrame != nil)
         let r = middleRegularFrames.count
 
-        // Target interior regular page count so total pages = 1 (cover) + regularPages + (hasCross ? 2 : 0) + 1 (finale) ∈ [3, 9]
-        // and every regular interior page holds 1...4 photos (0 dropped!).
+        // Target interior regular page count so total pages = 1 (cover) + regularPages + (hasCross ? 2 : 0) + 1 (finale) + 1 (colophon) ∈ [4, 9]
+        // and every regular interior page holds 1...4 photos (0 dropped, strictly <= 9 pages!).
         let regularSizes: [Int]
         if hasCross {
-            // Available regular interior pages: max 5 (since cover + 2 cross + finale = 4, total <= 9)
-            regularSizes = partitionRegularMiddle(count: r, minPages: r == 0 ? 0 : 1, maxPages: 5)
+            // Available regular interior pages: max 4 (since cover + 2 cross + finale + colophon = 5, total <= 9)
+            regularSizes = partitionRegularMiddle(count: r, minPages: r == 0 ? 0 : 1, maxPages: 4)
         } else {
-            // Available regular interior pages: 1...7 (total 3...9)
-            regularSizes = partitionRegularMiddle(count: r, minPages: max(1, min(r, 2)), maxPages: 7)
+            // Available regular interior pages: 1...6 (since cover + finale + colophon = 3, total <= 9)
+            regularSizes = partitionRegularMiddle(count: r, minPages: max(1, min(r, 2)), maxPages: 6)
         }
 
         // Slice regular middle frames according to regularSizes
@@ -2118,8 +2324,10 @@ extension RealPhotoArtboardEngine {
             }
         }
 
-        // Regular interior pages keep their original contiguous segment slices untouched so
-        // earlier and later trip segments are never reshuffled across pages by aspect ratio.
+        // Always close every multi-page zine with a minimalist archival Colophon page
+        // displaying sequential issue number, capture date span, frame count, paper/film stock,
+        // and the signature 0-byte offline seal. Uses `.thisMoment` layout tag so it never duplicates finale `.magazinePage`.
+        pages.append(PlannedDeckPage(kind: .colophon, layout: .thisMoment, frames: []))
         return pages
     }
 
@@ -2243,12 +2451,8 @@ extension RealPhotoArtboardEngine {
                 preferred = [.typologyGrid, .colorField, .cinemaSequence, .magazinePage]
             }
 
-        default: // 4 photos
-            if nightOrDusk >= 2 && wideCount >= 2 {
-                preferred = [.cinemaSequence, .typologyGrid, .colorField, .magazinePage]
-            } else {
-                preferred = [.typologyGrid, .cinemaSequence, .colorField, .magazinePage]
-            }
+        default: // 4 photos (keep Cinema Sequence for 1–3 dramatic 2.35:1 frames; 4-photo pages use typology/color/cotton)
+            preferred = [.typologyGrid, .colorField, .magazinePage, .cinemaSequence]
         }
 
         // Gentle deterministic tie-break variation across different interior pages
@@ -2385,6 +2589,18 @@ extension RealPhotoArtboardEngine {
             textMap[nid] = .photoNote(assetToken: frame.assetToken)
         }
 
+        // Subtle physical book-spine fold shadow along the right gutter edge (`x = canvasWidth - 48 ... canvasWidth`)
+        nodes.append(.rect(ArtboardRectNode(
+            id: "spread_left::spine_fold",
+            role: .decor,
+            x: canvasWidth - 48,
+            y: 0,
+            w: 48,
+            h: canvasHeight,
+            r: 0,
+            fill: "spineLeft"
+        )))
+
         // Subtle magazine folio index at bottom-left
         nodes.append(.text(ArtboardTextNode(
             id: "spread_left::folio",
@@ -2500,6 +2716,18 @@ extension RealPhotoArtboardEngine {
             }
             textMap[tid] = .posterTitle
         }
+
+        // Subtle physical book-spine fold shadow along the left gutter edge (`x = 0 ... 48`)
+        nodes.append(.rect(ArtboardRectNode(
+            id: "spread_right::spine_fold",
+            role: .decor,
+            x: 0,
+            y: 0,
+            w: 48,
+            h: canvasHeight,
+            r: 0,
+            fill: "spineRight"
+        )))
 
         nodes.append(.text(ArtboardTextNode(
             id: "spread_right::folio",
@@ -2619,12 +2847,259 @@ extension RealPhotoArtboardEngine {
         return BuiltLayout(nodes: nodes, photoMap: photoMap, textMap: textMap)
     }
 
+    /// Minimalist archival Colophon (版权页) closing every multi-page FolioZero zine:
+    /// Displays sequential issue number (`No.001`), authentic capture date range, frame/page count,
+    /// paper edition & film code, and the signature Developing Copper offline privacy seal:
+    /// 「本刊原图 0 字节离机印制 · FolioZero」.
+    static func buildDeckColophonNodes(
+        issueLabel: String,
+        title: String?,
+        dates: [Date],
+        photoCount: Int,
+        totalPages: Int,
+        editionName: String,
+        filmName: String,
+        paletteSpec: DerivedPaletteSpec
+    ) -> BuiltLayout {
+        var nodes: [ArtboardNode] = []
+        let margin: Double = 112.0
+        let contentW: Double = canvasWidth - margin * 2
+
+        // 1. Top archival masthead
+        nodes.append(.text(ArtboardTextNode(
+            id: "colophon::brand",
+            role: .label,
+            x: margin,
+            y: 120,
+            w: contentW * 0.5,
+            h: 28,
+            text: "零 · 印   FOLIOZERO",
+            style: "monoAccent",
+            fill: "copper",
+            size: 14,
+            letterSpacing: 3.2,
+            align: .start,
+            maxLines: 1
+        )))
+        nodes.append(.text(ArtboardTextNode(
+            id: "colophon::folio",
+            role: .label,
+            x: margin + contentW * 0.5,
+            y: 120,
+            w: contentW * 0.5,
+            h: 28,
+            text: String(format: "%02d / %02d", totalPages, totalPages),
+            style: "micro11",
+            fill: "muted",
+            align: .end,
+            maxLines: 1
+        )))
+        nodes.append(.line(ArtboardLineNode(
+            id: "colophon::top_rule",
+            opacity: 0.35,
+            role: .decor,
+            x1: margin,
+            y1: 162,
+            x2: canvasWidth - margin,
+            y2: 162,
+            stroke: "rule",
+            strokeWidth: 0.9
+        )))
+
+        // 2. Large restrained InstrumentSerif sequential issue number (`No.001`)
+        nodes.append(.text(ArtboardTextNode(
+            id: "colophon::issue_display",
+            role: .headline,
+            x: margin,
+            y: 340,
+            w: contentW,
+            h: 136,
+            text: issueLabel,
+            style: "latinItalicDisplay",
+            fill: "ink",
+            size: 118,
+            letterSpacing: -1.5,
+            align: .start,
+            vAlign: .middle,
+            maxLines: 1
+        )))
+
+        if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            nodes.append(.text(ArtboardTextNode(
+                id: "colophon::title",
+                role: .label,
+                x: margin,
+                y: 490,
+                w: contentW,
+                h: 52,
+                text: title,
+                style: "galleryTitle",
+                fill: "ink",
+                size: 36,
+                letterSpacing: 3.0,
+                align: .start,
+                maxLines: 1,
+                minScale: 0.65
+            )))
+        }
+
+        // 3. Structured editorial colophon catalog table (100% authentic metadata, zero hallucination)
+        let dateSpanText: String = {
+            guard let first = dates.first else { return "本机离线归档" }
+            let startStr = formatAuthenticDate(first)
+            if let last = dates.last {
+                let endStr = formatAuthenticDate(last)
+                if startStr != endStr {
+                    return "\(startStr) — \(endStr)"
+                }
+            }
+            return startStr
+        }()
+
+        let rows: [(label: String, value: String)] = [
+            ("刊号", issueLabel),
+            ("拍摄日期", dateSpanText),
+            ("收录规模", "\(photoCount) 帧 · 全刊 \(totalPages) 页"),
+            ("纸面刊格", editionName),
+            ("胶片影调", filmName),
+        ]
+
+        var rowY: Double = 640
+        nodes.append(.line(ArtboardLineNode(
+            id: "colophon::table_top",
+            opacity: 0.45,
+            role: .decor,
+            x1: margin,
+            y1: rowY - 24,
+            x2: canvasWidth - margin,
+            y2: rowY - 24,
+            stroke: "copper",
+            strokeWidth: 1.0
+        )))
+
+        for (idx, row) in rows.enumerated() {
+            nodes.append(.text(ArtboardTextNode(
+                id: "colophon::label_\(idx)",
+                role: .label,
+                x: margin,
+                y: rowY,
+                w: 220,
+                h: 34,
+                text: row.label,
+                style: "caption",
+                fill: "muted",
+                size: 18,
+                letterSpacing: 2.0,
+                align: .start,
+                vAlign: .middle,
+                maxLines: 1
+            )))
+            nodes.append(.text(ArtboardTextNode(
+                id: "colophon::value_\(idx)",
+                role: .label,
+                x: margin + 236,
+                y: rowY,
+                w: contentW - 236,
+                h: 34,
+                text: row.value,
+                style: "note",
+                fill: "ink",
+                size: 20,
+                letterSpacing: 1.0,
+                align: .end,
+                vAlign: .middle,
+                maxLines: 1,
+                minScale: 0.70
+            )))
+            nodes.append(.line(ArtboardLineNode(
+                id: "colophon::row_rule_\(idx)",
+                opacity: 0.22,
+                role: .decor,
+                x1: margin,
+                y1: rowY + 48,
+                x2: canvasWidth - margin,
+                y2: rowY + 48,
+                stroke: "rule",
+                strokeWidth: 0.75
+            )))
+            rowY += 68
+        }
+
+        // 4. Signature Developing Copper Zero-Byte Privacy Stamp Box
+        let sealY: Double = 1236
+        let sealH: Double = 112
+        nodes.append(.rect(ArtboardRectNode(
+            id: "colophon::privacy_seal_box",
+            role: .decor,
+            x: margin,
+            y: sealY,
+            w: contentW,
+            h: sealH,
+            r: 2,
+            fill: "none",
+            stroke: "copper",
+            strokeWidth: 1.4
+        )))
+        nodes.append(.text(ArtboardTextNode(
+            id: "colophon::privacy_seal_text",
+            role: .label,
+            x: margin + 28,
+            y: sealY + 24,
+            w: contentW - 56,
+            h: 36,
+            text: "本刊原图 0 字节离机印制 · FolioZero",
+            style: "galleryTitle",
+            fill: "copper",
+            size: 24,
+            letterSpacing: 2.4,
+            align: .center,
+            vAlign: .middle,
+            maxLines: 1,
+            minScale: 0.65
+        )))
+        nodes.append(.text(ArtboardTextNode(
+            id: "colophon::privacy_seal_sub",
+            role: .label,
+            x: margin + 28,
+            y: sealY + 66,
+            w: contentW - 56,
+            h: 24,
+            text: "ZERO BYTES OFF-DEVICE  ·  PRINTED LOCALLY ON THIS IPHONE",
+            style: "micro11",
+            fill: "muted",
+            size: 11,
+            letterSpacing: 2.6,
+            align: .center,
+            vAlign: .middle,
+            maxLines: 1,
+            minScale: 0.68
+        )))
+
+        // Bottom quiet colophon mark
+        nodes.append(.text(ArtboardTextNode(
+            id: "colophon::footer",
+            role: .label,
+            x: margin,
+            y: 1480,
+            w: contentW,
+            h: 24,
+            text: "COLOPHON  ·  \(issueLabel)",
+            style: "micro11",
+            fill: "muted",
+            align: .center,
+            maxLines: 1
+        )))
+
+        _ = paletteSpec
+        return BuiltLayout(nodes: nodes, photoMap: [:], textMap: [:])
+    }
+
     private static func buildOfflineDeckPost(title: String, pageCount: Int, date: Date?) -> ArtboardDeckPost {
         let datePrefix = date.map { "\(formatAuthenticDate($0)) · " } ?? ""
         return ArtboardDeckPost(
             title: title,
-            caption: "\(datePrefix)\(title)，翻成 \(pageCount) 页留个档。",
-            hashtags: ["#日常记录", "#生活碎片", "#零印"]
+            caption: "\(datePrefix)\(title)，成册 \(pageCount) 页。",
+            hashtags: ["#零印", "#独立画刊"]
         )
     }
 }

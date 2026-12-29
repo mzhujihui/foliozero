@@ -323,6 +323,194 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         return ctx.makeImage()
     }
 
+    /// Seamlessly merges a cross-spread left and right page (typically 1200×1600 each) into one wide horizontal
+    /// spread image (2400×1600 Display P3) for WeChat / chat sharing without splitting the photo in half.
+    /// Optionally overlays a subtle book-spine fold shadow along the center gutter when pages do not already carry one.
+    public func composeCrossSpreadImage(
+        left: CGImage,
+        right: CGImage,
+        addSpineShadow: Bool = false
+    ) -> CGImage? {
+        let totalW = left.width + right.width
+        let totalH = max(left.height, right.height)
+        guard totalW > 0, totalH > 0 else { return nil }
+
+        guard let ctx = CGContext(
+            data: nil,
+            width: totalW,
+            height: totalH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: p3ColorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+
+        ctx.interpolationQuality = .high
+        ctx.draw(left, in: CGRect(x: 0, y: 0, width: left.width, height: totalH))
+        ctx.draw(right, in: CGRect(x: left.width, y: 0, width: right.width, height: totalH))
+
+        if addSpineShadow {
+            let seamX = CGFloat(left.width)
+            let span = max(24.0, CGFloat(totalW) * 0.022)
+            let colors: [CGColor] = [
+                CGColor(colorSpace: p3ColorSpace, components: [0, 0, 0, 0.0])!,
+                CGColor(colorSpace: p3ColorSpace, components: [0, 0, 0, 0.07])!,
+                CGColor(colorSpace: p3ColorSpace, components: [0, 0, 0, 0.16])!,
+                CGColor(colorSpace: p3ColorSpace, components: [1, 1, 1, 0.06])!,
+                CGColor(colorSpace: p3ColorSpace, components: [0, 0, 0, 0.07])!,
+                CGColor(colorSpace: p3ColorSpace, components: [0, 0, 0, 0.0])!,
+            ]
+            let locations: [CGFloat] = [0.0, 0.36, 0.495, 0.515, 0.68, 1.0]
+            if let grad = CGGradient(colorsSpace: p3ColorSpace, colors: colors as CFArray, locations: locations) {
+                ctx.saveGState()
+                ctx.drawLinearGradient(
+                    grad,
+                    start: CGPoint(x: seamX - span, y: 0),
+                    end: CGPoint(x: seamX + span, y: 0),
+                    options: []
+                )
+                ctx.restoreGState()
+            }
+        }
+        return ctx.makeImage()
+    }
+
+    /// Detects dead-black letterbox borders or circular fisheye black corners on an image in normalized 0...1 top-left coordinates.
+    /// Returns a safe inset rect strictly inside real photographic pixels when genuine black framing/vignette corners are found,
+    /// or `nil` for normal full-frame photos (including authentic dark night photos, which are guarded by luminance variance).
+    public static func detectBlackBorderSafeInset(in cgImage: CGImage) -> CGRect? {
+        let n = 64
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        var rgba = [UInt8](repeating: 0, count: n * n * 4)
+        guard let ctx = CGContext(
+            data: &rgba,
+            width: n,
+            height: n,
+            bitsPerComponent: 8,
+            bytesPerRow: n * 4,
+            space: srgb,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        ctx.interpolationQuality = .low
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: n, height: n))
+
+        var lum = [Double](repeating: 0, count: n * n)
+        for i in 0..<(n * n) {
+            let off = i * 4
+            lum[i] = (0.2126 * Double(rgba[off]) + 0.7152 * Double(rgba[off + 1]) + 0.0722 * Double(rgba[off + 2])) / 255.0
+        }
+
+        // Compute center luminance (inner 50% box) so naturally pitch-black night scenes are never falsely trimmed
+        var centerSum = 0.0
+        var centerCount = 0
+        for y in (n / 4)..<(3 * n / 4) {
+            for x in (n / 4)..<(3 * n / 4) {
+                centerSum += lum[y * n + x]
+                centerCount += 1
+            }
+        }
+        let centerMean = centerCount > 0 ? centerSum / Double(centerCount) : 0.0
+        guard centerMean >= 0.085 else { return nil }
+
+        let blackThresh = 0.032
+        let maxTrim = Int(Double(n) * 0.20)
+
+        func rowIsBlack(_ y: Int) -> Bool {
+            var dark = 0
+            for x in 0..<n where lum[y * n + x] < blackThresh { dark += 1 }
+            return Double(dark) / Double(n) >= 0.86
+        }
+        func colIsBlack(_ x: Int) -> Bool {
+            var dark = 0
+            for y in 0..<n where lum[y * n + x] < blackThresh { dark += 1 }
+            return Double(dark) / Double(n) >= 0.86
+        }
+
+        var top = 0
+        while top < maxTrim && rowIsBlack(top) { top += 1 }
+        var bottom = 0
+        while bottom < maxTrim && rowIsBlack(n - 1 - bottom) { bottom += 1 }
+        var left = 0
+        while left < maxTrim && colIsBlack(left) { left += 1 }
+        var right = 0
+        while right < maxTrim && colIsBlack(n - 1 - right) { right += 1 }
+
+        // Also detect circular/diagonal fisheye black corner arcs (all 4 corners dark while center/edges are bright)
+        let cornerSize = 8
+        func cornerTriangleBlackRatio(xCorner: Int, yCorner: Int, dx: Int, dy: Int) -> Double {
+            var dark = 0
+            var total = 0
+            for i in 0..<cornerSize {
+                for j in 0..<(cornerSize - i) {
+                    let x = xCorner + dx * i
+                    let y = yCorner + dy * j
+                    if lum[y * n + x] < 0.055 { dark += 1 }
+                    total += 1
+                }
+            }
+            return total > 0 ? Double(dark) / Double(total) : 0.0
+        }
+        let cTL = cornerTriangleBlackRatio(xCorner: 0, yCorner: 0, dx: 1, dy: 1)
+        let cTR = cornerTriangleBlackRatio(xCorner: n - 1, yCorner: 0, dx: -1, dy: 1)
+        let cBL = cornerTriangleBlackRatio(xCorner: 0, yCorner: n - 1, dx: 1, dy: -1)
+        let cBR = cornerTriangleBlackRatio(xCorner: n - 1, yCorner: n - 1, dx: -1, dy: -1)
+        let edgeMidMean = (
+            lum[2 * n + n / 2] + lum[(n - 3) * n + n / 2] +
+            lum[(n / 2) * n + 2] + lum[(n / 2) * n + (n - 3)]
+        ) * 0.25
+        let fisheyeCorners = (
+            cTL >= 0.60 && cTR >= 0.60 && cBL >= 0.60 && cBR >= 0.60 &&
+            centerMean >= 0.12 && edgeMidMean >= 0.08
+        )
+
+        if fisheyeCorners {
+            // Compute exact horizontal & vertical safe insets so all 4 corners of the cropped rect land cleanly inside bright pixels
+            let maxFisheyeX = Int(Double(n) * 0.16)
+            let maxFisheyeY = Int(Double(n) * 0.14)
+            var insetX = max(4, max(left, right))
+            var insetY = max(2, max(top, bottom))
+            while insetX < maxFisheyeX {
+                let pTL = lum[insetY * n + insetX]
+                let pTR = lum[insetY * n + (n - 1 - insetX)]
+                let pBL = lum[(n - 1 - insetY) * n + insetX]
+                let pBR = lum[(n - 1 - insetY) * n + (n - 1 - insetX)]
+                if min(min(pTL, pTR), min(pBL, pBR)) >= 0.065 {
+                    break
+                }
+                insetX += 1
+                if insetY < maxFisheyeY && insetX % 2 == 0 {
+                    insetY += 1
+                }
+            }
+            // Add 1 sample pixel safety margin against curved feathering
+            left = max(left, min(maxFisheyeX, insetX + 1))
+            right = max(right, min(maxFisheyeX, insetX + 1))
+            top = max(top, min(maxFisheyeY, insetY + 1))
+            bottom = max(bottom, min(maxFisheyeY, insetY + 1))
+        }
+
+        // Ignore 1px edge noise; require meaningful black border (>= 2/64 ≈ 3.1%)
+        let totalTrim = top + bottom + left + right
+        guard totalTrim >= 2 else { return nil }
+        if top < 2 && bottom < 2 && left < 2 && right < 2 { return nil }
+
+        // Add 1-sample safety margin on trimmed edges to clear compression halo
+        let padTop = top >= 2 ? min(maxTrim, top + 1) : 0
+        let padBottom = bottom >= 2 ? min(maxTrim, bottom + 1) : 0
+        let padLeft = left >= 2 ? min(maxTrim, left + 1) : 0
+        let padRight = right >= 2 ? min(maxTrim, right + 1) : 0
+
+        let nx = Double(padLeft) / Double(n)
+        let ny = Double(padTop) / Double(n)
+        let nw = max(0.55, 1.0 - Double(padLeft + padRight) / Double(n))
+        let nh = max(0.55, 1.0 - Double(padTop + padBottom) / Double(n))
+        return CGRect(x: nx, y: ny, width: nw, height: nh)
+    }
+
     // MARK: - Internal Render Context
 
     private final class RenderFailureTracker {
@@ -1167,9 +1355,39 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
            let rawImage = resolvePhotoImage(for: asset, state: state)
         {
             let pathKey = path.map(String.init).joined(separator: ".")
-            let crop = state.photoCrops[pathKey]
+            var crop = state.photoCrops[pathKey]
                 ?? (node.id.flatMap { state.photoCrops[$0] })
                 ?? ArtboardConstraintSolver.computeCropRect(photo: node, asset: asset).crop
+            // Guard against fisheye circular black corners or letterbox black borders leaking into printed slots
+            if node.cropIntent != .fitWhole,
+               let safeNorm = Self.detectBlackBorderSafeInset(in: rawImage)
+            {
+                let pw = max(1.0, Double(asset.cgPixelSize.width))
+                let ph = max(1.0, Double(asset.cgPixelSize.height))
+                let safeRect = CGRect(
+                    x: safeNorm.minX * pw,
+                    y: safeNorm.minY * ph,
+                    width: safeNorm.width * pw,
+                    height: safeNorm.height * ph
+                )
+                let targetAspect = max(0.05, Double(crop.width / max(1, crop.height)))
+                // Map existing crop proportionally into safeRect so cross-spread left/right halves meet seamlessly at the gutter
+                let mappedX = Double(safeRect.minX) + (Double(crop.minX) / pw) * Double(safeRect.width)
+                let mappedY = Double(safeRect.minY) + (Double(crop.minY) / ph) * Double(safeRect.height)
+                let mappedW = (Double(crop.width) / pw) * Double(safeRect.width)
+                let mappedH = (Double(crop.height) / ph) * Double(safeRect.height)
+                var cw = mappedW
+                var ch = cw / targetAspect
+                if ch > mappedH {
+                    ch = mappedH
+                    cw = ch * targetAspect
+                }
+                if cw >= 32 && ch >= 32 {
+                    let cx = min(max(mappedX + (mappedW - cw) * 0.5, Double(safeRect.minX)), Double(safeRect.maxX) - cw)
+                    let cy = min(max(mappedY + (mappedH - ch) * 0.5, Double(safeRect.minY)), Double(safeRect.maxY) - ch)
+                    crop = CGRect(x: cx, y: cy, width: cw, height: ch)
+                }
+            }
             let cropSig = "\(Int(crop.minX.rounded())),\(Int(crop.minY.rounded())),\(Int(crop.width.rounded())),\(Int(crop.height.rounded()))"
             let contentFP = Self.imageContentFingerprint(for: rawImage)
             let cachePrefix = "\(state.cacheNamespace)|\(asset.file)|\(contentFP)|\(cropSig)"
@@ -2613,13 +2831,27 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
             if let out = tc.outputImage { ci = out }
         }
 
-        // 4. Restrained Optical Vignette (8-12% natural corner focus without dead-black corners)
-        if vignette > 1e-4, let vf = CIFilter(name: "CIVignette") {
-            vf.setValue(ci, forKey: kCIInputImageKey)
-            vf.setValue(vignette * 1.10, forKey: kCIInputIntensityKey)
-            vf.setValue(1.75, forKey: kCIInputRadiusKey)
-            if let out = vf.outputImage?.cropped(to: extent) {
-                ci = out
+        // 4. Aspect-Aware Elliptical Optical Vignette (conforms to any panoramic/2.35:1 aspect ratio;
+        // eliminates CIVignette's circular short-edge cutoff that caused black fisheye corners on wide frames!)
+        if vignette > 1e-4,
+           let radial = CIFilter(name: "CIRadialGradient"),
+           let multiply = CIFilter(name: "CIMultiplyBlendMode")
+        {
+            let edgeFactor = CGFloat(max(0.76, 1.0 - vignette * 0.58))
+            radial.setValue(CIVector(x: 0.5, y: 0.5), forKey: "inputCenter")
+            radial.setValue(0.36, forKey: "inputRadius0")
+            radial.setValue(0.78, forKey: "inputRadius1")
+            radial.setValue(CIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0), forKey: "inputColor0")
+            radial.setValue(CIColor(red: edgeFactor, green: edgeFactor, blue: edgeFactor, alpha: 1.0), forKey: "inputColor1")
+            if let unitGrad = radial.outputImage {
+                let ellipseTransform = CGAffineTransform(translationX: extent.minX, y: extent.minY)
+                    .scaledBy(x: max(1, extent.width), y: max(1, extent.height))
+                let vignetteMask = unitGrad.transformed(by: ellipseTransform).cropped(to: extent)
+                multiply.setValue(vignetteMask, forKey: kCIInputImageKey)
+                multiply.setValue(ci, forKey: kCIInputBackgroundImageKey)
+                if let out = multiply.outputImage?.cropped(to: extent) {
+                    ci = out
+                }
             }
         }
 
@@ -3300,16 +3532,34 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
             }
 
         case .paperFiber:
-            // Anisotropic fine horizontal paper fibers + faint warm speck
-            let baseA = intensity * 0.14
+            // Fine-art archival warm cotton paper: dual-axis woven fibers + subtle low-frequency felt tooth
+            // Subtle enough to stay luminous and clean, yet genuinely tactile at 1:1 inspection.
+            let gN = 32
+            var tooth = [Double](repeating: 0, count: gN * gN)
+            for i in 0..<tooth.count { tooth[i] = rng.nextUnit() }
+            let baseA = intensity * 0.24
             for y in 0..<size {
                 let rowBias = rng.nextUnit()
-                var streak = rng.nextUnit()
+                var hStreak = rng.nextUnit()
+                let fy = Double(y) / Double(size) * Double(gN)
+                let y0 = Int(fy) % gN
+                let y1 = (y0 + 1) % gN
+                let ty = fy - floor(fy)
                 for x in 0..<size {
-                    if x % 11 == 0 { streak = rng.nextUnit() }
+                    if x % 9 == 0 { hStreak = rng.nextUnit() }
+                    let fx = Double(x) / Double(size) * Double(gN)
+                    let x0 = Int(fx) % gN
+                    let x1 = (x0 + 1) % gN
+                    let tx = fx - floor(fx)
+                    let t00 = tooth[y0 * gN + x0]
+                    let t10 = tooth[y0 * gN + x1]
+                    let t01 = tooth[y1 * gN + x0]
+                    let t11 = tooth[y1 * gN + x1]
+                    let felt = (t00 * (1 - tx) + t10 * tx) * (1 - ty) + (t01 * (1 - tx) + t11 * tx) * ty
                     let fine = rng.nextUnit()
-                    let val = 0.55 * streak + 0.25 * rowBias + 0.20 * fine
-                    let alphaF = max(0, (val - 0.35) * baseA * 1.8)
+                    let val = 0.36 * hStreak + 0.30 * felt + 0.16 * rowBias + 0.18 * fine
+                    let speck = (fine > 0.992) ? 0.22 : 0.0
+                    let alphaF = max(0, (val - 0.30) * baseA * 2.1 + speck * baseA)
                     let a = UInt8(max(0, min(255, (alphaF * 255).rounded())))
                     let idx = (y * size + x) * 4
                     pixels[idx] = UInt8((Int(rU8) * Int(a)) / 255)

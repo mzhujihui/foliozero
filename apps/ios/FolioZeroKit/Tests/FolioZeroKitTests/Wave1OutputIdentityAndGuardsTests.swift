@@ -172,7 +172,7 @@ final class Wave1OutputIdentityAndGuardsTests: XCTestCase {
         let sigB = "deck_sig_B"
 
         // Generation 1: A completes all 3 pages
-        let genA1 = guardState.beginRender(signature: sigA, pack: .fujiCover)
+        let genA1 = guardState.beginRender(signature: sigA, pack: .warmCotton)
         XCTAssertTrue(guardState.commitPageCount(3, signature: sigA, generation: genA1))
         for idx in 0..<3 {
             let audit = DeckPageRenderAudit(pageIndex: idx, strictPassed: true, fallbackUsed: false, missingImage: false, unresolvedCount: 0, hasRenderedImage: true)
@@ -182,7 +182,7 @@ final class Wave1OutputIdentityAndGuardsTests: XCTestCase {
         XCTAssertTrue(guardState.shouldReuseCompleted(signature: sigA, availableImageIndices: [0, 1, 2]))
 
         // Generation 2: B starts -> completedSignature MUST clear immediately; B only finishes page 0
-        let genB = guardState.beginRender(signature: sigB, pack: .wongKarWaiDarkroom)
+        let genB = guardState.beginRender(signature: sigB, pack: .silverScope)
         XCTAssertNil(guardState.completedSignature, "Starting B must clear A's completed signature immediately")
         XCTAssertTrue(guardState.shouldCoalesceInFlight(signature: sigB))
         XCTAssertTrue(guardState.commitPageCount(3, signature: sigB, generation: genB))
@@ -197,7 +197,7 @@ final class Wave1OutputIdentityAndGuardsTests: XCTestCase {
         XCTAssertFalse(guardState.canOpenSeamlessFlip(isFramingPhoto: false, availableImageIndices: [0]))
 
         // Starting A again begins a fresh generation; stale B callbacks are rejected
-        let genA2 = guardState.beginRender(signature: sigA, pack: .fujiCover)
+        let genA2 = guardState.beginRender(signature: sigA, pack: .warmCotton)
         XCTAssertGreaterThan(genA2, genB)
         let staleB1 = DeckPageRenderAudit(pageIndex: 1, strictPassed: true, fallbackUsed: false, missingImage: false, unresolvedCount: 0, hasRenderedImage: true)
         XCTAssertFalse(guardState.commitPage(index: 1, audit: staleB1, signature: sigB, generation: genB))
@@ -290,7 +290,7 @@ final class Wave1OutputIdentityAndGuardsTests: XCTestCase {
         let token19 = frames[18].assetToken
         let token20 = frames[19].assetToken
 
-        var draft = RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .fujiCover)
+        var draft = RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
         draft.filmLUTOverride = .cinema2383TealAmber
         draft.filmIntensityScale = 0.72
 

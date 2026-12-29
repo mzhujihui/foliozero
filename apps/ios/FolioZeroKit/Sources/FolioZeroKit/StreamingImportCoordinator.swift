@@ -694,26 +694,11 @@ extension SurfaceStore {
                 let initialPublishMode: PublishMode = eligibleCount >= RealPhotoArtboardEngine.offlineDeckMinPhotoCount
                     ? .xiaohongshuCarousel
                     : .artboardPoster
-                // Avoid consecutive gallery wall cards sharing the exact same default style pack + cover photo.
-                var initialStylePack = FolioStylePack.inferred(from: sceneDetection.recommendedLayout)
-                var initialLayoutKind = sceneDetection.recommendedLayout
-                if let latestSummary = self.projectSummaries.first,
-                   let latestSnap = self.loadPersistedSnapshot(projectId: latestSummary.projectId)
-                {
-                    let prevDraft = latestSnap.resolvedArtboardDraft()
-                    let prevPack = prevDraft.stylePack ?? FolioStylePack.inferred(from: prevDraft.layoutKind)
-                    let prevCoverHash = latestSummary.coverAssetToken.flatMap { self.assetStore.contentHash(for: $0) }
-                    let newCoverHash = eligibleImported.first.flatMap { self.assetStore.contentHash(for: $0.assetToken) }
-                    let sameCoverPhoto = (prevCoverHash != nil && prevCoverHash == newCoverHash)
-                    if prevPack == initialStylePack && (sameCoverPhoto || self.projectSummaries.count >= 1) {
-                        let allPacks = FolioStylePack.allCases
-                        if let idx = allPacks.firstIndex(of: initialStylePack) {
-                            let nextPack = allPacks[(idx + 1) % allPacks.count]
-                            initialStylePack = nextPack
-                            initialLayoutKind = nextPack.primaryLayout
-                        }
-                    }
-                }
+                // Preserve cohesive series identity across consecutive issues: never force-rotate style packs!
+                // Each issue uses the collection's own dominant pigment (`initialPalette`) as its period accent color.
+                let initialStylePack = FolioStylePack.inferred(from: sceneDetection.recommendedLayout)
+                let initialLayoutKind = initialStylePack.primaryLayout
+                let nextIssueNumber = self.allocateNextIssueNumber()
                 let initialCarouselOrder: [String] = {
                     guard eligibleImported.count > RealPhotoArtboardEngine.offlineDeckMaxPhotoCount else {
                         return []
@@ -742,8 +727,10 @@ extension SurfaceStore {
                     artboardDraft: RealPhotoArtboardDraft(
                         layoutKind: initialLayoutKind,
                         useAsCarouselCover: eligibleCount > 4,
+                        toneVariantIndex: initialStylePack.defaultToneVariant,
                         stylePack: initialStylePack
-                    )
+                    ),
+                    issueNumber: nextIssueNumber
                 )
                 self.snapshot = newSnap
                 self.isViewingEmptyLanding = false

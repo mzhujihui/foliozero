@@ -108,7 +108,7 @@ final class BatchD3FavoriteFilmTests: XCTestCase {
             title: "作品甲",
             publishMode: .artboardPoster,
             frames: framesA,
-            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .fujiCover)
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
         )
         storeA.setFilmLUTOverride(.cinema2383TealAmber)
         storeA.setFilmIntensityScale(0.70)
@@ -160,7 +160,7 @@ final class BatchD3FavoriteFilmTests: XCTestCase {
                 hideAutoTitle: false,
                 customFootNote: "十月 · 镰仓",
                 toneVariantIndex: 1,
-                stylePack: .kinfolkCottonBook,
+                stylePack: .warmCotton,
                 filmLUTOverride: nil,
                 filmIntensityScale: nil,
                 photoFramingByToken: originalFraming
@@ -226,7 +226,7 @@ final class BatchD3FavoriteFilmTests: XCTestCase {
         XCTAssertNil(restoredDraft.filmLUTOverride)
         XCTAssertNil(restoredDraft.filmIntensityScale)
         let effectiveRestored = storeB.resolvedEffectiveFilmSetting()
-        XCTAssertEqual(effectiveRestored.filmLUT, .kinfolkAiryMist)
+        XCTAssertEqual(effectiveRestored.filmLUT, .fujiClassicNeg)
         XCTAssertEqual(effectiveRestored.intensityPercent, 86)
     }
 
@@ -244,7 +244,7 @@ final class BatchD3FavoriteFilmTests: XCTestCase {
             tripId: "d3_zero_case",
             publishMode: .artboardPoster,
             frames: [frame],
-            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .fujiCover)
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
         )
 
         // 2A. 0% must save as 0% and apply as explicit 0.0 (ungraded original), NEVER falling back to default 88%
@@ -260,7 +260,7 @@ final class BatchD3FavoriteFilmTests: XCTestCase {
             tripId: "d3_zero_target",
             publishMode: .artboardPoster,
             frames: [makeFrame(token: "asset://d3/zero_target_0")],
-            artboardDraft: RealPhotoArtboardDraft(layoutKind: .cinemaSequence, stylePack: .wongKarWaiDarkroom)
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .cinemaSequence, stylePack: .silverScope)
         )
         XCTAssertTrue(relaunched.applySavedFavoriteFilm())
         XCTAssertEqual(relaunched.snapshot.resolvedArtboardDraft().filmIntensityScale, 0.0)
@@ -283,7 +283,7 @@ final class BatchD3FavoriteFilmTests: XCTestCase {
             tripId: "d3_full_target",
             publishMode: .artboardPoster,
             frames: [makeFrame(token: "asset://d3/full_target_0")],
-            artboardDraft: RealPhotoArtboardDraft(layoutKind: .magazinePage, stylePack: .kinfolkCottonBook)
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .magazinePage, stylePack: .warmCotton)
         )
         XCTAssertTrue(relaunched100.applySavedFavoriteFilm())
         let fullArtboard = try XCTUnwrap(
@@ -308,7 +308,7 @@ final class BatchD3FavoriteFilmTests: XCTestCase {
             frames: [makeFrame(token: "asset://d3/deb_0")],
             artboardDraft: RealPhotoArtboardDraft(
                 layoutKind: .coverBleed,
-                stylePack: .fujiCover,
+                stylePack: .warmCotton,
                 filmLUTOverride: .kodakPortra400,
                 filmIntensityScale: 0.88
             )
@@ -413,7 +413,7 @@ final class BatchD3FavoriteFilmTests: XCTestCase {
             tripId: "d3_bounds",
             publishMode: .momentsGrid,
             frames: frames,
-            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .fujiCover)
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
         )
         store.isReadOnlyDemoSession = false
         store.isViewingEmptyLanding = false
@@ -469,7 +469,7 @@ final class BatchD3FavoriteFilmTests: XCTestCase {
             tripId: "d3_export_guard",
             publishMode: .artboardPoster,
             frames: frames,
-            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .fujiCover)
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
         )
         let dummyFile = env.dir.appendingPathComponent("exported-poster.jpg")
         try Data([0xFF, 0xD8, 0xFF, 0xD9]).write(to: dummyFile)

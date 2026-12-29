@@ -356,7 +356,7 @@ extension FolioZeroRootView {
                                 store.setStylePack(pack)
                             },
                             onOpenMoreLayouts: {
-                                showMoreLayoutsSheet = true
+                                showCustomComposeSheet = true
                             },
                             onOpenLongFormLayoutSheet: {
                                 draftStyle = store.snapshot.narrativeStyle
@@ -383,7 +383,10 @@ extension FolioZeroRootView {
                                 handleDialSaveToPhotosTap()
                             },
                             onTriggerDirectShare: {
-                                handleDialDirectShareTap()
+                                handleDialDirectShareTap(deckShareMode: .spreadMerged)
+                            },
+                            onTriggerDirectShareWithMode: { mode in
+                                handleDialDirectShareTap(deckShareMode: mode)
                             },
                             onTriggerRepeatSave: {
                                 shouldAutoShareAfterSave = false
@@ -663,7 +666,7 @@ extension FolioZeroRootView {
         triggerShutterAndSave(forceRepeatWrite: false)
     }
 
-    func handleDialDirectShareTap() {
+    func handleDialDirectShareTap(deckShareMode: DeckShareLayoutMode = .spreadMerged) {
         guard !isImportInProgress else { return }
         if Date() < importReturnGuardUntil { return }
         if store.isReadOnlyDemoSession {
@@ -679,11 +682,16 @@ extension FolioZeroRootView {
             showLongFormOverflowAlert = true
             return
         }
-        if let verified = store.validatedShareableFileURLs(), !verified.isEmpty {
+        // For multi-page decks in `.spreadMerged` chat-sharing mode, always render merged 2400x1600 spreads
+        // rather than reusing split 1200x1600 carousel files cached from a Photos save!
+        if !(store.snapshot.publishMode == .xiaohongshuCarousel && deckShareMode == .spreadMerged),
+           let verified = store.validatedShareableFileURLs(),
+           !verified.isEmpty
+        {
             sharePayload = SharePayloadItem(fileURLs: verified)
             return
         }
-        triggerDirectShareForCurrentMode()
+        triggerDirectShareForCurrentMode(deckShareMode: deckShareMode)
     }
 
     private func triggerShutterAndSave(forceRepeatWrite: Bool) {
@@ -742,7 +750,7 @@ extension FolioZeroRootView {
                         isShowingContactSheet = false
                     }
                 } label: {
-                    FolioTopBarBackCapsule(title: "舞台", palette: chromePalette)
+                    FolioTopBarBackCapsule(title: "校样", palette: chromePalette)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("返回多页舞台")
@@ -893,7 +901,7 @@ extension FolioZeroRootView {
                         }
                         exitToGalleryWall()
                     } label: {
-                        FolioTopBarBackCapsule(title: "画廊", palette: chromePalette)
+                        FolioTopBarBackCapsule(title: "书架", palette: chromePalette)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("返回作品画廊墙")
@@ -1066,10 +1074,10 @@ extension FolioZeroRootView {
 
     var customComposePromptSheet: some View {
         let inspirationChips: [String] = [
-            "高对比暗房电影感 · 极简竖排标题",
-            "画廊大留白单页 · 不对称构图",
-            "胶片接触印样 · 时间注脚",
-            "轻盈日系画册 · 暖棉纸质感",
+            "暗房黑刊 · 极简竖排标题",
+            "素棉日刊 · 大留白单页",
+            "银盐宽幅 · 宽银幕分镜",
+            "素棉日刊 · 暖棉纸编排",
         ]
         let hasCustomComposeDraft = !customComposePromptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(spacing: 0) {

@@ -43,9 +43,79 @@ public struct SavedFavoriteFilmSetting: Codable, Equatable, Sendable {
     }
 }
 
+/// Persistent monotonic issue counter (`issue-counter.json`) assigning genuine sequential issue numbers (`No.001`, `No.002`...).
+public struct IssueCounterState: Codable, Equatable, Sendable {
+    public var nextIssueNumber: Int
+
+    public init(nextIssueNumber: Int = 1) {
+        self.nextIssueNumber = max(1, nextIssueNumber)
+    }
+}
+
 /// Atomic disk persistence and multi-project index facade for `SurfaceStore`.
 public enum ProjectArchiveStore {
     public static let favoriteFilmSettingFilename = "favorite-film-setting.json"
+    public static let issueCounterFilename = "issue-counter.json"
+    private static let issueCounterLock = NSLock()
+
+    public static func formatIssueNumber(_ number: Int) -> String {
+        String(format: "No.%03d", max(1, number))
+    }
+
+    public static func issueCounterURL(in baseDirectory: URL) -> URL {
+        baseDirectory.appendingPathComponent(issueCounterFilename)
+    }
+
+    /// Reads the next issue number without advancing it.
+    public static func peekNextIssueNumber(in baseDirectory: URL) -> Int {
+        issueCounterLock.lock()
+        defer { issueCounterLock.unlock() }
+        let url = issueCounterURL(in: baseDirectory)
+        guard let data = try? Data(contentsOf: url),
+              let state = try? JSONDecoder().decode(IssueCounterState.self, from: data)
+        else {
+            return 1
+        }
+        return max(1, state.nextIssueNumber)
+    }
+
+    /// Atomically allocates and persists the next sequential issue number (`1, 2, 3...`).
+    /// Never overwrites lower than `minimumNext` so existing indexed projects never collide.
+    @discardableResult
+    public static func allocateNextIssueNumber(in baseDirectory: URL, minimumNext: Int = 1) -> Int {
+        issueCounterLock.lock()
+        defer { issueCounterLock.unlock() }
+        let url = issueCounterURL(in: baseDirectory)
+        let currentNext: Int = {
+            guard let data = try? Data(contentsOf: url),
+                  let state = try? JSONDecoder().decode(IssueCounterState.self, from: data)
+            else {
+                return 1
+            }
+            return max(1, state.nextIssueNumber)
+        }()
+        let allocated = max(currentNext, max(1, minimumNext))
+        let updated = IssueCounterState(nextIssueNumber: allocated + 1)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(updated) {
+            let fm = FileManager.default
+            let dir = url.deletingLastPathComponent()
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let tmp = dir.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
+            do {
+                try data.write(to: tmp, options: [.atomic])
+                if fm.fileExists(atPath: url.path) {
+                    _ = try fm.replaceItemAt(url, withItemAt: tmp)
+                } else {
+                    try fm.moveItem(at: tmp, to: url)
+                }
+            } catch {
+                try? fm.removeItem(at: tmp)
+            }
+        }
+        return allocated
+    }
 
     @MainActor
     public static func loadSnapshotDetailed(from url: URL) -> DiskLoadOutcome {
@@ -120,8 +190,15 @@ public struct FolioProjectSummary: Codable, Sendable, Equatable, Identifiable {
     public var resolvedPageCount: Int?
     /// Deterministic output identity matching the last persisted snapshot (optional for backward compatibility).
     public var outputIdentity: String?
+    /// Genuine sequential issue number (`1 -> No.001`, `2 -> No.002`); `nil` in legacy indexes until backfilled.
+    public var issueNumber: Int?
     public var updatedAt: Date
     public var isBuiltInDemo: Bool
+
+    public var formattedIssueNumber: String? {
+        guard let issueNumber, issueNumber > 0 else { return nil }
+        return ProjectArchiveStore.formatIssueNumber(issueNumber)
+    }
 
     public var effectiveIncludedPhotoCount: Int {
         if let includedPhotoCount {
@@ -143,6 +220,7 @@ public struct FolioProjectSummary: Codable, Sendable, Equatable, Identifiable {
         publishMode: PublishMode,
         resolvedPageCount: Int? = nil,
         outputIdentity: String? = nil,
+        issueNumber: Int? = nil,
         updatedAt: Date = Date(),
         isBuiltInDemo: Bool = false
     ) {
@@ -155,6 +233,7 @@ public struct FolioProjectSummary: Codable, Sendable, Equatable, Identifiable {
         self.publishMode = publishMode
         self.resolvedPageCount = resolvedPageCount
         self.outputIdentity = outputIdentity
+        self.issueNumber = issueNumber
         self.updatedAt = updatedAt
         self.isBuiltInDemo = isBuiltInDemo
     }
@@ -228,8 +307,17 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
     public var curatedArtboardDocument: ArtboardDocument?
     /// Optional director-streamed multi-page `foliozero.artboard-deck/1.0` zine deck committed via AG-UI `foliozero.artboard.v1`.
     public var curatedArtboardDeck: ArtboardDeck?
+    /// Genuine sequential issue number allocated by `ProjectArchiveStore` (`1 -> No.001`, `2 -> No.002`).
+    public var issueNumber: Int?
     /// Last user edit timestamp for multi-project sorting.
     public var updatedAt: Date
+
+    public var formattedIssueNumber: String {
+        if let issueNumber, issueNumber > 0 {
+            return ProjectArchiveStore.formatIssueNumber(issueNumber)
+        }
+        return isBuiltInDemo ? "No.000" : "No.001"
+    }
 
     enum CodingKeys: String, CodingKey {
         case tripId, threadId, surfaceId, rootComponentId, title, narrativeAnchor, narrativeStyle, publishMode
@@ -237,7 +325,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         case lastAssistantSummary, lastReasoning, userConfirmedAudit, themePreference
         case serverBaseURL, activeRunId, monochromeAssets
         case userLockedCoverToken, userLockedClosingToken, frameLocalMetadata
-        case projectRevision, activeMomentsOrder, activeCarouselOrder, preferredAdaptiveArchetype, artboardDraft, curatedArtboardDocument, curatedArtboardDeck, updatedAt
+        case projectRevision, activeMomentsOrder, activeCarouselOrder, preferredAdaptiveArchetype, artboardDraft, curatedArtboardDocument, curatedArtboardDeck, issueNumber, updatedAt
     }
 
     public static let fallbackLoopbackServerURL = "http://127.0.0.1:8787"
@@ -305,6 +393,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         artboardDraft: RealPhotoArtboardDraft? = nil,
         curatedArtboardDocument: ArtboardDocument? = nil,
         curatedArtboardDeck: ArtboardDeck? = nil,
+        issueNumber: Int? = nil,
         updatedAt: Date = Date()
     ) {
         self.tripId = tripId
@@ -339,6 +428,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         self.artboardDraft = artboardDraft
         self.curatedArtboardDocument = curatedArtboardDocument
         self.curatedArtboardDeck = curatedArtboardDeck
+        self.issueNumber = issueNumber
         self.updatedAt = updatedAt
     }
 
@@ -376,6 +466,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         artboardDraft = try c.decodeIfPresent(RealPhotoArtboardDraft.self, forKey: .artboardDraft)
         curatedArtboardDocument = try c.decodeIfPresent(ArtboardDocument.self, forKey: .curatedArtboardDocument)
         curatedArtboardDeck = try c.decodeIfPresent(ArtboardDeck.self, forKey: .curatedArtboardDeck)
+        issueNumber = try c.decodeIfPresent(Int.self, forKey: .issueNumber)
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
 
@@ -812,10 +903,28 @@ extension SurfaceStore {
         }
     }
 
+    /// Allocates the next persistent sequential issue number (`No.001`, `No.002`...) in this store's archive directory.
+    public func allocateNextIssueNumber() -> Int {
+        let maxExisting = projectSummaries.compactMap(\.issueNumber).max() ?? 0
+        return ProjectArchiveStore.allocateNextIssueNumber(
+            in: storageURL.deletingLastPathComponent(),
+            minimumNext: maxExisting + 1
+        )
+    }
+
     public func persistToDisk() {
         // Read-only demo session, empty landing, or corrupted recovery state MUST NEVER overwrite user data on disk!
         guard !isReadOnlyDemoSession, !isViewingEmptyLanding, corruptedArchiveError == nil else {
             return
+        }
+        if !snapshot.isBuiltInDemo && snapshot.issueNumber == nil {
+            if let existingSummaryIssue = projectSummaries.first(where: { $0.projectId == snapshot.tripId })?.issueNumber,
+               existingSummaryIssue > 0
+            {
+                snapshot.issueNumber = existingSummaryIssue
+            } else {
+                snapshot.issueNumber = allocateNextIssueNumber()
+            }
         }
         snapshot.updatedAt = Date()
         let encoder = JSONEncoder()
@@ -885,6 +994,7 @@ extension SurfaceStore {
             publishMode: snapshot.publishMode,
             resolvedPageCount: resolvedPages,
             outputIdentity: currentIdentity,
+            issueNumber: snapshot.issueNumber,
             updatedAt: snapshot.updatedAt,
             isBuiltInDemo: false
         )

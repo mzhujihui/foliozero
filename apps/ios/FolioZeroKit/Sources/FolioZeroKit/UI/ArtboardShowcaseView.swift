@@ -1332,7 +1332,7 @@ public struct HonestFlagshipSampleDetailView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("返回展墙")
+                    .accessibilityLabel("返回书架")
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(sample.styleTag)
@@ -1375,7 +1375,7 @@ public struct HonestFlagshipSampleDetailView: View {
                                 .overlay(
                                     VStack(spacing: 10) {
                                         ProgressView().tint(palette.copperAccent)
-                                        Text("正在冲洗高清样片…")
+                                        Text("正在付印高清样片…")
                                             .font(FolioType.label)
                                             .foregroundStyle(palette.secondaryText)
                                     }

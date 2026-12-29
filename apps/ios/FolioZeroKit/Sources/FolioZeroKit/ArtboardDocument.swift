@@ -1088,11 +1088,11 @@ public enum ArtboardFilmLUT: String, Codable, Sendable, CaseIterable {
 
     public var displayName: String {
         switch self {
-        case .fujiClassicNeg, .fujiClean: return "富士负片"
-        case .kodakPortra400, .portraWarm: return "柯达暖阳"
-        case .cinema2383TealAmber, .kodakCinema: return "电影2383"
-        case .kinfolkAiryMist: return "日系清透"
-        case .ilfordHP5Darkroom: return "暗房银盐"
+        case .fujiClassicNeg, .fujiClean: return "零印 01 · 清负"
+        case .kodakPortra400, .portraWarm: return "零印 02 · 暖肤"
+        case .cinema2383TealAmber, .kodakCinema: return "零印 03 · 银盐"
+        case .kinfolkAiryMist: return "零印 04 · 雾白"
+        case .ilfordHP5Darkroom: return "零印 05 · 黑白"
         }
     }
 
@@ -1920,7 +1920,9 @@ public enum ArtboardFontRegistry {
             weights: [
                 .light: "STSongti-SC-Light",
                 .regular: "STSongti-SC-Regular",
-                .bold: "SourceHanSerifSC-Heavy",
+                .medium: "STSongti-SC-Regular",
+                .semibold: "STSongti-SC-Bold",
+                .bold: "STSongti-SC-Bold",
                 .black: "SourceHanSerifSC-Heavy",
             ],
             italicWeights: [:]
@@ -2265,11 +2267,11 @@ public enum ArtboardFontRegistry {
         switch family {
         case .SongtiSC:
             switch weight {
-            case .light: return ["STSongti-SC-Light", "SongtiSC-Light", "STSong", bundledChineseHeavySerifPostScriptName, "PingFangSC-Light"]
-            case .regular: return ["STSongti-SC-Regular", "SongtiSC-Regular", "STSong", bundledChineseHeavySerifPostScriptName, "PingFangSC-Regular"]
-            case .bold: return [bundledChineseHeavySerifPostScriptName, "STSongti-SC-Bold", "SongtiSC-Bold", "STSong", "PingFangSC-Semibold"]
-            case .black: return [bundledChineseHeavySerifPostScriptName, "STSongti-SC-Black", "SongtiSC-Black", "STSongti-SC-Bold", "PingFangSC-Semibold"]
-            default: return ["STSongti-SC-Regular", bundledChineseHeavySerifPostScriptName, "PingFangSC-Regular"]
+            case .light: return ["STSongti-SC-Light", "SongtiSC-Light", "HiraMinProN-W3", "STSong", "PingFangSC-Light"]
+            case .regular, .medium: return ["STSongti-SC-Regular", "SongtiSC-Regular", "HiraMinProN-W3", "STSong", "PingFangSC-Regular"]
+            case .semibold, .bold: return ["STSongti-SC-Bold", "SongtiSC-Bold", "HiraMinProN-W6", "STSongti-SC-Regular", bundledChineseHeavySerifPostScriptName, "PingFangSC-Medium"]
+            case .black: return ["STSongti-SC-Black", "STSongti-SC-Bold", bundledChineseHeavySerifPostScriptName, "HiraMinProN-W6", "PingFangSC-Semibold"]
+            default: return ["STSongti-SC-Regular", "HiraMinProN-W3", "PingFangSC-Regular"]
             }
         case .KaitiSC:
             switch weight {

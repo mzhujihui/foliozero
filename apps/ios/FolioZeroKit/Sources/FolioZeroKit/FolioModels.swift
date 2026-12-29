@@ -106,7 +106,9 @@ public enum PublishMode: String, Codable, Sendable, CaseIterable, Identifiable {
     }
 }
 
-/// Fourteen structurally distinct offline editorial & flagship美学 skeletons for the real-photo artboard.
+/// Eleven structurally distinct offline editorial skeletons managed behind the scenes by FolioZero.
+/// Legacy scene-novelty raw values (`dining_receipt`, `pet_journal`, `outing_ticket`) decode safely
+/// onto clean editorial skeletons so historical drafts never crash.
 public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable, Identifiable {
     case thisMoment = "this_moment"
     case coverBleed = "cover_bleed"
@@ -117,163 +119,178 @@ public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable
     case polaroidNote = "polaroid_note"
     case editorialDiptych = "editorial_diptych"
     case contactSheet = "contact_sheet"
-    case diningReceipt = "dining_receipt"
-    case petJournal = "pet_journal"
-    case outingTicket = "outing_ticket"
     case fromStart = "from_start"
     case magazinePage = "magazine_page"
 
     public var id: String { rawValue }
 
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self)) ?? ""
+        if let exact = RealPhotoArtboardLayoutKind(rawValue: raw) {
+            self = exact
+            return
+        }
+        switch raw {
+        case "dining_receipt":
+            self = .magazinePage
+        case "pet_journal":
+            self = .thisMoment
+        case "outing_ticket":
+            self = .fromStart
+        default:
+            self = .magazinePage
+        }
+    }
+
     public var displayTitle: String {
         switch self {
         case .thisMoment: return "这一刻"
-        case .coverBleed: return "满版封面"
-        case .atmosphericPlate: return "弥散光影"
-        case .colorField: return "色场对撞"
-        case .typologyGrid: return "标本陈列"
-        case .cinemaSequence: return "电影分镜"
-        case .polaroidNote: return "白边拍立得"
-        case .editorialDiptych: return "双联画册"
-        case .contactSheet: return "胶片印样"
-        case .diningReceipt: return "小票单"
-        case .petJournal: return "萌宠记"
-        case .outingTicket: return "打卡券"
-        case .fromStart: return "从头看"
-        case .magazinePage: return "美术馆白墙"
+        case .coverBleed: return "满幅封面"
+        case .atmosphericPlate: return "暗房相纸"
+        case .colorField: return "期色对撞"
+        case .typologyGrid: return "标本方阵"
+        case .cinemaSequence: return "银盐宽幅"
+        case .polaroidNote: return "白边印样"
+        case .editorialDiptych: return "双联对页"
+        case .contactSheet: return "接触印样"
+        case .fromStart: return "序幕长卷"
+        case .magazinePage: return "素棉书页"
         }
     }
 
     public var subtitle: String {
         switch self {
-        case .thisMoment: return "主角大画面 · 比例适配随拍 · 克制留白"
-        case .coverBleed: return "100% 满幅出血 · 浮动画中画贴片 · 三层中西刊头"
-        case .atmosphericPlate: return "主图高斯弥散光晕底 · 悬浮厚白边冲印相纸"
-        case .colorField: return "主图取色撞色场 · 跨缝破格咬合 · 纸纤维肌理"
-        case .typologyGrid: return "等大画廊标本方阵 · 居中紧裁 · 纯净白纸留白"
-        case .cinemaSequence: return "2.39:1 宽银幕叠帧 · 朱红电影光晕 · 电影微字幕"
-        case .polaroidNote: return "洁净白边冲印相纸 · 微倾错落 · 楷体边注"
-        case .editorialDiptych: return "非对称画册对页 · 大小尺度反差 · 呼吸负空间"
-        case .contactSheet: return "暗房深炭印样 · 比例底片条带 · 真实银盐颗粒"
-        case .diningReceipt: return "温润暖纸餐桌实录 · 比例适配副图 · 时刻微注"
-        case .petJournal: return "高占比毛孩子主角 · 洁净暖白纸 · 护脸防裁"
-        case .outingTicket: return "纪行单页排布 · 真实时间脉络 · 零废话注脚"
-        case .fromStart: return "按先后顺序展开 · 主角格放大停顿"
-        case .magazinePage: return "日系暖棉纸肌理 · 呼吸留白 · 三层中西刊头"
+        case .thisMoment: return "主图留白 · 简洁编目"
+        case .coverBleed: return "大画幅主图 · 底栏胶片索引"
+        case .atmosphericPlate: return "低饱和雾面纸 · 显影铜边注"
+        case .colorField: return "提取当期主色 · 破格构图"
+        case .typologyGrid: return "等距方阵 · 呼吸白边"
+        case .cinemaSequence: return "2.35:1 齐边宽银幕 · 电影字幕"
+        case .polaroidNote: return "暖白相纸 · 轻盈边注"
+        case .editorialDiptych: return "非对称双页 · 尺度反差"
+        case .contactSheet: return "深炭印样 · 银盐底片条"
+        case .fromStart: return "依时序展开 · 舒缓停顿"
+        case .magazinePage: return "暖棉纸肌理 · 克制呼吸留白"
         }
     }
 
     public var isSceneSpecialized: Bool {
-        switch self {
-        case .diningReceipt, .petJournal, .outingTicket:
-            return true
-        case .thisMoment, .coverBleed, .atmosphericPlate, .colorField, .typologyGrid, .cinemaSequence, .polaroidNote, .editorialDiptych, .contactSheet, .fromStart, .magazinePage:
-            return false
-        }
+        false
     }
 
     public var next: RealPhotoArtboardLayoutKind {
         let all = Self.allCases
-        guard let idx = all.firstIndex(of: self) else { return .thisMoment }
+        guard let idx = all.firstIndex(of: self) else { return .magazinePage }
         return all[(idx + 1) % all.count]
     }
 }
 
-/// Five flagship all-in-one visual style packs combining Film LUT + Layout Architecture + Tactile Paper/Darkroom Material + Typography.
-/// Drives both single-page poster switching and whole-book multi-page zine restyling in one tap.
+/// Three proprietary FolioZero paper & print editions defining a unified editorial voice.
+/// Historical raw values (`fuji_cover`, `atmospheric_plate`, `color_field_zine`,
+/// `wong_kar_wai_darkroom`, `kinfolk_cotton_book`) decode safely without losing user drafts.
 public enum FolioStylePack: String, Codable, Sendable, CaseIterable, Identifiable {
-    case fujiCover = "fuji_cover"
-    case atmosphericPlate = "atmospheric_plate"
-    case colorFieldZine = "color_field_zine"
-    case wongKarWaiDarkroom = "wong_kar_wai_darkroom"
-    case kinfolkCottonBook = "kinfolk_cotton_book"
+    case warmCotton = "warm_cotton"
+    case darkroomNoir = "darkroom_noir"
+    case silverScope = "silver_scope"
 
     public var id: String { rawValue }
 
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self)) ?? ""
+        if let exact = FolioStylePack(rawValue: raw) {
+            self = exact
+            return
+        }
+        switch raw {
+        case "fuji_cover", "kinfolk_cotton_book", "color_field_zine":
+            self = .warmCotton
+        case "atmospheric_plate":
+            self = .darkroomNoir
+        case "wong_kar_wai_darkroom":
+            self = .silverScope
+        default:
+            self = .warmCotton
+        }
+    }
+
     public var displayName: String {
         switch self {
-        case .fujiCover: return "富士封面刊"
-        case .atmosphericPlate: return "弥散光影集"
-        case .colorFieldZine: return "撞色独立志"
-        case .wongKarWaiDarkroom: return "王家卫暗房"
-        case .kinfolkCottonBook: return "日系棉纸册"
+        case .warmCotton: return "素棉日刊"
+        case .darkroomNoir: return "暗房黑刊"
+        case .silverScope: return "银盐宽幅"
         }
     }
 
     public var subtitle: String {
         switch self {
-        case .fujiCover: return "富士负片 · 满幅画中画 · 三层刊头"
-        case .atmosphericPlate: return "柯达暖阳 · 弥散光晕底 · 悬浮相纸"
-        case .colorFieldZine: return "富士负片 · 跨界撞色场 · 棉纸纤维"
-        case .wongKarWaiDarkroom: return "电影2383 · 宽银幕叠帧 · 朱红光晕"
-        case .kinfolkCottonBook: return "日系清透 · 暖棉纸压纹 · 呼吸留白"
+        case .warmCotton: return "暖棉纸压纹 · 呼吸留白 · 日间清负"
+        case .darkroomNoir: return "深炭雾面纸 · 显影铜编目 · 暗房显影"
+        case .silverScope: return "2.35:1 齐边宽银幕 · 电影字幕 · 银盐影调"
         }
     }
 
     public var primaryLayout: RealPhotoArtboardLayoutKind {
         switch self {
-        case .fujiCover: return .coverBleed
-        case .atmosphericPlate: return .atmosphericPlate
-        case .colorFieldZine: return .colorField
-        case .wongKarWaiDarkroom: return .cinemaSequence
-        case .kinfolkCottonBook: return .magazinePage
+        case .warmCotton: return .magazinePage
+        case .darkroomNoir: return .atmosphericPlate
+        case .silverScope: return .cinemaSequence
         }
     }
 
     public var filmLUT: ArtboardFilmLUT {
         switch self {
-        case .fujiCover: return .fujiClassicNeg
-        case .atmosphericPlate: return .kodakPortra400
-        case .colorFieldZine: return .fujiClassicNeg
-        case .wongKarWaiDarkroom: return .cinema2383TealAmber
-        case .kinfolkCottonBook: return .kinfolkAiryMist
+        case .warmCotton: return .fujiClassicNeg
+        case .darkroomNoir: return .kodakPortra400
+        case .silverScope: return .cinema2383TealAmber
         }
     }
 
     public var defaultLutIntensity: Double {
         switch self {
-        case .fujiCover: return 0.88
-        case .atmosphericPlate: return 0.88
-        case .colorFieldZine: return 0.88
-        case .wongKarWaiDarkroom: return 0.92
-        case .kinfolkCottonBook: return 0.86
+        case .warmCotton: return 0.86
+        case .darkroomNoir: return 0.88
+        case .silverScope: return 0.92
         }
     }
 
     public var defaultToneVariant: Int {
         switch self {
-        case .fujiCover: return 0
-        case .atmosphericPlate: return 0
-        case .colorFieldZine: return 0
-        case .wongKarWaiDarkroom: return 2
-        case .kinfolkCottonBook: return 0
+        case .warmCotton: return 0
+        case .darkroomNoir: return 2
+        case .silverScope: return 2
         }
     }
 
     public var isDarkBackdrop: Bool {
-        self == .wongKarWaiDarkroom
+        self == .darkroomNoir || self == .silverScope
     }
 
     public var next: FolioStylePack {
         let all = Self.allCases
-        guard let idx = all.firstIndex(of: self) else { return .fujiCover }
+        guard let idx = all.firstIndex(of: self) else { return .warmCotton }
         return all[(idx + 1) % all.count]
     }
 
     public static func inferred(from layout: RealPhotoArtboardLayoutKind) -> FolioStylePack {
         switch layout {
-        case .coverBleed, .thisMoment, .outingTicket, .fromStart:
-            return .fujiCover
-        case .atmosphericPlate, .polaroidNote, .petJournal, .diningReceipt:
-            return .atmosphericPlate
-        case .colorField:
-            return .colorFieldZine
         case .cinemaSequence, .contactSheet:
-            return .wongKarWaiDarkroom
-        case .magazinePage, .typologyGrid, .editorialDiptych:
-            return .kinfolkCottonBook
+            return .silverScope
+        case .atmosphericPlate:
+            return .darkroomNoir
+        case .magazinePage, .coverBleed, .colorField, .typologyGrid, .editorialDiptych, .polaroidNote, .thisMoment, .fromStart:
+            return .warmCotton
         }
     }
+}
+
+/// Multi-page zine export layout mode distinguishing 0px split carousel vs merged wide cross-spreads for chat sharing.
+public enum DeckShareLayoutMode: String, Codable, Sendable, Equatable {
+    /// Xiaohongshu / carousel mode: keeps every page as an individual 1200×1600 0px split plate.
+    case carouselSplit = "carousel_split"
+    /// WeChat / chat sharing mode: merges paired cross-spread left+right pages into one 2400×1600 wide spread image.
+    case spreadMerged = "spread_merged"
 }
 
 /// Local-only scene archetype inferred from `CollectionSceneBrief` (1,303-class Vision tags + pet/human boxes + sanitized OCR).
@@ -395,9 +412,21 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
     public var enableQuartzDateImprint: Bool?
     /// Per-photo user framing overrides keyed by assetToken (auto / fitWhole / customFocus).
     public var photoFramingByToken: [String: ArtboardPhotoFramingOverride]
+    /// Foreground whitespace density preference (`dense` 更满 / `balanced` 适中 / `airy` 更呼吸).
+    public var layoutDensity: ArtboardDensity?
+    /// Prefer vertical Chinese title placement when supported on the page.
+    public var preferVerticalTitle: Bool?
 
     public var isQuartzDateImprintEnabled: Bool {
         enableQuartzDateImprint ?? true
+    }
+
+    public var resolvedLayoutDensity: ArtboardDensity {
+        layoutDensity ?? .balanced
+    }
+
+    public var isVerticalTitlePreferred: Bool {
+        preferVerticalTitle ?? false
     }
 
     public func framingOverride(for token: String) -> ArtboardPhotoFramingOverride {
@@ -405,7 +434,7 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
     }
 
     public init(
-        layoutKind: RealPhotoArtboardLayoutKind = .thisMoment,
+        layoutKind: RealPhotoArtboardLayoutKind = .magazinePage,
         selectedTokens: [String] = [],
         notesByAssetToken: [String: String] = [:],
         customTitle: String? = nil,
@@ -417,7 +446,9 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
         filmLUTOverride: ArtboardFilmLUT? = nil,
         filmIntensityScale: Double? = nil,
         enableQuartzDateImprint: Bool? = nil,
-        photoFramingByToken: [String: ArtboardPhotoFramingOverride] = [:]
+        photoFramingByToken: [String: ArtboardPhotoFramingOverride] = [:],
+        layoutDensity: ArtboardDensity? = nil,
+        preferVerticalTitle: Bool? = nil
     ) {
         self.layoutKind = layoutKind
         self.selectedTokens = selectedTokens
@@ -432,15 +463,17 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
         self.filmIntensityScale = filmIntensityScale
         self.enableQuartzDateImprint = enableQuartzDateImprint
         self.photoFramingByToken = photoFramingByToken
+        self.layoutDensity = layoutDensity
+        self.preferVerticalTitle = preferVerticalTitle
     }
 
     private enum CodingKeys: String, CodingKey {
-        case layoutKind, selectedTokens, notesByAssetToken, customTitle, hideAutoTitle, customFootNote, useAsCarouselCover, toneVariantIndex, stylePack, filmLUTOverride, filmIntensityScale, enableQuartzDateImprint, photoFramingByToken
+        case layoutKind, selectedTokens, notesByAssetToken, customTitle, hideAutoTitle, customFootNote, useAsCarouselCover, toneVariantIndex, stylePack, filmLUTOverride, filmIntensityScale, enableQuartzDateImprint, photoFramingByToken, layoutDensity, preferVerticalTitle
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        layoutKind = try c.decodeIfPresent(RealPhotoArtboardLayoutKind.self, forKey: .layoutKind) ?? .thisMoment
+        layoutKind = try c.decodeIfPresent(RealPhotoArtboardLayoutKind.self, forKey: .layoutKind) ?? .magazinePage
         selectedTokens = try c.decodeIfPresent([String].self, forKey: .selectedTokens) ?? []
         notesByAssetToken = try c.decodeIfPresent([String: String].self, forKey: .notesByAssetToken) ?? [:]
         customTitle = try c.decodeIfPresent(String.self, forKey: .customTitle)
@@ -453,6 +486,8 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
         filmIntensityScale = try c.decodeIfPresent(Double.self, forKey: .filmIntensityScale)
         enableQuartzDateImprint = try c.decodeIfPresent(Bool.self, forKey: .enableQuartzDateImprint)
         photoFramingByToken = try c.decodeIfPresent([String: ArtboardPhotoFramingOverride].self, forKey: .photoFramingByToken) ?? [:]
+        layoutDensity = try c.decodeIfPresent(ArtboardDensity.self, forKey: .layoutDensity)
+        preferVerticalTitle = try c.decodeIfPresent(Bool.self, forKey: .preferVerticalTitle)
     }
 
     /// Deterministic compact signature for cache isolation & export identity verification.
@@ -468,6 +503,8 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
             .joined(separator: ";")
         let strengthStr = filmIntensityScale.map { String(format: "%.2f", $0) } ?? ""
         let quartzStr = isQuartzDateImprintEnabled ? "Q1" : "Q0"
+        let densityStr = resolvedLayoutDensity.rawValue
+        let verticalStr = isVerticalTitlePreferred ? "V1" : "V0"
         return [
             layoutKind.rawValue,
             selectedTokens.joined(separator: ","),
@@ -482,6 +519,8 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
             filmLUTOverride?.rawValue ?? "",
             strengthStr,
             quartzStr,
+            densityStr,
+            verticalStr,
         ].joined(separator: "|")
     }
 }
@@ -1226,6 +1265,10 @@ public struct FrameLocalMetadata: Codable, Sendable, Equatable {
     /// Local-only cached Vision face & pet boxes (top-left normalized 0...1) reused by the real-photo artboard solver.
     /// Never serialized into OutboundPrivacyPayload.
     public var detectedFaceBoxes: [ArtboardFaceBox]?
+    /// Local-only authentic EXIF 35mm-equivalent focal length in mm (never fabricated, never leaves device).
+    public var exifFocalLengthMm: Double?
+    /// Local-only authentic EXIF f-number aperture (e.g. 1.8, never fabricated, never leaves device).
+    public var exifAperture: Double?
 
     public init(
         capturedTimestamp: TimeInterval? = nil,
@@ -1240,7 +1283,9 @@ public struct FrameLocalMetadata: Codable, Sendable, Equatable {
         detectedFaceCount: Int? = nil,
         peopleCountBucket: PeopleCountBucket? = nil,
         sceneBrief: FrameSceneBrief? = nil,
-        detectedFaceBoxes: [ArtboardFaceBox]? = nil
+        detectedFaceBoxes: [ArtboardFaceBox]? = nil,
+        exifFocalLengthMm: Double? = nil,
+        exifAperture: Double? = nil
     ) {
         self.capturedTimestamp = capturedTimestamp
         self.hasReliableCaptureTime = hasReliableCaptureTime
@@ -1255,6 +1300,8 @@ public struct FrameLocalMetadata: Codable, Sendable, Equatable {
         self.peopleCountBucket = peopleCountBucket
         self.sceneBrief = sceneBrief
         self.detectedFaceBoxes = detectedFaceBoxes
+        self.exifFocalLengthMm = exifFocalLengthMm
+        self.exifAperture = exifAperture
     }
 
     public var capturedDate: Date? {

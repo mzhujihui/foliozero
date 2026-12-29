@@ -223,66 +223,96 @@ public protocol ArtboardDeckDirectorProvider: Sendable {
 // MARK: - Shared AG-UI Event Stream Envelope & Free-Form Primitive Synthesizer
 
 enum ArtboardAgUiEnvelopeBuilder {
-    static func parseRequestedLayout(from prompt: String?) -> (layout: RealPhotoArtboardLayoutKind?, toneVariant: Int?) {
+    struct ParsedOfflineDirective: Equatable {
+        let layout: RealPhotoArtboardLayoutKind?
+        let stylePack: FolioStylePack?
+        let toneVariant: Int?
+        let density: ArtboardDensity?
+        let preferVerticalTitle: Bool
+    }
+
+    static func parseRequestedLayout(from prompt: String?) -> ParsedOfflineDirective {
         guard let raw = prompt?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            return (nil, nil)
+            return ParsedOfflineDirective(layout: nil, stylePack: nil, toneVariant: nil, density: nil, preferVerticalTitle: false)
         }
         let lower = raw.lowercased()
-        let tone: Int? = {
-            if lower.contains("暗") || lower.contains("夜") || lower.contains("dark") || lower.contains("night") {
-                return 2
+        let preferVertical = lower.contains("竖排") || lower.contains("纵排") || lower.contains("vertical")
+        let density: ArtboardDensity? = {
+            if lower.contains("大留白") || lower.contains("留白") || lower.contains("呼吸") || lower.contains("airy") {
+                return .airy
             }
-            if lower.contains("冷") || lower.contains("棉纸") || lower.contains("cool") {
-                return 1
-            }
-            if lower.contains("暖") || lower.contains("宣纸") || lower.contains("warm") {
-                return 0
+            if lower.contains("更满") || lower.contains("满幅") || lower.contains("紧凑") || lower.contains("dense") {
+                return .dense
             }
             return nil
         }()
+        let stylePack: FolioStylePack? = {
+            if lower.contains("银盐") || lower.contains("宽幅") || lower.contains("宽银幕") || lower.contains("电影") || lower.contains("cinema") {
+                return .silverScope
+            }
+            if lower.contains("暗房") || lower.contains("黑刊") || lower.contains("darkroom") || lower.contains("noir") {
+                return .darkroomNoir
+            }
+            if lower.contains("素棉") || lower.contains("棉纸") || lower.contains("日刊") || lower.contains("warm") {
+                return .warmCotton
+            }
+            return nil
+        }()
+        let tone: Int? = {
+            if lower.contains("暗") || lower.contains("夜") || lower.contains("黑刊") || lower.contains("dark") || lower.contains("night") {
+                return 2
+            }
+            if lower.contains("冷") || lower.contains("矿石") || lower.contains("cool") {
+                return 1
+            }
+            if lower.contains("暖") || lower.contains("棉纸") || lower.contains("素棉") || lower.contains("warm") {
+                return 0
+            }
+            return stylePack?.defaultToneVariant
+        }()
         let layout: RealPhotoArtboardLayoutKind? = {
-            if lower.contains("色场") || lower.contains("色块") || lower.contains("撞色") || lower.contains("color") {
+            if lower.contains("色场") || lower.contains("期色") || lower.contains("撞色") || lower.contains("color") {
                 return .colorField
             }
             if lower.contains("标本") || lower.contains("方阵") || lower.contains("网格") || lower.contains("typology") {
                 return .typologyGrid
             }
-            if lower.contains("电影") || lower.contains("宽银幕") || lower.contains("cinema") || lower.contains("剧照") {
+            if lower.contains("电影") || lower.contains("宽银幕") || lower.contains("宽幅") || lower.contains("银盐") || lower.contains("cinema") || lower.contains("剧照") {
                 return .cinemaSequence
             }
-            if lower.contains("满版") || lower.contains("封面") || lower.contains("bleed") || lower.contains("cover") {
+            if lower.contains("满版") || lower.contains("满幅") || lower.contains("封面") || lower.contains("bleed") || lower.contains("cover") {
                 return .coverBleed
             }
             if lower.contains("白边") || lower.contains("polaroid") {
                 return .polaroidNote
             }
-            if lower.contains("双联") || lower.contains("画册") || lower.contains("对页") || lower.contains("diptych") {
+            if lower.contains("双联") || lower.contains("不对称") || lower.contains("对页") || lower.contains("diptych") {
                 return .editorialDiptych
             }
-            if lower.contains("印样") || lower.contains("胶片") || lower.contains("底片") || lower.contains("contact") {
+            if lower.contains("印样") || lower.contains("接触") || lower.contains("底片") || lower.contains("contact") {
                 return .contactSheet
             }
-            if lower.contains("小票") || lower.contains("receipt") || lower.contains("清单") {
-                return .diningReceipt
+            if lower.contains("暗房") || lower.contains("黑刊") {
+                return .atmosphericPlate
             }
-            if lower.contains("萌宠") || lower.contains("毛孩子") || lower.contains("拍立得") || lower.contains("pet") {
-                return .petJournal
-            }
-            if lower.contains("打卡") || lower.contains("票根") || lower.contains("副券") || lower.contains("ticket") {
-                return .outingTicket
-            }
-            if lower.contains("从头") || lower.contains("时间线") || lower.contains("分镜") {
+            if lower.contains("从头") || lower.contains("序幕") || lower.contains("时间线") || lower.contains("分镜") {
                 return .fromStart
             }
-            if lower.contains("白墙") || lower.contains("美术馆") || lower.contains("画刊") || lower.contains("杂志") || lower.contains("magazine") || lower.contains("gallery") {
+            if lower.contains("白墙") || lower.contains("素棉") || lower.contains("棉纸") || lower.contains("画刊") || lower.contains("杂志") || lower.contains("magazine") || lower.contains("gallery") {
                 return .magazinePage
             }
             if lower.contains("这一刻") || lower.contains("留白") || lower.contains("minimal") {
-                return .thisMoment
+                return .magazinePage
             }
-            return nil
+            return stylePack?.primaryLayout
         }()
-        return (layout, tone)
+        return ParsedOfflineDirective(
+            layout: layout,
+            stylePack: stylePack,
+            toneVariant: tone,
+            density: density,
+            preferVerticalTitle: preferVertical
+        )
     }
 
     /// Enforces locked hero ownership on any free-form LLM-generated `ArtboardDocument` so `userLockedCoverToken` is never hijacked,
@@ -891,15 +921,37 @@ public struct OfflineSceneBriefArtboardDirector: ArtboardDirectorProvider {
 
         var workingSnap = input.snapshot
         var draft = workingSnap.resolvedArtboardDraft()
-        draft.layoutKind = parsed.layout ?? detected.recommendedLayout
+        if let pack = parsed.stylePack {
+            draft.stylePack = pack
+        }
+        draft.layoutKind = parsed.layout ?? parsed.stylePack?.primaryLayout ?? detected.recommendedLayout
         if let tone = parsed.toneVariant {
             draft.toneVariantIndex = tone
+        }
+        if let density = parsed.density {
+            draft.layoutDensity = density
+        }
+        if parsed.preferVerticalTitle {
+            draft.preferVerticalTitle = true
+            if draft.customTitle == nil && (workingSnap.narrativeAnchor?.isEmpty ?? true) {
+                let candidates = RealPhotoArtboardEngine.generateFactualTitleCandidates(
+                    frames: workingSnap.eligibleFrames,
+                    heroFrame: workingSnap.eligibleFrames[0],
+                    localMetadata: workingSnap.frameLocalMetadata,
+                    authenticDate: nil,
+                    detectedScene: detected
+                )
+                draft.customTitle = candidates.first
+            }
         }
         workingSnap.artboardDraft = draft
 
         guard let built = RealPhotoArtboardEngine.buildArtboard(
             from: workingSnap,
             layoutOverride: draft.layoutKind,
+            stylePackOverride: parsed.stylePack,
+            densityOverride: parsed.density,
+            preferVerticalTitleOverride: parsed.preferVerticalTitle ? true : nil,
             ignoreCuratedDocument: true,
             assetStore: assetStore
         ) else {
@@ -907,8 +959,9 @@ public struct OfflineSceneBriefArtboardDirector: ArtboardDirectorProvider {
         }
 
         let topLabels = input.sceneBrief.topAggregatedLabels.prefix(3).map(\.identifier).joined(separator: ", ")
-        let reasoning = "本机离线无网兜底（0 字节外发）：聚合端侧标签 [\(topLabels)]，采用「\(built.layoutKind.displayTitle)」几何结构与「\(built.usedToneName)」纸感。"
-        let assistant = "已在本机无网模式下排好画报（连上大模型可解锁任意自由版式现画）。"
+        let verticalNote = parsed.preferVerticalTitle ? "（竖排标题已启用）" : ""
+        let reasoning = "本机离线编排（0 字节外发）：聚合端侧标签 [\(topLabels)]，采用「\(built.layoutKind.displayTitle)」版式与「\(built.usedToneName)」纸面\(verticalNote)。"
+        let assistant = "已在本机离线排好校样\(verticalNote)。"
 
         let wrapped = try ArtboardAgUiEnvelopeBuilder.wrapDocumentAsAgUiStream(
             snapshot: workingSnap,
@@ -1176,15 +1229,16 @@ public extension RealPhotoArtboardLayoutKind {
         switch raw {
         case "thisMoment": return .thisMoment
         case "coverBleed": return .coverBleed
+        case "atmosphericPlate": return .atmosphericPlate
         case "colorField": return .colorField
         case "typologyGrid": return .typologyGrid
         case "cinemaSequence": return .cinemaSequence
         case "polaroidNote": return .polaroidNote
         case "editorialDiptych": return .editorialDiptych
         case "contactSheet": return .contactSheet
-        case "diningReceipt": return .diningReceipt
-        case "petJournal": return .petJournal
-        case "outingTicket": return .outingTicket
+        case "diningReceipt": return .magazinePage
+        case "petJournal": return .thisMoment
+        case "outingTicket": return .fromStart
         case "fromStart": return .fromStart
         case "magazinePage": return .magazinePage
         default: return nil
@@ -1274,6 +1328,9 @@ public struct OfflineSceneBriefArtboardDeckDirector: ArtboardDeckDirectorProvide
             minimumPhotoCount: 1,
             toneVariantOverride: parsed.toneVariant,
             coverLayoutOverride: parsed.layout,
+            stylePackOverride: parsed.stylePack,
+            densityOverride: parsed.density,
+            preferVerticalTitleOverride: parsed.preferVerticalTitle ? true : nil,
             assetStore: assetStore
         ) else {
             throw ArtboardDirectorError.noEligibleFrames
@@ -1284,13 +1341,14 @@ public struct OfflineSceneBriefArtboardDeckDirector: ArtboardDeckDirectorProvide
             lockedHeroToken: input.snapshot.userLockedCoverToken,
             eligibleFrames: eligible
         )
-        let crossNote = builtDeck.crossSpreadPlacements.isEmpty ? "" : "（含跨页无缝出血拉页）"
+        let crossNote = builtDeck.crossSpreadPlacements.isEmpty ? "" : "（含跨页无缝拉页）"
+        let verticalNote = parsed.preferVerticalTitle ? "（竖排标题已启用）" : ""
         let wrapped = try ArtboardAgUiEnvelopeBuilder.wrapDeckAsAgUiStream(
             snapshot: input.snapshot,
             deck: enforced.deck,
             coverToken: enforced.coverToken,
-            reasoning: "本机无网多页画刊引擎（0 字节外发）：将 \(builtDeck.renderedPhotoCount)/\(min(RealPhotoArtboardEngine.offlineDeckMaxPhotoCount, eligible.count)) 帧编排为 \(builtDeck.deck.pages.count) 页起承转合画刊\(crossNote)，全本锁定 \(builtDeck.unifiedFilmLUT.rawValue) 胶片影调。",
-            assistantMessage: "已在本机离线排好 \(builtDeck.deck.pages.count) 页多页画刊\(crossNote)（全本统一胶片色调，原图 0 字节离开手机）。",
+            reasoning: "本机离线多页画刊引擎（0 字节外发）：将 \(builtDeck.renderedPhotoCount)/\(min(RealPhotoArtboardEngine.offlineDeckMaxPhotoCount, eligible.count)) 帧编排为 \(builtDeck.deck.pages.count) 页画刊\(crossNote)\(verticalNote)，全本统一 \(builtDeck.unifiedFilmLUT.displayName)。",
+            assistantMessage: "已在本机离线排好 \(builtDeck.deck.pages.count) 页画刊\(crossNote)\(verticalNote)（原图 0 字节离机）。",
             runIdPrefix: "run_offline_deck"
         )
         return ArtboardDirectorRunOutput(

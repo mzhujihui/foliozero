@@ -462,6 +462,7 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             headroomRatio: headroomRatio
         )
 
+        let optics = assetStore.authenticCameraOptics(for: assetToken)
         let metadata = FrameLocalMetadata(
             capturedTimestamp: captureDate?.timeIntervalSince1970,
             hasReliableCaptureTime: hasReliableCaptureTime,
@@ -475,7 +476,9 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             detectedFaceCount: visionOutput.detectedFaceCount,
             peopleCountBucket: peopleBucket,
             sceneBrief: sceneBrief,
-            detectedFaceBoxes: visionOutput.detectedFaceBoxes.isEmpty ? nil : visionOutput.detectedFaceBoxes
+            detectedFaceBoxes: visionOutput.detectedFaceBoxes.isEmpty ? nil : visionOutput.detectedFaceBoxes,
+            exifFocalLengthMm: optics.focalLengthMm,
+            exifAperture: optics.aperture
         )
 
         return (frame, metadata, visionOutput.featurePrint)

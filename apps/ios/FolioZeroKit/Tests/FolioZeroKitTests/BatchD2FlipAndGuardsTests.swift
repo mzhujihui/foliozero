@@ -109,7 +109,7 @@ final class BatchD2FlipAndGuardsTests: XCTestCase {
             title: "防重保存验证",
             publishMode: .artboardPoster,
             frames: frames,
-            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .fujiCover)
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
         )
         let posterBinding = env.store.currentExportBindingKey
         env.store.markExportSavedToPhotos(
@@ -174,7 +174,7 @@ final class BatchD2FlipAndGuardsTests: XCTestCase {
         )
         XCTAssertTrue(env.store.hasAlreadySavedCurrentExport())
 
-        env.store.setStylePack(.wongKarWaiDarkroom)
+        env.store.setStylePack(.silverScope)
         XCTAssertFalse(env.store.hasAlreadySavedCurrentExport(), "Changing style pack must allow re-saving")
     }
 
@@ -202,7 +202,7 @@ final class BatchD2FlipAndGuardsTests: XCTestCase {
             publishMode: .xiaohongshuCarousel,
             frames: frames,
             userLockedCoverToken: frames[0].assetToken,
-            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .fujiCover)
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
         )
         let baseDeck = try XCTUnwrap(
             RealPhotoArtboardEngine.buildOfflineNativeDeck(from: baseSnap, imageProvider: provider)
@@ -279,7 +279,7 @@ final class BatchD2FlipAndGuardsTests: XCTestCase {
             publishMode: .xiaohongshuCarousel,
             frames: frames,
             userLockedCoverToken: frames[0].assetToken,
-            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .fujiCover)
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
         )
         let fullProvider: (String) -> CGImage? = { tok in
             tok.hasSuffix("_2") ? wideCG : portraitCG
@@ -292,7 +292,7 @@ final class BatchD2FlipAndGuardsTests: XCTestCase {
 
         // 3A. Partial render cannot open flip; full strict render enables flip only when framing is off
         var guardState = DeckRenderRevisionGuard()
-        let gen1 = guardState.beginRender(signature: "sig_fuji_r1", pack: .fujiCover)
+        let gen1 = guardState.beginRender(signature: "sig_fuji_r1", pack: .warmCotton)
         XCTAssertTrue(guardState.commitPageCount(pageCount, signature: "sig_fuji_r1", generation: gen1))
 
         var availableIndices = Set<Int>()
@@ -342,14 +342,14 @@ final class BatchD2FlipAndGuardsTests: XCTestCase {
 
         // 3B. Missing photo on a page -> strict fails, relaxed fallback triggers, audit marks missing/attention,
         // and deck is strictly blocked from claiming deliverable or flip-ready!
-        let missingPageIndex = pageCount - 1
+        let missingPageIndex = deckResult.pageOutputs.lastIndex(where: { !$0.heroToken.isEmpty }) ?? (pageCount - 1)
         let missingToken = deckResult.pageOutputs[missingPageIndex].heroToken
         let brokenProvider: (String) -> CGImage? = { tok in
             if tok == missingToken { return nil }
             return tok.hasSuffix("_2") ? wideCG : portraitCG
         }
 
-        let gen2 = guardState.beginRender(signature: "sig_fuji_missing", pack: .fujiCover)
+        let gen2 = guardState.beginRender(signature: "sig_fuji_missing", pack: .warmCotton)
         XCTAssertTrue(guardState.pageAudits.isEmpty, "New render generation must immediately discard old page audits")
         XCTAssertTrue(guardState.commitPageCount(pageCount, signature: "sig_fuji_missing", generation: gen2))
 
@@ -394,7 +394,7 @@ final class BatchD2FlipAndGuardsTests: XCTestCase {
         )
 
         // 3C. Style pack / signature switch discards all previous audits immediately
-        _ = guardState.beginRender(signature: "sig_darkroom_r2", pack: .wongKarWaiDarkroom)
+        _ = guardState.beginRender(signature: "sig_darkroom_r2", pack: .silverScope)
         XCTAssertTrue(guardState.pageAudits.isEmpty)
         XCTAssertNil(guardState.committedPageCount)
         XCTAssertFalse(guardState.isWholeDeckDeliverable)
@@ -431,7 +431,7 @@ final class BatchD2FlipAndGuardsTests: XCTestCase {
             userLockedClosingToken: closingTok,
             artboardDraft: RealPhotoArtboardDraft(
                 layoutKind: .coverBleed,
-                stylePack: .fujiCover,
+                stylePack: .warmCotton,
                 photoFramingByToken: [focusTok: .customFocus(x: 0.30, y: 0.62)]
             )
         )

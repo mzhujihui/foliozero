@@ -95,7 +95,7 @@ final class BatchC2UserControlTests: XCTestCase {
             tripId: "c2_framing_test",
             publishMode: .artboardPoster,
             frames: [frame],
-            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .fujiCover)
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
         )
         let autoOut = try XCTUnwrap(RealPhotoArtboardEngine.buildArtboard(from: baseSnap, imageProvider: { _ in wideCG }))
         let autoPhoto = try XCTUnwrap(findPhotoNode(in: autoOut.document.nodes, token: heroToken))
@@ -178,7 +178,7 @@ final class BatchC2UserControlTests: XCTestCase {
             let pinnedClosing = frames[1].assetToken
             let framingTarget = frames[0].assetToken
 
-            var draft = RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .fujiCover)
+            var draft = RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
             draft.photoFramingByToken[framingTarget] = .fitWhole
             draft.photoFramingByToken[pinnedClosing] = .customFocus(x: 0.20, y: 0.78)
 
@@ -200,11 +200,13 @@ final class BatchC2UserControlTests: XCTestCase {
                 "Expected offline native deck for \(count) photos"
             )
             XCTAssertEqual(deckResult.pageOutputs.first?.heroToken, pinnedCover, "[\(count) photos] Cover lock must land on page 1")
-            XCTAssertEqual(deckResult.pageOutputs.last?.heroToken, pinnedClosing, "[\(count) photos] Closing lock must land on final page")
+            // Last photo page (right before minimalist Colophon) hosts the locked closing photo
+            let closingPhotoPage = try XCTUnwrap(deckResult.pageOutputs.last(where: { !$0.heroToken.isEmpty }))
+            XCTAssertEqual(closingPhotoPage.heroToken, pinnedClosing, "[\(count) photos] Closing lock must land on closing photo page")
             XCTAssertEqual(deckResult.droppedPhotoCount, 0, "[\(count) photos] Zero photos may be silently dropped")
 
-            // Closing photo framing override must propagate into final page node
-            let closingDoc = try XCTUnwrap(deckResult.pageOutputs.last?.document)
+            // Closing photo framing override must propagate into closing photo page node
+            let closingDoc = closingPhotoPage.document
             let closingPhoto = try XCTUnwrap(findPhotoNode(in: closingDoc.nodes, token: pinnedClosing))
             XCTAssertEqual(closingPhoto.focus?.x ?? -1, 0.20, accuracy: 0.01)
             XCTAssertEqual(closingPhoto.focus?.y ?? -1, 0.78, accuracy: 0.01)
@@ -259,7 +261,7 @@ final class BatchC2UserControlTests: XCTestCase {
             title: "周末街拍",
             publishMode: .xiaohongshuCarousel,
             frames: frames,
-            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .fujiCover)
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
         )
         initialSnap.projectRevision = 1
         store.snapshot = initialSnap
@@ -335,7 +337,7 @@ final class BatchC2UserControlTests: XCTestCase {
             XCTAssertFalse(title.contains("墨夜"), "Daylight no-EXIF title must never contain 墨夜: \(titles)")
         }
 
-        // True low-key night scene without EXIF should still honestly allow night wording
+        // True low-key night scene without EXIF should honestly allow night title candidate (while macro stays restrained FOLIO)
         let genuineNight = makeFrame(
             token: "asset://c2/genuine_night",
             aspectRatio: 1.5,
@@ -344,10 +346,13 @@ final class BatchC2UserControlTests: XCTestCase {
             toneProfile: ToneProfile(highlightRatio: 0.06, midtoneRatio: 0.22, shadowRatio: 0.72, keyMood: .lowKey),
             containsPortrait: false
         )
-        let nightMacro = RealPhotoArtboardEngine.editorialMacroAnchor(
+        let nightTitles = RealPhotoArtboardEngine.generateFactualTitleCandidates(
+            frames: [genuineNight],
+            heroFrame: genuineNight,
+            localMetadata: [:],
             authenticDate: nil,
-            heroFrame: genuineNight
+            detectedScene: RealPhotoArtboardEngine.detectScene(frames: [genuineNight], localMetadata: [:])
         )
-        XCTAssertEqual(nightMacro, "夜色")
+        XCTAssertTrue(nightTitles.contains(where: { $0.contains("夜色") }))
     }
 }

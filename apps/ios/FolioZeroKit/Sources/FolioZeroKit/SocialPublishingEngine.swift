@@ -995,66 +995,33 @@ public enum SocialCopyGenerator {
             return chapters.first?.title
         }()
 
-        // Built-in demo retains its authentic sample context without tool-manual phrasing
+        // Built-in demo: single restrained editorial voice
         if isDemo {
             let demoAnchor = anchor ?? BuiltInFixtures.defaultDemoTitle
-            switch style {
-            case .minimal:
-                if hasNight && hasGolden {
-                    return "\(demoAnchor)，从斜阳一直走到入夜，留了 \(count) 张喜欢的瞬间。"
-                }
-                return "\(demoAnchor)，慢慢走完一程，留下这 \(count) 张。"
-            case .atmosphere:
-                return count == 9 ? "\(demoAnchor)。九张刚好，剩下的留在记忆里。" : "\(demoAnchor)。光线刚好，不多说。"
-            case .whitespace:
-                return "今日份「\(demoAnchor)」已存好，\(count) 张都舍不得删。"
+            if hasNight && hasGolden {
+                return "\(demoAnchor)，从斜阳入夜，收此 \(count) 帧。"
             }
+            return count == 9 ? "\(demoAnchor)，九帧成页。" : "\(demoAnchor)，留此 \(count) 帧。"
         }
 
-        // User-imported photos: 100% factual (only authentic EXIF weekday/period, frame count, real mood, user title)
+        // User-imported photos: unified calm editor-in-chief voice (100% factual, zero social-media clichés)
+        _ = style
         let mood = sceneMoodHint(hasPortrait: hasPortrait, hasNight: hasNight, hasGolden: hasGolden)
-        switch style {
-        case .minimal: // 自然
-            if let anchor, let timeText {
-                return "\(timeText)的\(anchor)，留下这 \(count) 张。"
-            }
-            if let anchor {
-                if let mood { return "\(anchor)。\(mood)" }
-                return "\(anchor)，随手留下的 \(count) 个瞬间。"
-            }
-            if let timeText {
-                if let mood { return "\(timeText)随手拍的 \(count) 张。\(mood)" }
-                return "\(timeText)，顺手留下这 \(count) 张。"
-            }
-            if let mood {
-                return "随手留下的 \(count) 张。\(mood)"
-            }
-            return "最近存下来的 \(count) 个瞬间，翻出来再看一眼。"
-
-        case .atmosphere: // 克制
-            if let anchor, let timeText {
-                return "\(anchor) · \(timeText)。"
-            }
-            if let anchor {
-                return count == 9 ? "\(anchor)，九格记下。" : "\(anchor)，留此 \(count) 帧。"
-            }
-            if let timeText {
-                return count == 9 ? "\(timeText)，九张刚好。" : "\(timeText)，留此 \(count) 帧。"
-            }
-            return count == 9 ? "九格记下，刚好够看。" : "留这 \(count) 张，安静放好。"
-
-        case .whitespace: // 轻快
-            if let anchor, let timeText {
-                return "\(timeText)的小记｜\(anchor)，\(count) 张都好喜欢。"
-            }
-            if let anchor {
-                return "\(anchor)，攒够 \(count) 张发个小记。"
-            }
-            if let timeText {
-                return "\(timeText)的碎片凑齐 \(count) 张，存个档。"
-            }
-            return "翻相册攒出这 \(count) 张，今天份小记录。"
+        if let anchor, let timeText {
+            return "\(anchor) · \(timeText)，留此 \(count) 帧。"
         }
+        if let anchor {
+            if let mood { return "\(anchor)。\(mood)" }
+            return count == 9 ? "\(anchor)，九帧成页。" : "\(anchor)，留此 \(count) 帧。"
+        }
+        if let timeText {
+            if let mood { return "\(timeText)，收此 \(count) 帧。\(mood)" }
+            return count == 9 ? "\(timeText)，九帧成页。" : "\(timeText)，留此 \(count) 帧。"
+        }
+        if let mood {
+            return "收此 \(count) 帧。\(mood)"
+        }
+        return count == 9 ? "九帧成页，安静放好。" : "留此 \(count) 帧，本机付印。"
     }
 
     /// Single source of truth for carousel/multi-page copy framing across curated decks, offline native decks, and <5-photo slides.
@@ -1106,97 +1073,40 @@ public enum SocialCopyGenerator {
         let postTitle: String
         let body: String
 
+        _ = style
         if isDemo {
             let demoAnchor = anchor ?? "午后杉木与斜阳"
-            switch style {
-            case .minimal:
-                postTitle = verifiedPageCount.map { "\(demoAnchor)｜把这一程翻成 \($0) 页" } ?? "\(demoAnchor)｜这一程的多页画刊"
-                body = "沿着老街慢慢走完的一天，从午后的木檐光影走到入夜的灯笼。\n翻着这 \(count) 张照片，好像风又吹过一遍。"
-            case .atmosphere:
-                postTitle = verifiedPageCount.map { "\(demoAnchor) · \($0) 页小记" } ?? "\(demoAnchor) · 画刊小记"
-                body = "留白多一点，光影就慢下来了。\n这 \(count) 张，够记住这一天。"
-            case .whitespace:
-                postTitle = "攒了 \(count) 张「\(demoAnchor)」发个存档"
-                body = verifiedPageCount.map { "从白天逛到天黑，每张都舍不得删，干脆整理成 \($0) 页慢慢翻。" } ?? "从白天逛到天黑，每张都舍不得删，干脆整理成画刊慢慢翻。"
-            }
+            postTitle = verifiedPageCount.map { "\(demoAnchor) · \($0) 页" } ?? "\(demoAnchor) · 画刊"
+            body = "从午后的木檐光影走到入夜的灯火，收此 \(count) 帧，本机离线成册。"
         } else {
             let mood = sceneMoodHint(
                 hasPortrait: portraitCount > 0,
                 hasNight: nightCount > 0,
                 hasGolden: goldenCount > 0
             )
-            switch style {
-            case .minimal: // 自然
-                if let anchor, let timeLabel {
-                    postTitle = "\(timeLabel)的\(anchor)"
-                } else if let anchor {
-                    postTitle = "\(anchor)｜这 \(count) 个瞬间"
-                } else if let timeLabel {
-                    postTitle = "\(timeLabel)随手记"
-                } else {
-                    postTitle = "最近喜欢的 \(count) 张照片"
-                }
-                var lines: [String] = []
-                if let timeLabel {
-                    if let pages = verifiedPageCount {
-                        lines.append("\(timeLabel)拍的一组照片，整理出这 \(count) 张，翻成 \(pages) 页留个档。")
-                    } else {
-                        lines.append("\(timeLabel)拍的一组照片，整理出这 \(count) 张，收成画刊留个档。")
-                    }
-                } else {
-                    if let pages = verifiedPageCount {
-                        lines.append("翻了翻相册，把这 \(count) 张喜欢的瞬间收成 \(pages) 页。")
-                    } else {
-                        lines.append("翻了翻相册，把这 \(count) 张喜欢的瞬间收成一本画刊。")
-                    }
-                }
-                if let mood {
-                    lines.append(mood)
-                }
-                body = lines.joined(separator: "\n")
-
-            case .atmosphere: // 克制
-                if let anchor {
-                    postTitle = verifiedPageCount.map { "\(anchor) · \($0) 页" } ?? "\(anchor) · 画刊"
-                } else if let timeLabel {
-                    postTitle = "\(timeLabel) · 留此 \(count) 帧"
-                } else {
-                    postTitle = "留此 \(count) 帧"
-                }
-                var lines: [String] = []
-                if let authentic {
-                    lines.append("\(authentic.monthDay)，\(authentic.weekday)\(authentic.period)。")
-                }
-                lines.append(mood ?? "安静放好这 \(count) 张，不多解释。")
-                body = lines.joined(separator: "\n")
-
-            case .whitespace: // 轻快
-                if let anchor {
-                    postTitle = "存个档｜\(anchor)的 \(count) 张碎片"
-                } else if let timeLabel {
-                    postTitle = "\(timeLabel)的生活碎片（\(count)P）"
-                } else {
-                    postTitle = "今日份相册存档（\(count) 张）"
-                }
-                var lines: [String] = []
-                if let timeLabel {
-                    if let pages = verifiedPageCount {
-                        lines.append("\(timeLabel)攒下来的 \(count) 张，每张都挺喜欢，凑成 \(pages) 页刚好够翻。")
-                    } else {
-                        lines.append("\(timeLabel)攒下来的 \(count) 张，每张都挺喜欢，整理成画刊刚好够翻。")
-                    }
-                } else {
-                    if let pages = verifiedPageCount {
-                        lines.append("挑了 \(count) 张舍不得沉底的照片，拼成 \(pages) 页发出来透透气。")
-                    } else {
-                        lines.append("挑了 \(count) 张舍不得沉底的照片，收成画刊发出来透透气。")
-                    }
-                }
-                if let mood {
-                    lines.append(mood)
-                }
-                body = lines.joined(separator: "\n")
+            if let anchor {
+                postTitle = verifiedPageCount.map { "\(anchor) · \($0) 页" } ?? "\(anchor) · 画刊"
+            } else if let timeLabel {
+                postTitle = "\(timeLabel) · 留此 \(count) 帧"
+            } else {
+                postTitle = "留此 \(count) 帧"
             }
+            var lines: [String] = []
+            if let authentic {
+                if let pages = verifiedPageCount {
+                    lines.append("\(authentic.monthDay)，\(authentic.weekday)\(authentic.period)，收录 \(count) 帧成册 \(pages) 页。")
+                } else {
+                    lines.append("\(authentic.monthDay)，\(authentic.weekday)\(authentic.period)，收录 \(count) 帧。")
+                }
+            } else if let pages = verifiedPageCount {
+                lines.append("收录 \(count) 帧，成册 \(pages) 页。")
+            } else {
+                lines.append("收录 \(count) 帧，安静放好。")
+            }
+            if let mood {
+                lines.append(mood)
+            }
+            body = lines.joined(separator: "\n")
         }
 
         var tags: [String]

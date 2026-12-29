@@ -244,7 +244,9 @@ final class SurfaceStoreTests: XCTestCase {
                 frames: store.snapshot.frames
             )
         }
-        XCTAssertEqual(Set(copies).count, 3)
+        // Step 1: unified single calm editor-in-chief voice
+        XCTAssertEqual(Set(copies).count, 1)
+        XCTAssertFalse(copies.first?.contains("今日份") ?? true)
 
         // Render all 9 saliency-cropped 1:1 tiles + 3x3 composite board
         let export = try DarkroomRenderer.shared.exportMomentsGridBatch(

@@ -21,7 +21,7 @@ import UIKit
 ///   when any referenced asset is missing or replaced.
 /// - Incorporates `renderVersion` and `ArtboardFontRegistry.fontGeneration` so font loads automatically roll generation.
 public struct FolioOutputIdentity: Equatable, Hashable, Sendable {
-    public static let currentRenderVersion: String = "w1-v1"
+    public static let currentRenderVersion: String = "step1-v1"
     public static let defaultCoverEncodingVersion: Int = 1
 
     public let projectId: String
@@ -93,6 +93,9 @@ public struct FolioOutputIdentity: Equatable, Hashable, Sendable {
             parts.append("lutS=nil")
         }
         parts.append("qDate=\(draft.isQuartzDateImprintEnabled ? 1 : 0)")
+        parts.append("density=\(draft.resolvedLayoutDensity.rawValue)")
+        parts.append("vTitle=\(draft.isVerticalTitlePreferred ? 1 : 0)")
+        parts.append("issue=\(snapshot.issueNumber ?? 0)")
         parts.append("selToks=\(draft.selectedTokens.joined(separator: ","))")
 
         // Sorted dictionaries: notes & framing overrides
