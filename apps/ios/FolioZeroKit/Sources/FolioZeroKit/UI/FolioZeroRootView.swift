@@ -109,6 +109,8 @@ public struct FolioZeroRootView: View {
     @State var pendingLongFormOverflowProjectId: String? = nil
     @State var pendingLongFormOverflowMessage: String = ""
     @State var sharePayload: SharePayloadItem?
+    @State var readyRevealVideoURL: URL? = nil
+    @State var readyRevealVideoBinding: ExportBindingKey? = nil
     @State var copyStyleIndex: Int = 0
     @State var copiedCaptionRecently: Bool = false
 
@@ -657,6 +659,8 @@ public struct FolioZeroRootView: View {
         .onChange(of: store.currentProjectRevision) { _, _ in
             showCompletionCard = false
             copiedCaptionRecently = false
+            readyRevealVideoURL = nil
+            readyRevealVideoBinding = nil
             store.invalidateTransientExportState()
         }
         .onChange(of: store.snapshot.publishMode) { _, _ in
@@ -670,6 +674,8 @@ public struct FolioZeroRootView: View {
             deckFlipEntryState = .hidden
             flipPreviewRequestToken = nil
             showCompletionCard = false
+            readyRevealVideoURL = nil
+            readyRevealVideoBinding = nil
             store.invalidateTransientExportState()
         }
         .onChange(of: store.snapshot.tripId) { _, _ in
@@ -679,6 +685,8 @@ public struct FolioZeroRootView: View {
             deckFlipEntryState = .hidden
             cachedPackThumbnails = [:]
             copiedCaptionRecently = false
+            readyRevealVideoURL = nil
+            readyRevealVideoBinding = nil
             store.invalidateTransientExportState()
         }
         .onChange(of: activeDialTab) { _, newTab in

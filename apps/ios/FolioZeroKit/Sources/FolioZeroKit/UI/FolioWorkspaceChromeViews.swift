@@ -388,6 +388,16 @@ extension FolioZeroRootView {
                             onTriggerDirectShareWithMode: { mode in
                                 handleDialDirectShareTap(deckShareMode: mode)
                             },
+                            onTriggerRevealVideoExport: {
+                                triggerRevealVideoExport()
+                            },
+                            onTriggerSaveRevealVideoToPhotos: {
+                                triggerSaveReadyRevealVideoToPhotos()
+                            },
+                            onTriggerPrintPDFExport: {
+                                triggerPrintPDFExport()
+                            },
+                            readyRevealVideoURL: (readyRevealVideoBinding == store.currentExportBindingKey) ? readyRevealVideoURL : nil,
                             onTriggerRepeatSave: {
                                 shouldAutoShareAfterSave = false
                                 triggerShutterAndSave(forceRepeatWrite: true)

@@ -133,6 +133,10 @@ public struct FolioDialRail: View {
     public let onTriggerSaveAndShare: () -> Void
     public let onTriggerDirectShare: () -> Void
     public let onTriggerDirectShareWithMode: ((DeckShareLayoutMode) -> Void)?
+    public let onTriggerRevealVideoExport: (() -> Void)?
+    public let onTriggerSaveRevealVideoToPhotos: (() -> Void)?
+    public let onTriggerPrintPDFExport: (() -> Void)?
+    public let readyRevealVideoURL: URL?
     public let onTriggerRepeatSave: () -> Void
     public let onRetryExport: () -> Void
     public let onOpenShareSheet: () -> Void
@@ -196,6 +200,10 @@ public struct FolioDialRail: View {
         onTriggerSaveAndShare: @escaping () -> Void,
         onTriggerDirectShare: @escaping () -> Void = {},
         onTriggerDirectShareWithMode: ((DeckShareLayoutMode) -> Void)? = nil,
+        onTriggerRevealVideoExport: (() -> Void)? = nil,
+        onTriggerSaveRevealVideoToPhotos: (() -> Void)? = nil,
+        onTriggerPrintPDFExport: (() -> Void)? = nil,
+        readyRevealVideoURL: URL? = nil,
         onTriggerRepeatSave: @escaping () -> Void,
         onRetryExport: @escaping () -> Void = {},
         onOpenShareSheet: @escaping () -> Void,
@@ -237,6 +245,10 @@ public struct FolioDialRail: View {
         self.onTriggerSaveAndShare = onTriggerSaveAndShare
         self.onTriggerDirectShare = onTriggerDirectShare
         self.onTriggerDirectShareWithMode = onTriggerDirectShareWithMode
+        self.onTriggerRevealVideoExport = onTriggerRevealVideoExport
+        self.onTriggerSaveRevealVideoToPhotos = onTriggerSaveRevealVideoToPhotos
+        self.onTriggerPrintPDFExport = onTriggerPrintPDFExport
+        self.readyRevealVideoURL = readyRevealVideoURL
         self.onTriggerRepeatSave = onTriggerRepeatSave
         self.onRetryExport = onRetryExport
         self.onOpenShareSheet = onOpenShareSheet
@@ -1597,93 +1609,147 @@ public struct FolioDialRail: View {
                             .stroke(palette.border, lineWidth: hairline)
                     )
                 }
+            } else if store.isReadOnlyDemoSession {
+                Button {
+                    onTriggerSaveAndShare()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "photo.badge.plus")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(exportActionTitle)
+                            .font(FolioType.bodySemibold)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .background(palette.primaryButtonBg)
+                    .foregroundStyle(palette.primaryButtonFg)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(isSavingExport)
+                .accessibilityIdentifier("dial_export_save_share_button")
             } else {
-                HStack(spacing: 8) {
-                    Button {
-                        onTriggerSaveAndShare()
-                    } label: {
-                        HStack(spacing: 6) {
-                            if isSavingExport {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(palette.primaryButtonFg)
-                            } else {
-                                Image(systemName: "arrow.down.to.line.compact")
-                                    .font(.system(size: 13, weight: .semibold))
-                            }
-                            Text(isSavingExport ? exportProgressMessage : exportActionTitle)
-                                .font(FolioType.bodySemibold)
-                                .monospacedDigit()
+                // Step 3: Restrained 4-Endpoint Editorial Publishing Matrix (WeChat Spread · XHS Split · 4s Reveal MP4 · A5 Bleed PDF)
+                VStack(alignment: .leading, spacing: 8) {
+                    if let videoURL = readyRevealVideoURL,
+                       FileManager.default.fileExists(atPath: videoURL.path)
+                    {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(palette.copperAccent)
+                            Text("4 秒翻书短片已就绪")
+                                .font(FolioType.labelSemibold)
+                                .foregroundStyle(palette.primaryText)
                                 .lineLimit(1)
+                            Spacer(minLength: 4)
+                            if let saveVideo = onTriggerSaveRevealVideoToPhotos {
+                                Button("存相册") {
+                                    saveVideo()
+                                }
+                                .font(FolioType.micro)
+                                .foregroundStyle(palette.copperAccent)
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 28)
+                                .background(palette.copperFill)
+                                .clipShape(Capsule())
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("dial_export_video_save_photos")
+                            }
+                            if let exportVideo = onTriggerRevealVideoExport {
+                                Button("分享") {
+                                    exportVideo()
+                                }
+                                .font(FolioType.micro)
+                                .foregroundStyle(palette.primaryText)
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 28)
+                                .background(palette.surface)
+                                .clipShape(Capsule())
+                                .overlay(Capsule().stroke(palette.border, lineWidth: hairline))
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("dial_export_video_reshare")
+                            }
                         }
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                        .background(palette.primaryButtonBg)
-                        .foregroundStyle(palette.primaryButtonFg)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(palette.copperFill.opacity(0.62))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(palette.copperStroke, lineWidth: hairline)
+                        )
                     }
-                    .buttonStyle(.plain)
-                    .disabled(isSavingExport)
-                    .accessibilityIdentifier("dial_export_save_share_button")
 
-                    if !store.isReadOnlyDemoSession {
-                        if store.snapshot.publishMode == .xiaohongshuCarousel, let shareWithMode = onTriggerDirectShareWithMode {
-                            Menu {
-                                Button {
-                                    shareWithMode(.spreadMerged)
-                                } label: {
-                                    Label("微信 / 聊天整图（跨页不拆半）", systemImage: "rectangle.split.2x1.fill")
-                                }
-                                Button {
-                                    shareWithMode(.carouselSplit)
-                                } label: {
-                                    Label("小红书 / 轮播图（逐页 0px 拆页）", systemImage: "rectangle.portrait.on.rectangle.portrait")
-                                }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "square.and.arrow.up")
-                                        .font(.system(size: 13, weight: .semibold))
-                                    Text("分享")
-                                        .font(FolioType.labelSemibold)
-                                        .lineLimit(1)
-                                }
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 48)
-                                .background(palette.surface)
-                                .foregroundStyle(palette.primaryText)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .stroke(palette.border, lineWidth: hairline)
-                                )
+                    let isCarousel = (store.snapshot.publishMode == .xiaohongshuCarousel)
+                    let pageSubtitle: String = {
+                        if isCarousel {
+                            if let total = resolvedMultiPageTotal, total > 0 {
+                                return "\(total) 页 0px 拆页 · 存相册"
                             }
-                            .disabled(isSavingExport)
-                            .accessibilityIdentifier("dial_export_direct_share_button")
-                        } else {
-                            Button {
+                            return "逐页 0px 拆页 · 存相册"
+                        }
+                        switch store.snapshot.publishMode {
+                        case .artboardPoster: return "1 张高清画报 · 存相册"
+                        case .momentsGrid: return "\(max(1, store.snapshot.plannedMomentsCells().count)) 张九宫格 · 存相册"
+                        case .longFormZine: return "1 张成品长图 · 存相册"
+                        case .xiaohongshuCarousel: return "逐页 0px 拆页 · 存相册"
+                        }
+                    }()
+
+                    LazyVGrid(
+                        columns: [
+                            GridItem(.flexible(), spacing: 8),
+                            GridItem(.flexible(), spacing: 8),
+                        ],
+                        spacing: 8
+                    ) {
+                        publishEndpointTile(
+                            title: isCarousel ? "微信跨页整图" : "直接分享成片",
+                            subtitle: isCarousel ? "跨页不拆半 · 2400px" : "Display P3 · 系统分享",
+                            iconName: isCarousel ? "rectangle.split.2x1" : "square.and.arrow.up",
+                            emphasized: false,
+                            identifier: "dial_export_direct_share_button"
+                        ) {
+                            if isCarousel, let shareWithMode = onTriggerDirectShareWithMode {
+                                shareWithMode(.spreadMerged)
+                            } else {
                                 onTriggerDirectShare()
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "square.and.arrow.up")
-                                        .font(.system(size: 13, weight: .semibold))
-                                    Text("直接分享")
-                                        .font(FolioType.labelSemibold)
-                                        .lineLimit(1)
-                                }
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 48)
-                                .background(palette.surface)
-                                .foregroundStyle(palette.primaryText)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .stroke(palette.border, lineWidth: hairline)
-                                )
                             }
-                            .buttonStyle(.plain)
-                            .disabled(isSavingExport)
-                            .accessibilityIdentifier("dial_export_direct_share_button")
+                        }
+
+                        publishEndpointTile(
+                            title: isCarousel ? "小红书无缝拆页" : "存到系统相册",
+                            subtitle: pageSubtitle,
+                            iconName: isCarousel ? "rectangle.portrait.on.rectangle.portrait" : "arrow.down.to.line.compact",
+                            emphasized: true,
+                            identifier: "dial_export_save_share_button"
+                        ) {
+                            onTriggerSaveAndShare()
+                        }
+
+                        publishEndpointTile(
+                            title: "4 秒翻书短片",
+                            subtitle: "9:16 竖屏 · 离线 MP4",
+                            iconName: "film",
+                            emphasized: false,
+                            identifier: "dial_export_reveal_video_button"
+                        ) {
+                            onTriggerRevealVideoExport?()
+                        }
+
+                        publishEndpointTile(
+                            title: "A5 印刷 PDF",
+                            subtitle: "300dpi · +3mm 出血",
+                            iconName: "doc.richtext",
+                            emphasized: false,
+                            identifier: "dial_export_print_pdf_button"
+                        ) {
+                            onTriggerPrintPDFExport?()
                         }
                     }
+                    .disabled(isSavingExport)
+                    .opacity(isSavingExport ? 0.60 : 1.0)
                 }
             }
 
@@ -1745,6 +1811,56 @@ public struct FolioDialRail: View {
         .padding(.horizontal, 14)
         .padding(.top, 8)
         .padding(.bottom, 10)
+    }
+
+    private func publishEndpointTile(
+        title: String,
+        subtitle: String,
+        iconName: String,
+        emphasized: Bool,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            FolioHaptics.trigger(.detent)
+            action()
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Image(systemName: iconName)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(emphasized ? palette.primaryButtonFg : palette.copperAccent)
+                    Text(title)
+                        .font(FolioType.labelSemibold)
+                        .foregroundStyle(emphasized ? palette.primaryButtonFg : palette.primaryText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.86)
+                    Spacer(minLength: 0)
+                }
+
+                Text(subtitle)
+                    .font(FolioType.micro)
+                    .monospacedDigit()
+                    .foregroundStyle(
+                        emphasized
+                            ? palette.primaryButtonFg.opacity(0.76)
+                            : palette.secondaryText
+                    )
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.84)
+            }
+            .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9)
+            .background(emphasized ? palette.primaryButtonBg : palette.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(emphasized ? Color.clear : palette.border, lineWidth: hairline)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
     }
 
     private var exportUnitLabel: String {

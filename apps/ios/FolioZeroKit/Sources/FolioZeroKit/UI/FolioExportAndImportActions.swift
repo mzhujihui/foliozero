@@ -153,6 +153,148 @@ extension FolioZeroRootView {
         }
     }
 
+    /// Exports a 4.2s 1080×1920 H.264 darkroom reveal & book-flip MP4 offline, then opens the system share sheet
+    /// and exposes a one-tap save-to-Photos action in the export panel.
+    func triggerRevealVideoExport() {
+        guard !isSavingExport, !isImportInProgress, !store.snapshot.eligibleFrames.isEmpty else { return }
+        if Date() < importReturnGuardUntil { return }
+        if store.isReadOnlyDemoSession {
+            openPhotoPicker(createNewProject: true)
+            return
+        }
+
+        // Reuse verified ready MP4 for the exact same revision if still on disk
+        if readyRevealVideoBinding == store.currentExportBindingKey,
+           let cachedURL = readyRevealVideoURL,
+           FileManager.default.fileExists(atPath: cachedURL.path)
+        {
+            sharePayload = SharePayloadItem(fileURLs: [cachedURL])
+            return
+        }
+
+        let (taskID, binding) = store.beginExportTask()
+        isSavingExport = true
+        exportProgressMessage = "正在离线冲洗 4 秒翻书短片…"
+        let snap = store.snapshot
+
+        Task.detached(priority: .userInitiated) {
+            await FolioRenderScheduler.shared.pausePrefetch(reason: .exporting)
+            defer {
+                Task { await FolioRenderScheduler.shared.resumePrefetch(reason: .exporting) }
+            }
+            do {
+                let result = try await FolioRevealVideoExporter.exportRevealVideo(from: snap)
+                await MainActor.run {
+                    self.isSavingExport = false
+                    guard self.store.activeExportTaskID == taskID,
+                          binding == self.store.currentExportBindingKey
+                    else { return }
+                    self.readyRevealVideoURL = result.fileURL
+                    self.readyRevealVideoBinding = binding
+                    FolioHaptics.trigger(.shutter)
+                    self.sharePayload = SharePayloadItem(fileURLs: [result.fileURL])
+                }
+            } catch {
+                await MainActor.run {
+                    self.isSavingExport = false
+                    self.store.recordExportFailure(
+                        forTaskID: taskID,
+                        message: error.localizedDescription,
+                        clearPendingBundle: false
+                    )
+                    FolioHaptics.notifyError()
+                }
+            }
+        }
+    }
+
+    /// Saves the already-rendered 4-second reveal MP4 directly into the system Photos library.
+    func triggerSaveReadyRevealVideoToPhotos() {
+        guard !isSavingExport,
+              readyRevealVideoBinding == store.currentExportBindingKey,
+              let videoURL = readyRevealVideoURL,
+              FileManager.default.fileExists(atPath: videoURL.path)
+        else {
+            triggerRevealVideoExport()
+            return
+        }
+
+        let (taskID, binding) = store.beginExportTask()
+        isSavingExport = true
+        exportProgressMessage = "正在存入 4 秒短片到相册…"
+
+        BatchPhotoKitSaver.saveVideo(
+            fileURL: videoURL,
+            onDenied: {
+                isSavingExport = false
+                store.recordExportPermissionOutcome(forTaskID: taskID, denied: true, restrictedMessage: nil)
+                FolioHaptics.notifyError()
+            },
+            onRestricted: { msg in
+                isSavingExport = false
+                store.recordExportPermissionOutcome(forTaskID: taskID, denied: false, restrictedMessage: msg)
+                FolioHaptics.notifyError()
+            },
+            onComplete: { res in
+                isSavingExport = false
+                guard store.activeExportTaskID == taskID,
+                      binding == store.currentExportBindingKey
+                else { return }
+                switch res {
+                case .success:
+                    FolioHaptics.trigger(.shutter)
+                    presentToast("4 秒翻书短片已存入相册")
+                case .failure(let err):
+                    store.recordExportFailure(forTaskID: taskID, message: err.localizedDescription, clearPendingBundle: false)
+                    FolioHaptics.notifyError()
+                }
+            }
+        )
+    }
+
+    /// Exports an offline print-ready A5 PDF (148×210mm TrimBox + 3mm bleed -> 154×216mm MediaBox, 300dpi) and opens system share.
+    func triggerPrintPDFExport() {
+        guard !isSavingExport, !isImportInProgress, !store.snapshot.eligibleFrames.isEmpty else { return }
+        if Date() < importReturnGuardUntil { return }
+        if store.isReadOnlyDemoSession {
+            openPhotoPicker(createNewProject: true)
+            return
+        }
+
+        let (taskID, binding) = store.beginExportTask()
+        isSavingExport = true
+        exportProgressMessage = "正在排版 A5 印刷 PDF（300dpi）…"
+        let snap = store.snapshot
+
+        Task.detached(priority: .userInitiated) {
+            await FolioRenderScheduler.shared.pausePrefetch(reason: .exporting)
+            defer {
+                Task { await FolioRenderScheduler.shared.resumePrefetch(reason: .exporting) }
+            }
+            do {
+                let result = try FolioPrintPDFExporter.exportA5PrintPDF(from: snap)
+                await MainActor.run {
+                    self.isSavingExport = false
+                    guard self.store.activeExportTaskID == taskID,
+                          binding == self.store.currentExportBindingKey
+                    else { return }
+                    FolioHaptics.trigger(.shutter)
+                    self.sharePayload = SharePayloadItem(fileURLs: [result.fileURL])
+                }
+            } catch {
+                await MainActor.run {
+                    self.isSavingExport = false
+                    self.store.recordExportFailure(
+                        forTaskID: taskID,
+                        message: error.localizedDescription,
+                        clearPendingBundle: false
+                    )
+                    FolioHaptics.notifyError()
+                }
+            }
+        }
+    }
+
     func triggerDirectSaveForCurrentMode(forceRepeatWrite: Bool) {
         guard !isSavingExport, !isImportInProgress, !store.snapshot.eligibleFrames.isEmpty else { return }
         let decision = store.saveExportDecision(forceRepeatWrite: forceRepeatWrite)
@@ -1709,6 +1851,57 @@ enum BatchPhotoKitSaver {
                 } else {
                     onComplete(.failure(error ?? NSError(domain: "FolioZero", code: 3, userInfo: [
                         NSLocalizedDescriptionKey: "写入系统相册失败，请重试或改用直接分享。",
+                    ])))
+                }
+            }
+        }
+    }
+
+    static func saveVideo(
+        fileURL: URL,
+        onDenied: @escaping () -> Void,
+        onRestricted: @escaping (String) -> Void,
+        onComplete: @escaping (Result<Void, Error>) -> Void
+    ) {
+        let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        switch status {
+        case .authorized, .limited:
+            writeVideo(fileURL: fileURL, onComplete: onComplete)
+        case .notDetermined:
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { next in
+                Task { @MainActor in
+                    if next == .authorized || next == .limited {
+                        writeVideo(fileURL: fileURL, onComplete: onComplete)
+                    } else if next == .restricted {
+                        onRestricted("系统限制写入相册，可直接点「分享」保存或发给朋友。")
+                    } else {
+                        onDenied()
+                    }
+                }
+            }
+        case .denied:
+            onDenied()
+        case .restricted:
+            onRestricted("系统限制写入相册，可直接点「分享」保存或发给朋友。")
+        @unknown default:
+            onComplete(.failure(NSError(domain: "FolioZero", code: 4, userInfo: [
+                NSLocalizedDescriptionKey: "当前无法写入相册，可直接点「分享」。",
+            ])))
+        }
+    }
+
+    private static func writeVideo(fileURL: URL, onComplete: @escaping (Result<Void, Error>) -> Void) {
+        PHPhotoLibrary.shared().performChanges({
+            let req = PHAssetCreationRequest.forAsset()
+            req.creationDate = Date()
+            req.addResource(with: .video, fileURL: fileURL, options: nil)
+        }) { success, error in
+            Task { @MainActor in
+                if success {
+                    onComplete(.success(()))
+                } else {
+                    onComplete(.failure(error ?? NSError(domain: "FolioZero", code: 5, userInfo: [
+                        NSLocalizedDescriptionKey: "写入短视频到系统相册失败，请重试或改用直接分享。",
                     ])))
                 }
             }
