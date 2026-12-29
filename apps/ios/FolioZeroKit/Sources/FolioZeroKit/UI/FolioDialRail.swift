@@ -1792,19 +1792,21 @@ public struct FolioDialRail: View {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 6) {
                         photoActionButton(
-                            title: isPinned ? "松主角" : "钉主角",
+                            title: isPinned ? "取消钉选" : "钉主角",
                             icon: isPinned ? "pin.slash.fill" : "pin.fill",
                             highlighted: isPinned
                         ) {
                             if isPinned {
+                                FolioHaptics.trigger(.detent)
                                 store.unpinArtboardHero()
-                                onShowToast("已松开主角小钉")
+                                onShowToast("已取消钉选，恢复自动选片")
                             } else {
                                 FolioHaptics.trigger(.detent)
                                 store.pinArtboardHero(assetToken: token)
-                                onShowToast("已钉住为主角")
+                                onShowToast("已钉选为本刊主角")
                             }
                         }
+                        .accessibilityIdentifier("photo_context_pin_hero_button")
 
                         photoActionButton(
                             title: "换一张",

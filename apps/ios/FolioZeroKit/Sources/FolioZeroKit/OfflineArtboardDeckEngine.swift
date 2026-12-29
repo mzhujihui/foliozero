@@ -42,11 +42,108 @@ public struct CrossSpreadPlacement: Sendable, Equatable {
     }
 }
 
+/// Honest coarse scene domain for narrative chapter clustering (prevents mashing street scenes with food plates).
+public enum NarrativeSceneDomain: String, Sendable, Equatable, Hashable {
+    case outdoorStreet
+    case outdoorNature
+    case dining
+    case indoor
+    case portrait
+    case pet
+    case nightUrban
+    case general
+
+    /// Concise 2-char verifiable topic word for chapter corner badges (nil when weak signal).
+    public var shortTopicWord: String? {
+        switch self {
+        case .outdoorStreet: return "街景"
+        case .outdoorNature: return "自然"
+        case .dining: return "食记"
+        case .indoor: return "室内"
+        case .portrait: return "人像"
+        case .pet: return "毛孩"
+        case .nightUrban: return "夜色"
+        case .general: return nil
+        }
+    }
+
+    /// Clean bookshelf/deck summary label (never appends redundant photo counts).
+    public var conciseDeckTitle: String? {
+        switch self {
+        case .outdoorStreet: return "日光街景"
+        case .outdoorNature: return "自然拾光"
+        case .dining: return "餐桌小记"
+        case .indoor: return "室内光影"
+        case .portrait: return "人像留影"
+        case .pet: return "毛孩日常"
+        case .nightUrban: return "夜色留影"
+        case .general: return nil
+        }
+    }
+
+    /// Natural narrative arc order when EXIF timestamps are unavailable.
+    public var narrativeOrderRank: Int {
+        switch self {
+        case .outdoorStreet: return 0
+        case .outdoorNature: return 1
+        case .portrait: return 2
+        case .pet: return 3
+        case .indoor: return 4
+        case .dining: return 5
+        case .general: return 6
+        case .nightUrban: return 7
+        }
+    }
+
+    /// True when mixing two domains on the same multi-photo interior page would feel jarring.
+    public func isHardIncompatible(with other: NarrativeSceneDomain) -> Bool {
+        if self == other { return false }
+        let pair: Set<NarrativeSceneDomain> = [self, other]
+        if pair.contains(.dining) && (pair.contains(.outdoorStreet) || pair.contains(.outdoorNature) || pair.contains(.pet)) {
+            return true
+        }
+        if pair.contains(.nightUrban) && (pair.contains(.outdoorStreet) || pair.contains(.outdoorNature)) {
+            return true
+        }
+        if pair.contains(.indoor) && (pair.contains(.outdoorStreet) || pair.contains(.outdoorNature)) {
+            return true
+        }
+        return false
+    }
+}
+
+/// A real narrative chapter clustered by authentic EXIF capture time gaps and visual scene domain.
+public struct DeckNarrativeChapter: Sendable, Equatable {
+    public let index: Int
+    public let timePart: String?
+    public let sceneDomain: NarrativeSceneDomain
+    public let badgeTitle: String
+    public let frames: [SemanticFrame]
+    public let hasReliableTime: Bool
+
+    public init(
+        index: Int,
+        timePart: String?,
+        sceneDomain: NarrativeSceneDomain,
+        badgeTitle: String,
+        frames: [SemanticFrame],
+        hasReliableTime: Bool
+    ) {
+        self.index = index
+        self.timePart = timePart
+        self.sceneDomain = sceneDomain
+        self.badgeTitle = badgeTitle
+        self.frames = frames
+        self.hasReliableTime = hasReliableTime
+    }
+}
+
 public struct OfflineArtboardDeckResult: Sendable {
     public let deck: ArtboardDeck
     public let pageOutputs: [RealPhotoArtboardOutput]
     public let pageLayouts: [RealPhotoArtboardLayoutKind]
     public let crossSpreadPlacements: [CrossSpreadPlacement]
+    public let narrativeChapters: [DeckNarrativeChapter]
     public let unifiedFilmLUT: ArtboardFilmLUT
     public let usedToneName: String
     public let eligiblePhotoCount: Int
@@ -1629,11 +1726,17 @@ extension RealPhotoArtboardEngine {
                 pages: [built.document],
                 post: buildOfflineDeckPost(title: deckTitle, pageCount: 1, date: deckAuthenticDate)
             )
+            let singleChapters = buildNarrativeChapters(
+                frames: deckFrames,
+                localMetadata: snapshot.frameLocalMetadata,
+                heroToken: heroFrame.assetToken
+            )
             return OfflineArtboardDeckResult(
                 deck: deck,
                 pageOutputs: [built],
                 pageLayouts: [coverLayout],
                 crossSpreadPlacements: [],
+                narrativeChapters: singleChapters,
                 unifiedFilmLUT: unifiedFilmStock.lut,
                 usedToneName: built.usedToneName,
                 eligiblePhotoCount: allEligible.count,
@@ -1642,7 +1745,14 @@ extension RealPhotoArtboardEngine {
             )
         }
 
-        // 6. Pick Finale frame (honoring userLockedClosingToken!) & Cross-Spread Seamless Bleed candidate
+        // 6. Cluster frames into authentic Time + Scene Narrative Chapters BEFORE selecting Finale & slicing interior pages!
+        let narrativeChapters = buildNarrativeChapters(
+            frames: deckFrames,
+            localMetadata: snapshot.frameLocalMetadata,
+            heroToken: heroFrame.assetToken
+        )
+
+        // Pick Finale frame (pinned closing always wins; otherwise follow natural chronological & chapter emotional closing!)
         let nonHeroFrames = deckFrames.filter { $0.assetToken != heroFrame.assetToken }
 
         let pinnedClosingFrame: SemanticFrame? = {
@@ -1669,33 +1779,40 @@ extension RealPhotoArtboardEngine {
             })
         }()
 
-        // Pick Finale frame (pinned closing always wins; otherwise prefer quiet last/calm frame distinct from hero & cross-spread)
-        let finaleCandidates = nonHeroFrames.filter { $0.assetToken != crossSpreadCandidate?.assetToken }
         let finaleFrame: SemanticFrame = {
             if let pinnedClosingFrame {
                 return pinnedClosingFrame
             }
-            if let lastCalm = finaleCandidates.last {
-                // Prefer a crisp non-blurred closing image from the second half of the sequence
-                let tailPool = Array(finaleCandidates.suffix(max(1, finaleCandidates.count / 2)))
-                return tailPool.max(by: {
-                    let s0 = $0.aestheticsScore * 0.55 + $0.sharpnessScore * 0.45
-                    let s1 = $1.aestheticsScore * 0.55 + $1.sharpnessScore * 0.45
+            // Prefer closing cleanly within the FINAL narrative chapter's natural time & mood arc!
+            if let closingChapter = narrativeChapters.last(where: { ch in
+                ch.frames.contains { $0.assetToken != heroFrame.assetToken && $0.assetToken != crossSpreadCandidate?.assetToken }
+            }) {
+                let chapterCandidates = closingChapter.frames.filter {
+                    $0.assetToken != heroFrame.assetToken && $0.assetToken != crossSpreadCandidate?.assetToken
+                }
+                if chapterCandidates.count == 1 {
+                    return chapterCandidates[0]
+                }
+                // Favor later frames in the final chapter with steady sharpness/aesthetics so closing stays faithful to the arc
+                let tailCount = max(1, (chapterCandidates.count + 1) / 2)
+                let tail = Array(chapterCandidates.suffix(tailCount))
+                return tail.enumerated().max(by: { lhs, rhs in
+                    let recency0 = Double(lhs.offset + 1) / Double(max(1, tail.count))
+                    let recency1 = Double(rhs.offset + 1) / Double(max(1, tail.count))
+                    let s0 = lhs.element.aestheticsScore * 0.46 + lhs.element.sharpnessScore * 0.34 + recency0 * 0.20
+                    let s1 = rhs.element.aestheticsScore * 0.46 + rhs.element.sharpnessScore * 0.34 + recency1 * 0.20
                     return s0 < s1
-                }) ?? lastCalm
+                })?.element ?? chapterCandidates.last!
             }
-            return nonHeroFrames.last!
+            let fallback = nonHeroFrames.filter { $0.assetToken != crossSpreadCandidate?.assetToken }
+            return fallback.last ?? nonHeroFrames.last!
         }()
 
-        let middleRegularFrames = nonHeroFrames.filter {
-            $0.assetToken != finaleFrame.assetToken && $0.assetToken != crossSpreadCandidate?.assetToken
-        }
-
-        // 7. Plan 起承转合 page specs (3...9 pages, zero dropped photos, zero adjacent layout repeats!)
+        // 7. Plan chapter-respecting 起承转合 pages (3...9 pages, zero dropped photos, zero cross-scene mashing, zero adjacent repeats!)
         let plannedPages = planDeckPages(
             heroFrame: heroFrame,
             coverLayout: coverLayout,
-            middleRegularFrames: middleRegularFrames,
+            chapters: narrativeChapters,
             crossSpreadFrame: crossSpreadCandidate,
             finaleFrame: finaleFrame,
             fingerprint: fingerprint
@@ -1869,7 +1986,25 @@ extension RealPhotoArtboardEngine {
                 switch plan.kind {
                 case .cover: return coverTitle
                 case .finale, .colophon: return nil
-                default: return (pageIdx == chapterTitlePageIndex) ? chapterTitle : nil
+                default:
+                    guard pageIdx == chapterTitlePageIndex, let candidate = chapterTitle else { return nil }
+                    // Never slap a night title onto a daytime/non-night chapter!
+                    if candidate.contains("夜") && plan.chapterDomain != .nightUrban {
+                        return nil
+                    }
+                    return candidate
+                }
+            }()
+
+            let pageIssueLabel: String = {
+                switch plan.kind {
+                case .cover:
+                    return issueLabel
+                default:
+                    if narrativeChapters.count >= 2, let badge = plan.chapterBadge, !badge.isEmpty {
+                        return badge
+                    }
+                    return issueLabel
                 }
             }()
 
@@ -1890,7 +2025,7 @@ extension RealPhotoArtboardEngine {
                 heroMatte: plan.kind == .cover ? coverMatte : emptyMatte,
                 layoutDensity: effectiveDensity,
                 preferVerticalTitle: effectiveVerticalTitle,
-                issueLabel: issueLabel
+                issueLabel: pageIssueLabel
             )
 
             let built: BuiltLayout
@@ -2172,6 +2307,7 @@ extension RealPhotoArtboardEngine {
             pageOutputs: pageOutputs,
             pageLayouts: pageLayouts,
             crossSpreadPlacements: crossPlacements,
+            narrativeChapters: narrativeChapters,
             unifiedFilmLUT: unifiedFilmStock.lut,
             usedToneName: unifiedBasePalette.name,
             eligiblePhotoCount: allEligible.count,
@@ -2180,7 +2316,328 @@ extension RealPhotoArtboardEngine {
         )
     }
 
-    // MARK: - 起承转合 Page Planning State Machine (3–9 Pages, 0 Drops, 0 Adjacent Repeats)
+    // MARK: - Authentic Time + Scene Narrative Chapter Clustering
+
+    private static let narrativeDiningTokens: Set<String> = [
+        "food", "dish", "meal", "cuisine", "plate", "bowl", "meat", "steak", "beef", "pork",
+        "chicken", "seafood", "fish", "sushi", "ramen", "noodle", "soup", "hotpot", "hot_pot",
+        "barbecue", "grill", "skewer", "roast", "fries", "french_fries", "potato", "mashed_potato",
+        "vegetable", "broccoli", "spinach", "salad", "pizza", "burger", "sandwich", "pasta", "rice",
+        "bread", "pastry", "bakery", "dessert", "cake", "ice_cream", "coffee", "latte", "espresso",
+        "cappuccino", "tea", "matcha", "drink", "beverage", "wine", "beer", "cocktail", "cup", "mug",
+        "tableware", "utensil", "fork", "knife", "spoon", "chopsticks", "condiment", "sauce", "dip",
+        "prepared_food", "fast_food", "snack", "baked_goods", "breakfast", "lunch", "dinner",
+    ]
+
+    private static let narrativeOutdoorContextTokens: Set<String> = [
+        "outdoor", "exterior", "sky", "blue_sky", "cloud", "clouds", "tree", "trees", "foliage",
+        "street", "road", "sidewalk", "alley", "plaza", "park", "garden", "beach", "ocean", "sea",
+        "sunlight", "daytime", "pavement", "asphalt",
+    ]
+
+    private static let narrativeOutdoorStreetTokens: Set<String> = [
+        "street", "road", "sidewalk", "alley", "avenue", "crosswalk", "traffic", "traffic_light",
+        "car", "automobile", "vehicle", "truck", "bus", "tram", "train", "bicycle", "motorcycle",
+        "motorsport", "race_car", "rally", "building", "architecture", "facade", "skyscraper",
+        "tower", "bridge", "plaza", "square", "city", "urban", "town", "downtown", "signage",
+        "sign", "billboard", "storefront", "awning", "fence", "pavement", "asphalt", "parking",
+        "tent", "canopy", "pedestrian", "exterior",
+    ]
+
+    private static let narrativeOutdoorNatureTokens: Set<String> = [
+        "ocean", "sea", "beach", "seashore", "coast", "shore", "wave", "lake", "river", "pond",
+        "waterfall", "mountain", "hill", "valley", "cliff", "forest", "woods", "meadow", "grass",
+        "lawn", "park", "garden", "flower", "blossom", "sunset", "sunrise", "horizon", "island",
+        "harbor", "boat", "canoe", "surf", "sand",
+    ]
+
+    private static let narrativeIndoorTokens: Set<String> = [
+        "indoor", "interior", "room", "dining_room", "living_room", "bedroom", "kitchen",
+        "hallway", "lobby", "museum", "gallery", "exhibition", "auditorium", "theater",
+        "library", "bookstore", "office", "classroom", "shop", "store", "ceiling", "staircase",
+    ]
+
+    /// Classifies a single frame into an honest coarse narrative domain using Vision taxonomy + lighting + real EXIF time.
+    public static func classifyNarrativeSceneDomain(
+        for frame: SemanticFrame,
+        metadata: FrameLocalMetadata?
+    ) -> NarrativeSceneDomain {
+        let captureDate: Date? = (metadata?.hasReliableCaptureTime == true) ? metadata?.capturedDate : nil
+        let exifHour: Int? = captureDate.map { Calendar(identifier: .gregorian).component(.hour, from: $0) }
+        let isReliableDaytime = exifHour.map { $0 >= 7 && $0 < 18 } ?? false
+        let isReliableNight = exifHour.map { $0 >= 20 || $0 < 5 } ?? false
+
+        // Weighted tag table (prefers real confidence scores from VNClassifyImageRequest when present)
+        var tagWeights: [String: Double] = [:]
+        if let classified = metadata?.classifiedTags, !classified.isEmpty {
+            for t in classified where t.confidence >= 0.15 {
+                let id = t.identifier.lowercased().replacingOccurrences(of: " ", with: "_")
+                tagWeights[id] = max(tagWeights[id] ?? 0, t.confidence)
+            }
+        }
+        for rawTag in frame.semanticTags {
+            let id = rawTag.lowercased().replacingOccurrences(of: " ", with: "_")
+            tagWeights[id] = max(tagWeights[id] ?? 0, 0.55)
+        }
+
+        func score(for vocab: Set<String>) -> Double {
+            var sum = 0.0
+            for (tag, conf) in tagWeights {
+                let parts = tag.split(separator: "_").map(String.init)
+                if vocab.contains(tag) || parts.contains(where: { vocab.contains($0) }) {
+                    sum += conf
+                }
+            }
+            return sum
+        }
+
+        let diningScore = score(for: narrativeDiningTokens)
+        let outdoorContextScore = score(for: narrativeOutdoorContextTokens)
+        let streetScore = score(for: narrativeOutdoorStreetTokens)
+        let natureScore = score(for: narrativeOutdoorNatureTokens)
+        let indoorScore = score(for: narrativeIndoorTokens)
+
+        let hasPetBox = (metadata?.detectedFaceBoxes ?? []).contains { $0.kind == .pet }
+        let isCrowd = (metadata?.peopleCountBucket == .crowd) || ((metadata?.detectedFaceCount ?? 0) >= 5)
+        if (hasPetBox || frame.containsPet == true) && !isCrowd && diningScore < 0.70 {
+            return .pet
+        }
+
+        // True night scenes: never misclassify daytime EXIF or bright sunlit scenes as night.
+        let isGenuineNight = !isReliableDaytime
+            && (isGenuinelyNightLightFrame(frame) || (isReliableNight && frame.sceneCategory == .nightScene))
+        if isGenuineNight {
+            // Night dinner close-ups still stay cleanly separated as `.dining` (with "夜晚" timePart!)
+            if diningScore >= 0.65 && diningScore > streetScore * 1.4 {
+                return .dining
+            }
+            return .nightUrban
+        }
+
+        // Dining / food close-ups vs outdoor streets/plazas (outdoor cafe tables with sky/trees/pavement stay outdoor!)
+        let isClearlyOutdoorScene = (outdoorContextScore >= 0.55 && diningScore < outdoorContextScore * 1.35)
+        if !isClearlyOutdoorScene && diningScore >= 0.45 && diningScore >= streetScore * 1.10 {
+            return .dining
+        }
+
+        // Primary portrait
+        if (frame.containsPortrait == true || frame.sceneCategory == .portrait) && diningScore < 0.80 {
+            return .portrait
+        }
+
+        // Outdoor nature vs outdoor street
+        if natureScore >= 0.55 && natureScore > streetScore * 1.15 {
+            return .outdoorNature
+        }
+        if streetScore >= 0.40 && streetScore >= indoorScore {
+            return .outdoorStreet
+        }
+
+        // Non-dining indoor spaces (blocked when clear outdoor sky/trees/street context dominates)
+        if outdoorContextScore < 0.40 && (frame.sceneCategory == .indoor || indoorScore >= 0.45) {
+            return .indoor
+        }
+
+        if natureScore >= 0.35 || frame.sceneCategory == .goldenHour {
+            return .outdoorNature
+        }
+        if streetScore >= 0.25 || outdoorContextScore >= 0.45 {
+            return .outdoorStreet
+        }
+        return .general
+    }
+
+    private static func honestTimePart(for date: Date, calendar: Calendar) -> String {
+        let hour = calendar.component(.hour, from: date)
+        switch hour {
+        case 5..<9: return "清晨"
+        case 9..<12: return "上午"
+        case 12..<14: return "午间"
+        case 14..<17: return "午后"
+        case 17..<20: return "傍晚"
+        default: return "夜晚"
+        }
+    }
+
+    /// Clusters deck frames into authentic narrative chapters using real EXIF capture time gaps (>2h / cross-day / day-to-night)
+    /// AND visual scene domains, so incompatible scenes (e.g. daytime street vs close-up food) never mash onto one page.
+    public static func buildNarrativeChapters(
+        frames: [SemanticFrame],
+        localMetadata: [String: FrameLocalMetadata],
+        heroToken: String? = nil,
+        calendar: Calendar = Calendar(identifier: .gregorian)
+    ) -> [DeckNarrativeChapter] {
+        guard !frames.isEmpty else { return [] }
+
+        struct TaggedItem {
+            let frame: SemanticFrame
+            let originalIndex: Int
+            let date: Date?
+            let domain: NarrativeSceneDomain
+        }
+
+        let tagged: [TaggedItem] = frames.enumerated().map { idx, frame in
+            let meta = localMetadata[frame.assetToken]
+            let date: Date? = (meta?.hasReliableCaptureTime == true) ? meta?.capturedDate : nil
+            let domain = classifyNarrativeSceneDomain(for: frame, metadata: meta)
+            return TaggedItem(frame: frame, originalIndex: idx, date: date, domain: domain)
+        }
+
+        // Step A: Real EXIF time segmentation (NEVER fabricates timestamps!)
+        let timedItems = tagged.filter { $0.date != nil }.sorted { lhs, rhs in
+            if lhs.date! != rhs.date! { return lhs.date! < rhs.date! }
+            return lhs.originalIndex < rhs.originalIndex
+        }
+        let untimedItems = tagged.filter { $0.date == nil }
+
+        struct TimeSegment {
+            let items: [TaggedItem]
+            let hasReliableTime: Bool
+        }
+
+        var timeSegments: [TimeSegment] = []
+        if !timedItems.isEmpty {
+            var current: [TaggedItem] = [timedItems[0]]
+            for item in timedItems.dropFirst() {
+                let prev = current.last!
+                let prevDate = prev.date!
+                let currDate = item.date!
+                let gap = currDate.timeIntervalSince(prevDate)
+                let sameDay = calendar.isDate(prevDate, inSameDayAs: currDate)
+                let prevHour = calendar.component(.hour, from: prevDate)
+                let currHour = calendar.component(.hour, from: currDate)
+                let crossedDayToNight = (prevHour < 17 && currHour >= 19 && gap >= 45 * 60)
+                let crossedMorningToAfternoon = (prevHour < 12 && currHour >= 14 && gap >= 90 * 60)
+                if !sameDay || gap > 2 * 3600 || crossedDayToNight || crossedMorningToAfternoon {
+                    timeSegments.append(TimeSegment(items: current, hasReliableTime: true))
+                    current = [item]
+                } else {
+                    current.append(item)
+                }
+            }
+            timeSegments.append(TimeSegment(items: current, hasReliableTime: true))
+        }
+        if !untimedItems.isEmpty {
+            timeSegments.append(TimeSegment(items: untimedItems, hasReliableTime: false))
+        }
+
+        // Step B: Scene domain clustering inside each time segment
+        struct RawChapter {
+            let items: [TaggedItem]
+            let domain: NarrativeSceneDomain
+            let hasReliableTime: Bool
+        }
+
+        var rawChapters: [RawChapter] = []
+        for seg in timeSegments {
+            let distinctConcreteDomains = Set(seg.items.map(\.domain).filter { $0 != .general })
+            if distinctConcreteDomains.count <= 1 {
+                let dom = distinctConcreteDomains.first ?? .general
+                rawChapters.append(RawChapter(items: seg.items, domain: dom, hasReliableTime: seg.hasReliableTime))
+                continue
+            }
+
+            // Group concrete domains; attach any `.general` items to their closest neighbor's concrete domain
+            var byDomain: [NarrativeSceneDomain: [TaggedItem]] = [:]
+            for item in seg.items where item.domain != .general {
+                byDomain[item.domain, default: []].append(item)
+            }
+            for item in seg.items where item.domain == .general {
+                let nearest = seg.items
+                    .filter { $0.domain != .general }
+                    .min(by: { abs($0.originalIndex - item.originalIndex) < abs($1.originalIndex - item.originalIndex) })
+                let targetDom = nearest?.domain ?? distinctConcreteDomains.first!
+                byDomain[targetDom, default: []].append(item)
+            }
+
+            // Order scene clusters naturally:
+            // - Timed segments: earliest capture timestamp first (pure chronological 起承转合!)
+            // - Untimed segments: pinned/selected Hero's domain opens Chapter 1, remaining follow natural narrative arc
+            var orderedDomains = Array(byDomain.keys)
+            if seg.hasReliableTime {
+                orderedDomains.sort { d0, d1 in
+                    let t0 = byDomain[d0]?.compactMap(\.date).min() ?? .distantFuture
+                    let t1 = byDomain[d1]?.compactMap(\.date).min() ?? .distantFuture
+                    if t0 != t1 { return t0 < t1 }
+                    return d0.narrativeOrderRank < d1.narrativeOrderRank
+                }
+            } else {
+                let heroDomain: NarrativeSceneDomain? = heroToken.flatMap { tok in
+                    seg.items.first(where: { $0.frame.assetToken == tok })?.domain
+                }
+                orderedDomains.sort { d0, d1 in
+                    if let hd = heroDomain, hd != .general {
+                        if d0 == hd && d1 != hd { return true }
+                        if d1 == hd && d0 != hd { return false }
+                    }
+                    return d0.narrativeOrderRank < d1.narrativeOrderRank
+                }
+            }
+
+            for dom in orderedDomains {
+                guard let group = byDomain[dom], !group.isEmpty else { continue }
+                let sortedGroup: [TaggedItem]
+                if seg.hasReliableTime {
+                    sortedGroup = group.sorted { lhs, rhs in
+                        if let d0 = lhs.date, let d1 = rhs.date, d0 != d1 { return d0 < d1 }
+                        return lhs.originalIndex < rhs.originalIndex
+                    }
+                } else {
+                    sortedGroup = group.sorted { $0.originalIndex < $1.originalIndex }
+                }
+                rawChapters.append(RawChapter(items: sortedGroup, domain: dom, hasReliableTime: seg.hasReliableTime))
+            }
+        }
+
+        // Step C: Build honest, restrained chapter badge titles (zero night mislabeling, zero filler)
+        let total = rawChapters.count
+        return rawChapters.enumerated().map { idx, raw in
+            let ord = String(format: "%02d", idx + 1)
+            let dates = raw.items.compactMap(\.date).sorted()
+            let timePart: String? = {
+                guard raw.hasReliableTime, !dates.isEmpty else { return nil }
+                let medianDate = dates[dates.count / 2]
+                return honestTimePart(for: medianDate, calendar: calendar)
+            }()
+            let isDaytimePart = (timePart == "清晨" || timePart == "上午" || timePart == "午间" || timePart == "午后")
+
+            var effectiveDomain = raw.domain
+            if effectiveDomain == .nightUrban {
+                let genuineNightCount = raw.items.filter { isGenuinelyNightLightFrame($0.frame) }.count
+                if isDaytimePart || genuineNightCount * 2 < raw.items.count {
+                    effectiveDomain = .general
+                }
+            }
+
+            let topicWord = effectiveDomain.shortTopicWord
+            let badge: String = {
+                if let tp = timePart, let tw = topicWord {
+                    if tp == "夜晚" && tw == "夜色" {
+                        return "\(ord) · 夜晚"
+                    }
+                    return "\(ord) · \(tp)\(tw)"
+                }
+                if let tp = timePart {
+                    return "\(ord) · \(tp)"
+                }
+                if let tw = topicWord {
+                    return "\(ord) · \(tw)"
+                }
+                return total >= 2 ? String(format: "%02d / %02d", idx + 1, total) : ord
+            }()
+
+            return DeckNarrativeChapter(
+                index: idx + 1,
+                timePart: timePart,
+                sceneDomain: effectiveDomain,
+                badgeTitle: badge,
+                frames: raw.items.map(\.frame),
+                hasReliableTime: raw.hasReliableTime
+            )
+        }
+    }
+
+    // MARK: - 起承转合 Chapter-Aware Page Planning State Machine (3–9 Pages, 0 Drops, 0 Scene Mashing, 0 Adjacent Repeats)
 
     private enum PlannedDeckPageKind {
         case cover
@@ -2195,88 +2652,194 @@ extension RealPhotoArtboardEngine {
         let kind: PlannedDeckPageKind
         let layout: RealPhotoArtboardLayoutKind
         let frames: [SemanticFrame]
+        let chapterBadge: String?
+        let chapterDomain: NarrativeSceneDomain
     }
 
     private static func planDeckPages(
         heroFrame: SemanticFrame,
         coverLayout: RealPhotoArtboardLayoutKind,
-        middleRegularFrames: [SemanticFrame],
+        chapters: [DeckNarrativeChapter],
         crossSpreadFrame: SemanticFrame?,
         finaleFrame: SemanticFrame,
         fingerprint: Int
     ) -> [PlannedDeckPage] {
         let hasCross = (crossSpreadFrame != nil)
-        let r = middleRegularFrames.count
+        let heroToken = heroFrame.assetToken
+        let finaleToken = finaleFrame.assetToken
+        let crossToken = crossSpreadFrame?.assetToken
 
-        // Target interior regular page count so total pages = 1 (cover) + regularPages + (hasCross ? 2 : 0) + 1 (finale) + 1 (colophon) ∈ [4, 9]
-        // and every regular interior page holds 1...4 photos (0 dropped, strictly <= 9 pages!).
-        let regularSizes: [Int]
-        if hasCross {
-            // Available regular interior pages: max 4 (since cover + 2 cross + finale + colophon = 5, total <= 9)
-            regularSizes = partitionRegularMiddle(count: r, minPages: r == 0 ? 0 : 1, maxPages: 4)
-        } else {
-            // Available regular interior pages: 1...6 (since cover + finale + colophon = 3, total <= 9)
-            regularSizes = partitionRegularMiddle(count: r, minPages: max(1, min(r, 2)), maxPages: 6)
+        // Collect middle regular frames strictly grouped by their own narrative chapter!
+        struct ChapterBucket {
+            var badge: String
+            var domain: NarrativeSceneDomain
+            var regularFrames: [SemanticFrame]
+            var containsCrossSpread: Bool
         }
 
-        // Slice regular middle frames according to regularSizes
-        var regularSlices: [[SemanticFrame]] = []
-        var cursor = 0
-        for sz in regularSizes {
-            let end = min(middleRegularFrames.count, cursor + sz)
-            if cursor < end {
-                regularSlices.append(Array(middleRegularFrames[cursor..<end]))
+        var buckets: [ChapterBucket] = chapters.map { ch in
+            let reg = ch.frames.filter {
+                $0.assetToken != heroToken && $0.assetToken != finaleToken && $0.assetToken != crossToken
             }
-            cursor = end
-        }
-        // Safety net: ensure zero remaining frames
-        if cursor < middleRegularFrames.count {
-            let leftovers = Array(middleRegularFrames[cursor...])
-            if var last = regularSlices.popLast(), last.count + leftovers.count <= 4 {
-                last.append(contentsOf: leftovers)
-                regularSlices.append(last)
-            } else {
-                regularSlices.append(leftovers)
+            let hasCrossHere = crossToken.map { tok in ch.frames.contains(where: { $0.assetToken == tok }) } ?? false
+            return ChapterBucket(
+                badge: ch.badgeTitle,
+                domain: ch.sceneDomain,
+                regularFrames: reg,
+                containsCrossSpread: hasCrossHere
+            )
+        }.filter { !$0.regularFrames.isEmpty || $0.containsCrossSpread }
+
+        let coverChapter = chapters.first(where: { $0.frames.contains(where: { $0.assetToken == heroToken }) })
+        let finaleChapter = chapters.first(where: { $0.frames.contains(where: { $0.assetToken == finaleToken }) })
+
+        // Max regular interior pages preserving strict total <= 9 (cover + cross(0|2) + finale + colophon = 3 or 5)
+        let maxRegularPages = hasCross ? 4 : 6
+
+        // Extremely rare overflow guard (>4–6 distinct chapters in one roll): merge the two most compatible adjacent buckets first.
+        while buckets.filter({ !$0.regularFrames.isEmpty }).reduce(0, { $0 + Int(ceil(Double($1.regularFrames.count) / 4.0)) }) > maxRegularPages,
+              buckets.count > 1
+        {
+            var bestPairIdx = 0
+            var bestPenalty = Int.max
+            for i in 0..<(buckets.count - 1) {
+                let a = buckets[i]
+                let b = buckets[i + 1]
+                let hardPenalty = a.domain.isHardIncompatible(with: b.domain) ? 1000 : 0
+                let sizePenalty = a.regularFrames.count + b.regularFrames.count
+                let penalty = hardPenalty + sizePenalty
+                if penalty < bestPenalty {
+                    bestPenalty = penalty
+                    bestPairIdx = i
+                }
             }
+            let right = buckets.remove(at: bestPairIdx + 1)
+            buckets[bestPairIdx].regularFrames.append(contentsOf: right.regularFrames)
+            buckets[bestPairIdx].containsCrossSpread = buckets[bestPairIdx].containsCrossSpread || right.containsCrossSpread
         }
 
-        // Decide where to insert the Cross-Spread Seamless Bleed pair (ideally right after P1/P2 breathing page)
-        let crossInsertIndex: Int? = {
-            guard hasCross else { return nil }
-            if regularSlices.isEmpty { return 0 }
-            if regularSlices.count == 1 { return 0 }
-            // Insert after 1st or 2nd regular interior page for peak mid-book visual crescendo!
-            return min(regularSlices.count - 1, regularSlices.count >= 4 ? 2 : 1)
+        // Allocate interior page counts per chapter bucket (every chapter with regular frames gets >= ceil(count/4) pages;
+        // zero cross-chapter merging inside any page!)
+        let nonEmptyIndices = buckets.indices.filter { !buckets[$0].regularFrames.isEmpty }
+        var pageAlloc: [Int: Int] = [:]
+        var usedRegularPages = 0
+        for idx in nonEmptyIndices {
+            let need = max(1, Int(ceil(Double(buckets[idx].regularFrames.count) / 4.0)))
+            pageAlloc[idx] = need
+            usedRegularPages += need
+        }
+
+        // Expand page allocation within maxRegularPages for natural magazine breathing cadence
+        // (e.g. giving 1-photo breather pages to larger chapters without exceeding 9 total pages)
+        let totalRegularCount = nonEmptyIndices.reduce(0) { $0 + buckets[$1].regularFrames.count }
+        let idealTotalRegularPages: Int = {
+            if nonEmptyIndices.count == 1 {
+                let minP = hasCross ? 1 : max(1, min(totalRegularCount, 2))
+                return partitionRegularMiddle(count: totalRegularCount, minPages: minP, maxPages: maxRegularPages).count
+            }
+            let target = min(maxRegularPages, max(usedRegularPages, Int(ceil(Double(totalRegularCount) / 2.2))))
+            return max(usedRegularPages, target)
         }()
 
-        // Build ordered skeleton before paradigm assignment
+        var extraBudget = max(0, min(maxRegularPages, idealTotalRegularPages) - usedRegularPages)
+        while extraBudget > 0 {
+            // Give an extra page to the chapter with the highest frames-per-page density (that still has > 1 frame/page)
+            guard let pick = nonEmptyIndices
+                .filter({ (pageAlloc[$0] ?? 1) < buckets[$0].regularFrames.count })
+                .max(by: { a, b in
+                    let dA = Double(buckets[a].regularFrames.count) / Double(max(1, pageAlloc[a] ?? 1))
+                    let dB = Double(buckets[b].regularFrames.count) / Double(max(1, pageAlloc[b] ?? 1))
+                    if abs(dA - dB) > 0.001 { return dA < dB }
+                    return a > b
+                })
+            else { break }
+            pageAlloc[pick, default: 1] += 1
+            extraBudget -= 1
+        }
+
+        // Build ordered skeleton strictly preserving chapter sequence and keeping cross-spread inside its own chapter!
         enum SlotKind {
             case cover
-            case regular([SemanticFrame])
-            case crossLeft(SemanticFrame)
-            case crossRight(SemanticFrame)
+            case regular(frames: [SemanticFrame], badge: String, domain: NarrativeSceneDomain)
+            case crossLeft(frame: SemanticFrame, badge: String, domain: NarrativeSceneDomain)
+            case crossRight(frame: SemanticFrame, badge: String, domain: NarrativeSceneDomain)
             case finale
         }
+
         var slots: [SlotKind] = [.cover]
-        for (idx, slice) in regularSlices.enumerated() {
-            if let ins = crossInsertIndex, idx == ins, let cf = crossSpreadFrame {
-                slots.append(.crossLeft(cf))
-                slots.append(.crossRight(cf))
+        var emittedCrossSpread = false
+
+        for (bIdx, bucket) in buckets.enumerated() {
+            let pagesForBucket = pageAlloc[bIdx] ?? 0
+            let sizes = pagesForBucket > 0
+                ? partitionRegularMiddle(count: bucket.regularFrames.count, minPages: pagesForBucket, maxPages: pagesForBucket)
+                : []
+
+            var slices: [[SemanticFrame]] = []
+            var cursor = 0
+            for sz in sizes {
+                let end = min(bucket.regularFrames.count, cursor + sz)
+                if cursor < end {
+                    slices.append(Array(bucket.regularFrames[cursor..<end]))
+                }
+                cursor = end
             }
-            slots.append(.regular(slice))
+            if cursor < bucket.regularFrames.count {
+                let leftovers = Array(bucket.regularFrames[cursor...])
+                if var last = slices.popLast(), last.count + leftovers.count <= 4 {
+                    last.append(contentsOf: leftovers)
+                    slices.append(last)
+                } else {
+                    slices.append(leftovers)
+                }
+            }
+
+            if bucket.containsCrossSpread, let cf = crossSpreadFrame, !emittedCrossSpread {
+                emittedCrossSpread = true
+                if slices.isEmpty {
+                    slots.append(.crossLeft(frame: cf, badge: bucket.badge, domain: bucket.domain))
+                    slots.append(.crossRight(frame: cf, badge: bucket.badge, domain: bucket.domain))
+                } else if slices.count == 1 {
+                    // Put the single breather page first when this is the opening chapter, else lead with cross-spread
+                    if bIdx == 0 {
+                        slots.append(.regular(frames: slices[0], badge: bucket.badge, domain: bucket.domain))
+                        slots.append(.crossLeft(frame: cf, badge: bucket.badge, domain: bucket.domain))
+                        slots.append(.crossRight(frame: cf, badge: bucket.badge, domain: bucket.domain))
+                    } else {
+                        slots.append(.crossLeft(frame: cf, badge: bucket.badge, domain: bucket.domain))
+                        slots.append(.crossRight(frame: cf, badge: bucket.badge, domain: bucket.domain))
+                        slots.append(.regular(frames: slices[0], badge: bucket.badge, domain: bucket.domain))
+                    }
+                } else {
+                    let ins = min(slices.count - 1, slices.count >= 4 ? 2 : 1)
+                    for (sIdx, slice) in slices.enumerated() {
+                        if sIdx == ins {
+                            slots.append(.crossLeft(frame: cf, badge: bucket.badge, domain: bucket.domain))
+                            slots.append(.crossRight(frame: cf, badge: bucket.badge, domain: bucket.domain))
+                        }
+                        slots.append(.regular(frames: slice, badge: bucket.badge, domain: bucket.domain))
+                    }
+                }
+            } else {
+                for slice in slices {
+                    slots.append(.regular(frames: slice, badge: bucket.badge, domain: bucket.domain))
+                }
+            }
         }
-        if let ins = crossInsertIndex, ins >= regularSlices.count, let cf = crossSpreadFrame {
-            slots.append(.crossLeft(cf))
-            slots.append(.crossRight(cf))
+
+        // Safety fallback if crossSpreadFrame belonged to no bucket
+        if let cf = crossSpreadFrame, !emittedCrossSpread {
+            let cfChapter = chapters.first(where: { $0.frames.contains(where: { $0.assetToken == cf.assetToken }) })
+            slots.append(.crossLeft(frame: cf, badge: cfChapter?.badgeTitle ?? "01", domain: cfChapter?.sceneDomain ?? .general))
+            slots.append(.crossRight(frame: cf, badge: cfChapter?.badgeTitle ?? "01", domain: cfChapter?.sceneDomain ?? .general))
         }
         slots.append(.finale)
 
         // Assign distinct paradigms obeying:
-        // 1. P1 = coverLayout (.coverBleed or .colorField)
+        // 1. P1 = coverLayout
         // 2. Finale = .magazinePage (minimalist Gallery Silence white wall)
         // 3. Adjacent pages NEVER share the same layoutKind!
-        // 4. Cross-spread pair uses .editorialDiptych (left white-wall bleed) -> .colorField (right pigment wing)
-        //    or .cinemaSequence if preceded/followed by .colorField.
+        // 4. Cross-spread pair uses .editorialDiptych -> .colorField (or .cinemaSequence when adjacent conflict)
         var pages: [PlannedDeckPage] = []
         let finaleLayout: RealPhotoArtboardLayoutKind = .magazinePage
 
@@ -2291,24 +2854,48 @@ extension RealPhotoArtboardEngine {
 
             switch slot {
             case .cover:
-                pages.append(PlannedDeckPage(kind: .cover, layout: coverLayout, frames: [heroFrame]))
+                pages.append(PlannedDeckPage(
+                    kind: .cover,
+                    layout: coverLayout,
+                    frames: [heroFrame],
+                    chapterBadge: coverChapter?.badgeTitle,
+                    chapterDomain: coverChapter?.sceneDomain ?? .general
+                ))
 
             case .finale:
-                pages.append(PlannedDeckPage(kind: .finale, layout: finaleLayout, frames: [finaleFrame]))
+                pages.append(PlannedDeckPage(
+                    kind: .finale,
+                    layout: finaleLayout,
+                    frames: [finaleFrame],
+                    chapterBadge: finaleChapter?.badgeTitle,
+                    chapterDomain: finaleChapter?.sceneDomain ?? .general
+                ))
 
-            case .crossLeft(let cf):
+            case .crossLeft(let cf, let badge, let domain):
                 let leftLayout: RealPhotoArtboardLayoutKind = (prevLayout == .editorialDiptych) ? .magazinePage : .editorialDiptych
-                pages.append(PlannedDeckPage(kind: .crossSpreadLeft, layout: leftLayout, frames: [cf]))
+                pages.append(PlannedDeckPage(
+                    kind: .crossSpreadLeft,
+                    layout: leftLayout,
+                    frames: [cf],
+                    chapterBadge: badge,
+                    chapterDomain: domain
+                ))
 
-            case .crossRight(let cf):
+            case .crossRight(let cf, let badge, let domain):
                 let forbidNext: RealPhotoArtboardLayoutKind? = isBeforeFinale ? finaleLayout : nil
                 var rightLayout: RealPhotoArtboardLayoutKind = .colorField
                 if rightLayout == prevLayout || rightLayout == forbidNext {
                     rightLayout = .cinemaSequence
                 }
-                pages.append(PlannedDeckPage(kind: .crossSpreadRight, layout: rightLayout, frames: [cf]))
+                pages.append(PlannedDeckPage(
+                    kind: .crossSpreadRight,
+                    layout: rightLayout,
+                    frames: [cf],
+                    chapterBadge: badge,
+                    chapterDomain: domain
+                ))
 
-            case .regular(let slice):
+            case .regular(let slice, let badge, let domain):
                 var forbidden = Set<RealPhotoArtboardLayoutKind>()
                 if let prevLayout { forbidden.insert(prevLayout) }
                 if isBeforeFinale { forbidden.insert(finaleLayout) }
@@ -2316,18 +2903,29 @@ extension RealPhotoArtboardEngine {
 
                 let chosen = chooseInteriorParadigm(
                     for: slice,
+                    chapterDomain: domain,
                     pageIndex: idx,
                     forbidden: forbidden,
                     fingerprint: fingerprint
                 )
-                pages.append(PlannedDeckPage(kind: .interior, layout: chosen, frames: slice))
+                pages.append(PlannedDeckPage(
+                    kind: .interior,
+                    layout: chosen,
+                    frames: slice,
+                    chapterBadge: badge,
+                    chapterDomain: domain
+                ))
             }
         }
 
         // Always close every multi-page zine with a minimalist archival Colophon page
-        // displaying sequential issue number, capture date span, frame count, paper/film stock,
-        // and the signature 0-byte offline seal. Uses `.thisMoment` layout tag so it never duplicates finale `.magazinePage`.
-        pages.append(PlannedDeckPage(kind: .colophon, layout: .thisMoment, frames: []))
+        pages.append(PlannedDeckPage(
+            kind: .colophon,
+            layout: .thisMoment,
+            frames: [],
+            chapterBadge: nil,
+            chapterDomain: .general
+        ))
         return pages
     }
 
@@ -2411,21 +3009,24 @@ extension RealPhotoArtboardEngine {
 
     private static func chooseInteriorParadigm(
         for slice: [SemanticFrame],
+        chapterDomain: NarrativeSceneDomain = .general,
         pageIndex: Int,
         forbidden: Set<RealPhotoArtboardLayoutKind>,
         fingerprint: Int
     ) -> RealPhotoArtboardLayoutKind {
         let count = slice.count
         let wideCount = slice.filter { $0.aspectRatio >= 1.20 }.count
-        let nightOrDusk = slice.filter { $0.sceneCategory == .nightScene || $0.sceneCategory == .goldenHour }.count
+        let nightOrDusk = slice.filter { isGenuinelyNightLightFrame($0) || $0.sceneCategory == .goldenHour }.count
         let chroma = dominantChromaScore(from: slice[0].dominantPalette)
+        let isFoodOrIndoorTabletop = (chapterDomain == .dining || chapterDomain == .indoor)
 
-        // Build preference order matching photo count & content characteristics
+        // Build preference order matching photo count & chapter mood
         var preferred: [RealPhotoArtboardLayoutKind]
         switch count {
         case 1:
-            // Single-frame breathing page: prefer Gallery Silence, then Color Field, then Cinema Sequence
-            if pageIndex == 1 {
+            if isFoodOrIndoorTabletop {
+                preferred = [.magazinePage, .colorField, .typologyGrid, .cinemaSequence]
+            } else if pageIndex == 1 {
                 preferred = [.magazinePage, .colorField, .cinemaSequence, .typologyGrid]
             } else if nightOrDusk >= 1 || slice[0].aspectRatio >= 1.30 {
                 preferred = [.cinemaSequence, .magazinePage, .colorField, .typologyGrid]
@@ -2436,7 +3037,9 @@ extension RealPhotoArtboardEngine {
             }
 
         case 2:
-            if nightOrDusk >= 1 || wideCount == 2 {
+            if isFoodOrIndoorTabletop {
+                preferred = [.typologyGrid, .colorField, .magazinePage, .cinemaSequence]
+            } else if nightOrDusk >= 1 || wideCount == 2 {
                 preferred = [.cinemaSequence, .typologyGrid, .colorField, .magazinePage]
             } else if chroma >= 0.22 {
                 preferred = [.colorField, .typologyGrid, .cinemaSequence, .magazinePage]
@@ -2445,13 +3048,15 @@ extension RealPhotoArtboardEngine {
             }
 
         case 3:
-            if nightOrDusk >= 2 || wideCount >= 2 {
+            if isFoodOrIndoorTabletop {
+                preferred = [.typologyGrid, .colorField, .magazinePage, .cinemaSequence]
+            } else if nightOrDusk >= 2 || wideCount >= 2 {
                 preferred = [.cinemaSequence, .typologyGrid, .colorField, .magazinePage]
             } else {
                 preferred = [.typologyGrid, .colorField, .cinemaSequence, .magazinePage]
             }
 
-        default: // 4 photos (keep Cinema Sequence for 1–3 dramatic 2.35:1 frames; 4-photo pages use typology/color/cotton)
+        default: // 4 photos
             preferred = [.typologyGrid, .colorField, .magazinePage, .cinemaSequence]
         }
 

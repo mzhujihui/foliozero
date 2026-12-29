@@ -273,7 +273,7 @@ public enum RealPhotoArtboardEngine {
 
         // Single photo rule: clean editorial routing (zero novelty receipt/ticket/pet templates)
         if target.count == 1 {
-            if hero.sceneCategory == .nightScene {
+            if isGenuinelyNightLightFrame(hero) {
                 return RealPhotoSceneDetection(
                     kind: .outing,
                     recommendedLayout: .cinemaSequence,
@@ -302,9 +302,9 @@ public enum RealPhotoArtboardEngine {
         }
 
         // Visual signals across multi-photo collections (100% content-driven, zero filename/ID special cases)
-        let nightFrameCount = target.filter { $0.sceneCategory == .nightScene }.count
+        let nightFrameCount = target.filter { isGenuinelyNightLightFrame($0) }.count
         let duskOrLowKeyCount = target.filter {
-            $0.sceneCategory == .nightScene || $0.sceneCategory == .goldenHour || $0.toneProfile?.keyMood == .lowKey
+            isGenuinelyNightLightFrame($0) || $0.sceneCategory == .goldenHour || $0.toneProfile?.keyMood == .lowKey
         }.count
         let wideFrameCount = target.filter { $0.aspectRatio >= 1.20 }.count
         let allLandscape = target.allSatisfy { $0.aspectRatio >= 1.15 }
@@ -784,8 +784,9 @@ public enum RealPhotoArtboardEngine {
         }.count
         let cupMark: String? = cupFrameCount >= 1 ? "慢饮。" : nil
 
-        let nightCount = frames.filter { $0.sceneCategory == .nightScene }.count
-        let nightMark: String? = (!isDaytimeEXIF && ((heroFrame.sceneCategory == .nightScene && nightCount >= 1) || nightCount * 2 >= max(1, frames.count))) ? "夜色。" : nil
+        let nightCount = frames.filter { isGenuinelyNightLightFrame($0) }.count
+        let heroIsGenuineNight = isGenuinelyNightLightFrame(heroFrame)
+        let nightMark: String? = (!isDaytimeEXIF && ((heroIsGenuineNight && nightCount >= 1) || (nightCount >= 2 && nightCount * 2 >= max(1, frames.count)))) ? "夜色。" : nil
 
         let seaTokens: Set<String> = ["ocean", "sea", "beach", "seashore", "coast"]
         let seaMark: String? = (!highConfHeroTags.isDisjoint(with: seaTokens) && allLowConfHeroTags.isDisjoint(with: nonSeaConflictTags)) ? "海风。" : nil
@@ -1370,12 +1371,16 @@ public enum RealPhotoArtboardEngine {
             )
         }
 
-        // Step 2: Hero-Anchor Cross-Frame Color & Exposure Convergence (pull companion frames toward Hero)
+        // Step 2: Hero-Anchor Cross-Frame Color & Exposure Convergence (pull companion frames toward Hero;
+        // explicitly pinned Soul Hero anchors whole-roll tone even more decisively)
         if frames.count >= 2, let heroDraft = drafts[heroFrame.assetToken] {
+            let isExplicitlyPinnedHero = (snapshot.userLockedCoverToken == heroFrame.assetToken)
+            let heroWeight = isExplicitlyPinnedHero ? 0.74 : 0.62
+            let groupWeight = 1.0 - heroWeight
             let groupMeanLum = drafts.values.map(\.estLum).reduce(0, +) / Double(drafts.count)
             let groupMeanWarm = drafts.values.map(\.estWarmth).reduce(0, +) / Double(drafts.count)
-            let anchorLum = heroDraft.estLum * 0.62 + groupMeanLum * 0.38
-            let anchorWarm = heroDraft.estWarmth * 0.62 + groupMeanWarm * 0.38
+            let anchorLum = heroDraft.estLum * heroWeight + groupMeanLum * groupWeight
+            let anchorWarm = heroDraft.estWarmth * heroWeight + groupMeanWarm * groupWeight
 
             for frame in frames {
                 let tok = frame.assetToken
@@ -5221,8 +5226,8 @@ public enum RealPhotoArtboardEngine {
         var out: [ArtboardNode] = []
         var cursorY = y
 
-        // 1. Frameless Developing Copper issue mark (left) + authentic EXIF nameplate (right)
-        let issueW = min(160.0, width * 0.34)
+        // 1. Frameless Developing Copper issue/chapter mark (left) + authentic EXIF nameplate (right)
+        let issueW: Double = issueLabel.count > 9 ? min(360.0, width * 0.48) : min(180.0, width * 0.36)
         out.append(.text(ArtboardTextNode(
             id: "\(idPrefix)::issue",
             role: .label,

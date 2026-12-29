@@ -394,7 +394,8 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             warmthRatio: colorStats.warmthRatio,
             darkPixelFraction: colorStats.darkPixelFraction,
             toneProfile: toneProfile,
-            containsPet: containsPet
+            containsPet: containsPet,
+            captureDate: captureDate
         )
 
         // 5. Aesthetics + utility (screenshot/document/QR) evaluation
@@ -1733,6 +1734,11 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         return Array(merged.prefix(15))
     }
 
+    /// Explicit bright-daylight sunlight cues (never `blue_sky`, which Vision also emits on cool-blue night bokeh).
+    private static let sunlitOutdoorExemptionTags: Set<String> = [
+        "sunlight", "sunshine", "daytime",
+    ]
+
     public static func inferSceneCategory(
         tags: [String],
         containsPrimaryPortrait: Bool,
@@ -1740,7 +1746,8 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         warmthRatio: Double,
         darkPixelFraction: Double,
         toneProfile: ToneProfile? = nil,
-        containsPet: Bool = false
+        containsPet: Bool = false,
+        captureDate: Date? = nil
     ) -> SceneCategory {
         let normalizedTagSet = Set(tags.map { $0.lowercased().replacingOccurrences(of: " ", with: "_") })
 
@@ -1749,21 +1756,35 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             return .portrait
         }
 
-        // 2. Night scenes: explicit night taxonomy always wins; for daytime tabletop/cafe/pet subjects with dark surfaces
-        // (e.g. black serving tray under iced latte or black dog coat on grass), require genuine pitch-dark global exposure.
-        if !normalizedTagSet.isDisjoint(with: realNightTaxonomyTags) {
+        // 2. Night scenes: explicit night taxonomy always wins (except contradicted by bright midday EXIF + bright exposure).
+        // For daytime EXIF hours (07:00–17:59), tabletop/cafe/pet subjects, or bright-sunlight cues,
+        // require genuine global pitch darkness rather than dark shadow regions.
+        let exifHour: Int? = captureDate.map { Calendar(identifier: .gregorian).component(.hour, from: $0) }
+        let isDaytimeExif = exifHour.map { $0 >= 7 && $0 < 18 } ?? false
+        let highlightRatio = toneProfile?.highlightRatio ?? 0.10
+
+        if !normalizedTagSet.isDisjoint(with: realNightTaxonomyTags) && !(isDaytimeExif && averageLuminance >= 0.36) {
             return .nightScene
         }
-        let hasDaytimeOrTabletopContext = containsPet
+        let hasDaytimeOrTabletopContext = isDaytimeExif
+            || containsPet
             || !normalizedTagSet.isDisjoint(with: daytimeSubjectExemptionTags)
             || !normalizedTagSet.isDisjoint(with: realIndoorTaxonomyTags)
+            || !normalizedTagSet.isDisjoint(with: sunlitOutdoorExemptionTags)
         if hasDaytimeOrTabletopContext {
-            let highlightRatio = toneProfile?.highlightRatio ?? 0.10
             if averageLuminance < 0.16 && darkPixelFraction > 0.78 && highlightRatio < 0.05 {
                 return .nightScene
             }
-        } else if averageLuminance < 0.34 || darkPixelFraction > 0.45 {
-            return .nightScene
+        } else {
+            let hasBrightDaylightHighlights = (highlightRatio >= 0.18 && averageLuminance >= 0.28)
+            let isWarmSunlitContrast = (warmthRatio >= 1.18 && averageLuminance >= 0.28 && highlightRatio >= 0.12)
+            if !hasBrightDaylightHighlights && !isWarmSunlitContrast {
+                if (averageLuminance <= 0.25 && darkPixelFraction >= 0.50)
+                    || (averageLuminance < 0.32 && darkPixelFraction >= 0.45 && highlightRatio < 0.14)
+                {
+                    return .nightScene
+                }
+            }
         }
 
         // 3. Golden hour: genuine warm optical lighting only (never misclassifying `coffee` or dead `sunset`/`cafe` tags).

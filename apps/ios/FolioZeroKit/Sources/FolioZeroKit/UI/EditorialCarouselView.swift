@@ -1227,12 +1227,17 @@ public struct EditorialCarouselView: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 16) {
+                    if store.snapshot.eligibleFrames.count >= 2 {
+                        contactSheetHeroPinBar(horizontalPad: horizontalPad)
+                    }
+
                     ForEach(rows) { row in
                         switch row {
-                        case .fullWidthSpread(let leftIdx, let rightIdx, _):
+                        case .fullWidthSpread(let leftIdx, let rightIdx, let spreadToken):
                             contactSheetCrossSpreadCard(
                                 leftIdx: leftIdx,
                                 rightIdx: rightIdx,
+                                assetToken: spreadToken,
                                 halfW: spreadHalfW,
                                 spreadH: spreadH,
                                 currentIdx: currentIdx,
@@ -1281,6 +1286,148 @@ public struct EditorialCarouselView: View {
                 }
         )
         .accessibilityIdentifier("multipage_contact_sheet_grid")
+    }
+
+    /// Restrained Darkroom + Developing Copper single-strip Soul Hero selector inside Contact Sheet.
+    /// Allows 1-tap pinning / unpinning of ANY photo in the roll (including photos inside multi-photo interior pages)
+    /// without opening a secondary modal, immediately re-anchoring cover, narrative opening, and roll grading.
+    @ViewBuilder
+    private func contactSheetHeroPinBar(horizontalPad: CGFloat) -> some View {
+        let rosterFrames = RealPhotoArtboardEngine.resolvedCarouselFrames(for: store.snapshot)
+        let pinnedToken = store.snapshot.userLockedCoverToken
+        let activeHeroToken = pinnedToken
+            ?? curatedDeckOutputs.first?.heroToken
+            ?? store.snapshot.coverAssetToken
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: pinnedToken != nil ? "pin.fill" : "pin")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(pinnedToken != nil ? palette.copperAccent : palette.secondaryText)
+
+                Text(pinnedToken != nil ? "本刊主角 · 已钉选" : "本刊主角")
+                    .font(FolioType.micro)
+                    .foregroundStyle(pinnedToken != nil ? palette.copperAccent : palette.primaryText)
+                    .lineLimit(1)
+
+                if pinnedToken == nil {
+                    Text("轻点钉选最想记住的一张")
+                        .font(FolioType.micro)
+                        .foregroundStyle(palette.secondaryText)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 6)
+
+                if pinnedToken != nil {
+                    Button {
+                        FolioHaptics.trigger(.detent)
+                        store.unpinArtboardHero()
+                        onShowToast("已取消钉选，恢复自动选片")
+                    } label: {
+                        Text("取消钉选")
+                            .font(FolioType.micro)
+                            .foregroundStyle(palette.copperAccent)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(palette.copperFill)
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule()
+                                    .stroke(palette.copperAccent.opacity(0.32), lineWidth: hairline)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("取消钉选主角照，恢复自动选片")
+                    .accessibilityIdentifier("contact_sheet_unpin_hero_button")
+                } else {
+                    Text("自动选片")
+                        .font(FolioType.micro)
+                        .foregroundStyle(palette.secondaryText)
+                        .lineLimit(1)
+                }
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Array(rosterFrames.enumerated()), id: \.element.assetToken) { idx, frame in
+                        let token = frame.assetToken
+                        let isPinned = (pinnedToken == token)
+                        let isCurrentAutoHero = (pinnedToken == nil && activeHeroToken == token)
+
+                        Button {
+                            FolioHaptics.trigger(.detent)
+                            if isPinned {
+                                store.unpinArtboardHero()
+                                onShowToast("已取消钉选，恢复自动选片")
+                            } else {
+                                store.pinArtboardHero(assetToken: token)
+                                activeSlideIndex = 0
+                                onShowToast("已钉选为本刊主角")
+                            }
+                        } label: {
+                            ZStack(alignment: .topTrailing) {
+                                Group {
+                                    if let thumb = LocalAssetStore.shared.loadDisplayUIImage(for: token, tier: .analysis) {
+                                        Image(uiImage: thumb)
+                                            .resizable()
+                                            .interpolation(.high)
+                                            .scaledToFill()
+                                    } else {
+                                        Rectangle().fill(palette.surface)
+                                    }
+                                }
+                                .frame(width: 46, height: 60)
+                                .clipped()
+
+                                if isPinned {
+                                    Image(systemName: "pin.fill")
+                                        .font(.system(size: 8, weight: .bold))
+                                        .foregroundStyle(palette.studioPrimaryInk)
+                                        .padding(4)
+                                        .background(palette.copperAccent)
+                                        .clipShape(Circle())
+                                        .padding(3)
+                                } else if isCurrentAutoHero {
+                                    Circle()
+                                        .fill(palette.copperAccent.opacity(0.85))
+                                        .frame(width: 6, height: 6)
+                                        .padding(5)
+                                }
+                            }
+                            .frame(width: 46, height: 60)
+                            .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                    .stroke(
+                                        isPinned
+                                            ? palette.copperAccent
+                                            : (isCurrentAutoHero ? palette.copperAccent.opacity(0.50) : palette.border),
+                                        lineWidth: isPinned ? 2.0 : (isCurrentAutoHero ? 1.2 : hairline)
+                                    )
+                            )
+                        }
+                        .buttonStyle(FolioPhotoPressStyle())
+                        .accessibilityLabel(
+                            isPinned
+                                ? "第 \(idx + 1) 张，已钉选为主角，轻点取消钉选"
+                                : "第 \(idx + 1) 张，轻点钉选为本刊主角"
+                        )
+                        .accessibilityIdentifier("contact_sheet_hero_strip_\(idx)")
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(palette.surface.opacity(palette.isDark ? 0.72 : 0.85))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(pinnedToken != nil ? palette.copperAccent.opacity(0.30) : palette.border, lineWidth: hairline)
+        )
+        .accessibilityIdentifier("contact_sheet_hero_pin_bar")
     }
 
     private func contactSheetAuditWarningBanner(attentionPages: [Int]) -> some View {
@@ -1348,7 +1495,7 @@ public struct EditorialCarouselView: View {
             let isAttention = (pageAudit?.needsAttention == true) || failedDeckPageIndices.contains(idx)
             let attentionBadge = pageAudit?.badgeTitle ?? (failedDeckPageIndices.contains(idx) ? "缺图待补" : nil)
             let roleTag: String = {
-                if isCover { return "封面" }
+                if isCover { return isCoverLocked ? "主角封面" : "封面" }
                 if isClosing { return "尾页" }
                 return "内页"
             }()
@@ -1441,18 +1588,20 @@ public struct EditorialCarouselView: View {
                         Menu {
                             if isCoverLocked {
                                 Button {
+                                    FolioHaptics.trigger(.detent)
                                     store.unpinArtboardHero()
-                                    onShowToast("已恢复自动封面")
+                                    onShowToast("已取消钉选，恢复自动选片")
                                 } label: {
-                                    Label("恢复自动封面", systemImage: "pin.slash")
+                                    Label("取消钉选主角", systemImage: "pin.slash")
                                 }
-                            } else if !isCover {
+                            } else {
                                 Button {
-                                    store.setCoverAsset(assetToken: token)
+                                    FolioHaptics.trigger(.detent)
+                                    store.pinArtboardHero(assetToken: token)
                                     activeSlideIndex = 0
-                                    onShowToast("已设为封面")
+                                    onShowToast("已钉选为本刊主角")
                                 } label: {
-                                    Label("设为封面", systemImage: "pin.fill")
+                                    Label("钉选为本刊主角", systemImage: "pin.fill")
                                 }
                             }
 
@@ -1489,18 +1638,20 @@ public struct EditorialCarouselView: View {
                 if let token = primaryToken {
                     if isCoverLocked {
                         Button {
+                            FolioHaptics.trigger(.detent)
                             store.unpinArtboardHero()
-                            onShowToast("已恢复自动封面")
+                            onShowToast("已取消钉选，恢复自动选片")
                         } label: {
-                            Label("恢复自动封面", systemImage: "pin.slash")
+                            Label("取消钉选主角", systemImage: "pin.slash")
                         }
-                    } else if !isCover {
+                    } else {
                         Button {
-                            store.setCoverAsset(assetToken: token)
+                            FolioHaptics.trigger(.detent)
+                            store.pinArtboardHero(assetToken: token)
                             activeSlideIndex = 0
-                            onShowToast("已设为封面")
+                            onShowToast("已钉选为本刊主角")
                         } label: {
-                            Label("设为封面", systemImage: "pin.fill")
+                            Label("钉选为本刊主角", systemImage: "pin.fill")
                         }
                     }
 
@@ -1539,12 +1690,14 @@ public struct EditorialCarouselView: View {
     private func contactSheetCrossSpreadCard(
         leftIdx: Int,
         rightIdx: Int,
+        assetToken: String,
         halfW: CGFloat,
         spreadH: CGFloat,
         currentIdx: Int,
         dna: CollectionStyleDNA
     ) -> some View {
         let isCurrent = (currentIdx == leftIdx || currentIdx == rightIdx)
+        let isCoverLocked = (store.snapshot.userLockedCoverToken == assetToken)
         let leftAudit = deckRenderGuard.pageAudits[leftIdx]
         let rightAudit = deckRenderGuard.pageAudits[rightIdx]
         let leftBad = (leftAudit?.needsAttention == true) || failedDeckPageIndices.contains(leftIdx)
@@ -1666,8 +1819,57 @@ public struct EditorialCarouselView: View {
                 Text(hasSpreadAttention ? "点此检查 ›" : "点左/右页直回 ›")
                     .font(FolioType.micro)
                     .foregroundStyle(hasSpreadAttention ? palette.dangerText : palette.secondaryText)
+
+                Menu {
+                    if isCoverLocked {
+                        Button {
+                            FolioHaptics.trigger(.detent)
+                            store.unpinArtboardHero()
+                            onShowToast("已取消钉选，恢复自动选片")
+                        } label: {
+                            Label("取消钉选主角", systemImage: "pin.slash")
+                        }
+                    } else {
+                        Button {
+                            FolioHaptics.trigger(.detent)
+                            store.pinArtboardHero(assetToken: assetToken)
+                            activeSlideIndex = 0
+                            onShowToast("已钉选为本刊主角")
+                        } label: {
+                            Label("钉选为本刊主角", systemImage: "pin.fill")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(width: 28, height: 28, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("跨页更多操作")
+                .accessibilityIdentifier("contact_sheet_spread_more_\(leftIdx)_\(rightIdx)")
             }
             .padding(.horizontal, 2)
+        }
+        .contextMenu {
+            if isCoverLocked {
+                Button {
+                    FolioHaptics.trigger(.detent)
+                    store.unpinArtboardHero()
+                    onShowToast("已取消钉选，恢复自动选片")
+                } label: {
+                    Label("取消钉选主角", systemImage: "pin.slash")
+                }
+            } else {
+                Button {
+                    FolioHaptics.trigger(.detent)
+                    store.pinArtboardHero(assetToken: assetToken)
+                    activeSlideIndex = 0
+                    onShowToast("已钉选为本刊主角")
+                } label: {
+                    Label("钉选为本刊主角", systemImage: "pin.fill")
+                }
+            }
         }
         .accessibilityIdentifier("contact_sheet_spread_\(leftIdx)_\(rightIdx)")
     }

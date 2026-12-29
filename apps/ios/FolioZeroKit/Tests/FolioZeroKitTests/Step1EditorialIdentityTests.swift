@@ -439,7 +439,6 @@ final class Step1EditorialIdentityTests: XCTestCase {
             var frames: [SemanticFrame] = []
             var meta: [String: FrameLocalMetadata] = [:]
             var images: [String: CGImage] = [:]
-            let baseDate = Calendar(identifier: .gregorian).date(from: DateComponents(year: 2026, month: 4, day: 22, hour: 15, minute: 30))!
 
             for (idx, fileURL) in files.enumerated() {
                 guard let data = try? Data(contentsOf: fileURL),
@@ -467,10 +466,10 @@ final class Step1EditorialIdentityTests: XCTestCase {
                 )
                 frames.append(frame)
                 meta[tok] = FrameLocalMetadata(
-                    capturedTimestamp: baseDate.addingTimeInterval(Double(idx) * 2400).timeIntervalSince1970,
-                    hasReliableCaptureTime: true,
-                    exifFocalLengthMm: optics.focalLengthMm ?? (idx == 0 ? 28.0 : 35.0),
-                    exifAperture: optics.aperture ?? (idx == 0 ? 1.8 : 2.0)
+                    capturedTimestamp: LocalAssetStore.extractCaptureDate(from: data)?.timeIntervalSince1970,
+                    hasReliableCaptureTime: LocalAssetStore.extractCaptureDate(from: data) != nil,
+                    exifFocalLengthMm: optics.focalLengthMm,
+                    exifAperture: optics.aperture
                 )
                 images[tok] = cg
             }

@@ -1283,25 +1283,44 @@ public final class SurfaceStore: ObservableObject {
             snapshot.curatedArtboardDeck = deck
         }
         setCoverAsset(assetToken: assetToken)
-        statusBanner = "已钉住主角 · 怎么重排现画都稳坐主角位"
+        statusBanner = "已钉选为本刊主角"
     }
 
     /// Releases the pinned hero lock so automatic hero selection can resume if desired.
     public func unpinArtboardHero() {
         guard let pinned = snapshot.userLockedCoverToken else { return }
-        pushUndoSnapshot(kind: .relayout, label: "撤回松开主角钉")
+        pushUndoSnapshot(kind: .relayout, label: "撤回取消钉选主角")
         var updated = snapshot
         updated.userLockedCoverToken = nil
         if let idx = updated.frames.firstIndex(where: { $0.assetToken == pinned }) {
             updated.frames[idx].locked = false
         }
         updated.lockedAssets.removeValue(forKey: pinned)
+        let autoCover = MomentsGridPlanner.selectAutoCover(
+            from: updated.eligibleFrames,
+            localMetadata: updated.frameLocalMetadata
+        )?.assetToken
+        if let autoCover,
+           let root = updated.components[updated.rootComponentId],
+           root.componentName == "HeroSpread",
+           let autoFrame = updated.frames.first(where: { $0.assetToken == autoCover })
+        {
+            var props = root.props
+            props["assetToken"] = .string(autoCover)
+            props["aspectRatio"] = .double(autoFrame.aspectRatio)
+            props["locked"] = .bool(false)
+            updated.components[updated.rootComponentId] = A2UIComponentNode(
+                id: root.id,
+                component: ["HeroSpread": .object(props)]
+            )
+        }
         updated.projectRevision &+= 1
         snapshot = updated
         mutationGeneration += 1
         invalidateTransientExportState()
+        recomputeGradeStrategy(referenceToken: autoCover)
         persistToDisk()
-        statusBanner = "已松开主角小钉"
+        statusBanner = "已取消钉选，恢复自动选片"
     }
 
     /// Replaces a photo slot inside the real-photo artboard in-place (preserving free-form AI layouts & optional notes).

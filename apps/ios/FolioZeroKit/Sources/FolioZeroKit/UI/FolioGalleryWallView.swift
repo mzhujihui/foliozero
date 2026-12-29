@@ -568,8 +568,10 @@ public struct FolioGalleryWallView: View {
             }
             .frame(width: width, height: cardH)
 
-            // Clean metadata row below the artwork: left = title + format/date, right = 16-18pt light share glyph (44x44 hit target, zero circle chrome)
-            HStack(alignment: .center, spacing: 4) {
+            // Clean editorial catalog row below the artwork:
+            // Row 1: Developing Copper sequential issue eyebrow (`No.009`) + date (`12.29`)
+            // Row 2: Full-width readable title (zero truncation against issue number!) + metadata count
+            HStack(alignment: .center, spacing: 2) {
                 Button {
                     onOpenProject(project.projectId)
                 } label: {
@@ -581,28 +583,28 @@ public struct FolioGalleryWallView: View {
                                     .monospacedDigit()
                                     .foregroundStyle(palette.copperAccent)
                                     .lineLimit(1)
+                                Text("·")
+                                    .font(FolioType.micro)
+                                    .foregroundStyle(palette.secondaryText.opacity(0.65))
                             }
-                            Text(displayTitle)
-                                .font(FolioType.labelSemibold)
-                                .foregroundStyle(palette.primaryText)
-                                .lineLimit(1)
-                        }
-
-                        HStack(spacing: 4) {
-                            Text(countTag)
-                                .font(FolioType.micro)
-                                .monospacedDigit()
-                                .foregroundStyle(palette.secondaryText)
-                                .lineLimit(1)
-                            Text("·")
-                                .font(FolioType.micro)
-                                .foregroundStyle(palette.secondaryText.opacity(0.7))
                             Text(dateStr)
                                 .font(FolioType.micro)
                                 .monospacedDigit()
                                 .foregroundStyle(palette.secondaryText)
                                 .lineLimit(1)
                         }
+
+                        Text(displayTitle)
+                            .font(FolioType.labelSemibold)
+                            .foregroundStyle(palette.primaryText)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.86)
+
+                        Text(countTag)
+                            .font(FolioType.micro)
+                            .monospacedDigit()
+                            .foregroundStyle(palette.secondaryText)
+                            .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
@@ -615,7 +617,7 @@ public struct FolioGalleryWallView: View {
                     Image(systemName: "square.and.arrow.up")
                         .font(.system(size: 16, weight: .regular))
                         .foregroundStyle(palette.secondaryText)
-                        .frame(width: 44, height: 44, alignment: .trailing)
+                        .frame(width: 34, height: 44, alignment: .trailing)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

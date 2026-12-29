@@ -1024,22 +1024,7 @@ extension SurfaceStore {
         if let anchor = snap.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty {
             return anchor
         }
-        let detected = RealPhotoArtboardEngine.detectScene(
-            frames: snap.eligibleFrames,
-            localMetadata: snap.frameLocalMetadata
-        )
-        let subjectTag: String = {
-            if detected.kind != .general {
-                return detected.kind.shortLabel
-            }
-            if snap.eligibleFrames.contains(where: { $0.sceneCategory == .nightScene }) {
-                return "夜色片段"
-            }
-            if snap.eligibleFrames.contains(where: { $0.sceneCategory == .goldenHour }) {
-                return "黄昏光影"
-            }
-            return "日常片段"
-        }()
+        let eligible = snap.eligibleFrames
         let reliableDates: [Date] = snap.frames.compactMap { frame in
             guard let meta = snap.frameLocalMetadata[frame.assetToken],
                   meta.hasReliableCaptureTime,
@@ -1047,8 +1032,64 @@ extension SurfaceStore {
             else { return nil }
             return Date(timeIntervalSince1970: ts)
         }
+        let cal = Calendar(identifier: .gregorian)
+        let daytimeExifCount = reliableDates.filter {
+            let h = cal.component(.hour, from: $0)
+            return h >= 6 && h < 18
+        }.count
+        let isDaytimeMajorityByExif = !reliableDates.isEmpty && daytimeExifCount * 2 >= reliableDates.count
+
+        let heroFrame: SemanticFrame? = {
+            if let pinned = snap.userLockedCoverToken,
+               let f = eligible.first(where: { $0.assetToken == pinned })
+            {
+                return f
+            }
+            return MomentsGridPlanner.selectAutoCover(from: eligible, localMetadata: snap.frameLocalMetadata) ?? eligible.first
+        }()
+        let genuineNightCount = eligible.filter { RealPhotoArtboardEngine.isGenuinelyNightLightFrame($0) }.count
+        let heroIsGenuineNight = heroFrame.map { RealPhotoArtboardEngine.isGenuinelyNightLightFrame($0) } ?? false
+        let isVerifiedNightCollection = !isDaytimeMajorityByExif
+            && !eligible.isEmpty
+            && ((eligible.count == 1 && heroIsGenuineNight)
+                || (genuineNightCount >= 2 && genuineNightCount * 2 >= eligible.count))
+
+        let detected = RealPhotoArtboardEngine.detectScene(
+            frames: eligible,
+            localMetadata: snap.frameLocalMetadata
+        )
+        let subjectTag: String = {
+            if detected.kind != .general {
+                return detected.kind.shortLabel
+            }
+            if isVerifiedNightCollection {
+                return "夜色留影"
+            }
+            let goldenCount = eligible.filter { $0.sceneCategory == .goldenHour }.count
+            if goldenCount >= 2 && goldenCount * 2 >= max(1, eligible.count) {
+                return "暮色光影"
+            }
+            let chapters = RealPhotoArtboardEngine.buildNarrativeChapters(
+                frames: eligible,
+                localMetadata: snap.frameLocalMetadata,
+                heroToken: heroFrame?.assetToken
+            )
+            if chapters.count >= 2 {
+                let distinctLabels = chapters.compactMap(\.sceneDomain.shortTopicWord)
+                let unique = distinctLabels.reduce(into: [String]()) { acc, item in
+                    if !acc.contains(item) { acc.append(item) }
+                }
+                if unique.count >= 2 {
+                    return "\(unique[0])与\(unique[1])"
+                }
+            }
+            if let primaryTopic = chapters.first?.sceneDomain.conciseDeckTitle {
+                return primaryTopic
+            }
+            return "日常画刊"
+        }()
+
         if let firstDate = reliableDates.min() {
-            let cal = Calendar.current
             let m = cal.component(.month, from: firstDate)
             let d = cal.component(.day, from: firstDate)
             return "\(m)月\(d)日 · \(subjectTag)"
@@ -1057,7 +1098,7 @@ extension SurfaceStore {
         if !trimmed.isEmpty && trimmed != "午后杉木与斜阳" && trimmed != "这组照片" {
             return trimmed
         }
-        return "\(subjectTag) · \(max(1, snap.eligibleFrames.count)) 张"
+        return subjectTag
     }
 
     /// Detailed disk loader that NEVER treats an empty-components user draft as missing/corrupted.

@@ -185,7 +185,7 @@ public final class LocalAssetStore: @unchecked Sendable {
         let flRaw = (exif[kCGImagePropertyExifFocalLength] as? NSNumber)?.doubleValue
         let focal: Double? = {
             if let v = fl35, v >= 8 && v <= 1200 { return v }
-            if let v = flRaw, v >= 1 && v <= 1200 { return v }
+            if let v = flRaw, v >= 8 && v <= 1200 { return v }
             return nil
         }()
         let fNum = (exif[kCGImagePropertyExifFNumber] as? NSNumber)?.doubleValue
