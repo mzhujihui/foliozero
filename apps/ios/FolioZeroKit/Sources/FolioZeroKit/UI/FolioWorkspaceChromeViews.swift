@@ -80,14 +80,16 @@ extension FolioZeroRootView {
                     contactSheetUnifiedTopBar(chromePalette: chromePalette, viewportHeight: viewportHeight)
                         .frame(height: FolioChromeLayout.topBarHeight)
                         .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+                        .disabled(isImportInProgress)
+                        .opacity(isImportInProgress ? 0.42 : 1.0)
                 } else {
                     minimalTopBar(metrics: metrics, chromePalette: chromePalette)
                         .frame(height: FolioChromeLayout.topBarHeight)
                         .padding(.horizontal, FolioChromeLayout.horizontalPadding)
                 }
 
-                // Conditionally remove demo bar in Contact Sheet so full height & a11y focus return to contact sheet!
-                if store.isReadOnlyDemoSession && !isShowingContactSheet {
+                // Conditionally remove demo bar in Contact Sheet or during active streaming import!
+                if store.isReadOnlyDemoSession && !isShowingContactSheet && !isImportInProgress {
                     demoShowcaseQuickSwitchRow(chromePalette: chromePalette)
                         .padding(.horizontal, FolioChromeLayout.horizontalPadding)
                         .padding(.bottom, 6)
@@ -302,8 +304,9 @@ extension FolioZeroRootView {
                                 .foregroundStyle(chromePalette.primaryText)
                                 .lineLimit(2)
                             Spacer(minLength: 4)
-                            if store.canUndo, let undoLabel = store.lastUndoActionLabel {
+                            if store.canUndo, !isImportInProgress, let undoLabel = store.lastUndoActionLabel {
                                 Button(undoLabel) {
+                                    guard !isImportInProgress else { return }
                                     _ = store.undoLastAction()
                                 }
                                 .font(FolioType.labelSemibold)
@@ -919,6 +922,7 @@ extension FolioZeroRootView {
                     .accessibilityIdentifier("stage_topbar_finish_framing")
                 } else {
                     Button {
+                        guard !isImportInProgress else { return }
                         if inlineTextSlot != nil {
                             if let slot = inlineTextSlot {
                                 commitInlineDialText(slot: slot, rawText: inlineTextDraft)
@@ -931,6 +935,8 @@ extension FolioZeroRootView {
                         FolioTopBarBackCapsule(title: "书架", palette: chromePalette)
                     }
                     .buttonStyle(.plain)
+                    .disabled(isImportInProgress)
+                    .opacity(isImportInProgress ? 0.42 : 1.0)
                     .accessibilityLabel("返回作品画廊墙")
                     .accessibilityIdentifier("stage_topbar_gallery_back")
                 }
@@ -954,6 +960,7 @@ extension FolioZeroRootView {
                     Divider()
 
                     Button {
+                        guard !isImportInProgress else { return }
                         showUnselectedPoolSheet = true
                     } label: {
                         Label(
@@ -1025,7 +1032,8 @@ extension FolioZeroRootView {
                         hitAlignment: .trailing
                     )
                 }
-                .disabled(isFramingSelectedPhoto || inlineTextSlot != nil)
+                .disabled(isFramingSelectedPhoto || inlineTextSlot != nil || isImportInProgress)
+                .opacity(isImportInProgress ? 0.42 : 1.0)
                 .accessibilityLabel("更多选项")
                 .accessibilityIdentifier("stage_topbar_more_menu")
             }
@@ -1039,7 +1047,7 @@ extension FolioZeroRootView {
             ForEach(BuiltInFixtures.DemoShowcaseKind.allCases) { kind in
                 let isSelected = store.activeDemoShowcaseKind == kind
                 Button {
-                    guard store.activeDemoShowcaseKind != kind else { return }
+                    guard !isImportInProgress, store.activeDemoShowcaseKind != kind else { return }
                     FolioHaptics.trigger(.detent)
                     withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.30)) {
                         store.openReadOnlyDemoShowcase(kind: kind)
@@ -1053,6 +1061,7 @@ extension FolioZeroRootView {
                         .background(isSelected ? chromePalette.copperFill : chromePalette.ghostButtonBg.opacity(0.6))
                         .clipShape(Capsule())
                 }
+                .disabled(isImportInProgress)
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }

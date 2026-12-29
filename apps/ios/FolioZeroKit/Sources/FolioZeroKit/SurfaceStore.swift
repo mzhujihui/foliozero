@@ -511,7 +511,7 @@ public final class SurfaceStore: ObservableObject {
         if applyToWholeGroup {
             if !exposureChanged,
                excludedTargetTokens.isEmpty,
-               let matchedPreset = clampedDraft.matchedPreset(isMonochrome: isMonochrome, requireNeutralExposure: true)
+               let matchedPreset = clampedDraft.matchedPreset(isMonochrome: isMonochrome, requireNeutralExposure: false)
             {
                 return applyOneTapStylePreset(matchedPreset)
             }

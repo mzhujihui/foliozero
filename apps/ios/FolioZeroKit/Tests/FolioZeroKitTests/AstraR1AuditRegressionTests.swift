@@ -926,6 +926,56 @@ final class AstraR1AuditRegressionTests: XCTestCase {
         )
         XCTAssertNil(store.snapshot.frames.first(where: { $0.assetToken == refToken })?.manualGrade?.exposureEv, "Resetting exposure to 0 on preset must clear old exposure")
         XCTAssertNil(store.snapshot.frames.first(where: { $0.assetToken == sameLightToken })?.manualGrade?.exposureEv, "Resetting exposure to 0 must sync cleared exposure to group")
+
+        // D. Codex R2 P1: When reference already has non-zero exposure and user switches whole-group preset
+        //    WITHOUT changing exposure (and with no exclusions), each frame must preserve its own existing exposure!
+        store.commitDarkroomGrade(
+            for: refToken,
+            grade: ManualGrade(
+                tempDeltaK: ManualGrade.kyotoGold.tempDeltaK,
+                contrast: ManualGrade.kyotoGold.contrast,
+                fade: ManualGrade.kyotoGold.fade,
+                grain: ManualGrade.kyotoGold.grain,
+                exposureEv: 0.45
+            ),
+            isMonochrome: false
+        )
+        store.commitDarkroomGrade(
+            for: sameLightToken,
+            grade: ManualGrade(
+                tempDeltaK: ManualGrade.kyotoGold.tempDeltaK,
+                contrast: ManualGrade.kyotoGold.contrast,
+                fade: ManualGrade.kyotoGold.fade,
+                grain: ManualGrade.kyotoGold.grain,
+                exposureEv: -0.25
+            ),
+            isMonochrome: false
+        )
+        let baselineWithEv = store.snapshot.frames.first(where: { $0.assetToken == refToken })?.manualGrade
+        let switchedPresetPreservingEv = DarkroomPreset.portraCool.applying(preservingExposureFrom: baselineWithEv)
+        _ = store.commitDarkroomDeckChanges(
+            referenceToken: refToken,
+            baselineGrade: baselineWithEv,
+            draftGrade: switchedPresetPreservingEv,
+            isMonochrome: false,
+            applyToWholeGroup: true
+        )
+        let refAfterPresetSwitch = try XCTUnwrap(store.snapshot.frames.first(where: { $0.assetToken == refToken })?.manualGrade)
+        let sameAfterPresetSwitch = try XCTUnwrap(store.snapshot.frames.first(where: { $0.assetToken == sameLightToken })?.manualGrade)
+        let crossAfterPresetSwitch = try XCTUnwrap(store.snapshot.frames.first(where: { $0.assetToken == crossLightToken })?.manualGrade)
+        XCTAssertEqual(refAfterPresetSwitch.tempDeltaK, ManualGrade.portraCool.tempDeltaK)
+        XCTAssertEqual(refAfterPresetSwitch.exposureEv ?? 0, 0.45, accuracy: 0.001, "Reference frame keeps its own exposure")
+        XCTAssertEqual(sameAfterPresetSwitch.tempDeltaK, ManualGrade.portraCool.tempDeltaK)
+        XCTAssertEqual(
+            sameAfterPresetSwitch.exposureEv ?? 0,
+            -0.25,
+            accuracy: 0.001,
+            "Switching preset without editing exposure must preserve other frames' existing exposure instead of overwriting with reference's"
+        )
+        XCTAssertNil(
+            crossAfterPresetSwitch.exposureEv,
+            "Other frames with neutral exposure must stay neutral when switching preset without editing exposure"
+        )
     }
 
     private func occurrences(of needle: String, in haystack: String) -> Int {
