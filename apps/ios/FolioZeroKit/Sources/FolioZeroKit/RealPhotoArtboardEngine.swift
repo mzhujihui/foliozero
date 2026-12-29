@@ -3161,9 +3161,12 @@ public enum RealPhotoArtboardEngine {
         ]
 
         var textures: [ArtboardCanvasTexture] = []
-        // Tactile paper stock embossing: Daylight Press uses clean coated porcelain stock (ultra-light fiber, zero yellow cast)
+        // Tactile paper stock embossing: Daylight Press uses clean coated porcelain stock across cover, interiors, finale & colophon (zero warm cotton cast)
+        let isDaylightPorcelainStock = (layoutKind == .daylightEditorial)
+            || (spec.name == "白瓷画报纸")
+            || (spec.name == "冰瓷冷白纸")
         if !spec.isDark {
-            if layoutKind == .daylightEditorial {
+            if isDaylightPorcelainStock {
                 textures.append(ArtboardCanvasTexture(
                     kind: .paperFiber,
                     intensity: 0.07,
@@ -3191,7 +3194,7 @@ public enum RealPhotoArtboardEngine {
         }
         textures.append(ArtboardCanvasTexture(
             kind: .filmGrain,
-            intensity: (layoutKind == .cinemaSequence) ? 0.22 : (layoutKind == .daylightEditorial ? 0.05 : (spec.isDark ? 0.18 : 0.13)),
+            intensity: (layoutKind == .cinemaSequence) ? 0.22 : (isDaylightPorcelainStock ? 0.05 : (spec.isDark ? 0.18 : 0.13)),
             seed: 29,
             layer: .over
         ))

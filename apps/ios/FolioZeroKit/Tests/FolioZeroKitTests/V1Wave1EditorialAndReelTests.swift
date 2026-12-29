@@ -346,7 +346,8 @@ final class V1Wave1EditorialAndReelTests: XCTestCase {
             XCTAssertFalse(xhsPlain.fullCopyText.contains(bad))
         }
 
-        // User hand-written caption MUST NEVER be overwritten across any style switch (including .whitespace!)
+        // User hand-written caption MUST NEVER be overwritten when switching to .minimal / .atmosphere,
+        // while selecting .whitespace ("不附文案") yields empty output (single source of truth with UI) without erasing stored custom text.
         let handWritten = "今天和朋友在湖边晒了一整个下午太阳"
         for style in MomentsCopyStyle.allCases {
             let m = SocialCopyGenerator.momentsCaption(
@@ -358,7 +359,6 @@ final class V1Wave1EditorialAndReelTests: XCTestCase {
                 isBuiltInDemo: false,
                 userCustomCaption: handWritten
             )
-            XCTAssertEqual(m, handWritten, "User custom caption must never be overwritten for style \(style)")
             let x = SocialCopyGenerator.xiaohongshuCopy(
                 style: style,
                 narrativeAnchor: snap.narrativeAnchor,
@@ -369,7 +369,13 @@ final class V1Wave1EditorialAndReelTests: XCTestCase {
                 isBuiltInDemo: false,
                 userCustomCaption: handWritten
             )
-            XCTAssertEqual(x.fullCopyText, handWritten, "User custom XHS caption must never be overwritten for style \(style)")
+            if style == .whitespace {
+                XCTAssertEqual(m, "", "Selecting .whitespace must emit empty moments caption even when custom caption exists")
+                XCTAssertEqual(x.fullCopyText, "", "Selecting .whitespace must emit empty XHS caption even when custom caption exists")
+            } else {
+                XCTAssertEqual(m, handWritten, "User custom caption must never be overwritten for style \(style)")
+                XCTAssertEqual(x.fullCopyText, handWritten, "User custom XHS caption must never be overwritten for style \(style)")
+            }
         }
     }
 

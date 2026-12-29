@@ -147,13 +147,22 @@ public final class LocalAssetStore: @unchecked Sendable {
     }
 
     /// Live readback of whether a specific registered working-copy file is marked `isExcludedFromBackup`.
+    /// Self-heals legacy pre-upgrade working files residing inside an excluded working directory.
     public func isAssetExcludedFromBackup(for assetToken: String) -> Bool {
         lock.lock()
         let url = tokenToFileURL[assetToken]
         lock.unlock()
         guard let url else { return false }
         let values = try? url.resourceValues(forKeys: [.isExcludedFromBackupKey])
-        return values?.isExcludedFromBackup ?? false
+        if values?.isExcludedFromBackup == true {
+            return true
+        }
+        if Self.backupPolicy.excludesWorkingCopiesFromSystemBackup && isWorkingDirectoryExcludedFromBackup {
+            _ = Self.applyBackupExclusionPolicy(to: url)
+            let refreshed = try? url.resourceValues(forKeys: [.isExcludedFromBackupKey])
+            return refreshed?.isExcludedFromBackup ?? true
+        }
+        return false
     }
 
     // MARK: - Built-in Sample Resolution

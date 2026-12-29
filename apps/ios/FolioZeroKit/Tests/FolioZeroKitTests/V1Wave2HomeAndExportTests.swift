@@ -1,5 +1,7 @@
 import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import XCTest
 @testable import FolioZeroKit
 
@@ -46,7 +48,7 @@ final class V1Wave2HomeAndExportTests: XCTestCase {
             cards: [fakeCard],
             emptyStateMessage: nil
         )
-        XCTAssertEqual(state, .manualGlassineWelcome(showAutoScanLink: true, authorizedEmptyHint: nil))
+        XCTAssertEqual(state, .manualGlassineWelcome(secondaryAction: .requestAutoScan, authorizedEmptyHint: nil))
     }
 
     func testHomeHeroDeniedFallsBackToManualGlassineWithoutAutoScanLink() {
@@ -58,7 +60,33 @@ final class V1Wave2HomeAndExportTests: XCTestCase {
             cards: [],
             emptyStateMessage: nil
         )
-        XCTAssertEqual(state, .manualGlassineWelcome(showAutoScanLink: false, authorizedEmptyHint: nil))
+        XCTAssertEqual(state, .manualGlassineWelcome(secondaryAction: .none, authorizedEmptyHint: nil))
+    }
+
+    func testHomeHeroAuthorizedPausedAndLimitedEmptyExposeExplicitRecoveryActions() {
+        let paused = FolioGalleryHomeHeroState.resolve(
+            accessStatus: .authorized,
+            isFeatureEnabled: false,
+            isMaskedInBackground: false,
+            isScanning: false,
+            cards: [],
+            emptyStateMessage: nil
+        )
+        XCTAssertEqual(paused, .manualGlassineWelcome(secondaryAction: .reenableAutoScan, authorizedEmptyHint: nil))
+
+        let limitedEmpty = FolioGalleryHomeHeroState.resolve(
+            accessStatus: .limited,
+            isFeatureEnabled: true,
+            isMaskedInBackground: false,
+            isScanning: false,
+            cards: [],
+            emptyStateMessage: nil
+        )
+        guard case .manualGlassineWelcome(let secondary, let hint) = limitedEmpty else {
+            return XCTFail("Expected manualGlassineWelcome for limited empty state")
+        }
+        XCTAssertEqual(secondary, .manageLimitedPhotos)
+        XCTAssertNotNil(hint)
     }
 
     func testHomeHeroAuthorizedWithQualifyingRollSurfacesUnsealCard() {
@@ -95,10 +123,10 @@ final class V1Wave2HomeAndExportTests: XCTestCase {
             cards: [],
             emptyStateMessage: nil
         )
-        guard case .manualGlassineWelcome(let showAutoScanLink, let hint) = state else {
+        guard case .manualGlassineWelcome(let secondaryAction, let hint) = state else {
             return XCTFail("Expected manualGlassineWelcome fallback when authorized with 0 rolls")
         }
-        XCTAssertFalse(showAutoScanLink)
+        XCTAssertEqual(secondaryAction, .none)
         XCTAssertNotNil(hint)
         XCTAssertFalse(hint?.isEmpty ?? true)
     }
@@ -113,7 +141,7 @@ final class V1Wave2HomeAndExportTests: XCTestCase {
             cards: [card],
             emptyStateMessage: nil
         )
-        XCTAssertEqual(state, .manualGlassineWelcome(showAutoScanLink: false, authorizedEmptyHint: nil))
+        XCTAssertEqual(state, .manualGlassineWelcome(secondaryAction: .none, authorizedEmptyHint: nil))
     }
 
     func testUnsealHeroBadgePeriodFormatsTodayYesterdayAndWeekdayAccurately() {
@@ -286,5 +314,206 @@ final class V1Wave2HomeAndExportTests: XCTestCase {
         XCTAssertEqual(ruleRect.maxX, rightEdge, accuracy: 1.0, "Copper hairline right edge must align cleanly with the text right edge")
         XCTAssertEqual(ruleRect.minX, rightEdge - lineWidth, accuracy: 1.0, "Copper hairline left edge must align cleanly with the text left edge")
         XCTAssertEqual(ruleRect.height, 1.5, accuracy: 0.01, "0.75pt hairline at 1080p must remain 1.5px crisp")
+    }
+
+    // MARK: - 6. R1 Audit P1-1: Daylight Press Multi-Page Deck Cover & Full-Book Porcelain Paper Texture
+
+    private func makeTestCGImage(width: Int = 900, height: Int = 1200, r: UInt8, g: UInt8, b: UInt8) throws -> CGImage {
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let off = (y * width + x) * 4
+                pixels[off] = r
+                pixels[off + 1] = g
+                pixels[off + 2] = b
+                pixels[off + 3] = 255
+            }
+        }
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        return try XCTUnwrap(CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )?.makeImage())
+    }
+
+    func testDaylightPressMultiPageDeckCoverAndInteriorPorcelainTextureConsistency() throws {
+        let specs: [(String, Double, SceneCategory, UInt8, UInt8, UInt8)] = [
+            ("hero", 0.75, .portrait, 198, 152, 126),
+            ("food", 1.33, .indoor, 192, 126, 72),
+            ("wide", 1.60, .daylight, 118, 148, 178),
+            ("cafe", 0.80, .goldenHour, 184, 156, 122),
+            ("park", 1.25, .daylight, 108, 142, 98),
+            ("close", 0.75, .portrait, 190, 148, 124),
+        ]
+        var frames: [SemanticFrame] = []
+        var images: [String: CGImage] = [:]
+        for (idx, spec) in specs.enumerated() {
+            let tok = "asset://r1_daylight_deck/\(spec.0)"
+            let w = spec.1 >= 1.0 ? 1200 : 900
+            let h = Int((Double(w) / spec.1).rounded())
+            images[tok] = try makeTestCGImage(width: w, height: h, r: spec.3, g: spec.4, b: spec.5)
+            frames.append(SemanticFrame(
+                assetToken: tok,
+                aspectRatio: spec.1,
+                orientation: spec.1 >= 1.0 ? .landscape : .portrait,
+                aestheticsScore: 0.92 - Double(idx) * 0.02,
+                sharpnessScore: 0.90,
+                sceneCategory: spec.2,
+                semanticTags: [spec.0],
+                dominantPalette: ["#FAF9F6", "#C89872"],
+                saliencyBox: SaliencyBox(x: 0.2, y: 0.18, width: 0.6, height: 0.62),
+                clusterId: "c_\(idx)",
+                isCulled: false,
+                relativeStopLabel: "stop_\(idx)",
+                capturedTimeBucket: "afternoon",
+                locked: idx == 0,
+                containsPortrait: spec.2 == .portrait
+            ))
+        }
+
+        let snap = FolioSnapshot(
+            tripId: "r1_daylight_deck_test",
+            title: "白川日光",
+            narrativeAnchor: "白川日光",
+            publishMode: .xiaohongshuCarousel,
+            frames: frames,
+            artboardDraft: RealPhotoArtboardDraft(
+                layoutKind: .daylightEditorial,
+                selectedTokens: frames.map(\.assetToken),
+                customTitle: "白川日光",
+                toneVariantIndex: FolioStylePack.daylightPress.defaultToneVariant,
+                stylePack: .daylightPress
+            )
+        )
+
+        let built = try XCTUnwrap(
+            RealPhotoArtboardEngine.buildOfflineNativeDeck(
+                from: snap,
+                imageProvider: { images[$0] }
+            )
+        )
+        XCTAssertGreaterThanOrEqual(built.pageOutputs.count, 3)
+
+        // Cover must use daylightEditorial layout with hairline masthead rules (never falling back to coverBleed)
+        let coverDoc = try XCTUnwrap(built.pageOutputs.first?.document)
+        XCTAssertEqual(coverDoc.direction.axes.layout, RealPhotoArtboardLayoutKind.daylightEditorial.rawValue)
+        XCTAssertEqual(coverDoc.direction.voice, "日光画报")
+        XCTAssertTrue(
+            coverDoc.nodes.contains(where: { node in
+                if case .line = node { return true }
+                return false
+            }),
+            "Daylight Press multi-page cover must preserve editorial hairline rule nodes"
+        )
+
+        // Every light porcelain page in the Daylight Press multi-page deck (cover, interiors, finale, colophon)
+        // must carry subtle porcelain fiber + low grain, and NO page in the book may fall back to warm cotton #766348 cast!
+        var verifiedLightPorcelainPages = 0
+        for (idx, output) in built.pageOutputs.enumerated() {
+            let textures: [ArtboardCanvasTexture] = output.document.designSystem.textures ?? []
+            if let fiber = textures.first(where: { $0.kind == .paperFiber }) {
+                XCTAssertNotEqual(fiber.color, "#766348", "Page \(idx) must never fall back to warm cotton #766348 fiber")
+                XCTAssertEqual(fiber.color, "#B6B3AC", "Page \(idx) light paper must use neutral porcelain fiber")
+                XCTAssertLessThanOrEqual(fiber.intensity, 0.08, "Page \(idx) porcelain paper fiber must stay ultra-subtle")
+
+                let grainOpt: ArtboardCanvasTexture? = textures.first(where: { $0.kind == .filmGrain })
+                let grain = try XCTUnwrap(grainOpt, "Page \(idx) missing filmGrain texture")
+                XCTAssertLessThanOrEqual(grain.intensity, 0.06, "Page \(idx) porcelain film grain must stay clean and restrained")
+                verifiedLightPorcelainPages += 1
+            } else {
+                // Dark cinema accent page (if present) must explicitly be a dark cinemaSequence page
+                XCTAssertEqual(
+                    output.document.direction.axes.layout,
+                    RealPhotoArtboardLayoutKind.cinemaSequence.rawValue,
+                    "Only dark cinemaSequence accent pages may omit light paperFiber (failed at page \(idx))"
+                )
+            }
+        }
+        XCTAssertGreaterThanOrEqual(
+            verifiedLightPorcelainPages,
+            4,
+            "Daylight Press multi-page deck must verify porcelain texture across cover, interiors, finale & colophon"
+        )
+    }
+
+    // MARK: - 7. R1 Audit P1-2 & Minimal Copy No-Generic-Hashtag & P2-1/P2-3 Regressions
+
+    @MainActor
+    func testCustomPostCaptionPersistenceWhitespacePriorityAndCleanMinimalCopy() {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fz-r1-caption-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        let store = SurfaceStore(
+            storageURL: tempURL,
+            autoLoadBuiltInIfEmpty: true,
+            startWithEmptyLandingWhenNoUserProject: false
+        )
+
+        // Minimal Xiaohongshu copy must NEVER append generic filler hashtags
+        let autoMinimal = SocialCopyGenerator.xiaohongshuCopy(for: store.snapshot, style: .minimal, slideCount: 7)
+        XCTAssertTrue(autoMinimal.hashtags.isEmpty, "Minimal caption tier must not append generic hashtags: \(autoMinimal.hashtags)")
+        XCTAssertFalse(autoMinimal.fullCopyText.contains("#日常记录"))
+        XCTAssertFalse(autoMinimal.fullCopyText.contains("#生活碎片"))
+
+        // Persist user hand-written post caption via store.setCustomPostCaption
+        let custom = "在河边吹了半小时晚风"
+        store.setCustomPostCaption(custom)
+        XCTAssertEqual(store.snapshot.resolvedArtboardDraft().customPostCaption, custom)
+
+        // .whitespace emits empty output across both generator & UI while preserving stored customPostCaption!
+        let xhsNone = SocialCopyGenerator.xiaohongshuCopy(for: store.snapshot, style: .whitespace, slideCount: 7)
+        XCTAssertEqual(xhsNone.fullCopyText, "")
+        XCTAssertEqual(store.snapshot.resolvedArtboardDraft().customPostCaption, custom)
+
+        // Switching back to .minimal or .atmosphere restores the user's hand-written caption untouched
+        let xhsMinimalWithCustom = SocialCopyGenerator.xiaohongshuCopy(for: store.snapshot, style: .minimal, slideCount: 7)
+        XCTAssertEqual(xhsMinimalWithCustom.fullCopyText, custom)
+        let xhsPlainWithCustom = SocialCopyGenerator.xiaohongshuCopy(for: store.snapshot, style: .atmosphere, slideCount: 7)
+        XCTAssertEqual(xhsPlainWithCustom.fullCopyText, custom)
+
+        // Clearing customPostCaption restores clean auto-generated minimal copy
+        store.setCustomPostCaption(nil)
+        XCTAssertNil(store.snapshot.resolvedArtboardDraft().customPostCaption)
+        let restoredMinimal = SocialCopyGenerator.xiaohongshuCopy(for: store.snapshot, style: .minimal, slideCount: 7)
+        XCTAssertFalse(restoredMinimal.fullCopyText.isEmpty)
+        XCTAssertTrue(restoredMinimal.hashtags.isEmpty)
+    }
+
+    func testProtocolAliasDaylightEditorialAndLegacyWorkingCopyBackupSelfHeal() throws {
+        XCTAssertEqual(
+            RealPhotoArtboardLayoutKind.fromProtocolIdentifier("daylightEditorial"),
+            .daylightEditorial
+        )
+
+        // Simulate a legacy pre-upgrade working file whose per-file isExcludedFromBackup flag was false inside an excluded working dir
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fz-r1-legacy-backup-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let assetStore = LocalAssetStore(baseDirectory: tempDir)
+        let cg = try makeTestCGImage(width: 120, height: 160, r: 160, g: 150, b: 140)
+        let mutableData = NSMutableData()
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithData(mutableData, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, cg, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        let reg = try assetStore.registerStreamingImageData(
+            mutableData as Data,
+            tripId: "legacy_backup_test",
+            commitRegistryImmediately: true
+        )
+        var fileURL = try XCTUnwrap(assetStore.fileURL(for: reg.token))
+
+        // Explicitly clear per-file flag to simulate pre-Wave1 legacy file
+        var cleared = URLResourceValues()
+        cleared.isExcludedFromBackup = false
+        try fileURL.setResourceValues(cleared)
+
+        // Readback must self-heal and confirm backup exclusion via parent directory policy
+        XCTAssertTrue(assetStore.isAssetExcludedFromBackup(for: reg.token))
     }
 }

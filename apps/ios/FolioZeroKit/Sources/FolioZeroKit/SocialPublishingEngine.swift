@@ -1045,11 +1045,11 @@ public enum SocialCopyGenerator {
         isBuiltInDemo: Bool? = nil,
         userCustomCaption: String? = nil
     ) -> String {
-        if let custom = userCustomCaption?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
-            return custom
-        }
         if style == .whitespace {
             return ""
+        }
+        if let custom = userCustomCaption?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+            return custom
         }
 
         let selected = frames.filter { !$0.isCulled }
@@ -1187,11 +1187,11 @@ public enum SocialCopyGenerator {
     ) -> XiaohongshuPostCopy {
         _ = totalInputCount
         _ = slideCount
-        if let custom = userCustomCaption?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
-            return XiaohongshuPostCopy(title: "", body: custom, hashtags: [])
-        }
         if style == .whitespace {
             return XiaohongshuPostCopy(title: "", body: "", hashtags: [])
+        }
+        if let custom = userCustomCaption?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+            return XiaohongshuPostCopy(title: "", body: custom, hashtags: [])
         }
 
         let eligible = frames.filter { !$0.isCulled }
@@ -1301,7 +1301,7 @@ public enum SocialCopyGenerator {
         return XiaohongshuPostCopy(
             title: postTitle,
             body: body,
-            hashtags: style == .minimal ? Array(tags.prefix(2)) : Array(tags.prefix(4))
+            hashtags: style == .minimal ? [] : Array(tags.prefix(4))
         )
     }
 

@@ -490,7 +490,7 @@ struct Folio35mmRollCardView: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("待拆封照片卷 \(card.title)，\(edgeCode)")
-        .accessibilityHint("轻点进入校样台")
+        .accessibilityHint("轻点进入版面")
     }
 }
 
@@ -574,7 +574,7 @@ struct RecommendationConsentExplainerSheet: View {
                             .foregroundStyle(palette.primaryText)
                             .fixedSize(horizontal: false, vertical: true)
 
-                        Text("按时间与场景自动整理成卷，点一卷直接进校样台")
+                        Text("按时间与场景自动整理成卷，点一卷直接进版面")
                             .font(FolioType.label)
                             .foregroundStyle(palette.secondaryText)
                             .fixedSize(horizontal: false, vertical: true)

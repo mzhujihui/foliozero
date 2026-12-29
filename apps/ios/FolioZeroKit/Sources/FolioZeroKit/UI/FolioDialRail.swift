@@ -72,12 +72,14 @@ public enum FolioInlineTextSlot: Equatable, Identifiable, Sendable {
     case posterTitle
     case photoNote(assetToken: String)
     case footNote
+    case postCaption
 
     public var id: String {
         switch self {
         case .posterTitle: return "poster_title"
         case .photoNote(let token): return "photo_note_\(token)"
         case .footNote: return "foot_note"
+        case .postCaption: return "post_caption"
         }
     }
 
@@ -86,6 +88,7 @@ public enum FolioInlineTextSlot: Equatable, Identifiable, Sendable {
         case .posterTitle: return "写一句简洁标题（留空则收起）"
         case .photoNote: return "给这张照片写一句小旁注"
         case .footNote: return "写一句时间或地点落款"
+        case .postCaption: return "写一句发帖配文（留空则恢复自动配文）"
         }
     }
 
@@ -94,6 +97,7 @@ public enum FolioInlineTextSlot: Equatable, Identifiable, Sendable {
         case .posterTitle: return "主标题"
         case .photoNote: return "照片旁注"
         case .footNote: return "落款"
+        case .postCaption: return "发帖配文"
         }
     }
 }
@@ -182,6 +186,7 @@ public struct FolioDialRail: View {
     public let onRetryExport: () -> Void
     public let onOpenShareSheet: () -> Void
     public let onCopyCaption: () -> Void
+    public let onEditPostCaption: (() -> Void)?
     public let onSelectCopyStyle: (MomentsCopyStyle) -> Void
     public let onOpenPrivacy: () -> Void
     public let onOpenSystemSettings: () -> Void
@@ -251,6 +256,7 @@ public struct FolioDialRail: View {
         onRetryExport: @escaping () -> Void = {},
         onOpenShareSheet: @escaping () -> Void,
         onCopyCaption: @escaping () -> Void,
+        onEditPostCaption: (() -> Void)? = nil,
         onSelectCopyStyle: @escaping (MomentsCopyStyle) -> Void,
         onOpenPrivacy: @escaping () -> Void,
         onOpenSystemSettings: @escaping () -> Void,
@@ -298,6 +304,7 @@ public struct FolioDialRail: View {
         self.onRetryExport = onRetryExport
         self.onOpenShareSheet = onOpenShareSheet
         self.onCopyCaption = onCopyCaption
+        self.onEditPostCaption = onEditPostCaption
         self.onSelectCopyStyle = onSelectCopyStyle
         self.onOpenPrivacy = onOpenPrivacy
         self.onOpenSystemSettings = onOpenSystemSettings
@@ -1889,23 +1896,49 @@ public struct FolioDialRail: View {
 
                     Spacer(minLength: 4)
 
-                    if captionPresentation.showsCopyButton {
+                    HStack(spacing: 10) {
                         Button {
-                            onCopyCaption()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: copiedCaptionRecently ? "checkmark" : "doc.on.doc")
-                                    .font(.system(size: 11, weight: .medium))
-                                Text(copiedCaptionRecently ? "已复制" : "复制")
-                                    .font(FolioType.labelSemibold)
+                            if let onEditPostCaption {
+                                onEditPostCaption()
+                            } else {
+                                inlineTextDraft = draft.customPostCaption ?? captionPresentation.displayText
+                                withAnimation(reduceMotion ? .none : FolioMotion.snap) {
+                                    inlineTextSlot = .postCaption
+                                }
                             }
-                            .foregroundStyle(copiedCaptionRecently ? palette.emeraldText : palette.copperAccent)
-                            .padding(.horizontal, 4)
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "pencil")
+                                    .font(.system(size: 11, weight: .medium))
+                                Text(captionPresentation.preservesUserCustomCaption ? "改配文" : "自写")
+                                    .font(FolioType.labelSemibold)
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(palette.secondaryText)
                             .frame(minHeight: 30)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityIdentifier("export_copy_caption_button")
+                        .accessibilityIdentifier("export_edit_caption_button")
+
+                        if captionPresentation.showsCopyButton {
+                            Button {
+                                onCopyCaption()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: copiedCaptionRecently ? "checkmark" : "doc.on.doc")
+                                        .font(.system(size: 11, weight: .medium))
+                                    Text(copiedCaptionRecently ? "已复制" : "复制")
+                                        .font(FolioType.labelSemibold)
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(copiedCaptionRecently ? palette.emeraldText : palette.copperAccent)
+                                .frame(minHeight: 30)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("export_copy_caption_button")
+                        }
                     }
                 }
 

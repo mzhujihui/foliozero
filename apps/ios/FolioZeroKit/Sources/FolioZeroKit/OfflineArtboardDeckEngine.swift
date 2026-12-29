@@ -2265,6 +2265,22 @@ extension RealPhotoArtboardEngine {
                             voice: "画刊首封"
                         )
                     )
+                case .daylightEditorial:
+                    built = buildDaylightEditorialNodes(ctx)
+                    direction = ArtboardDirection(
+                        title: "封面 · 日光画报",
+                        concept: "多页画刊首封：白瓷画报纸留白与清透日光显影",
+                        voice: "日光画报",
+                        why: "以白瓷画报纸、顶部双栏刊眉与极细分割线开启清透明亮翻页节奏",
+                        axes: ArtboardDirectionAxes(
+                            layout: plan.layout.rawValue,
+                            palette: pagePalette.name,
+                            type: "现代衬线标题 + 极细编目线",
+                            material: pagePalette.materialLabel,
+                            density: effectiveDensity,
+                            voice: "画刊首封"
+                        )
+                    )
                 default:
                     built = buildCoverBleedNodes(ctx)
                     direction = ArtboardDirection(
@@ -3274,6 +3290,9 @@ extension RealPhotoArtboardEngine {
             return derivePalette(from: deckFrames, heroFrame: deckHero, toneVariantIndex: toneVariant, layoutKind: .daylightEditorial)
         }
         if pageLayout == .colorField {
+            if basePalette.name == "白瓷画报纸" || basePalette.name == "冰瓷冷白纸" {
+                return basePalette
+            }
             return derivePalette(from: deckFrames, heroFrame: deckHero, toneVariantIndex: toneVariant, layoutKind: .colorField)
         }
         return basePalette

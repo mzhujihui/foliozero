@@ -438,6 +438,17 @@ extension FolioZeroRootView {
                                 copiedCaptionRecently = true
                                 presentToast("配文已复制")
                             },
+                            onEditPostCaption: {
+                                let existingCustom = store.snapshot.resolvedArtboardDraft().customPostCaption?
+                                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                                let initialDraft = !existingCustom.isEmpty ? existingCustom : currentPreparedCaption
+                                inlineTextOriginProjectId = store.snapshot.tripId
+                                inlineTextOriginValue = existingCustom
+                                inlineTextDraft = initialDraft
+                                withAnimation(reduceMotion ? .easeOut(duration: 0.14) : FolioMotion.snap) {
+                                    inlineTextSlot = .postCaption
+                                }
+                            },
                             onSelectCopyStyle: { style in
                                 if let idx = MomentsCopyStyle.allCases.firstIndex(of: style) {
                                     copyStyleIndex = idx
@@ -654,6 +665,13 @@ extension FolioZeroRootView {
         case .footNote:
             store.setArtboardCustomFootNote(trimmed.isEmpty ? nil : trimmed)
             presentToast(trimmed.isEmpty ? "已收起落款" : "落款已更新")
+        case .postCaption:
+            store.setCustomPostCaption(trimmed.isEmpty ? nil : trimmed)
+            copiedCaptionRecently = false
+            if !trimmed.isEmpty && activeCopyStyle == .whitespace {
+                copyStyleIndex = 0
+            }
+            presentToast(trimmed.isEmpty ? "已恢复自动配文" : "发帖配文已保存")
         }
     }
 
@@ -804,7 +822,7 @@ extension FolioZeroRootView {
                         isShowingContactSheet = false
                     }
                 } label: {
-                    FolioTopBarBackCapsule(title: "校样", palette: chromePalette)
+                    FolioTopBarBackCapsule(title: "返回", palette: chromePalette)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("返回多页舞台")

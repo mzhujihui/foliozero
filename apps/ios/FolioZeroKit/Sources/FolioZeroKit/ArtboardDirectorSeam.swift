@@ -1247,6 +1247,7 @@ public extension RealPhotoArtboardLayoutKind {
         case "outingTicket": return .fromStart
         case "fromStart": return .fromStart
         case "magazinePage": return .magazinePage
+        case "daylightEditorial": return .daylightEditorial
         default: return nil
         }
     }

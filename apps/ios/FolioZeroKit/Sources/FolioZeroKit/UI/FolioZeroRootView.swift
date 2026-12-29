@@ -101,7 +101,7 @@ public struct FolioZeroRootView: View {
     @State var draftError: String?
     @State var isRelayoutRunning: Bool = false
     @State var activeRelayoutTask: Task<Void, Never>?
-    @State var relayoutStatusMessage: String = "正在重新编排校样…"
+    @State var relayoutStatusMessage: String = "正在重新编排版面…"
 
     // Direct Save / Completion UI state (authoritative binding lives on SurfaceStore!)
     @State var isSavingExport: Bool = false

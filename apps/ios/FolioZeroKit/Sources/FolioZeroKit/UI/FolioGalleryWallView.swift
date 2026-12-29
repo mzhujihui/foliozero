@@ -1,13 +1,27 @@
 import Foundation
 import SwiftUI
 
+/// Secondary action surfaced inside the manual glassine welcome card / home shelf header.
+public enum FolioGalleryWelcomeSecondaryAction: Equatable, Sendable {
+    case none
+    /// Library authorization is `.notDetermined`: invite opt-in auto-scan explainer.
+    case requestAutoScan
+    /// User already authorized library access (full or limited) but paused auto-scan: offer one-tap re-enable.
+    case reenableAutoScan
+    /// User granted `.limited` access with auto-scan enabled, but 0 qualifying rolls matched: offer limited picker management.
+    case manageLimitedPhotos
+}
+
 /// Honest first-screen hero routing state for `FolioGalleryWallView`.
 /// Strictly enforces the zero-fabrication guardrail: when library access is unauthorized,
 /// never claim unverified photo-roll counts.
 public enum FolioGalleryHomeHeroState: Equatable, Sendable {
     case unsealRecommendedRoll(primary: RecommendedAlbumCard, remainingCount: Int)
     case scanningRecentRoll
-    case manualGlassineWelcome(showAutoScanLink: Bool, authorizedEmptyHint: String?)
+    case manualGlassineWelcome(
+        secondaryAction: FolioGalleryWelcomeSecondaryAction,
+        authorizedEmptyHint: String?
+    )
 
     public static func resolve(
         accessStatus: PhotoRecommendationAccessStatus,
@@ -29,12 +43,16 @@ public enum FolioGalleryHomeHeroState: Equatable, Sendable {
             let hint = (cleaned?.isEmpty == false)
                 ? cleaned
                 : "最近相册里暂未发现成组拍摄，随时手动选几张即可成刊。"
-            return .manualGlassineWelcome(showAutoScanLink: false, authorizedEmptyHint: hint)
+            let secondary: FolioGalleryWelcomeSecondaryAction = (accessStatus == .limited) ? .manageLimitedPhotos : .none
+            return .manualGlassineWelcome(secondaryAction: secondary, authorizedEmptyHint: hint)
         }
-        return .manualGlassineWelcome(
-            showAutoScanLink: accessStatus == .notDetermined,
-            authorizedEmptyHint: nil
-        )
+        if accessStatus == .notDetermined {
+            return .manualGlassineWelcome(secondaryAction: .requestAutoScan, authorizedEmptyHint: nil)
+        }
+        if accessStatus.canReadLibrary && !isFeatureEnabled && !isMaskedInBackground {
+            return .manualGlassineWelcome(secondaryAction: .reenableAutoScan, authorizedEmptyHint: nil)
+        }
+        return .manualGlassineWelcome(secondaryAction: .none, authorizedEmptyHint: nil)
     }
 
     /// Honest relative period label for the translucent glassine unseal card eyebrow (e.g. `昨天傍晚` / `周五午后` / `05.14 傍晚`).
@@ -302,17 +320,17 @@ public struct FolioGalleryWallView: View {
                                 }
                                 compactOfficialSpecimensSection
 
-                            case .manualGlassineWelcome(let showAutoScanLink, let authorizedEmptyHint):
+                            case .manualGlassineWelcome(let secondaryAction, let authorizedEmptyHint):
                                 if hasSavedProjects {
-                                    if showAutoScanLink {
-                                        honestAutoScanCompactEntry
+                                    if secondaryAction != .none {
+                                        honestAutoScanCompactEntry(action: secondaryAction)
                                             .padding(.horizontal, wallHorizontalPadding)
                                     }
                                     savedWorksStaggeredWall
                                     compactOfficialSpecimensSection
                                 } else {
                                     manualGlassineWelcomeHeroCard(
-                                        showAutoScanLink: showAutoScanLink,
+                                        secondaryAction: secondaryAction,
                                         authorizedEmptyHint: authorizedEmptyHint
                                     )
                                     .padding(.horizontal, wallHorizontalPadding)
@@ -418,6 +436,20 @@ public struct FolioGalleryWallView: View {
                         onRequestEnableRecommendation()
                     } label: {
                         Label("开启本机相册扫描", systemImage: "film.stack")
+                    }
+                } else if recommendationController.accessStatus.canReadLibrary && !recommendationController.isFeatureEnabled {
+                    Button {
+                        recommendationController.enableRecommendationsIfAuthorized()
+                    } label: {
+                        Label("重新开启本机相册扫描", systemImage: "film.stack")
+                    }
+                }
+
+                if recommendationController.accessStatus == .limited {
+                    Button {
+                        recommendationController.presentLimitedLibraryPicker()
+                    } label: {
+                        Label("管理可见照片", systemImage: "photo.on.rectangle.angled")
                     }
                 }
 
@@ -850,10 +882,11 @@ public struct FolioGalleryWallView: View {
     // MARK: - V1 Wave 2 Host-Guest Inversion: Translucent Glassine Hero Cards (Unauthorized Empty & Authorized Unseal)
 
     private func manualGlassineWelcomeHeroCard(
-        showAutoScanLink: Bool,
+        secondaryAction: FolioGalleryWelcomeSecondaryAction,
         authorizedEmptyHint: String?
     ) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let hasSecondary = (secondaryAction != .none)
+        return VStack(alignment: .leading, spacing: 16) {
             // Top editorial sleeve eyebrow
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("NO.001 · 待成刊")
@@ -914,7 +947,10 @@ public struct FolioGalleryWallView: View {
                 .buttonStyle(FolioPhotoPressStyle())
                 .accessibilityIdentifier("gallery_welcome_pick_photos_button")
 
-                if showAutoScanLink {
+                switch secondaryAction {
+                case .none:
+                    EmptyView()
+                case .requestAutoScan:
                     Button {
                         onRequestEnableRecommendation()
                     } label: {
@@ -926,12 +962,36 @@ public struct FolioGalleryWallView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("gallery_welcome_enable_scan_link")
+                case .reenableAutoScan:
+                    Button {
+                        recommendationController.enableRecommendationsIfAuthorized()
+                    } label: {
+                        Text("重新开启本机相册扫描，自动挑最近一卷 ›")
+                            .font(FolioType.labelSemibold)
+                            .foregroundStyle(palette.copperAccent)
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("gallery_welcome_reenable_scan_link")
+                case .manageLimitedPhotos:
+                    Button {
+                        recommendationController.presentLimitedLibraryPicker()
+                    } label: {
+                        Text("管理可见照片 ›")
+                            .font(FolioType.labelSemibold)
+                            .foregroundStyle(palette.copperAccent)
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("gallery_welcome_manage_limited_link")
                 }
             }
         }
         .padding(.horizontal, 18)
         .padding(.top, 18)
-        .padding(.bottom, showAutoScanLink ? 12 : 18)
+        .padding(.bottom, hasSecondary ? 12 : 18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(glassineSleeveBackground(peekImage: nil))
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -1176,19 +1236,41 @@ public struct FolioGalleryWallView: View {
         .folioHorizontalEdgeFade(trailing: 14)
     }
 
-    private var honestAutoScanCompactEntry: some View {
-        Button {
-            onRequestEnableRecommendation()
+    private func honestAutoScanCompactEntry(action: FolioGalleryWelcomeSecondaryAction) -> some View {
+        let copy: (title: String, subtitle: String, icon: String) = {
+            switch action {
+            case .requestAutoScan:
+                return ("开启本机相册扫描", "自动挑出最近一卷待拆封高光 · 0 字节离机", "film.stack")
+            case .reenableAutoScan:
+                return ("重新开启本机相册扫描", "已暂停自动选卷，点此随时恢复 · 0 字节离机", "film.stack")
+            case .manageLimitedPhotos:
+                return ("管理可见照片", "可补充更多允许读取的照片以自动成卷", "photo.on.rectangle.angled")
+            case .none:
+                return ("", "", "film.stack")
+            }
+        }()
+
+        return Button {
+            switch action {
+            case .requestAutoScan:
+                onRequestEnableRecommendation()
+            case .reenableAutoScan:
+                recommendationController.enableRecommendationsIfAuthorized()
+            case .manageLimitedPhotos:
+                recommendationController.presentLimitedLibraryPicker()
+            case .none:
+                break
+            }
         } label: {
             HStack(spacing: 10) {
-                Image(systemName: "film.stack")
+                Image(systemName: copy.icon)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(palette.copperAccent)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("开启本机相册扫描")
+                    Text(copy.title)
                         .font(FolioType.labelSemibold)
                         .foregroundStyle(palette.primaryText)
-                    Text("自动挑出最近一卷待拆封高光 · 0 字节离机")
+                    Text(copy.subtitle)
                         .font(FolioType.micro)
                         .foregroundStyle(palette.secondaryText)
                         .lineLimit(1)
@@ -1267,7 +1349,7 @@ public struct FolioGalleryWallView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text("翻看官方刊格样册")
+                Text("翻看官方样册")
                     .font(FolioType.micro)
                     .tracking(FolioType.microTracking)
                     .foregroundStyle(palette.secondaryText)

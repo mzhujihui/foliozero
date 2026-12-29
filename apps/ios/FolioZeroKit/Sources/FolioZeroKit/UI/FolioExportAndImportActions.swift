@@ -84,7 +84,7 @@ extension FolioZeroRootView {
                 self.isSavingExport = false
                 guard let urls, !urls.isEmpty else {
                     self.store.cancelGalleryQuickShare()
-                    self.presentToast("暂时无法导出这期刊物，请点进校样台后重试")
+                    self.presentToast("暂时无法导出这期刊物，请点进版面后重试")
                     return
                 }
                 if self.store.validateGalleryQuickShareCompletion(request: request, fileURLs: urls) {
@@ -701,7 +701,7 @@ extension FolioZeroRootView {
         }
         let effectivePrompt = (prompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
             ? prompt!.trimmingCharacters(in: .whitespacesAndNewlines)
-            : "按画面节奏重新编排校样，严格保留已钉住的主角照片与调色参数"
+            : "按画面节奏重新编排版面，严格保留已钉住的主角照片与调色参数"
 
         // 1. Connected BYOK LLM server -> stream full free-form `foliozero.artboard/1.0` document (with zero-pixel consent audit)
         if store.serverConnected && eligibleCount <= 60 {
@@ -733,7 +733,7 @@ extension FolioZeroRootView {
                 let res = try await store.runArtboardDirector(director, prompt: prompt)
                 if res.committed {
                     FolioHaptics.notifySuccess()
-                    presentToast("已在本机离线排好校样")
+                    presentToast("已在本机离线排好版面")
                 } else {
                     FolioHaptics.notifyError()
                 }
@@ -824,7 +824,7 @@ extension FolioZeroRootView {
             }
 
             isRelayoutRunning = true
-            relayoutStatusMessage = "正在重新编排校样…"
+            relayoutStatusMessage = "正在重新编排版面…"
             let host = store.normalizedServerHost
             let baseURL = store.snapshot.serverBaseURL
             let remoteDirector = RemoteAgUiArtboardDirector(client: agUiClient)
@@ -839,11 +839,11 @@ extension FolioZeroRootView {
                 guard !Task.isCancelled else { return }
                 guard reachable else {
                     store.setOutboundState(.unconfirmedTimeout(host: host, reason: "远端编排暂不可用，已切换本机离线模式"))
-                    store.setStatusBanner("远端编排暂不可用，保留当前校样")
+                    store.setStatusBanner("远端编排暂不可用，保留当前版面")
                     FolioHaptics.notifyError()
                     return
                 }
-                relayoutStatusMessage = "正在重新编排校样（原图 0 字节离机）…"
+                relayoutStatusMessage = "正在重新编排版面（原图 0 字节离机）…"
                 do {
                     let res = try await store.runArtboardDirector(
                         remoteDirector,
