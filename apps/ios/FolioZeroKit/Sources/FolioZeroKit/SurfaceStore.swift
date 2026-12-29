@@ -1537,16 +1537,19 @@ public final class SurfaceStore: ObservableObject {
                 manualGrade: updated.frames[idx].manualGrade
             )
         } else {
-            updated.frames[idx].locked = false
+            // Release cover pin only: preserve any independent single-frame lock (`role: "frame"`) on the restored auto cover.
             updated.userLockedCoverToken = nil
-            updated.lockedAssets.removeValue(forKey: assetToken)
         }
+
+        let targetRemainsLocked = lockCover
+            || updated.frames[idx].locked
+            || (updated.lockedAssets[assetToken]?.locked == true)
 
         if let root = updated.components[updated.rootComponentId], root.componentName == "HeroSpread" {
             var props = root.props
             props["assetToken"] = .string(assetToken)
             props["aspectRatio"] = .double(updated.frames[idx].aspectRatio)
-            props["locked"] = .bool(lockCover)
+            props["locked"] = .bool(targetRemainsLocked)
             updated.components[updated.rootComponentId] = A2UIComponentNode(
                 id: root.id,
                 component: ["HeroSpread": .object(props)]

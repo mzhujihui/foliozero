@@ -636,6 +636,176 @@ final class AstraR1AuditRegressionTests: XCTestCase {
         XCTAssertFalse(noTimeNoPages.body.contains("收录 6 帧"))
     }
 
+    // MARK: - R2-P0: Moments Grid Select A -> Append B (eligible <= 4) Must Never Backfill B into Reveal Video
+
+    func testR2_P0_MomentsGridSelectAThenAppendBExcludesBFromRevealVideoAndPDF() async throws {
+        let (frames, meta, images) = makeFramesAndImages(prefix: "r2_p0_moments_append", count: 2)
+        let frameA = frames[0]
+        let frameB = frames[1]
+
+        // Simulate Moments Grid initially having only A, then appending B into candidate pool
+        // (`activeMomentsOrder` keeps `[A]`, while `frames` now has `[A, B]` -> 2 eligible <= 4).
+        // Also attach a stale curatedArtboardDocument referencing B to ensure out-of-scope pre-layouts are cleared.
+        var staleSnapForCurated = FolioSnapshot(
+            tripId: "trip_r2_stale_curated",
+            title: "旧预排",
+            publishMode: .artboardPoster,
+            frames: [frameB],
+            frameLocalMetadata: meta,
+            issueNumber: 1
+        )
+        let staleDoc = try XCTUnwrap(
+            RealPhotoArtboardEngine.buildArtboard(from: staleSnapForCurated, imageProvider: { images[$0] })?.document
+        )
+        staleSnapForCurated.curatedArtboardDocument = staleDoc
+
+        let momentsAfterAppend = FolioSnapshot(
+            tripId: "trip_r2_moments_append",
+            title: "九格追加不越界",
+            narrativeAnchor: "九格追加不越界",
+            publishMode: .momentsGrid,
+            frames: [frameA, frameB],
+            frameLocalMetadata: meta,
+            activeMomentsOrder: [frameA.assetToken],
+            curatedArtboardDocument: staleDoc,
+            issueNumber: 14
+        )
+        XCTAssertEqual(momentsAfterAppend.plannedMomentsCells().map(\.frame.assetToken), [frameA.assetToken])
+
+        let lock = NSLock()
+        var videoRequestedTokens = Set<String>()
+        let videoResult = try await FolioRevealVideoExporter.exportRevealVideo(
+            from: momentsAfterAppend,
+            configuration: FolioRevealVideoExporter.ExportConfiguration(width: 540, height: 960, fps: 15, durationSeconds: 1.0, bitRate: 2_000_000),
+            imageProvider: { token in
+                lock.lock()
+                videoRequestedTokens.insert(token)
+                lock.unlock()
+                return images[token]
+            }
+        )
+        defer { try? FileManager.default.removeItem(at: videoResult.fileURL.deletingLastPathComponent()) }
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: videoResult.fileURL.path))
+        XCTAssertTrue(videoRequestedTokens.contains(frameA.assetToken))
+        XCTAssertFalse(
+            videoRequestedTokens.contains(frameB.assetToken),
+            "Reveal video alternate plate must not backfill unselected appended photo B: \(videoRequestedTokens)"
+        )
+
+        var pdfRequestedTokens = Set<String>()
+        let pdfResult = try FolioPrintPDFExporter.exportA5PrintPDF(
+            from: momentsAfterAppend,
+            imageProvider: { token in
+                lock.lock()
+                pdfRequestedTokens.insert(token)
+                lock.unlock()
+                return images[token]
+            }
+        )
+        defer { try? FileManager.default.removeItem(at: pdfResult.fileURL.deletingLastPathComponent()) }
+
+        XCTAssertEqual(pdfResult.pageCount, 1)
+        XCTAssertTrue(pdfRequestedTokens.contains(frameA.assetToken))
+        XCTAssertFalse(
+            pdfRequestedTokens.contains(frameB.assetToken),
+            "PDF export must not include unselected appended photo B: \(pdfRequestedTokens)"
+        )
+    }
+
+    // MARK: - R2-P1: Unpinning Cover B Preserves Independent Frame Lock on Restored Auto Cover A
+
+    @MainActor
+    func testR2_P1_UnpinCoverBPreservesIndependentFrameLockOnAutoCoverA() {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZeroR2_P1-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = SurfaceStore(storageURL: tmpDir.appendingPathComponent("snap.json"))
+
+        let (frames, meta, _) = makeFramesAndImages(prefix: "r2_p1_lock_preserve", count: 4)
+        let tokenA = frames[0].assetToken // highest score -> auto cover
+        let tokenB = frames[1].assetToken
+        let tokenC = frames[2].assetToken
+        let tokenD = frames[3].assetToken
+
+        let rootId = "folio_root"
+        let splitId = "split_body_1"
+        let components: [String: A2UIComponentNode] = [
+            rootId: A2UIComponentNode(
+                id: rootId,
+                component: [
+                    "HeroSpread": .object([
+                        "assetToken": .string(tokenA),
+                        "aspectRatio": .double(frames[0].aspectRatio),
+                        "locked": .bool(false),
+                        "children": .array([.string(splitId)]),
+                    ]),
+                ]
+            ),
+            splitId: A2UIComponentNode(
+                id: splitId,
+                component: [
+                    "SplitSpread": .object([
+                        "items": .array([
+                            .object(["assetToken": .string(tokenB), "caption": .string("B")]),
+                            .object(["assetToken": .string(tokenC), "caption": .string("C")]),
+                            .object(["assetToken": .string(tokenD), "caption": .string("D")]),
+                        ]),
+                    ]),
+                ]
+            ),
+        ]
+
+        store.snapshot = FolioSnapshot(
+            tripId: "trip_r2_p1_lock_preserve",
+            rootComponentId: rootId,
+            title: "独立单图锁保护",
+            publishMode: .longFormZine,
+            frames: frames,
+            components: components,
+            frameLocalMetadata: meta,
+            issueNumber: 15
+        )
+        store.isViewingEmptyLanding = false
+        store.isReadOnlyDemoSession = false
+
+        // 1. Pin B as cover -> A moves into SplitSpread body
+        store.pinArtboardHero(assetToken: tokenB)
+        XCTAssertEqual(store.snapshot.userLockedCoverToken, tokenB)
+        XCTAssertEqual(store.snapshot.lockedAssets[tokenB]?.role, "cover")
+
+        // 2. Independently lock A in the long-form zine body (`isCover: false`)
+        store.setFrameLocked(assetToken: tokenA, locked: true, isCover: false)
+        XCTAssertEqual(store.snapshot.userLockedCoverToken, tokenB)
+        XCTAssertEqual(store.snapshot.frames.first(where: { $0.assetToken == tokenA })?.locked, true)
+        XCTAssertEqual(store.snapshot.lockedAssets[tokenA]?.locked, true)
+        XCTAssertEqual(store.snapshot.lockedAssets[tokenA]?.role, "frame")
+
+        // 3. Unpin B -> B's cover lock clears, auto cover returns to A,
+        //    AND A keeps its independent single-frame lock while HeroSpread root syncs `locked == true`!
+        store.unpinArtboardHero()
+        XCTAssertNil(store.snapshot.userLockedCoverToken)
+
+        // B's cover lock is cleared
+        XCTAssertEqual(store.snapshot.frames.first(where: { $0.assetToken == tokenB })?.locked, false)
+        XCTAssertNil(store.snapshot.lockedAssets[tokenB])
+
+        // A's independent single-frame lock is preserved
+        XCTAssertEqual(store.snapshot.frames.first(where: { $0.assetToken == tokenA })?.locked, true)
+        XCTAssertEqual(store.snapshot.lockedAssets[tokenA]?.locked, true)
+        XCTAssertEqual(store.snapshot.lockedAssets[tokenA]?.role, "frame")
+
+        // HeroSpread root is synced to A with locked == true
+        XCTAssertEqual(store.snapshot.components[rootId]?.props["assetToken"]?.stringValue, tokenA)
+        XCTAssertEqual(store.snapshot.components[rootId]?.props["locked"]?.boolValue, true)
+
+        // SplitSpread body contains [B, C, D] with zero duplicates and zero drops
+        let bodyTokens = (store.snapshot.components[splitId]?.props["items"]?.arrayValue ?? [])
+            .compactMap { $0["assetToken"]?.stringValue }
+        XCTAssertEqual(bodyTokens.count, 3)
+        XCTAssertEqual(Set(bodyTokens), Set([tokenB, tokenC, tokenD]))
+    }
+
     private func occurrences(of needle: String, in haystack: String) -> Int {
         guard !needle.isEmpty else { return 0 }
         var count = 0

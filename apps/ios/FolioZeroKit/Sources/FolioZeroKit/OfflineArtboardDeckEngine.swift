@@ -1352,24 +1352,63 @@ extension RealPhotoArtboardEngine {
 
     /// Resolves active editorial page outputs strictly honoring `snapshot.publishMode` and current photo selection:
     /// - `.artboardPoster`: strictly the single active poster (`buildArtboard`) — never pulls unselected pool photos via multi-page deck.
-    /// - `.xiaohongshuCarousel`: the active multi-page deck (`buildDeckOutputs`) when available, else single artboard for the small set.
+    /// - `.xiaohongshuCarousel`: the active multi-page deck (`buildDeckOutputs`) when available, else single artboard scoped to active carousel frames.
     /// - `.momentsGrid`: strictly scoped to `snapshot.plannedMomentsCells()` so unselected candidate pool photos never leak into PDF/video.
     /// - `.longFormZine`: uses the active eligible zine frames (`buildDeckOutputs` when >= 5, else `buildArtboard`).
+    /// Also returns `scopedSnapshot` with out-of-scope frames and stale pre-layouts stripped so downstream secondary plates
+    /// (such as Reveal Video alternate frames) can never backfill unselected photos when eligible count <= 4.
     public static func resolvePublishScopedOutputs(
         from snapshot: FolioSnapshot,
         assetStore: LocalAssetStore = .shared,
         imageProvider: ((String) -> CGImage?)? = nil
-    ) -> (outputs: [RealPhotoArtboardOutput], isMultiPageDeck: Bool) {
+    ) -> (outputs: [RealPhotoArtboardOutput], isMultiPageDeck: Bool, scopedSnapshot: FolioSnapshot) {
+        func collectPhotoTokens(_ nodes: [ArtboardNode]) -> Set<String> {
+            var tokens = Set<String>()
+            for node in nodes {
+                switch node {
+                case .photo(let photo): tokens.insert(photo.asset)
+                case .group(let group): tokens.formUnion(collectPhotoTokens(group.children))
+                default: break
+                }
+            }
+            return tokens
+        }
+
         switch snapshot.publishMode {
         case .artboardPoster:
-            if let single = buildArtboard(
+            guard let single = buildArtboard(
                 from: snapshot,
                 assetStore: assetStore,
                 imageProvider: imageProvider
-            ) {
-                return ([single], false)
+            ) else {
+                return ([], false, snapshot)
             }
-            return ([], false)
+            var scoped = snapshot
+            scoped.curatedArtboardDeck = nil
+            let allowedTokens = Set(single.includedTokens)
+            if !allowedTokens.isEmpty {
+                if let curated = scoped.curatedArtboardDocument,
+                   !collectPhotoTokens(curated.nodes).isSubset(of: allowedTokens)
+                {
+                    scoped.curatedArtboardDocument = nil
+                }
+                if scoped.curatedArtboardDocument == nil {
+                    let filteredFrames = scoped.frames.filter { allowedTokens.contains($0.assetToken) }
+                    if !filteredFrames.isEmpty {
+                        scoped.frames = filteredFrames
+                    }
+                    var draft = scoped.resolvedArtboardDraft()
+                    draft.selectedTokens = single.includedTokens
+                    scoped.artboardDraft = draft
+                    if let lockedCover = scoped.userLockedCoverToken, !allowedTokens.contains(lockedCover) {
+                        scoped.userLockedCoverToken = nil
+                    }
+                    if let lockedClosing = scoped.userLockedClosingToken, !allowedTokens.contains(lockedClosing) {
+                        scoped.userLockedClosingToken = nil
+                    }
+                }
+            }
+            return ([single], false, scoped)
 
         case .xiaohongshuCarousel:
             if let deck = buildDeckOutputs(
@@ -1377,26 +1416,53 @@ extension RealPhotoArtboardEngine {
                 assetStore: assetStore,
                 imageProvider: imageProvider
             ), !deck.isEmpty {
-                return (deck, true)
+                return (deck, true, snapshot)
+            }
+            let activeFrames = resolvedCarouselFrames(for: snapshot)
+            let allowedTokens = Set(activeFrames.map(\.assetToken))
+            var scoped = snapshot
+            scoped.curatedArtboardDeck = nil
+            if !activeFrames.isEmpty {
+                scoped.frames = activeFrames
+                scoped.activeCarouselOrder = activeFrames.map(\.assetToken)
+                if let curated = scoped.curatedArtboardDocument,
+                   !collectPhotoTokens(curated.nodes).isSubset(of: allowedTokens)
+                {
+                    scoped.curatedArtboardDocument = nil
+                }
+                if var draft = scoped.artboardDraft, !draft.selectedTokens.isEmpty {
+                    draft.selectedTokens = draft.selectedTokens.filter { allowedTokens.contains($0) }
+                    scoped.artboardDraft = draft
+                }
+                if let lockedCover = scoped.userLockedCoverToken, !allowedTokens.contains(lockedCover) {
+                    scoped.userLockedCoverToken = nil
+                }
+                if let lockedClosing = scoped.userLockedClosingToken, !allowedTokens.contains(lockedClosing) {
+                    scoped.userLockedClosingToken = nil
+                }
             }
             if let single = buildArtboard(
-                from: snapshot,
+                from: scoped,
                 assetStore: assetStore,
                 imageProvider: imageProvider
             ) {
-                return ([single], false)
+                return ([single], false, scoped)
             }
-            return ([], false)
+            return ([], false, scoped)
 
         case .momentsGrid:
             let plannedFrames = snapshot.plannedMomentsCells().map(\.frame)
-            guard !plannedFrames.isEmpty else { return ([], false) }
+            guard !plannedFrames.isEmpty else { return ([], false, snapshot) }
             let allowedTokens = Set(plannedFrames.map(\.assetToken))
             var scoped = snapshot
             scoped.frames = plannedFrames
             scoped.activeCarouselOrder = plannedFrames.map(\.assetToken)
             scoped.curatedArtboardDeck = nil
             scoped.curatedArtboardDocument = nil
+            if var draft = scoped.artboardDraft, !draft.selectedTokens.isEmpty {
+                draft.selectedTokens = draft.selectedTokens.filter { allowedTokens.contains($0) }
+                scoped.artboardDraft = draft
+            }
             if let lockedCover = scoped.userLockedCoverToken, !allowedTokens.contains(lockedCover) {
                 scoped.userLockedCoverToken = nil
             }
@@ -1412,20 +1478,21 @@ extension RealPhotoArtboardEngine {
                )?.pageOutputs,
                !deck.isEmpty
             {
-                return (deck, true)
+                return (deck, true, scoped)
             }
             if let single = buildArtboard(
                 from: scoped,
                 assetStore: assetStore,
                 imageProvider: imageProvider
             ) {
-                return ([single], false)
+                return ([single], false, scoped)
             }
-            return ([], false)
+            return ([], false, scoped)
 
         case .longFormZine:
             var scoped = snapshot
             scoped.curatedArtboardDeck = nil
+            scoped.curatedArtboardDocument = nil
             if scoped.eligibleFrames.count >= offlineDeckMinPhotoCount,
                let deck = buildOfflineNativeDeck(
                    from: scoped,
@@ -1435,16 +1502,16 @@ extension RealPhotoArtboardEngine {
                )?.pageOutputs,
                !deck.isEmpty
             {
-                return (deck, true)
+                return (deck, true, scoped)
             }
             if let single = buildArtboard(
                 from: scoped,
                 assetStore: assetStore,
                 imageProvider: imageProvider
             ) {
-                return ([single], false)
+                return ([single], false, scoped)
             }
-            return ([], false)
+            return ([], false, scoped)
         }
     }
 

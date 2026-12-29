@@ -526,13 +526,33 @@ public enum FolioRevealVideoExporter {
             imageProvider: imageProvider
         )
 
-        // Build an alternate plate from the EXACT SAME selected poster tokens (never introducing unselected photos)
+        // Build an alternate plate strictly from the publish-scoped snapshot & selected poster tokens
+        // (never from the unscoped full snapshot, so <=4 eligible photos cannot backfill unselected pool frames)
         let altSnapshot: FolioSnapshot = {
-            var copy = snapshot
+            var copy = resolvedScope.scopedSnapshot
+            copy.curatedArtboardDeck = nil
             var d = copy.resolvedArtboardDraft()
             d.toneVariantIndex = (d.toneVariantIndex + 1) % 3
-            if copy.curatedArtboardDocument == nil && !posterOutput.includedTokens.isEmpty {
-                d.selectedTokens = posterOutput.includedTokens
+            let allowedSet = Set(posterOutput.includedTokens)
+            if !allowedSet.isEmpty {
+                if let curated = copy.curatedArtboardDocument,
+                   !photoAssetTokens(in: curated.nodes).isSubset(of: allowedSet)
+                {
+                    copy.curatedArtboardDocument = nil
+                }
+                if copy.curatedArtboardDocument == nil {
+                    let filteredFrames = copy.frames.filter { allowedSet.contains($0.assetToken) }
+                    if !filteredFrames.isEmpty {
+                        copy.frames = filteredFrames
+                    }
+                    d.selectedTokens = posterOutput.includedTokens
+                    if let lockedCover = copy.userLockedCoverToken, !allowedSet.contains(lockedCover) {
+                        copy.userLockedCoverToken = nil
+                    }
+                    if let lockedClosing = copy.userLockedClosingToken, !allowedSet.contains(lockedClosing) {
+                        copy.userLockedClosingToken = nil
+                    }
+                }
             }
             copy.artboardDraft = d
             return copy
@@ -590,6 +610,21 @@ public enum FolioRevealVideoExporter {
             throw ExportError.pageRenderFailed(pageNumber)
         }
         return cg
+    }
+
+    private static func photoAssetTokens(in nodes: [ArtboardNode]) -> Set<String> {
+        var tokens = Set<String>()
+        for node in nodes {
+            switch node {
+            case .photo(let photoNode):
+                tokens.insert(photoNode.asset)
+            case .group(let groupNode):
+                tokens.formUnion(photoAssetTokens(in: groupNode.children))
+            default:
+                break
+            }
+        }
+        return tokens
     }
 
     private static func hasMissingOrUndecodablePhoto(
