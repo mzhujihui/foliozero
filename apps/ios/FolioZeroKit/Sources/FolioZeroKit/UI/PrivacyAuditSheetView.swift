@@ -94,7 +94,7 @@ public struct PrivacyAuditSheetView: View {
         VStack(spacing: 0) {
             FolioSheetHeader(
                 title: "隐私与安心",
-                subtitle: "本机离线付印 · 原图 0 字节离机",
+                subtitle: "本机离线排版 · 原图 0 字节离机",
                 eyebrow: "FOLIO PRIVACY SEAL",
                 palette: palette,
                 onDismiss: { dismiss() }
@@ -206,7 +206,6 @@ public struct PrivacyAuditSheetView: View {
             if !store.snapshot.frames.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     Button {
-                        FolioHaptics.trigger(.detent)
                         withAnimation(reduceMotion ? .easeOut(duration: 0.12) : FolioMotion.snap) {
                             showFrameAuditDrawer.toggle()
                         }
@@ -252,7 +251,6 @@ public struct PrivacyAuditSheetView: View {
             #if DEBUG
             VStack(alignment: .leading, spacing: 0) {
                 Button {
-                    FolioHaptics.trigger(.detent)
                     withAnimation(reduceMotion ? .easeOut(duration: 0.12) : FolioMotion.snap) {
                         showDeveloperOptions.toggle()
                     }
@@ -310,7 +308,6 @@ public struct PrivacyAuditSheetView: View {
                         guard !isLanDebugUnlockedInRelease else { return }
                         devVersionTapCount += 1
                         if devVersionTapCount >= 5 {
-                            FolioHaptics.trigger(.detent)
                             withAnimation(reduceMotion ? .easeOut(duration: 0.12) : FolioMotion.snap) {
                                 isLanDebugUnlockedInRelease = true
                                 showDeveloperOptions = true
@@ -517,7 +514,7 @@ public struct PrivacyAuditSheetView: View {
         switch store.outboundState {
         case .localPreflight:
             let label = hasPendingRequest ? "待确认 · 尚未发送" : "本机运行 · 尚未联网"
-            let sizeLine = "当前 \(report.totalFrameCount) 张照片均在手机内离线付印"
+            let sizeLine = "当前 \(report.totalFrameCount) 张照片均在手机内离线排版"
             return StatusPresentation(
                 heading: label,
                 shortPill: hasPendingRequest ? "待确认" : "纯离线",
@@ -671,7 +668,6 @@ public struct PrivacyAuditSheetView: View {
                 }
 
                 Button {
-                    FolioHaptics.trigger(.detent)
                     _ = store.grantSessionConsent(editorialGoal: prompt, actionId: actionId)
                     dismiss()
                     onApproveRemoteSend?(prompt)
@@ -982,7 +978,6 @@ public struct PrivacyAuditSheetView: View {
                             Spacer(minLength: 4)
 
                             Button("放回") {
-                                FolioHaptics.trigger(.detent)
                                 withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.28)) {
                                     _ = store.restoreCulledFrame(assetToken: frame.assetToken)
                                 }
@@ -1074,7 +1069,6 @@ public struct PrivacyAuditSheetView: View {
                                             .padding(.horizontal, 10)
                                     } else {
                                         Button("暂不选") {
-                                            FolioHaptics.trigger(.detent)
                                             withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.24)) {
                                                 store.cullFrame(assetToken: frame.assetToken, reason: "手动移至暂未选中")
                                             }

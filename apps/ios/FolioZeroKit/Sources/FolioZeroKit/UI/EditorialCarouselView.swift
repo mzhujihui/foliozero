@@ -1002,7 +1002,6 @@ public struct EditorialCarouselView: View {
         let current = activeSlideIndex ?? 0
         let next = min(max(0, current + delta), totalPageCount - 1)
         guard next != current else { return }
-        FolioHaptics.trigger(.detent)
         withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.32, dampingFraction: 0.86)) {
             activeSlideIndex = next
         }
@@ -2104,7 +2103,6 @@ public struct EditorialCarouselView: View {
                                             tier: .display,
                                             isInteractive: true,
                                             onTapFrame: { frame in
-                                                FolioHaptics.trigger(.detent)
                                                 withAnimation(.easeOut(duration: 0.2)) {
                                                     selectedAssetToken = (selectedAssetToken == frame.assetToken) ? nil : frame.assetToken
                                                 }
@@ -2206,7 +2204,6 @@ public struct EditorialCarouselView: View {
                                    tokenMap: output.photoNodeTokenMap
                                )
                             {
-                                FolioHaptics.trigger(.detent)
                                 selectedAssetToken = (selectedAssetToken == token) ? nil : token
                             } else {
                                 onTapEmptyWall()
@@ -2217,7 +2214,6 @@ public struct EditorialCarouselView: View {
                             maximumDistance: 16,
                             pressing: { pressing in
                                 if pressing != isPeekingOriginal {
-                                    if pressing { FolioHaptics.trigger(.detent) }
                                     withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
                                         isPeekingOriginal = pressing
                                     }
@@ -2362,7 +2358,7 @@ public struct EditorialCarouselView: View {
                             Image(systemName: "square.grid.2x2")
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(palette.secondaryText)
-                            Text("印样")
+                            Text("总览")
                                 .font(FolioType.labelSemibold)
                                 .lineLimit(1)
                         }
@@ -2374,7 +2370,7 @@ public struct EditorialCarouselView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(isFramingPhoto || isInlineTextActive)
-                    .accessibilityLabel("第 \(currentDisplayPage) 共 \(totalPageCount) 页，轻点查看印样总览")
+                    .accessibilityLabel("第 \(currentDisplayPage) 共 \(totalPageCount) 页，轻点查看全刊总览")
                     .accessibilityIdentifier("multipage_footer_contact_sheet_button")
 
                     Button {
@@ -2447,7 +2443,6 @@ public struct EditorialCarouselView: View {
                         .accessibilityIdentifier("multipage_footer_flip_refreshing")
                     case .attention(let badIdx):
                         Button {
-                            FolioHaptics.trigger(.detent)
                             activeSlideIndex = badIdx
                         } label: {
                             HStack(spacing: 3) {

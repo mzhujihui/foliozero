@@ -86,7 +86,6 @@ public struct OneTapStyleStripView: View {
         let isRecommended = (recommendedPreset == preset) && !isSelected
 
         return Button {
-            FolioHaptics.trigger(.detent)
             _ = store.applyOneTapStylePreset(preset)
             onAfterApplyPreset(preset)
         } label: {
@@ -281,7 +280,6 @@ public struct InPlaceTileActionDockView: View {
                             showLockedNotice = true
                         }
                     } else {
-                        FolioHaptics.trigger(.detent)
                         store.cullFrame(assetToken: assetToken, reason: "先收起")
                         onDismiss()
                     }
@@ -339,7 +337,6 @@ public struct InPlaceTileActionDockView: View {
                                 }()
 
                                 Button {
-                                    FolioHaptics.trigger(.detent)
                                     if store.swapFrameInGrid(replacing: assetToken, with: cand.assetToken) {
                                         onSwapPerformed(cand.assetToken)
                                     }

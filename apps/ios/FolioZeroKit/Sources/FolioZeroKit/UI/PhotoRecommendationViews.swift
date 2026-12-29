@@ -240,8 +240,8 @@ struct Folio35mmFilmTongueEntryView: View {
 
     init(
         palette: DarkroomPalette,
-        headline: String = "相册里有几卷没付印的胶卷",
-        edgeLeftCode: String = "FOLIO 400 · 待付印",
+        headline: String = "开启本机相册扫描，自动挑最近一卷",
+        edgeLeftCode: String = "FOLIO 400 · 自动选卷",
         edgeRightCode: String = "AUTO ROLL",
         onTap: @escaping () -> Void
     ) {
@@ -254,7 +254,6 @@ struct Folio35mmFilmTongueEntryView: View {
 
     var body: some View {
         Button {
-            FolioHaptics.trigger(.detent)
             onTap()
         } label: {
             VStack(alignment: .leading, spacing: 8) {
@@ -417,7 +416,6 @@ struct Folio35mmRollCardView: View {
 
                 Menu {
                     Button(role: .destructive) {
-                        FolioHaptics.trigger(.detent)
                         onDismissCard()
                     } label: {
                         Label("忽略这卷", systemImage: "eye.slash")
@@ -491,7 +489,7 @@ struct Folio35mmRollCardView: View {
             onTap()
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("待付印胶卷 \(card.title)，\(edgeCode)")
+        .accessibilityLabel("待拆封照片卷 \(card.title)，\(edgeCode)")
         .accessibilityHint("轻点进入校样台")
     }
 }
@@ -509,7 +507,7 @@ struct RecommendationOptInBannerCard: View {
     var body: some View {
         Folio35mmFilmTongueEntryView(
             palette: palette,
-            headline: "相册里有几卷没付印的胶卷",
+            headline: "开启本机相册扫描，自动挑最近一卷",
             onTap: onTapAction
         )
     }
@@ -556,7 +554,6 @@ struct RecommendationConsentExplainerSheet: View {
                             .lineLimit(1)
 
                         Button {
-                            FolioHaptics.trigger(.detent)
                             dismiss()
                         } label: {
                             Image(systemName: "xmark")
@@ -572,7 +569,7 @@ struct RecommendationConsentExplainerSheet: View {
 
                     // Songti editorial headline + concise lead
                     VStack(alignment: .leading, spacing: 5) {
-                        Text("替你找出还没付印的胶卷")
+                        Text("替你找出还没成刊的照片卷")
                             .font(FolioType.editorialTitle)
                             .foregroundStyle(palette.primaryText)
                             .fixedSize(horizontal: false, vertical: true)
@@ -609,7 +606,6 @@ struct RecommendationConsentExplainerSheet: View {
                     // Full-width shutter CTA + minimal secondary text link
                     VStack(spacing: 6) {
                         Button {
-                            FolioHaptics.trigger(.detent)
                             dismiss()
                             onConfirmAuthorize()
                         } label: {
@@ -624,7 +620,6 @@ struct RecommendationConsentExplainerSheet: View {
                         .accessibilityIdentifier("rec_explainer_primary_cta")
 
                         Button {
-                            FolioHaptics.trigger(.detent)
                             dismiss()
                             onChooseManuallyInstead()
                         } label: {
@@ -708,7 +703,7 @@ struct RecommendedAlbumCarouselSection: View {
                 Text(
                     controller.accessStatus == .limited
                         ? "仅看允许的照片 · \(controller.cards.count) 卷"
-                        : (controller.cards.isEmpty ? "最近胶卷" : "最近 · \(controller.cards.count) 卷待付印")
+                        : (controller.cards.isEmpty ? "最近胶卷" : "最近 · \(controller.cards.count) 卷待拆封")
                 )
                 .font(FolioType.monoSemibold)
                 .tracking(0.8)
@@ -721,7 +716,6 @@ struct RecommendedAlbumCarouselSection: View {
 
                 if controller.accessStatus == .limited {
                     Button {
-                        FolioHaptics.trigger(.detent)
                         controller.presentLimitedLibraryPicker()
                     } label: {
                         Text("管理可见 ›")
@@ -734,7 +728,6 @@ struct RecommendedAlbumCarouselSection: View {
                     FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .compact)
                 } else {
                     Button {
-                        FolioHaptics.trigger(.detent)
                         controller.refreshRecommendations()
                     } label: {
                         Image(systemName: "arrow.clockwise")
@@ -743,7 +736,7 @@ struct RecommendedAlbumCarouselSection: View {
                             .frame(width: 30, height: 30)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("刷新待付印胶卷")
+                    .accessibilityLabel("刷新待拆封照片卷")
                 }
             }
             .padding(.horizontal, horizontalMargin)
@@ -776,7 +769,6 @@ struct RecommendedAlbumCarouselSection: View {
 
                     HStack(spacing: 12) {
                         Button {
-                            FolioHaptics.trigger(.detent)
                             onManualPickFallback()
                         } label: {
                             Text("手动选几张")
@@ -791,7 +783,6 @@ struct RecommendedAlbumCarouselSection: View {
 
                         if controller.accessStatus == .limited {
                             Button {
-                                FolioHaptics.trigger(.detent)
                                 controller.presentLimitedLibraryPicker()
                             } label: {
                                 Text("管理可见照片 ›")
@@ -883,19 +874,18 @@ struct InlineZeroPermissionPickerSheet: View {
                     Text(selection.isEmpty ? "点选 2–36 张照片" : "已选 \(selection.count) 张")
                         .font(FolioType.bodySemibold)
                         .foregroundStyle(palette.primaryText)
-                    Text("原图稳稳留在你手机里，选好马上付印")
+                    Text("原图稳稳留在你手机里，选好马上成刊")
                         .font(FolioType.micro)
                         .foregroundStyle(palette.secondaryText)
                 }
                 Spacer()
                 Button {
                     guard !selection.isEmpty else { return }
-                    FolioHaptics.trigger(.detent)
                     let chosen = selection
                     dismiss()
                     onConfirmItems(chosen)
                 } label: {
-                    Text(selection.isEmpty ? "请先点选" : "开始付印（\(selection.count)）")
+                    Text(selection.isEmpty ? "请先点选" : "生成画刊（\(selection.count)）")
                         .font(FolioType.bodySemibold)
                         .padding(.horizontal, 18)
                         .frame(minHeight: 46)
@@ -1122,10 +1112,9 @@ struct RecommendationPrivacyStatusCardView: View {
             VStack(spacing: 8) {
                 if controller.accessStatus == .notDetermined {
                     Button {
-                        FolioHaptics.trigger(.detent)
                         onRequestEnableRecommendation()
                     } label: {
-                        Text("开启最近胶卷自动成卷")
+                        Text("开启本机相册扫描")
                             .font(FolioType.labelSemibold)
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .background(palette.primaryButtonBg)
@@ -1135,7 +1124,6 @@ struct RecommendationPrivacyStatusCardView: View {
                     .buttonStyle(.plain)
                 } else if controller.accessStatus == .denied {
                     Button {
-                        FolioHaptics.trigger(.detent)
                         onOpenSettings()
                     } label: {
                         Text("去系统设置开启相册读取")
@@ -1149,7 +1137,6 @@ struct RecommendationPrivacyStatusCardView: View {
                 } else if controller.accessStatus.canReadLibrary {
                     if controller.accessStatus == .limited {
                         Button {
-                            FolioHaptics.trigger(.detent)
                             controller.presentLimitedLibraryPicker()
                         } label: {
                             Text("管理可见照片")
@@ -1164,7 +1151,6 @@ struct RecommendationPrivacyStatusCardView: View {
 
                     if controller.isFeatureEnabled {
                         Button {
-                            FolioHaptics.trigger(.detent)
                             controller.stopRecommendationsAndClearCache()
                             actionBanner = "已停用自动推荐并清空临时缓存，已做好的作品不受影响。"
                         } label: {
@@ -1182,11 +1168,10 @@ struct RecommendationPrivacyStatusCardView: View {
                         .buttonStyle(.plain)
                     } else {
                         Button {
-                            FolioHaptics.trigger(.detent)
                             actionBanner = nil
                             controller.enableRecommendationsIfAuthorized()
                         } label: {
-                            Text("重新开启最近胶卷推荐")
+                            Text("重新开启本机相册扫描")
                                 .font(FolioType.labelSemibold)
                                 .frame(maxWidth: .infinity, minHeight: 44)
                                 .background(palette.primaryButtonBg)

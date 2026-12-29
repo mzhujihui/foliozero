@@ -1073,6 +1073,7 @@ extension FolioZeroRootView {
                 switch raw {
                 case "wongKarWaiDarkroom", "darkroom", "silverScope", "silver_scope": return .silverScope
                 case "fujiCover", "kinfolkCottonBook", "colorFieldZine", "warmCotton", "warm_cotton": return .warmCotton
+                case "daylightPress", "daylight_press", "daylight": return .daylightPress
                 case "atmosphericPlate", "darkroomNoir", "darkroom_noir": return .darkroomNoir
                 default: break
                 }
@@ -1102,6 +1103,14 @@ extension FolioZeroRootView {
         }()
         if let explicitThemePref {
             store.setThemePreference(explicitThemePref)
+        }
+
+        if args.contains("--folio-empty-shelf=1") {
+            let existingIds = store.projectSummaries.map(\.projectId)
+            for pid in existingIds {
+                _ = store.deleteProject(projectId: pid)
+            }
+            store.openGalleryWall()
         }
 
         if wantsWave2DemoVideo {

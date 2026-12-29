@@ -190,7 +190,6 @@ public struct UnselectedPoolSheetView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                     } else if isCulledSection {
                         Button("放回这组") {
-                            FolioHaptics.trigger(.detent)
                             _ = store.restoreCulledFrame(assetToken: frame.assetToken)
                         }
                         .font(FolioType.labelSemibold)
@@ -204,7 +203,6 @@ public struct UnselectedPoolSheetView: View {
                         )
                     } else {
                         Button("换入主图") {
-                            FolioHaptics.trigger(.detent)
                             if let target = store.snapshot.coverAssetToken ?? store.snapshot.plannedMomentsCells().first?.frame.assetToken {
                                 _ = store.swapFrameInGrid(replacing: target, with: frame.assetToken)
                             }

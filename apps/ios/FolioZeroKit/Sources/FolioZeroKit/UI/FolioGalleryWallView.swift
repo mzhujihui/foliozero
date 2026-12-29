@@ -1,4 +1,92 @@
+import Foundation
 import SwiftUI
+
+/// Honest first-screen hero routing state for `FolioGalleryWallView`.
+/// Strictly enforces the zero-fabrication guardrail: when library access is unauthorized,
+/// never claim unverified photo-roll counts.
+public enum FolioGalleryHomeHeroState: Equatable, Sendable {
+    case unsealRecommendedRoll(primary: RecommendedAlbumCard, remainingCount: Int)
+    case scanningRecentRoll
+    case manualGlassineWelcome(showAutoScanLink: Bool, authorizedEmptyHint: String?)
+
+    public static func resolve(
+        accessStatus: PhotoRecommendationAccessStatus,
+        isFeatureEnabled: Bool,
+        isMaskedInBackground: Bool,
+        isScanning: Bool,
+        cards: [RecommendedAlbumCard],
+        emptyStateMessage: String?
+    ) -> FolioGalleryHomeHeroState {
+        let canRead = accessStatus.canReadLibrary && isFeatureEnabled && !isMaskedInBackground
+        if canRead {
+            if let first = cards.first {
+                return .unsealRecommendedRoll(primary: first, remainingCount: max(0, cards.count - 1))
+            }
+            if isScanning {
+                return .scanningRecentRoll
+            }
+            let cleaned = emptyStateMessage?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let hint = (cleaned?.isEmpty == false)
+                ? cleaned
+                : "最近相册里暂未发现成组拍摄，随时手动选几张即可成刊。"
+            return .manualGlassineWelcome(showAutoScanLink: false, authorizedEmptyHint: hint)
+        }
+        return .manualGlassineWelcome(
+            showAutoScanLink: accessStatus == .notDetermined,
+            authorizedEmptyHint: nil
+        )
+    }
+
+    /// Honest relative period label for the translucent glassine unseal card eyebrow (e.g. `昨天傍晚` / `周五午后` / `05.14 傍晚`).
+    public static func unsealHeroBadgePeriod(
+        for card: RecommendedAlbumCard,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> String {
+        let date = card.earliestCreationDate
+        let hour = calendar.component(.hour, from: date)
+        let period: String = {
+            switch hour {
+            case 5..<11: return "清晨"
+            case 11..<14: return "午间"
+            case 14..<18: return "午后"
+            case 18..<21: return "傍晚"
+            default: return "夜里"
+            }
+        }()
+        if calendar.isDate(date, inSameDayAs: now) {
+            return "今天\(period)"
+        }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: yesterday)
+        {
+            return "昨天\(period)"
+        }
+        let dayDiff = calendar.dateComponents(
+            [.day],
+            from: calendar.startOfDay(for: date),
+            to: calendar.startOfDay(for: now)
+        ).day ?? 99
+        let weekdayIdx = calendar.component(.weekday, from: date)
+        let weekdays = ["", "周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+        if dayDiff > 1 && dayDiff < 7, weekdayIdx >= 1, weekdayIdx < weekdays.count {
+            return "\(weekdays[weekdayIdx])\(period)"
+        }
+        let m = calendar.component(.month, from: date)
+        let d = calendar.component(.day, from: date)
+        return String(format: "%02d.%02d %@", m, d, period)
+    }
+
+    /// Honest headline for the translucent glassine unseal card, never fabricating unverified counts.
+    public static func unsealHeroHeadline(for card: RecommendedAlbumCard) -> String {
+        let curatedCount = max(1, card.assetLocalIdentifiers.count)
+        let clusterCount = max(curatedCount, card.totalClusterPhotoCount)
+        if clusterCount > curatedCount {
+            return "替你从 \(clusterCount) 张连拍里\n挑出了 \(curatedCount) 张高光"
+        }
+        return "最近拍的「\(card.title)」\n已理好 \(curatedCount) 张高光"
+    }
+}
 
 #if canImport(UIKit)
 import UIKit
@@ -22,13 +110,12 @@ private struct FolioShutterButtonStyle: ButtonStyle {
     }
 }
 
-/// Phase 2B Gallery Wall Home:
+/// Phase 2B / V1 Wave 2 Gallery Wall Home:
 /// - Top bar: sole `零印` brand wordmark + right `⋯` menu (appearance, privacy, demo, recommendation settings)
-/// - Returning users (with saved works): staggered 2-column 3:4 gallery wall (tap -> full-screen stage;
-///   long-press -> preview / share / delete) + horizontal 35mm film-canister recommendation strip
-/// - Fresh install (empty state): 3 staggered curated showcase prints on the wall (tap any volume for full preview)
-/// - Bottom: sole centered 60pt circular copper-ring shutter button (`＋`) + single-line
-///   `离线付印 · 原图不出手机` privacy entry
+/// - Host-guest inversion: user's own photos occupy the primary top slot via translucent glassine sleeve hero cards
+///   (unauthorized empty state -> manual picker CTA + optional auto-scan link; authorized with curated roll ->
+///   translucent glassine unseal card peeking the authentic first frame)
+/// - Official edition specimens (including Daylight Press) tuck cleanly into a compact horizontal shelf below.
 public struct FolioGalleryWallView: View {
     @ObservedObject public var store: SurfaceStore
     @ObservedObject public var recommendationController: PhotoLibraryRecommendationController
@@ -62,6 +149,8 @@ public struct FolioGalleryWallView: View {
     @State private var renderedSampleThumbnails: [String: UIImage] = [:]
     @State private var renderingSampleIds: Set<String> = []
     @State private var pendingDeleteProject: FolioProjectSummary?
+    @State private var showExtraRecommendedRolls: Bool = false
+    @State private var unsealDragOffsetX: CGFloat = 0
 
     public init(
         store: SurfaceStore,
@@ -146,13 +235,41 @@ public struct FolioGalleryWallView: View {
         return f
     }()
 
-    /// Compact, non-redundant metadata line for 35mm film canister cards (e.g. `06 EXP · 17:20`).
+    /// Compact, non-redundant metadata line for 35mm film canister cards (e.g. `6 张 · 17:20`).
     /// Eliminates duplicate photo-count wording and prevents trailing ellipsis clipping on any screen width.
     public static func filmCanisterMetaLine(for card: RecommendedAlbumCard) -> String {
         card.compactFilmCanisterMeta()
     }
 
+    /// Honest relative period label for the translucent glassine unseal card eyebrow (e.g. `昨天傍晚` / `周五午后` / `05.14 傍晚`).
+    public static func unsealHeroBadgePeriod(
+        for card: RecommendedAlbumCard,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> String {
+        FolioGalleryHomeHeroState.unsealHeroBadgePeriod(for: card, now: now, calendar: calendar)
+    }
+
+    /// Honest headline for the translucent glassine unseal card, never fabricating unverified counts.
+    public static func unsealHeroHeadline(for card: RecommendedAlbumCard) -> String {
+        FolioGalleryHomeHeroState.unsealHeroHeadline(for: card)
+    }
+
+    private var heroState: FolioGalleryHomeHeroState {
+        FolioGalleryHomeHeroState.resolve(
+            accessStatus: recommendationController.accessStatus,
+            isFeatureEnabled: recommendationController.isFeatureEnabled,
+            isMaskedInBackground: recommendationController.isMaskedInBackground,
+            isScanning: recommendationController.isScanning,
+            cards: recommendationController.cards,
+            emptyStateMessage: recommendationController.emptyStateMessage
+        )
+    }
+
     public var body: some View {
+        let currentHeroState = heroState
+        let showsFloatingShutter = hasSavedProjects
+
         ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
                 galleryTopBar
@@ -167,23 +284,44 @@ public struct FolioGalleryWallView: View {
                                     .padding(.horizontal, wallHorizontalPadding)
                             }
 
-                            if hasSavedProjects {
-                                filmCanisterRecommendationSection
-                                savedWorksStaggeredWall
-                            } else {
-                                freshInstallShowcaseWall
-                                if recommendationController.accessStatus.canReadLibrary
-                                    && recommendationController.isFeatureEnabled
-                                    && !recommendationController.isMaskedInBackground
-                                    && !recommendationController.cards.isEmpty {
-                                    filmCanisterRecommendationSection
+                            switch currentHeroState {
+                            case .unsealRecommendedRoll(let primary, let remainingCount):
+                                glassineUnsealHeroSection(primary: primary, remainingCount: remainingCount)
+                                if showExtraRecommendedRolls && remainingCount > 0 {
+                                    extraRecommendedRollsStrip
+                                }
+                                if hasSavedProjects {
+                                    savedWorksStaggeredWall
+                                }
+                                compactOfficialSpecimensSection
+
+                            case .scanningRecentRoll:
+                                scanningGlassineHeroSection
+                                if hasSavedProjects {
+                                    savedWorksStaggeredWall
+                                }
+                                compactOfficialSpecimensSection
+
+                            case .manualGlassineWelcome(let showAutoScanLink, let authorizedEmptyHint):
+                                if hasSavedProjects {
+                                    if showAutoScanLink {
+                                        honestAutoScanCompactEntry
+                                            .padding(.horizontal, wallHorizontalPadding)
+                                    }
+                                    savedWorksStaggeredWall
+                                    compactOfficialSpecimensSection
+                                } else {
+                                    manualGlassineWelcomeHeroCard(
+                                        showAutoScanLink: showAutoScanLink,
+                                        authorizedEmptyHint: authorizedEmptyHint
+                                    )
+                                    .padding(.horizontal, wallHorizontalPadding)
+                                    compactOfficialSpecimensSection
                                 }
                             }
                         }
                         .padding(.top, 8)
-                        // Generous bottom clearance covering the floating copper-ring shutter + privacy footnote + safe area
-                        // so the last card's title & quick share always scroll completely above the shutter with zero ghosting!
-                        .padding(.bottom, 168)
+                        .padding(.bottom, showsFloatingShutter ? 168 : 76)
                     }
                     .observeListTopIfAvailable { atTop in
                         isScrolledToTop = atTop
@@ -204,7 +342,11 @@ public struct FolioGalleryWallView: View {
                 }
             }
 
-            bottomShutterDock
+            if showsFloatingShutter {
+                bottomShutterDock
+            } else {
+                bottomPrivacyOnlyDock
+            }
         }
         .accessibilityIdentifier("gallery_wall_home")
         .onReceive(NotificationCenter.default.publisher(for: .folioZeroArtboardFontsDidUpdate)) { _ in
@@ -275,7 +417,7 @@ public struct FolioGalleryWallView: View {
                     Button {
                         onRequestEnableRecommendation()
                     } label: {
-                        Label("开启最近胶卷推荐", systemImage: "film.stack")
+                        Label("开启本机相册扫描", systemImage: "film.stack")
                     }
                 }
 
@@ -284,7 +426,7 @@ public struct FolioGalleryWallView: View {
                 Button {
                     onOpenDemoShowcase()
                 } label: {
-                    Label("翻翻 3 组小样", systemImage: "sparkles.rectangle.stack")
+                    Label("翻看官方样册", systemImage: "sparkles.rectangle.stack")
                 }
 
                 if !store.savedSceneStylePreferences.isEmpty {
@@ -705,79 +847,453 @@ public struct FolioGalleryWallView: View {
         }
     }
 
-    // MARK: - Unified 35mm Film Strip & Film Tongue Entry ("最近 · 待付印胶卷")
+    // MARK: - V1 Wave 2 Host-Guest Inversion: Translucent Glassine Hero Cards (Unauthorized Empty & Authorized Unseal)
 
-    @ViewBuilder
-    private var filmCanisterRecommendationSection: some View {
-        let canRead = recommendationController.accessStatus.canReadLibrary
-            && recommendationController.isFeatureEnabled
-            && !recommendationController.isMaskedInBackground
-        if canRead && (recommendationController.isScanning || !recommendationController.cards.isEmpty) {
-            RecommendedAlbumCarouselSection(
-                controller: recommendationController,
-                palette: palette,
-                containerWidth: metrics.containerWidth,
-                horizontalMargin: wallHorizontalPadding,
-                hairline: hairline,
-                compact: false,
-                onSelectCard: onSelectRecommendation,
-                onManualPickFallback: onOpenNewPhotoPicker
+    private func manualGlassineWelcomeHeroCard(
+        showAutoScanLink: Bool,
+        authorizedEmptyHint: String?
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            // Top editorial sleeve eyebrow
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("NO.001 · 待成刊")
+                    .font(FolioType.monoSemibold)
+                    .tracking(1.1)
+                    .monospacedDigit()
+                    .foregroundStyle(palette.copperAccent)
+                    .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                Button {
+                    onOpenPrivacy()
+                } label: {
+                    Text("0 字节离机")
+                        .font(FolioType.mono)
+                        .tracking(0.6)
+                        .foregroundStyle(palette.secondaryText)
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("gallery_welcome_zero_bytes_badge")
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("把手机里的好照片\n排成一本自己的小画刊")
+                    .font(FolioType.editorialTitle)
+                    .foregroundStyle(palette.primaryText)
+                    .lineSpacing(4)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Text("选 1 张做画报 · 5 张起自动分章成册")
+                    .font(FolioType.label)
+                    .foregroundStyle(palette.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let authorizedEmptyHint, !authorizedEmptyHint.isEmpty {
+                    Text(authorizedEmptyHint)
+                        .font(FolioType.micro)
+                        .foregroundStyle(palette.secondaryText.opacity(0.88))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 2)
+                }
+            }
+            .padding(.top, 4)
+
+            VStack(spacing: 10) {
+                Button {
+                    onOpenNewPhotoPicker()
+                } label: {
+                    Text("选我的照片，做第一本")
+                        .font(FolioType.bodySemibold)
+                        .foregroundStyle(palette.primaryButtonFg)
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .background(palette.primaryButtonBg)
+                        .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control + 2, style: .continuous))
+                }
+                .buttonStyle(FolioPhotoPressStyle())
+                .accessibilityIdentifier("gallery_welcome_pick_photos_button")
+
+                if showAutoScanLink {
+                    Button {
+                        onRequestEnableRecommendation()
+                    } label: {
+                        Text("或开启本机相册扫描，自动挑最近一卷 ›")
+                            .font(FolioType.labelSemibold)
+                            .foregroundStyle(palette.copperAccent)
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("gallery_welcome_enable_scan_link")
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 18)
+        .padding(.bottom, showAutoScanLink ? 12 : 18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(glassineSleeveBackground(peekImage: nil))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(
+                    palette.isDark ? palette.copperStroke.opacity(0.55) : palette.copperStroke.opacity(0.45),
+                    lineWidth: max(0.75, hairline)
+                )
+        )
+        .folioPrintShadow(isDark: palette.isDark)
+        .accessibilityIdentifier("gallery_welcome_glassine_card")
+    }
+
+    private func glassineUnsealHeroSection(primary: RecommendedAlbumCard, remainingCount: Int) -> some View {
+        let peekCG = recommendationController.cachedThumbnail(for: primary.coverLocalIdentifier)
+        let curatedCount = max(1, primary.assetLocalIdentifiers.count)
+        let periodLabel = Self.unsealHeroBadgePeriod(for: primary)
+        let headline = Self.unsealHeroHeadline(for: primary)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            // Translucent glassine private-issue unseal card
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .center, spacing: 8) {
+                        Text("待拆封 · \(periodLabel)")
+                            .font(FolioType.monoSemibold)
+                            .tracking(0.8)
+                            .foregroundStyle(palette.copperAccent)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 6)
+
+                        Text("\(curatedCount) 帧精选")
+                            .font(FolioType.monoSemibold)
+                            .monospacedDigit()
+                            .foregroundStyle(palette.primaryText)
+                            .padding(.horizontal, 8)
+                            .frame(height: 22)
+                            .background(palette.surface.opacity(palette.isDark ? 0.72 : 0.84))
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(palette.border.opacity(0.75), lineWidth: hairline)
+                            )
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(headline)
+                            .font(FolioType.editorialTitle)
+                            .foregroundStyle(palette.primaryText)
+                            .lineSpacing(4)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        Text("已自动滤掉模糊与重复 · 本机离线完成")
+                            .font(FolioType.label)
+                            .foregroundStyle(palette.secondaryText)
+                            .lineLimit(1)
+                    }
+                    .padding(.top, 6)
+                    .padding(.bottom, 4)
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 18)
+                .padding(.bottom, 16)
+
+                Rectangle()
+                    .fill(palette.copperStroke.opacity(0.42))
+                    .frame(height: hairline)
+
+                // Interactive tear-strip footer (tap or swipe right to unseal directly into stage)
+                HStack(spacing: 8) {
+                    Text("轻点或横滑拆封，直接看成刊")
+                        .font(FolioType.labelSemibold)
+                        .foregroundStyle(palette.copperAccent)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    Text("拆开 ›")
+                        .font(FolioType.labelSemibold)
+                        .foregroundStyle(palette.copperAccent)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 18)
+                .frame(minHeight: 46)
+                .background(palette.copperFill.opacity(palette.isDark ? 0.45 : 0.72))
+                .offset(x: min(26, max(0, unsealDragOffsetX * 0.35)))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(glassineSleeveBackground(peekImage: peekCG))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(
+                        palette.isDark ? palette.copperStroke.opacity(0.62) : palette.copperStroke.opacity(0.50),
+                        lineWidth: max(0.75, hairline)
+                    )
             )
-            .accessibilityIdentifier("gallery_wall_film_canisters")
-        } else if recommendationController.accessStatus == .notDetermined {
-            Folio35mmFilmTongueEntryView(
-                palette: palette,
-                headline: "相册里有几卷没付印的胶卷",
-                edgeLeftCode: "FOLIO 400 · 待付印",
-                edgeRightCode: "AUTO ROLL",
-                onTap: onRequestEnableRecommendation
+            .folioPrintShadow(isDark: palette.isDark)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                FolioHaptics.trigger(.detent)
+                onSelectRecommendation(primary)
+            }
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 16)
+                    .onChanged { value in
+                        if value.translation.width > 0 && abs(value.translation.width) > abs(value.translation.height) * 1.1 {
+                            unsealDragOffsetX = min(96, value.translation.width)
+                        }
+                    }
+                    .onEnded { value in
+                        let committed = value.translation.width >= 44 && abs(value.translation.width) > abs(value.translation.height)
+                        withAnimation(reduceMotion ? .none : FolioMotion.snap) {
+                            unsealDragOffsetX = 0
+                        }
+                        if committed {
+                            FolioHaptics.trigger(.detent)
+                            onSelectRecommendation(primary)
+                        }
+                    }
             )
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("待拆封，\(periodLabel)，\(curatedCount) 帧精选，轻点或横滑拆封直接看成刊")
+            .accessibilityIdentifier("gallery_unseal_hero_card")
+
+            // Quiet secondary row: manual picker entry + remaining rolls toggle
+            HStack(spacing: 10) {
+                Button {
+                    onOpenNewPhotoPicker()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("手动选照片新建")
+                            .font(FolioType.labelSemibold)
+                    }
+                    .foregroundStyle(palette.primaryText)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 36)
+                    .background(palette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
+                            .stroke(palette.border, lineWidth: hairline)
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("gallery_unseal_manual_pick_button")
+
+                Spacer(minLength: 6)
+
+                if remainingCount > 0 {
+                    Button {
+                        withAnimation(reduceMotion ? .none : FolioMotion.snap) {
+                            showExtraRecommendedRolls.toggle()
+                        }
+                    } label: {
+                        Text(showExtraRecommendedRolls ? "收起其余 \(remainingCount) 卷" : "还有 \(remainingCount) 卷 ›")
+                            .font(FolioType.labelSemibold)
+                            .foregroundStyle(palette.secondaryText)
+                            .frame(minHeight: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("gallery_unseal_more_rolls_button")
+                } else if recommendationController.accessStatus == .limited {
+                    Button {
+                        recommendationController.presentLimitedLibraryPicker()
+                    } label: {
+                        Text("管理可见 ›")
+                            .font(FolioType.labelSemibold)
+                            .foregroundStyle(palette.copperAccent)
+                            .frame(minHeight: 36)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.horizontal, wallHorizontalPadding)
+    }
+
+    private var scanningGlassineHeroSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Folio35mmScanningStripView(palette: palette)
+
+            Button {
+                onOpenNewPhotoPicker()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("手动选照片新建")
+                        .font(FolioType.labelSemibold)
+                }
+                .foregroundStyle(palette.primaryText)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 36)
+                .background(palette.surface)
+                .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
+                        .stroke(palette.border, lineWidth: hairline)
+                )
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, wallHorizontalPadding)
+        .accessibilityIdentifier("gallery_scanning_hero_section")
+    }
+
+    private var extraRecommendedRollsStrip: some View {
+        let extras = Array(recommendationController.cards.dropFirst())
+        let stripWidth: CGFloat = min(max(276, metrics.containerWidth * 0.78), 328)
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 12) {
+                ForEach(Array(extras.enumerated()), id: \.element.id) { idx, card in
+                    let thumbs: [CGImage] = {
+                        var list: [CGImage] = []
+                        var seen = Set<String>()
+                        for id in ([card.coverLocalIdentifier] + card.previewLocalIdentifiers + card.assetLocalIdentifiers) where seen.insert(id).inserted {
+                            if let cg = recommendationController.cachedThumbnail(for: id) {
+                                list.append(cg)
+                                if list.count >= 6 { break }
+                            }
+                        }
+                        return list
+                    }()
+                    Folio35mmRollCardView(
+                        card: card,
+                        rollNumber: idx + 2,
+                        thumbnails: thumbs,
+                        palette: palette,
+                        stripWidth: stripWidth,
+                        onTap: { onSelectRecommendation(card) },
+                        onDismissCard: { recommendationController.dismissRecommendationCard(card) }
+                    )
+                }
+            }
             .padding(.horizontal, wallHorizontalPadding)
-            .accessibilityIdentifier("gallery_wall_rec_opt_in")
+            .padding(.vertical, 2)
+        }
+        .folioHorizontalEdgeFade(trailing: 14)
+    }
+
+    private var honestAutoScanCompactEntry: some View {
+        Button {
+            onRequestEnableRecommendation()
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "film.stack")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(palette.copperAccent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("开启本机相册扫描")
+                        .font(FolioType.labelSemibold)
+                        .foregroundStyle(palette.primaryText)
+                    Text("自动挑出最近一卷待拆封高光 · 0 字节离机")
+                        .font(FolioType.micro)
+                        .foregroundStyle(palette.secondaryText)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.copperAccent)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(palette.envelopeSurface)
+            .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control + 2, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: FolioRadius.control + 2, style: .continuous)
+                    .stroke(palette.copperStroke.opacity(0.45), lineWidth: hairline)
+            )
+        }
+        .buttonStyle(FolioPhotoPressStyle())
+        .accessibilityIdentifier("gallery_wall_rec_opt_in")
+    }
+
+    private func glassineSleeveBackground(peekImage: CGImage?) -> some View {
+        ZStack(alignment: .topTrailing) {
+            LinearGradient(
+                colors: [palette.envelopeInnerSurface, palette.envelopeSurface],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+
+            if let peekImage {
+                GeometryReader { geo in
+                    Image(uiImage: UIImage(cgImage: peekImage))
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFill()
+                        .frame(width: geo.size.width * 0.62, height: geo.size.height)
+                        .clipped()
+                        .blur(radius: 3.5)
+                        .opacity(palette.isDark ? 0.34 : 0.42)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+
+                // Translucent vellum gradient protecting editorial typography on the left while letting photo tones peek through on the right
+                LinearGradient(
+                    stops: [
+                        .init(color: palette.envelopeInnerSurface.opacity(0.96), location: 0.0),
+                        .init(color: palette.envelopeSurface.opacity(0.88), location: 0.44),
+                        .init(color: palette.envelopeSurface.opacity(palette.isDark ? 0.54 : 0.48), location: 1.0),
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            } else {
+                // Soft translucent diagonal glassine sheen for empty welcome sleeve
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.white.opacity(palette.isDark ? 0.04 : 0.36), location: 0.0),
+                        .init(color: Color.clear, location: 0.48),
+                        .init(color: palette.copperAccent.opacity(palette.isDark ? 0.05 : 0.04), location: 1.0),
+                    ],
+                    startPoint: .topTrailing,
+                    endPoint: .bottomLeading
+                )
+            }
+
+            FolioPaperGrainOverlay(palette: palette)
         }
     }
 
-    // MARK: - Fresh Install Empty State: 3 Pure Artbook Showcase Volumes (Zero E-Commerce Pills / FAQ Clutter)
+    // MARK: - Compact Horizontal Official Edition Specimens Shelf (Includes Daylight Press)
 
-    private var freshInstallShowcaseWall: some View {
+    private var compactOfficialSpecimensSection: some View {
         let samples = honestFirstLaunchSamples
-        let colW = wallColumnWidth
+        let cardW: CGFloat = min(116, max(100, (metrics.containerWidth - wallHorizontalPadding * 2 - 20) / 3.15))
 
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text("零印刊格样册")
+                Text("翻看官方刊格样册")
                     .font(FolioType.micro)
                     .tracking(FolioType.microTracking)
                     .foregroundStyle(palette.secondaryText)
                 Spacer()
-                Text("轻点翻阅 · 3 种刊格")
+                Text("\(samples.count) 套")
                     .font(FolioType.mono)
                     .monospacedDigit()
                     .foregroundStyle(palette.secondaryText)
             }
             .padding(.horizontal, wallHorizontalPadding)
 
-            if samples.count >= 3 {
-                HStack(alignment: .top, spacing: wallColumnSpacing) {
-                    VStack(spacing: 22) {
-                        honestSampleWallPrintCard(sample: samples[0], editionIndex: 1, width: colW)
-                        honestSampleWallPrintCard(sample: samples[2], editionIndex: 3, width: colW)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 11) {
+                    ForEach(Array(samples.enumerated()), id: \.element.id) { idx, sample in
+                        compactHonestSampleCard(sample: sample, editionIndex: idx + 1, width: cardW)
                     }
-                    .frame(maxWidth: .infinity)
-
-                    VStack(spacing: 22) {
-                        honestSampleWallPrintCard(sample: samples[1], editionIndex: 2, width: colW)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 28)
                 }
                 .padding(.horizontal, wallHorizontalPadding)
+                .padding(.vertical, 2)
             }
+            .folioHorizontalEdgeFade(trailing: 16)
         }
         .accessibilityIdentifier("gallery_wall_first_launch_samples")
     }
 
-    private func honestSampleWallPrintCard(
+    private func compactHonestSampleCard(
         sample: FolioHonestFirstLaunchSample,
         editionIndex: Int,
         width: CGFloat
@@ -785,7 +1301,7 @@ public struct FolioGalleryWallView: View {
         let cardH = (width * (4.0 / 3.0)).rounded()
         let image = renderedSampleThumbnails[sample.id]
 
-        return VStack(alignment: .leading, spacing: 7) {
+        return VStack(alignment: .leading, spacing: 6) {
             Button {
                 let useZoom = !reduceMotion
                 onInspectHonestSample(sample, useZoom)
@@ -800,17 +1316,17 @@ public struct FolioGalleryWallView: View {
                         ZStack {
                             Rectangle().fill(palette.envelopeSurface)
                             FolioPaperGrainOverlay(palette: palette)
-                            FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
+                            FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .compact)
                         }
                     }
                 }
                 .frame(width: width, height: cardH)
                 .clipped()
-                .clipShape(RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: FolioRadius.plate + 2, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous)
+                    RoundedRectangle(cornerRadius: FolioRadius.plate + 2, style: .continuous)
                         .stroke(
-                            palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.06),
+                            palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.07),
                             lineWidth: 1.0 / max(1.0, displayScale)
                         )
                 )
@@ -826,33 +1342,22 @@ public struct FolioGalleryWallView: View {
                 let useZoom = !reduceMotion
                 onInspectHonestSample(sample, useZoom)
             } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        Text(String(format: "SPECIMEN %02d", editionIndex))
-                            .font(FolioType.monoSemibold)
-                            .monospacedDigit()
-                            .foregroundStyle(palette.copperAccent)
-                            .lineLimit(1)
-                        Text("·")
-                            .font(FolioType.mono)
-                            .foregroundStyle(palette.secondaryText.opacity(0.65))
-                        Text(sample.styleTag)
-                            .font(FolioType.mono)
-                            .foregroundStyle(palette.secondaryText)
-                            .lineLimit(1)
-                    }
-
-                    Text(sample.title)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(sample.styleTag)
                         .font(FolioType.labelSemibold)
                         .foregroundStyle(palette.primaryText)
                         .lineLimit(1)
+                    Text(sample.title)
+                        .font(FolioType.micro)
+                        .foregroundStyle(palette.secondaryText)
+                        .lineLimit(1)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 2)
+                .frame(width: width, alignment: .leading)
+                .padding(.horizontal, 1)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("翻阅样册「\(sample.title)」，\(sample.styleTag)")
+            .accessibilityLabel("翻阅样册 \(String(format: "%02d", editionIndex))「\(sample.title)」，\(sample.styleTag)")
             .accessibilityIdentifier("honest_sample_card_\(sample.stylePack.rawValue)")
         }
     }
@@ -881,10 +1386,42 @@ public struct FolioGalleryWallView: View {
 
     // MARK: - Bottom Floating Minimal Physical Copper-Ring Shutter (`＋`) + Single-Line Offline Privacy Footnote
 
+    private var bottomPrivacyOnlyDock: some View {
+        Button {
+            onOpenPrivacy()
+        } label: {
+            Text("本机离线生成 · 原图不出手机")
+                .font(FolioType.micro)
+                .tracking(FolioType.microTracking)
+                .foregroundStyle(palette.secondaryText)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("本机离线生成，原图不出手机，点此查看隐私详情")
+        .accessibilityIdentifier("gallery_wall_privacy_footnote")
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity)
+        .background(alignment: .bottom) {
+            LinearGradient(
+                stops: [
+                    .init(color: palette.canvas.opacity(0.0), location: 0.0),
+                    .init(color: palette.canvas.opacity(0.92), location: 0.45),
+                    .init(color: palette.canvas, location: 1.0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false)
+        }
+    }
+
     private var bottomShutterDock: some View {
         VStack(spacing: 6) {
             Button {
-                FolioHaptics.trigger(.detent)
                 onOpenNewPhotoPicker()
             } label: {
                 ZStack {
@@ -922,13 +1459,13 @@ public struct FolioGalleryWallView: View {
                 .contentShape(Circle())
             }
             .buttonStyle(FolioShutterButtonStyle())
-            .accessibilityLabel("挑选照片，开始付印")
+            .accessibilityLabel("挑选照片，生成画刊")
             .accessibilityIdentifier("gallery_wall_shutter_button")
 
             Button {
                 onOpenPrivacy()
             } label: {
-                Text("离线付印 · 原图不出手机")
+                Text("本机离线生成 · 原图不出手机")
                     .font(FolioType.micro)
                     .tracking(FolioType.microTracking)
                     .foregroundStyle(palette.secondaryText)
@@ -937,7 +1474,7 @@ public struct FolioGalleryWallView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("离线付印，原图不出手机，点此查看隐私详情")
+            .accessibilityLabel("本机离线生成，原图不出手机，点此查看隐私详情")
             .accessibilityIdentifier("gallery_wall_privacy_footnote")
         }
         .padding(.top, 10)

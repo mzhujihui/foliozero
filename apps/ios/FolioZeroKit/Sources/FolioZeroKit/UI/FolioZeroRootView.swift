@@ -397,6 +397,9 @@ public struct FolioZeroRootView: View {
     }
 
     var currentPreparedCaption: String {
+        if activeCopyStyle == .whitespace {
+            return ""
+        }
         let draft = store.snapshot.resolvedArtboardDraft()
         let userCustomPostCaption = draft.customPostCaption?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let userCustomPostCaption, !userCustomPostCaption.isEmpty {

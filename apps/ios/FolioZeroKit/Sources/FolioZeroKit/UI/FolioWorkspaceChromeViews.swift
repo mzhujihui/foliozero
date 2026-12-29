@@ -415,6 +415,8 @@ extension FolioZeroRootView {
                                 triggerPrintPDFExport()
                             },
                             readyRevealVideoURL: (readyRevealVideoBinding == currentRevealVideoBinding) ? readyRevealVideoURL : nil,
+                            revealVideoIncludePaperAudio: $revealVideoIncludePaperAudio,
+                            revealVideoIncludeMicroStamp: $revealVideoIncludeMicroStamp,
                             onTriggerRepeatSave: {
                                 shouldAutoShareAfterSave = false
                                 triggerShutterAndSave(forceRepeatWrite: true)
@@ -433,7 +435,6 @@ extension FolioZeroRootView {
                             },
                             onCopyCaption: {
                                 UIPasteboard.general.string = currentPreparedCaption
-                                FolioHaptics.trigger(.detent)
                                 copiedCaptionRecently = true
                                 presentToast("配文已复制")
                             },
@@ -764,7 +765,7 @@ extension FolioZeroRootView {
             ? deckStageCache.buffer.committedPageCount
             : nil
         let total = resolvedCurrentMultiPageTotal ?? frontBufferFallback
-        let titleText = total.map { "印样 · \($0) 页" } ?? "印样 · 编排中"
+        let titleText = total.map { "总览 · \($0) 页" } ?? "总览 · 编排中"
 
         return ZStack {
             // Center title area doubles as pull-down handle returning to stage
@@ -845,7 +846,6 @@ extension FolioZeroRootView {
                         .accessibilityIdentifier("contact_sheet_flip_preview_button")
                     case .attention(let firstBad):
                         Button {
-                            FolioHaptics.trigger(.detent)
                             jumpToDeckPageRequest = firstBad
                         } label: {
                             Text("第 \(firstBad + 1) 页")
@@ -893,12 +893,10 @@ extension FolioZeroRootView {
         )
         switch decision {
         case .allow:
-            FolioHaptics.trigger(.detent)
             withAnimation(reduceMotion ? .easeOut(duration: 0.14) : FolioMotion.snap) {
                 store.setPublishMode(targetMode)
             }
         case .blockedWithHint(let hint):
-            FolioHaptics.trigger(.detent)
             presentToast(hint)
         }
     }
@@ -1182,7 +1180,7 @@ extension FolioZeroRootView {
                     Button {
                         store.openReadOnlyDemoShowcase(kind: .concreteAndSun)
                     } label: {
-                        Label("翻翻 3 组小样", systemImage: "sparkles.rectangle.stack")
+                        Label("翻看官方样册", systemImage: "sparkles.rectangle.stack")
                     }
                 } else {
                     Button {
@@ -1216,7 +1214,6 @@ extension FolioZeroRootView {
                 let isSelected = store.activeDemoShowcaseKind == kind
                 Button {
                     guard !isImportInProgress, store.activeDemoShowcaseKind != kind else { return }
-                    FolioHaptics.trigger(.detent)
                     withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.30)) {
                         store.openReadOnlyDemoShowcase(kind: kind)
                     }
@@ -1326,7 +1323,6 @@ extension FolioZeroRootView {
                             HStack(spacing: 8) {
                                 ForEach(inspirationChips, id: \.self) { chip in
                                     Button {
-                                        FolioHaptics.trigger(.detent)
                                         customComposePromptDraft = chip
                                         customComposePromptError = nil
                                     } label: {
@@ -1357,7 +1353,6 @@ extension FolioZeroRootView {
                     }
 
                     Button {
-                        FolioHaptics.trigger(.detent)
                         submitCustomComposePrompt()
                     } label: {
                         Text(customComposePromptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "自动读图重新编排" : "按这个想法重排")
@@ -1430,7 +1425,6 @@ extension FolioZeroRootView {
                         ForEach(NarrativeStyle.allCases, id: \.self) { style in
                             let selected = draftStyle == style
                             Button {
-                                FolioHaptics.trigger(.detent)
                                 draftStyle = style
                             } label: {
                                 VStack(alignment: .leading, spacing: 6) {
@@ -1482,7 +1476,6 @@ extension FolioZeroRootView {
                     }
 
                     Button {
-                        FolioHaptics.trigger(.detent)
                         applyLayoutStyleSelection()
                     } label: {
                         Text("应用版式")

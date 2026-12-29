@@ -1318,6 +1318,24 @@ public enum FolioRevealVideoExporter {
         ctx.restoreGState()
     }
 
+    /// Computes the right-aligned 0.75pt (1.5px @ 1080p) copper hairline centered symmetrically over the full micro-stamp line.
+    static func computeMicroStampRuleRect(
+        rightEdge: CGFloat,
+        textTopY: CGFloat,
+        lineWidth: CGFloat,
+        canvasHeight: CGFloat
+    ) -> CGRect {
+        let ruleW = max(84.0, lineWidth.rounded())
+        let originX = rightEdge - lineWidth + (lineWidth - ruleW) * 0.5
+        return topDownRect(
+            x: originX.rounded(),
+            y: textTopY - 22.0,
+            w: ruleW,
+            h: 1.5,
+            canvasH: canvasHeight
+        )
+    }
+
     /// Subtle bottom-right copper micro-stamp (`No.00X · 零印` + 0.75pt hairline). Zero box, zero banner, toggleable off.
     private static func drawCornerMicroStamp(
         in ctx: CGContext,
@@ -1347,14 +1365,12 @@ public enum FolioRevealVideoExporter {
         var leading: CGFloat = 0
         let lineWidth = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
 
-        // 0.75pt hairline (1.5px @ 1080p) right above the micro-stamp, right-aligned
-        let ruleW = max(56.0, min(140.0, lineWidth * 0.42))
-        let ruleRect = topDownRect(
-            x: rightEdge - ruleW,
-            y: textTopY - 22.0,
-            w: ruleW,
-            h: 1.5,
-            canvasH: h
+        // 0.75pt hairline (1.5px @ 1080p) spanning the full stamp width, aligned symmetrically with the entire line
+        let ruleRect = computeMicroStampRuleRect(
+            rightEdge: rightEdge,
+            textTopY: textTopY,
+            lineWidth: lineWidth,
+            canvasHeight: h
         )
         ctx.saveGState()
         ctx.setFillColor(makeColor(hex: "#D9A066", alpha: 0.62 * alpha, in: colorSpace))

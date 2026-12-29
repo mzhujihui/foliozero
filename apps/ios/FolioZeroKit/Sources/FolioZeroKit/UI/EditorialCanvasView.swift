@@ -1039,7 +1039,6 @@ public struct EditorialCanvasView: View {
 
                 HStack(spacing: 10) {
                     Button {
-                        FolioHaptics.trigger(.detent)
                         _ = store.applyGroupGradeStrategy()
                     } label: {
                         Text(plan.targets.isEmpty ? "没有可统一的照片" : "统一颜色（\(plan.targets.count) 张）")
@@ -1225,7 +1224,6 @@ private struct AllFramesPickerSheet: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 12)], spacing: 14) {
                     ForEach(Array(store.snapshot.eligibleFrames.enumerated()), id: \.element.assetToken) { idx, frame in
                         Button {
-                            FolioHaptics.trigger(.detent)
                             onSelect(frame.assetToken)
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {

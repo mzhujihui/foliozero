@@ -269,7 +269,6 @@ public struct DarkroomGradingDeckView: View {
                                         }
                                         showDiscardConfirm = true
                                     } else {
-                                        FolioHaptics.trigger(.detent)
                                         dismiss()
                                     }
                                 }
@@ -320,7 +319,6 @@ public struct DarkroomGradingDeckView: View {
             titleVisibility: .visible
         ) {
             Button("放弃修改", role: .destructive) {
-                FolioHaptics.trigger(.detent)
                 let next = pendingSwitchToken
                 pendingSwitchToken = nil
                 if let next {
@@ -662,7 +660,6 @@ public struct DarkroomGradingDeckView: View {
 
     private var groupApplyToggleRow: some View {
         Button {
-            FolioHaptics.trigger(.detent)
             withAnimation(reduceMotion ? .none : FolioMotion.snap) {
                 applyToWholeGroup.toggle()
             }
@@ -702,7 +699,6 @@ public struct DarkroomGradingDeckView: View {
                     ForEach(DarkroomPreset.allCases) { preset in
                         let isSelected = draftGrade.matchedPreset(isMonochrome: draftMonochrome) == preset
                         Button {
-                            FolioHaptics.trigger(.detent)
                             applyPreset(preset)
                             withAnimation(.easeOut(duration: 0.2)) {
                                 proxy.scrollTo(preset.id, anchor: .center)
@@ -1000,7 +996,6 @@ public struct DarkroomGradingDeckView: View {
     }
 
     private func resetCurrentChannel() {
-        FolioHaptics.trigger(.detent)
         hasModifiedDraft = true
         justSyncedCount = nil
         switch activeChannel {

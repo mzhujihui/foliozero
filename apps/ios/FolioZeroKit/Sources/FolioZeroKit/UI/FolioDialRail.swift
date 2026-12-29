@@ -1,7 +1,5 @@
+import Foundation
 import SwiftUI
-
-#if canImport(UIKit)
-import UIKit
 
 /// The 4 fixed darkroom dial tabs on the bottom brushed-aluminum rail.
 public enum FolioDialTab: String, CaseIterable, Identifiable, Sendable {
@@ -14,7 +12,7 @@ public enum FolioDialTab: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .style: return "刊格"
+        case .style: return "版式"
         case .film: return "胶片"
         case .text: return "文字"
         case .export: return "导出"
@@ -30,6 +28,44 @@ public enum FolioDialTab: String, CaseIterable, Identifiable, Sendable {
         }
     }
 }
+
+/// Pure presentation state for the Export panel's 3-tier living human caption bar.
+public struct FolioExportCaptionPresentation: Equatable, Sendable {
+    public let style: MomentsCopyStyle
+    public let displayText: String
+    public let showsCopyButton: Bool
+    public let showsNoneCaptionHint: Bool
+    public let preservesUserCustomCaption: Bool
+
+    public static func resolve(
+        style: MomentsCopyStyle,
+        generatedCaption: String,
+        userCustomCaption: String?
+    ) -> FolioExportCaptionPresentation {
+        let trimmedCustom = userCustomCaption?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let hasCustom = !trimmedCustom.isEmpty
+        if style == .whitespace {
+            return FolioExportCaptionPresentation(
+                style: style,
+                displayText: "",
+                showsCopyButton: false,
+                showsNoneCaptionHint: true,
+                preservesUserCustomCaption: hasCustom
+            )
+        }
+        let text = hasCustom ? trimmedCustom : generatedCaption.trimmingCharacters(in: .whitespacesAndNewlines)
+        return FolioExportCaptionPresentation(
+            style: style,
+            displayText: text,
+            showsCopyButton: !text.isEmpty,
+            showsNoneCaptionHint: false,
+            preservesUserCustomCaption: hasCustom
+        )
+    }
+}
+
+#if canImport(UIKit)
+import UIKit
 
 /// Inline keyboard-docked text editing target (replaces the old 230pt sheet).
 public enum FolioInlineTextSlot: Equatable, Identifiable, Sendable {
@@ -140,6 +176,8 @@ public struct FolioDialRail: View {
     public let onTriggerSaveRevealVideoToPhotos: (() -> Void)?
     public let onTriggerPrintPDFExport: (() -> Void)?
     public let readyRevealVideoURL: URL?
+    @Binding public var revealVideoIncludePaperAudio: Bool
+    @Binding public var revealVideoIncludeMicroStamp: Bool
     public let onTriggerRepeatSave: () -> Void
     public let onRetryExport: () -> Void
     public let onOpenShareSheet: () -> Void
@@ -207,6 +245,8 @@ public struct FolioDialRail: View {
         onTriggerSaveRevealVideoToPhotos: (() -> Void)? = nil,
         onTriggerPrintPDFExport: (() -> Void)? = nil,
         readyRevealVideoURL: URL? = nil,
+        revealVideoIncludePaperAudio: Binding<Bool> = .constant(true),
+        revealVideoIncludeMicroStamp: Binding<Bool> = .constant(true),
         onTriggerRepeatSave: @escaping () -> Void,
         onRetryExport: @escaping () -> Void = {},
         onOpenShareSheet: @escaping () -> Void,
@@ -252,6 +292,8 @@ public struct FolioDialRail: View {
         self.onTriggerSaveRevealVideoToPhotos = onTriggerSaveRevealVideoToPhotos
         self.onTriggerPrintPDFExport = onTriggerPrintPDFExport
         self.readyRevealVideoURL = readyRevealVideoURL
+        _revealVideoIncludePaperAudio = revealVideoIncludePaperAudio
+        _revealVideoIncludeMicroStamp = revealVideoIncludeMicroStamp
         self.onTriggerRepeatSave = onTriggerRepeatSave
         self.onRetryExport = onRetryExport
         self.onOpenShareSheet = onOpenShareSheet
@@ -418,7 +460,6 @@ public struct FolioDialRail: View {
                     guard value.translation.height > 20, value.translation.height > abs(value.translation.width) * 1.2 else {
                         return
                     }
-                    FolioHaptics.trigger(.detent)
                     withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.28, dampingFraction: 0.88)) {
                         if isFramingPhoto {
                             isFramingPhoto = false
@@ -669,7 +710,6 @@ public struct FolioDialRail: View {
                     ForEach(densityOptions, id: \.density) { opt in
                         let selected = (currentDensity == opt.density)
                         Button {
-                            FolioHaptics.trigger(.detent)
                             store.setArtboardLayoutDensity(opt.density)
                         } label: {
                             VStack(spacing: 3) {
@@ -701,7 +741,6 @@ public struct FolioDialRail: View {
                         return palette.paperSwatchWarm
                     }()
                     Button {
-                        FolioHaptics.trigger(.detent)
                         onSelectStylePack(pack)
                     } label: {
                         VStack(spacing: 5) {
@@ -838,7 +877,6 @@ public struct FolioDialRail: View {
                             isSelected: isSelected,
                             thumb: legacyPresetThumbnails[preset]
                         ) {
-                            FolioHaptics.trigger(.detent)
                             _ = store.applyOneTapStylePreset(preset)
                         }
                     }
@@ -1004,7 +1042,6 @@ public struct FolioDialRail: View {
                         thumb: filmThumbnails["raw"],
                         flexibleWidth: true
                     ) {
-                        FolioHaptics.trigger(.detent)
                         filmCommitDebounceTask?.cancel()
                         liveFilmStrengthPercent = 0
                         liveFilmTargetTripId = store.snapshot.tripId
@@ -1020,7 +1057,6 @@ public struct FolioDialRail: View {
                             thumb: filmThumbnails[lut.rawValue],
                             flexibleWidth: true
                         ) {
-                            FolioHaptics.trigger(.detent)
                             filmCommitDebounceTask?.cancel()
                             store.setFilmLUTOverride(lut)
                             if isOriginalFilmSelected || (draft.filmIntensityScale ?? 1.0) <= 0.05 {
@@ -1041,7 +1077,6 @@ public struct FolioDialRail: View {
                             isSelected: isOriginalFilmSelected,
                             thumb: filmThumbnails["raw"]
                         ) {
-                            FolioHaptics.trigger(.detent)
                             filmCommitDebounceTask?.cancel()
                             liveFilmStrengthPercent = 0
                             liveFilmTargetTripId = store.snapshot.tripId
@@ -1056,7 +1091,6 @@ public struct FolioDialRail: View {
                                 isSelected: isSelected,
                                 thumb: filmThumbnails[lut.rawValue]
                             ) {
-                                FolioHaptics.trigger(.detent)
                                 filmCommitDebounceTask?.cancel()
                                 store.setFilmLUTOverride(lut)
                                 if isOriginalFilmSelected || (draft.filmIntensityScale ?? 1.0) <= 0.05 {
@@ -1128,7 +1162,6 @@ public struct FolioDialRail: View {
 
             HStack(spacing: 6) {
                 Button {
-                    FolioHaptics.trigger(.detent)
                     _ = consumePendingFilmIntensityForSave()
                     if store.applySavedFavoriteFilm() {
                         onShowToast("已套用常用 · \(fav.shortSummary)")
@@ -1176,7 +1209,6 @@ public struct FolioDialRail: View {
 
                 if store.canUndoFavoriteFilmOverwrite {
                     Button {
-                        FolioHaptics.trigger(.detent)
                         if store.undoFavoriteFilmOverwrite(), let restored = store.savedFavoriteFilmSetting {
                             onShowToast("已恢复常用 · \(restored.shortSummary)")
                         }
@@ -1192,7 +1224,6 @@ public struct FolioDialRail: View {
                     .accessibilityIdentifier("dial_film_favorite_undo")
                 } else if !isAlreadyUsingFavorite {
                     Button {
-                        FolioHaptics.trigger(.detent)
                         let pending = consumePendingFilmIntensityForSave()
                         if let saved = store.saveCurrentFilmAsFavorite(pendingIntensityPercent: pending) {
                             onShowToast("已更新常用 · \(saved.shortSummary)")
@@ -1210,7 +1241,6 @@ public struct FolioDialRail: View {
                 }
 
                 Button {
-                    FolioHaptics.trigger(.detent)
                     store.clearFavoriteFilmSetting()
                     onShowToast("已清除常用胶片")
                 } label: {
@@ -1237,7 +1267,6 @@ public struct FolioDialRail: View {
 
                 if store.canUndoFavoriteFilmOverwrite {
                     Button {
-                        FolioHaptics.trigger(.detent)
                         if store.undoFavoriteFilmOverwrite(), let restored = store.savedFavoriteFilmSetting {
                             onShowToast("已恢复常用 · \(restored.shortSummary)")
                         }
@@ -1254,7 +1283,6 @@ public struct FolioDialRail: View {
                 }
 
                 Button {
-                    FolioHaptics.trigger(.detent)
                     let pending = consumePendingFilmIntensityForSave()
                     if let saved = store.saveCurrentFilmAsFavorite(pendingIntensityPercent: pending) {
                         onShowToast("已记住常用 · \(saved.shortSummary)")
@@ -1345,7 +1373,6 @@ public struct FolioDialRail: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 14) {
                     Button {
-                        FolioHaptics.trigger(.detent)
                         store.setArtboardCustomTitle(nil)
                     } label: {
                         VStack(spacing: 3) {
@@ -1365,7 +1392,6 @@ public struct FolioDialRail: View {
                     ForEach(suggestedTitles.prefix(3), id: \.self) { candidate in
                         let selected = (activeTitle == candidate)
                         Button {
-                            FolioHaptics.trigger(.detent)
                             store.setArtboardCustomTitle(candidate)
                         } label: {
                             VStack(spacing: 3) {
@@ -1383,7 +1409,6 @@ public struct FolioDialRail: View {
                     }
 
                     Button {
-                        FolioHaptics.trigger(.detent)
                         store.setPreferVerticalTitle(!isVerticalOn)
                     } label: {
                         VStack(spacing: 3) {
@@ -1622,7 +1647,10 @@ public struct FolioDialRail: View {
                 .disabled(isSavingExport)
                 .accessibilityIdentifier("dial_export_save_share_button")
             } else {
-                // Step 3: Restrained 4-Endpoint Editorial Publishing Matrix (WeChat Spread · XHS Split · 4s Reveal MP4 · A5 Bleed PDF)
+                // V1 Wave 2 Visual Hierarchy Reorder:
+                // 1) Full-width Hero Card: 5.8s Reveal Unboxing Reel (+ quiet paper audio & micro-stamp toggles)
+                // 2) Twin High-Frequency Cards: WeChat Spread + Xiaohongshu Per-Page Save
+                // 3) Subtle Single-Line Folded Row: More Export -> A5 Print PDF (300dpi Bleed)
                 VStack(alignment: .leading, spacing: 8) {
                     if let videoURL = readyRevealVideoURL,
                        FileManager.default.fileExists(atPath: videoURL.path)
@@ -1674,32 +1702,101 @@ public struct FolioDialRail: View {
                         )
                     }
 
+                    // 1) Hero Full-Width Card: Generate 5.8s Reveal Unboxing Reel + Quiet Paper Audio / Micro-Stamp Toggles
+                    VStack(alignment: .leading, spacing: 0) {
+                        Button {
+                            onTriggerRevealVideoExport?()
+                        } label: {
+                            HStack(alignment: .center, spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "film")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(palette.primaryButtonFg)
+                                        Text("生成翻书开箱短片")
+                                            .font(FolioType.bodySemibold)
+                                            .foregroundStyle(palette.primaryButtonFg)
+                                            .lineLimit(1)
+                                    }
+                                    Text("5.8 秒竖屏 · 硫酸纸轻启 · 无软件硬广")
+                                        .font(FolioType.micro)
+                                        .foregroundStyle(palette.primaryButtonFg.opacity(0.76))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.84)
+                                }
+
+                                Spacer(minLength: 4)
+
+                                Text("推荐发帖")
+                                    .font(FolioType.micro)
+                                    .foregroundStyle(palette.heroPinFg)
+                                    .padding(.horizontal, 9)
+                                    .frame(height: 24)
+                                    .background(palette.heroPinBg)
+                                    .clipShape(Capsule())
+                            }
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 11)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("dial_export_reveal_video_button")
+
+                        Rectangle()
+                            .fill(palette.primaryButtonFg.opacity(0.14))
+                            .frame(height: hairline)
+                            .padding(.horizontal, 13)
+
+                        // Quiet toggle strip wired directly to Wave 1 includePaperAudio / includeMicroStamp
+                        HStack(spacing: 10) {
+                            revealOptionTogglePill(
+                                title: revealVideoIncludePaperAudio ? "纸声 开" : "纸声 静音",
+                                iconName: revealVideoIncludePaperAudio ? "speaker.wave.2.fill" : "speaker.slash",
+                                isOn: revealVideoIncludePaperAudio,
+                                identifier: "dial_export_video_audio_toggle"
+                            ) {
+                                revealVideoIncludePaperAudio.toggle()
+                            }
+
+                            revealOptionTogglePill(
+                                title: revealVideoIncludeMicroStamp ? "微戳 开" : "微戳 隐藏",
+                                iconName: revealVideoIncludeMicroStamp ? "seal.fill" : "seal",
+                                isOn: revealVideoIncludeMicroStamp,
+                                identifier: "dial_export_video_stamp_toggle"
+                            ) {
+                                revealVideoIncludeMicroStamp.toggle()
+                            }
+
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                    }
+                    .background(palette.primaryButtonBg)
+                    .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control + 2, style: .continuous))
+
                     let isCarousel = (store.snapshot.publishMode == .xiaohongshuCarousel)
                     let pageSubtitle: String = {
                         if isCarousel {
                             if let total = resolvedMultiPageTotal, total > 0 {
-                                return "共 \(total) 页单图 · 存到相册"
+                                return "共 \(total) 页高清 · 存相册"
                             }
-                            return "逐页单图 · 存到相册"
+                            return "逐页单图 · 存相册"
                         }
                         switch store.snapshot.publishMode {
-                        case .artboardPoster: return "高清单页 · 存到相册"
+                        case .artboardPoster: return "高清单页 · 存相册"
                         case .momentsGrid: return "共 \(max(1, store.snapshot.plannedMomentsCells().count)) 张九宫格 · 存相册"
-                        case .longFormZine: return "完整长图 · 存到相册"
-                        case .xiaohongshuCarousel: return "逐页单图 · 存到相册"
+                        case .longFormZine: return "完整长图 · 存相册"
+                        case .xiaohongshuCarousel: return "逐页单图 · 存相册"
                         }
                     }()
 
-                    LazyVGrid(
-                        columns: [
-                            GridItem(.flexible(), spacing: 8),
-                            GridItem(.flexible(), spacing: 8),
-                        ],
-                        spacing: 8
-                    ) {
+                    // 2) Twin High-Frequency Cards: WeChat Cross-Spread + Xiaohongshu Split Save
+                    HStack(spacing: 8) {
                         publishEndpointTile(
                             title: isCarousel ? "微信跨页整图" : "直接分享成片",
-                            subtitle: isCarousel ? "完整双页 · 适合微信发图" : "高清原彩 · 直接发送",
+                            subtitle: isCarousel ? "双页连看 · 适合发微信" : "高清原彩 · 直接发送",
                             iconName: isCarousel ? "rectangle.split.2x1" : "square.and.arrow.up",
                             emphasized: false,
                             identifier: "dial_export_direct_share_button"
@@ -1715,41 +1812,57 @@ public struct FolioDialRail: View {
                             title: isCarousel ? "小红书逐页存图" : "存到系统相册",
                             subtitle: pageSubtitle,
                             iconName: isCarousel ? "rectangle.portrait.on.rectangle.portrait" : "arrow.down.to.line.compact",
-                            emphasized: true,
+                            emphasized: false,
                             identifier: "dial_export_save_share_button"
                         ) {
                             onTriggerSaveAndShare()
                         }
-
-                        publishEndpointTile(
-                            title: "5.8 秒翻书短片",
-                            subtitle: "硫酸纸轻启 · 纸声离线成片",
-                            iconName: "film",
-                            emphasized: false,
-                            identifier: "dial_export_reveal_video_button"
-                        ) {
-                            onTriggerRevealVideoExport?()
-                        }
-
-                        publishEndpointTile(
-                            title: "A5 印刷书页",
-                            subtitle: "标准装订尺寸 · 可直接打印",
-                            iconName: "doc.richtext",
-                            emphasized: false,
-                            identifier: "dial_export_print_pdf_button"
-                        ) {
-                            onTriggerPrintPDFExport?()
-                        }
                     }
-                    .disabled(isSavingExport)
-                    .opacity(isSavingExport ? 0.60 : 1.0)
+
+                    // 3) Quiet Single-Line Folded Row: More Export -> A5 Print PDF (300dpi Bleed)
+                    Button {
+                        onTriggerPrintPDFExport?()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "doc.richtext")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(palette.secondaryText)
+                            Text("更多导出：A5 印刷 PDF（300dpi 出血版）")
+                                .font(FolioType.micro)
+                                .foregroundStyle(palette.secondaryText)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.84)
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(palette.secondaryText.opacity(0.72))
+                        }
+                        .padding(.horizontal, 11)
+                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                        .background(palette.surface.opacity(palette.isDark ? 0.56 : 0.72))
+                        .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
+                                .stroke(palette.border.opacity(0.65), lineWidth: hairline)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("dial_export_print_pdf_button")
                 }
+                .disabled(isSavingExport)
+                .opacity(isSavingExport ? 0.60 : 1.0)
             }
 
-            // Row 2: Three authentic human caption styles (极简 / 平实 / 不附文案)
+            // Row 2: Three authentic human caption styles (发帖配文 · 极简 / 平实 / 不附文案)
+            let captionPresentation = FolioExportCaptionPresentation.resolve(
+                style: activeCopyStyle,
+                generatedCaption: currentCaption,
+                userCustomCaption: draft.customPostCaption
+            )
+
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    Text("配文")
+                    Text("发帖配文")
                         .font(FolioType.labelSemibold)
                         .foregroundStyle(palette.primaryText)
 
@@ -1757,16 +1870,15 @@ public struct FolioDialRail: View {
                         ForEach(MomentsCopyStyle.allCases) { style in
                             let selected = (activeCopyStyle == style)
                             Button {
-                                FolioHaptics.trigger(.detent)
                                 onSelectCopyStyle(style)
                             } label: {
                                 Text(style.label)
-                                    .font(selected ? FolioType.micro : FolioType.micro)
+                                    .font(FolioType.micro)
                                     .fontWeight(selected ? .semibold : .regular)
                                     .foregroundStyle(selected ? palette.primaryButtonFg : palette.secondaryText)
-                                    .padding(.horizontal, 8)
+                                    .padding(.horizontal, 9)
                                     .frame(minHeight: 24)
-                                    .background(selected ? palette.primaryButtonBg : palette.ghostButtonBg.opacity(0.6))
+                                    .background(selected ? palette.primaryButtonBg : palette.ghostButtonBg.opacity(0.65))
                                     .clipShape(Capsule())
                             }
                             .buttonStyle(.plain)
@@ -1777,7 +1889,7 @@ public struct FolioDialRail: View {
 
                     Spacer(minLength: 4)
 
-                    if !currentCaption.isEmpty {
+                    if captionPresentation.showsCopyButton {
                         Button {
                             onCopyCaption()
                         } label: {
@@ -1793,16 +1905,23 @@ public struct FolioDialRail: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityIdentifier("export_copy_caption_button")
                     }
                 }
 
-                if !currentCaption.isEmpty {
+                if captionPresentation.showsNoneCaptionHint {
+                    Text("纯图 / 纯视频直接发，不附带文案")
+                        .font(FolioType.micro)
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("export_caption_none_hint")
+                } else if !captionPresentation.displayText.isEmpty {
                     Button {
                         withAnimation(reduceMotion ? .easeOut(duration: 0.14) : FolioMotion.snap) {
                             isCaptionExpanded.toggle()
                         }
                     } label: {
-                        Text(currentCaption.replacingOccurrences(of: "\n\n", with: " · ").replacingOccurrences(of: "\n", with: " "))
+                        Text(captionPresentation.displayText.replacingOccurrences(of: "\n\n", with: " · ").replacingOccurrences(of: "\n", with: " "))
                             .font(FolioType.micro)
                             .foregroundStyle(palette.secondaryText)
                             .lineLimit(isCaptionExpanded ? 4 : 1)
@@ -1818,6 +1937,38 @@ public struct FolioDialRail: View {
         .padding(.bottom, 8)
     }
 
+    private func revealOptionTogglePill(
+        title: String,
+        iconName: String,
+        isOn: Bool,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: iconName)
+                    .font(.system(size: 10, weight: .semibold))
+                Text(title)
+                    .font(FolioType.micro)
+                    .lineLimit(1)
+            }
+            .foregroundStyle(
+                isOn
+                    ? palette.primaryButtonFg.opacity(0.92)
+                    : palette.primaryButtonFg.opacity(0.54)
+            )
+            .padding(.horizontal, 9)
+            .frame(minHeight: 26)
+            .background(
+                palette.primaryButtonFg.opacity(isOn ? 0.14 : 0.06)
+            )
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
+        .accessibilityValue(isOn ? "开启" : "关闭")
+    }
+
     private func publishEndpointTile(
         title: String,
         subtitle: String,
@@ -1827,7 +1978,6 @@ public struct FolioDialRail: View {
         action: @escaping () -> Void
     ) -> some View {
         Button {
-            FolioHaptics.trigger(.detent)
             action()
         } label: {
             VStack(alignment: .leading, spacing: 3) {
@@ -1879,7 +2029,7 @@ public struct FolioDialRail: View {
 
     private var exportActionTitle: String {
         if store.isReadOnlyDemoSession {
-            return "用我的照片开始付印"
+            return "用我的照片生成画刊"
         }
         switch store.snapshot.publishMode {
         case .artboardPoster:
@@ -1949,7 +2099,6 @@ public struct FolioDialRail: View {
                                 icon: "crop",
                                 highlighted: framing.mode != .auto
                             ) {
-                                FolioHaptics.trigger(.detent)
                                 isShowingPhotoSwapStrip = false
                                 withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
                                     isFramingPhoto = true
@@ -2001,7 +2150,6 @@ public struct FolioDialRail: View {
                             HStack(spacing: 8) {
                                 ForEach(replacementCandidates.prefix(12), id: \.assetToken) { candidate in
                                     Button {
-                                        FolioHaptics.trigger(.detent)
                                         onReplacePhoto(token, candidate.assetToken)
                                         isShowingPhotoSwapStrip = false
                                     } label: {
@@ -2052,7 +2200,6 @@ public struct FolioDialRail: View {
                     isSelected: framing.mode == .auto,
                     identifier: "framing_pill_auto"
                 ) {
-                    FolioHaptics.trigger(.detent)
                     store.setPhotoFraming(.auto, forAssetToken: token)
                 }
 
@@ -2061,12 +2208,10 @@ public struct FolioDialRail: View {
                     isSelected: framing.mode == .fitWhole,
                     identifier: "framing_pill_fit_whole"
                 ) {
-                    FolioHaptics.trigger(.detent)
                     store.setPhotoFraming(.fitWhole, forAssetToken: token)
                 }
 
                 Button {
-                    FolioHaptics.trigger(.detent)
                     withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
                         isFramingPhoto = false
                     }
@@ -2152,7 +2297,6 @@ public struct FolioDialRail: View {
                     HStack(spacing: 8) {
                         ForEach(suggestedTitles.prefix(3), id: \.self) { cand in
                             Button {
-                                FolioHaptics.trigger(.detent)
                                 inlineTextDraft = cand
                                 onCommitInlineText(slot, cand)
                                 inlineTextSlot = nil
@@ -2174,7 +2318,6 @@ public struct FolioDialRail: View {
 
             HStack(spacing: 6) {
                 Button("取消") {
-                    FolioHaptics.trigger(.detent)
                     onCancelInlineText()
                 }
                 .font(FolioType.label)
@@ -2211,7 +2354,6 @@ public struct FolioDialRail: View {
 
                 if !inlineTextDraft.isEmpty {
                     Button {
-                        FolioHaptics.trigger(.detent)
                         inlineTextDraft = ""
                         onCommitInlineText(slot, "")
                         inlineTextSlot = nil
@@ -2232,7 +2374,6 @@ public struct FolioDialRail: View {
                 }
 
                 Button("完成") {
-                    FolioHaptics.trigger(.detent)
                     if isInlineTextMarkingIME {
                         // Force-end IME composition cleanly before committing
                         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -2423,7 +2564,6 @@ public struct FolioMoreLayoutsSheet: View {
                             ForEach(moods, id: \.idx) { mood in
                                 let selected = (draft.toneVariantIndex % 3) == mood.idx
                                 Button {
-                                    FolioHaptics.trigger(.detent)
                                     store.setArtboardToneVariant(mood.idx)
                                 } label: {
                                     VStack(alignment: .leading, spacing: 8) {
@@ -2491,7 +2631,6 @@ public struct FolioMoreLayoutsSheet: View {
                             ForEach(longTailLayouts) { kind in
                                 let selected = (draft.stylePack == nil && draft.layoutKind == kind)
                                 Button {
-                                    FolioHaptics.trigger(.detent)
                                     store.setArtboardLayoutKind(kind)
                                     dismiss()
                                 } label: {
@@ -2535,7 +2674,6 @@ public struct FolioMoreLayoutsSheet: View {
 
                     if let onRequestCustomCompose {
                         Button {
-                            FolioHaptics.trigger(.detent)
                             dismiss()
                             onRequestCustomCompose()
                         } label: {

@@ -1079,7 +1079,7 @@ public final class SurfaceStore: ObservableObject {
         guard draft.stylePack != pack || draft.layoutKind != pack.primaryLayout || snapshot.curatedArtboardDocument != nil || snapshot.curatedArtboardDeck != nil else {
             return
         }
-        pushUndoSnapshot(kind: .relayout, label: "撤回切换刊格")
+        pushUndoSnapshot(kind: .relayout, label: "撤回切换版式")
         draft.stylePack = pack
         draft.layoutKind = pack.primaryLayout
         draft.toneVariantIndex = pack.defaultToneVariant

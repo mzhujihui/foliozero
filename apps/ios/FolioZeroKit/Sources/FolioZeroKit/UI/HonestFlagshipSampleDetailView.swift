@@ -92,7 +92,7 @@ public struct HonestFlagshipSampleDetailView: View {
                                 .overlay(
                                     VStack(spacing: 10) {
                                         FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
-                                        Text("正在付印高清样片…")
+                                        Text("正在生成高清样片…")
                                             .font(FolioType.mono)
                                             .foregroundStyle(palette.secondaryText)
                                     }
@@ -136,7 +136,6 @@ public struct HonestFlagshipSampleDetailView: View {
                         .clipShape(Capsule())
 
                     Button {
-                        FolioHaptics.trigger(.detent)
                         // Record intent only; root view opens picker in fullScreenCover onDismiss to avoid modal collision!
                         onUseThisStyle(sample, .sampleDetailSheet)
                         dismiss()

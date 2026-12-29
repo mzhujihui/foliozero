@@ -250,7 +250,6 @@ public struct RealPhotoArtboardStageView: View {
 
                         if let onCancelStreamingImport {
                             Button("取消") {
-                                FolioHaptics.trigger(.detent)
                                 onCancelStreamingImport()
                             }
                             .font(FolioType.labelSemibold)
@@ -446,7 +445,6 @@ public struct RealPhotoArtboardStageView: View {
     private func commitSettledStylePack(_ landedPack: FolioStylePack) {
         guard landedPack != activeStylePack else { return }
         let hadPinned = (store.snapshot.userLockedCoverToken != nil)
-        FolioHaptics.trigger(.detent)
         store.setStylePack(landedPack)
         if hadPinned {
             triggerHeroGuardPulse()
@@ -643,7 +641,7 @@ public struct RealPhotoArtboardStageView: View {
                                     .foregroundStyle(palette.secondaryText)
                                     .multilineTextAlignment(.center)
                                     .padding(.horizontal, 20)
-                                Button("重新付印") {
+                                Button("重新排版") {
                                     packCacheSignature = nil
                                     singleRenderedKey = nil
                                     renderFailedMessage = nil
@@ -795,9 +793,6 @@ public struct RealPhotoArtboardStageView: View {
                         maximumDistance: 16,
                         pressing: { pressing in
                             if pressing != isPeekingOriginal {
-                                if pressing {
-                                    FolioHaptics.trigger(.detent)
-                                }
                                 withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
                                     isPeekingOriginal = pressing
                                 }
