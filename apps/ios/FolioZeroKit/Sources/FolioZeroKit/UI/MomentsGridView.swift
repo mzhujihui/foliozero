@@ -67,23 +67,7 @@ public struct MomentsGridView: View {
     }
 
     private var headerTitle: String {
-        if let anchor = store.snapshot.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !anchor.isEmpty
-        {
-            return anchor
-        }
-        if store.snapshot.isBuiltInDemo {
-            return BuiltInFixtures.defaultDemoTitle
-        }
-        // Derive date strictly from active grid cells (never from culled photos)
-        if let firstDate = cells.compactMap({ store.snapshot.frameLocalMetadata[$0.frame.assetToken]?.capturedDate }).min() {
-            let cal = Calendar.current
-            let m = cal.component(.month, from: firstDate)
-            let d = cal.component(.day, from: firstDate)
-            return "\(m)月\(d)日"
-        }
-        let trimmed = store.snapshot.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (trimmed.isEmpty || trimmed == "这组照片") ? "未命名卷" : trimmed
+        store.snapshot.resolvedLocalMomentsHeaderTitle(cells: cells)
     }
 
     /// Gentle, non-destructive neatness suggestion for uneven WeChat Moments counts (5 / 7 / 8).

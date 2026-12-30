@@ -3003,7 +3003,9 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
 
         let lutTag = lut?.resolvedCubeFileName ?? "none"
         let relightTag = relightAmount > 1e-4 ? "\(relightMode.rawValue):\(String(format: "%.2f", relightAmount))" : "off"
-        let key = "\(cacheKeyPrefix)|\(String(format: "%.2f", exp))|\(Int(temp.rounded()))|\(String(format: "%.1f", tint))|\(String(format: "%.2f", sat))|\(String(format: "%.2f", con))|\(String(format: "%.2f", fade))|\(lutTag)|\(String(format: "%.2f", lutMix))|\(String(format: "%.2f", proMistBloom))|\(String(format: "%.2f", agx))|\(String(format: "%.2f", shadowLift))|\(String(format: "%.2f", highlightProtect))|\(String(format: "%.2f", halation))|\(String(format: "%.2f", halationThreshold))|\(String(format: "%.2f", vignette))|\(String(format: "%.2f", grain))|\(Int(blurRadius.rounded()))|\(relightTag)"
+        let contentFP = Self.imageContentFingerprint(for: image)
+        let scopedPrefix = cacheKeyPrefix.contains(contentFP) ? cacheKeyPrefix : "\(cacheKeyPrefix)|\(contentFP)"
+        let key = "\(scopedPrefix)|\(String(format: "%.2f", exp))|\(Int(temp.rounded()))|\(String(format: "%.1f", tint))|\(String(format: "%.2f", sat))|\(String(format: "%.2f", con))|\(String(format: "%.2f", fade))|\(lutTag)|\(String(format: "%.2f", lutMix))|\(String(format: "%.2f", proMistBloom))|\(String(format: "%.2f", agx))|\(String(format: "%.2f", shadowLift))|\(String(format: "%.2f", highlightProtect))|\(String(format: "%.2f", halation))|\(String(format: "%.2f", halationThreshold))|\(String(format: "%.2f", vignette))|\(String(format: "%.2f", grain))|\(Int(blurRadius.rounded()))|\(relightTag)"
         if let cached = gradedImageCache.object(forKey: key as NSString) {
             return cached
         }

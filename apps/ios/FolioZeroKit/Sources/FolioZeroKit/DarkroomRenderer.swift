@@ -200,10 +200,11 @@ public final class DarkroomRenderer: @unchecked Sendable {
                 proMistBloom: stock.proMistBloom * opticalScale,
                 agxRollOff: stock.agxRollOff
             )
+            let contentFP = ArtboardNativeRenderer.imageContentFingerprint(for: source)
             base = ArtboardNativeRenderer.shared.applyGrade(
                 artboardGrade,
                 to: source,
-                cacheKeyPrefix: "\(cacheKeyPrefix)|\(filmLUT.rawValue)|\(Int((clampedScale * 100).rounded()))"
+                cacheKeyPrefix: "\(cacheKeyPrefix)|\(contentFP)|\(filmLUT.rawValue)|\(Int((clampedScale * 100).rounded()))"
             )
         }
         let hasGrade = grade.map { !$0.isNeutral } ?? false

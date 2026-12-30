@@ -1444,9 +1444,11 @@ extension SurfaceStore {
         statusBanner = nil
     }
 
+    /// Updates strictly local display titles (`title`, `artboardDraft.customTitle`, local root component title).
+    /// Privacy firewall invariant: NEVER writes user-entered private shelf/rename titles into `narrativeAnchor`,
+    /// because `narrativeAnchor` is part of the allowlisted `OutboundPrivacyPayload`.
     private func applySyncedProjectTitle(_ newTitle: String, to snap: inout FolioSnapshot) {
         snap.title = newTitle
-        snap.narrativeAnchor = newTitle
         var draft = snap.resolvedArtboardDraft()
         draft.customTitle = newTitle
         draft.hideAutoTitle = false

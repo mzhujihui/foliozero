@@ -936,22 +936,24 @@ final class Wave2FlagshipProductTests: XCTestCase {
         )
         store.persistToDisk()
 
-        // 1. Rename must sync title, narrativeAnchor, customTitle, and root component title
+        // 1. Rename must sync local title, customTitle, and root component title WITHOUT touching outbound narrativeAnchor
         XCTAssertTrue(store.renameProject(projectId: "proj_ts", newTitle: "秋日岚山新名"))
         XCTAssertEqual(store.snapshot.title, "秋日岚山新名")
-        XCTAssertEqual(store.snapshot.narrativeAnchor, "秋日岚山新名")
+        XCTAssertEqual(store.snapshot.narrativeAnchor, "旧锚点标题", "renameProject MUST NEVER write private titles into outbound narrativeAnchor")
         XCTAssertEqual(store.snapshot.resolvedArtboardDraft().customTitle, "秋日岚山新名")
+        XCTAssertEqual(store.snapshot.resolvedLocalMomentsHeaderTitle(), "秋日岚山新名")
         XCTAssertEqual(store.snapshot.components["root_hero"]?.props["title"], .string("秋日岚山新名"))
         // Subsequent edit & persist MUST NOT revert shelf title back to old title
         store.persistToDisk()
         XCTAssertEqual(store.projectSummaries.first(where: { $0.projectId == "proj_ts" })?.title, "秋日岚山新名")
 
-        // 2. Duplicate must also sync internal titles so editing & saving the copy never reverts to the original name
+        // 2. Duplicate must also sync local titles without touching narrativeAnchor, and survive re-saving
         let dupId = try XCTUnwrap(store.duplicateProject(projectId: "proj_ts"))
         let dupSnap = try XCTUnwrap(store.loadPersistedSnapshot(projectId: dupId))
         XCTAssertEqual(dupSnap.title, "秋日岚山新名 副本")
-        XCTAssertEqual(dupSnap.narrativeAnchor, "秋日岚山新名 副本")
+        XCTAssertEqual(dupSnap.narrativeAnchor, "旧锚点标题", "duplicateProject MUST NEVER write private titles into outbound narrativeAnchor")
         XCTAssertEqual(dupSnap.resolvedArtboardDraft().customTitle, "秋日岚山新名 副本")
+        XCTAssertEqual(dupSnap.resolvedLocalMomentsHeaderTitle(), "秋日岚山新名 副本")
         XCTAssertEqual(dupSnap.components["root_hero"]?.props["title"], .string("秋日岚山新名 副本"))
 
         XCTAssertTrue(store.switchToProject(projectId: dupId))
@@ -1289,6 +1291,142 @@ final class Wave2FlagshipProductTests: XCTestCase {
                 "Merged thin chapters MUST NOT cross-pair frames out of original chapter order: \(interiorChapterOrder)"
             )
         }
+    }
+
+    // MARK: - Wave 2 Codex R2 Final Gate Regression Tests (2 P1s)
+
+    func testMomentsGridWallCoversWithIdenticalLUTAndIntensityNeverCrossContaminateAcrossProjects() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory
+            .appendingPathComponent("FolioZeroWave2R3CacheIso-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let assetStore = LocalAssetStore(baseDirectory: root.appendingPathComponent("Assets", isDirectory: true))
+        let warmRedImg = try makeTestImage(width: 240, height: 240, fill: (224, 58, 46))
+        let coolBlueImg = try makeTestImage(width: 240, height: 240, fill: (42, 96, 224))
+        let redJPEG = try XCTUnwrap(ArtboardNativeRenderer.shared.exportDisplayP3JPEGData(from: warmRedImg, quality: 0.92))
+        let blueJPEG = try XCTUnwrap(ArtboardNativeRenderer.shared.exportDisplayP3JPEGData(from: coolBlueImg, quality: 0.92))
+        let redToken = try assetStore.registerStreamingImageData(redJPEG, tripId: "iso_red", commitRegistryImmediately: true).token
+        let blueToken = try assetStore.registerStreamingImageData(blueJPEG, tripId: "iso_blue", commitRegistryImmediately: true).token
+
+        let sharedDraft = RealPhotoArtboardDraft(
+            filmLUTOverride: .fujiClassicNeg,
+            filmIntensityScale: 0.85
+        )
+        let snapRed = FolioSnapshot(
+            tripId: "iso_red",
+            title: "红枫卷",
+            publishMode: .momentsGrid,
+            frames: [makeFrame(token: redToken)],
+            artboardDraft: sharedDraft
+        )
+        let snapBlue = FolioSnapshot(
+            tripId: "iso_blue",
+            title: "海蓝卷",
+            publishMode: .momentsGrid,
+            frames: [makeFrame(token: blueToken)],
+            artboardDraft: sharedDraft
+        )
+
+        let coverRed = try XCTUnwrap(FolioWallCoverRenderer.renderCover(for: snapRed, assetStore: assetStore).cgImage)
+        let coverBlue = try XCTUnwrap(FolioWallCoverRenderer.renderCover(for: snapBlue, assetStore: assetStore).cgImage)
+
+        func centerAvgRGB(_ cg: CGImage) -> (Double, Double, Double) {
+            let srgb = CGColorSpaceCreateDeviceRGB()
+            var buf = [UInt8](repeating: 0, count: 64 * 64 * 4)
+            let ctx = CGContext(
+                data: &buf,
+                width: 64,
+                height: 64,
+                bitsPerComponent: 8,
+                bytesPerRow: 64 * 4,
+                space: srgb,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 64, height: 64))
+            var r = 0.0, g = 0.0, b = 0.0
+            var count = 0.0
+            for y in 20..<48 {
+                for x in 16..<48 {
+                    let i = (y * 64 + x) * 4
+                    r += Double(buf[i])
+                    g += Double(buf[i + 1])
+                    b += Double(buf[i + 2])
+                    count += 1.0
+                }
+            }
+            return (r / count, g / count, b / count)
+        }
+
+        let rgbRed = centerAvgRGB(coverRed)
+        let rgbBlue = centerAvgRGB(coverBlue)
+        let rDelta = abs(rgbRed.0 - rgbBlue.0)
+        let bDelta = abs(rgbRed.2 - rgbBlue.2)
+        XCTAssertGreaterThan(rDelta, 55.0, "Two different Moments Grid covers using identical LUT+intensity MUST NOT collide in LUT cache (rDelta=\(rDelta))")
+        XCTAssertGreaterThan(bDelta, 55.0, "Two different Moments Grid covers using identical LUT+intensity MUST NOT collide in LUT cache (bDelta=\(bDelta))")
+    }
+
+    @MainActor
+    func testPrivateRenameAndDuplicateStayStrictlyLocalAndNeverLeakIntoOutboundPrivacyPayload() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory
+            .appendingPathComponent("FolioZeroWave2R3PrivateRename-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let assetStore = LocalAssetStore(baseDirectory: root.appendingPathComponent("Assets", isDirectory: true))
+        let img = try makeTestImage(width: 220, height: 260, fill: (156, 134, 118))
+        let jpeg = try XCTUnwrap(ArtboardNativeRenderer.shared.exportDisplayP3JPEGData(from: img, quality: 0.9))
+        let tok = try assetStore.registerStreamingImageData(jpeg, tripId: "priv_rename", commitRegistryImmediately: true).token
+
+        let store = SurfaceStore(
+            storageURL: root.appendingPathComponent("snap.json"),
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false
+        )
+        store.isReadOnlyDemoSession = false
+        store.isViewingEmptyLanding = false
+        store.snapshot = FolioSnapshot(
+            tripId: "proj_priv_rename",
+            title: "初始卷名",
+            narrativeAnchor: "秋日街巷漫步",
+            publishMode: .momentsGrid,
+            frames: [makeFrame(token: tok)],
+            artboardDraft: RealPhotoArtboardDraft(customTitle: "初始封面名")
+        )
+        store.persistToDisk()
+
+        let privateTitle = "记辉私人京都册"
+        XCTAssertTrue(store.renameProject(projectId: "proj_priv_rename", newTitle: privateTitle))
+        // Re-save after rename: shelf summary & Moments Grid title MUST retain the private rename without reverting
+        store.persistToDisk()
+        XCTAssertEqual(store.projectSummaries.first(where: { $0.projectId == "proj_priv_rename" })?.title, privateTitle)
+        XCTAssertEqual(store.snapshot.resolvedLocalMomentsHeaderTitle(), privateTitle)
+
+        // Verify 0 bytes of private title in OutboundPrivacyPayload JSON after rename
+        let encoder = JSONEncoder()
+        let renamedPayloadJSON = String(
+            decoding: try encoder.encode(store.buildOutboundPrivacyPayload()),
+            as: UTF8.self
+        )
+        XCTAssertFalse(renamedPayloadJSON.contains("记辉"), "Renamed private name MUST have 0 bytes in OutboundPrivacyPayload")
+        XCTAssertFalse(renamedPayloadJSON.contains(privateTitle), "Renamed private title MUST have 0 bytes in OutboundPrivacyPayload")
+
+        // Duplicate project, switch to duplicate, re-save, and verify local retention + 0-byte outbound isolation
+        let dupId = try XCTUnwrap(store.duplicateProject(projectId: "proj_priv_rename"))
+        XCTAssertTrue(store.switchToProject(projectId: dupId))
+        store.persistToDisk()
+        let expectedDupTitle = "\(privateTitle) 副本"
+        XCTAssertEqual(store.projectSummaries.first(where: { $0.projectId == dupId })?.title, expectedDupTitle)
+        XCTAssertEqual(store.snapshot.resolvedLocalMomentsHeaderTitle(), expectedDupTitle)
+
+        let dupPayloadJSON = String(
+            decoding: try encoder.encode(store.buildOutboundPrivacyPayload()),
+            as: UTF8.self
+        )
+        XCTAssertFalse(dupPayloadJSON.contains("记辉"), "Duplicated private name MUST have 0 bytes in OutboundPrivacyPayload")
+        XCTAssertFalse(dupPayloadJSON.contains(expectedDupTitle), "Duplicated private title MUST have 0 bytes in OutboundPrivacyPayload")
     }
 
     // MARK: - On-Demand Wave 2 Offline Visual Artifact Dump (active ONLY when FOLIOZERO_WAVE2_SNAP_DIR is set)

@@ -977,7 +977,8 @@ public enum FolioWallCoverRenderer {
             grade: frame.manualGrade,
             isMonochrome: isMonochrome,
             filmLUT: hasActiveFilmLUT ? filmLUT : nil,
-            filmIntensityScale: hasActiveFilmLUT ? filmIntensityScale : 0.0
+            filmIntensityScale: hasActiveFilmLUT ? filmIntensityScale : 0.0,
+            cacheKeyPrefix: "wall_cover|\(frame.assetToken)"
         )
     }
 
@@ -1057,5 +1058,34 @@ public enum FolioWallCoverRenderer {
         let b = CGFloat(intVal & 0x0000FF) / 255.0
         let cs = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
         return CGColor(colorSpace: cs, components: [r, g, b, 1.0]) ?? CGColor(red: r, green: g, blue: b, alpha: 1.0)
+    }
+}
+
+extension FolioSnapshot {
+    /// Resolves the local header title for Moments Grid view, prioritizing local `artboardDraft.customTitle`
+    /// so private shelf renames & duplicates stay strictly local without touching outbound `narrativeAnchor`.
+    public func resolvedLocalMomentsHeaderTitle(cells: [MomentsGridCell]? = nil) -> String {
+        if let custom = artboardDraft?.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty
+        {
+            return custom
+        }
+        if let anchor = narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !anchor.isEmpty
+        {
+            return anchor
+        }
+        if isBuiltInDemo {
+            return BuiltInFixtures.defaultDemoTitle
+        }
+        let resolvedCells = cells ?? plannedMomentsCells()
+        if let firstDate = resolvedCells.compactMap({ frameLocalMetadata[$0.frame.assetToken]?.capturedDate }).min() {
+            let cal = Calendar.current
+            let m = cal.component(.month, from: firstDate)
+            let d = cal.component(.day, from: firstDate)
+            return "\(m)月\(d)日"
+        }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (trimmed.isEmpty || trimmed == "这组照片") ? "未命名卷" : trimmed
     }
 }
