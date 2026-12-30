@@ -603,7 +603,7 @@ public struct DarkroomGradingDeckView: View {
     // MARK: - Clean Viewport Toolbar ([分屏] | [原图对比] | [铺满])
 
     private func viewportToolbar(compact: Bool) -> some View {
-        HStack(spacing: compact ? 12 : 16) {
+        HStack(spacing: compact ? 8 : 10) {
             Button {
                 manualShowOriginal = false
                 withAnimation(reduceMotion ? .easeOut(duration: 0.12) : FolioMotion.snap) {
@@ -612,12 +612,20 @@ public struct DarkroomGradingDeckView: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "rectangle.split.2x1")
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: 12, weight: .medium))
                     Text("分屏")
                         .font(FolioType.labelSemibold)
+                        .lineLimit(1)
                 }
                 .foregroundStyle(splitEnabled ? copperInk : deckInk)
-                .frame(minWidth: 48, minHeight: 40, alignment: .leading)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 32)
+                .background(splitEnabled ? copperInk.opacity(0.14) : Color.white.opacity(0.06))
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule().stroke(splitEnabled ? copperInk.opacity(0.45) : Color.white.opacity(0.10), lineWidth: 0.75)
+                )
+                .frame(minHeight: 40)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -625,13 +633,26 @@ public struct DarkroomGradingDeckView: View {
             .opacity(originalImage == nil ? 0.4 : 1.0)
             .accessibilityLabel(splitEnabled ? "关闭分屏对比" : "开启分屏对比")
 
+            Rectangle()
+                .fill(Color.white.opacity(0.14))
+                .frame(width: 1, height: 14)
+                .accessibilityHidden(true)
+
             Button {
                 manualShowOriginal.toggle()
             } label: {
                 Text(manualShowOriginal ? "看调整后" : (compact ? "原图" : "原图对比"))
                     .font(FolioType.label)
+                    .lineLimit(1)
                     .foregroundStyle(manualShowOriginal ? copperInk : deckSecondary)
-                    .frame(minWidth: 44, minHeight: 40)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 32)
+                    .background(manualShowOriginal ? copperInk.opacity(0.14) : Color.white.opacity(0.06))
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule().stroke(manualShowOriginal ? copperInk.opacity(0.45) : Color.white.opacity(0.10), lineWidth: 0.75)
+                    )
+                    .frame(minHeight: 40)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

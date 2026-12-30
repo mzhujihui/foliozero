@@ -1028,7 +1028,7 @@ public struct RealPhotoArtboardStageView: View {
             RoundedRectangle(cornerRadius: 2, style: .continuous)
                 .stroke(
                     palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.05),
-                    lineWidth: 1.0 / max(1.0, displayScale)
+                    lineWidth: palette.isDark ? 1.0 : (1.0 / max(1.0, displayScale))
                 )
         )
         .shadow(
@@ -1200,11 +1200,14 @@ public struct RealPhotoArtboardStageView: View {
                 guard !Task.isCancelled else { return }
                 let isCurrentSelected = (pack == currentSelectedPack)
                 let needsHD = retainedPacks.contains(pack)
-                let packSnap = RealPhotoArtboardEngine.applyingStylePackDraftTransform(
+                var packSnap = RealPhotoArtboardEngine.applyingStylePackDraftTransform(
                     to: baseSnapshot,
                     pack: pack,
                     isCurrentSelectedPack: isCurrentSelected
                 )
+                if packSnap.userLockedCoverToken == nil, let anchor = baseSnapshot.coverAssetToken, !anchor.isEmpty {
+                    packSnap.userLockedCoverToken = anchor
+                }
 
                 // Stage 1 (Active pack cold start): ultra-fast 0.34x analysis-tier developing first frame (<=0.5s)
                 if pack == priorityPack && needsFirstFrameDeveloping {

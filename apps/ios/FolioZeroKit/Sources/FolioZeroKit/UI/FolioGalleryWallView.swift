@@ -342,7 +342,7 @@ public struct FolioGalleryWallView: View {
                             }
                         }
                         .padding(.top, 8)
-                        .padding(.bottom, showsFloatingShutter ? 168 : 76)
+                        .padding(.bottom, showsFloatingShutter ? 212 : 76)
                     }
                     .observeListTopIfAvailable { atTop in
                         isScrolledToTop = atTop
@@ -676,7 +676,7 @@ public struct FolioGalleryWallView: View {
                     RoundedRectangle(cornerRadius: FolioRadius.plate, style: .continuous)
                         .stroke(
                             palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.06),
-                            lineWidth: 1.0 / max(1.0, displayScale)
+                            lineWidth: palette.isDark ? 1.0 : (1.0 / max(1.0, displayScale))
                         )
                 )
                 .folioPrintShadow(isDark: palette.isDark)
@@ -946,7 +946,7 @@ public struct FolioGalleryWallView: View {
                 Button {
                     onOpenPrivacy()
                 } label: {
-                    Text("0 B 离机")
+                    Text("本机离线")
                         .font(FolioType.mono)
                         .tracking(0.6)
                         .foregroundStyle(palette.secondaryText)
@@ -1141,57 +1141,63 @@ public struct FolioGalleryWallView: View {
                 .padding(.horizontal, wallHorizontalPadding)
             }
 
-            // Quiet secondary row: manual picker entry + limited access management (no folding shelf jump!)
-            HStack(spacing: 10) {
-                Button {
-                    onOpenNewPhotoPicker()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text("手动选照片新建")
-                            .font(FolioType.labelSemibold)
-                    }
-                    .foregroundStyle(palette.primaryText)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 36)
-                    .background(palette.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
-                            .stroke(palette.border, lineWidth: hairline)
-                    )
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("gallery_unseal_manual_pick_button")
-
-                Spacer(minLength: 6)
-
-                if isMultiRoll {
-                    let currentIdx = rolls.firstIndex(where: { $0.id == (activeHeroRollId ?? rolls.first?.id) }) ?? 0
-                    HStack(spacing: 5) {
-                        ForEach(0..<min(rolls.count, 5), id: \.self) { dotIdx in
-                            Capsule()
-                                .fill(dotIdx == currentIdx ? palette.copperAccent : palette.border)
-                                .frame(width: dotIdx == currentIdx ? 14 : 5, height: 3.5)
-                        }
-                    }
-                    .animation(reduceMotion ? .none : FolioMotion.snap, value: currentIdx)
-                    .accessibilityLabel("第 \(currentIdx + 1) 卷，共 \(rolls.count) 卷")
-                    .accessibilityIdentifier("gallery_unseal_deck_dots")
-                } else if recommendationController.accessStatus == .limited {
-                    Button {
-                        recommendationController.presentLimitedLibraryPicker()
-                    } label: {
-                        Text("管理可见 ›")
-                            .font(FolioType.labelSemibold)
-                            .foregroundStyle(palette.copperAccent)
+            // Quiet secondary row: show manual picker capsule ONLY when bottom floating shutter is absent (prevents duplicate create CTAs!)
+            let showManualCapsule = !hasSavedProjects
+            let showRightIndicator = isMultiRoll || recommendationController.accessStatus == .limited
+            if showManualCapsule || showRightIndicator {
+                HStack(spacing: 10) {
+                    if showManualCapsule {
+                        Button {
+                            onOpenNewPhotoPicker()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text("手动选照片新建")
+                                    .font(FolioType.labelSemibold)
+                            }
+                            .foregroundStyle(palette.primaryText)
+                            .padding(.horizontal, 12)
                             .frame(minHeight: 36)
+                            .background(palette.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
+                                    .stroke(palette.border, lineWidth: hairline)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("gallery_unseal_manual_pick_button")
                     }
-                    .buttonStyle(.plain)
+
+                    Spacer(minLength: 6)
+
+                    if isMultiRoll {
+                        let currentIdx = rolls.firstIndex(where: { $0.id == (activeHeroRollId ?? rolls.first?.id) }) ?? 0
+                        HStack(spacing: 5) {
+                            ForEach(0..<min(rolls.count, 5), id: \.self) { dotIdx in
+                                Capsule()
+                                    .fill(dotIdx == currentIdx ? palette.copperAccent : palette.border)
+                                    .frame(width: dotIdx == currentIdx ? 14 : 5, height: 3.5)
+                            }
+                        }
+                        .animation(reduceMotion ? .none : FolioMotion.snap, value: currentIdx)
+                        .accessibilityLabel("第 \(currentIdx + 1) 卷，共 \(rolls.count) 卷")
+                        .accessibilityIdentifier("gallery_unseal_deck_dots")
+                    } else if recommendationController.accessStatus == .limited {
+                        Button {
+                            recommendationController.presentLimitedLibraryPicker()
+                        } label: {
+                            Text("管理可见 ›")
+                                .font(FolioType.labelSemibold)
+                                .foregroundStyle(palette.copperAccent)
+                                .frame(minHeight: 36)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
+                .padding(.horizontal, wallHorizontalPadding)
             }
-            .padding(.horizontal, wallHorizontalPadding)
         }
     }
 

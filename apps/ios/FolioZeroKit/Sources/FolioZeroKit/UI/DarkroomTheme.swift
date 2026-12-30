@@ -182,35 +182,38 @@ public enum FolioType {
     public static let microSize: CGFloat = 10
 
     #if canImport(UIKit)
-    private static let resolvedDisplaySerifName: String? = {
+    private static func resolveAvailableFontName(from candidates: [String], size: CGFloat) -> String? {
         _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
-        for candidate in ["SourceHanSerifSC-Heavy", "SongtiSC-Regular", "STSongti-SC-Regular", "STSong"] {
-            if UIFont(name: candidate, size: 17) != nil {
+        for candidate in candidates {
+            if UIFont(name: candidate, size: size) != nil {
                 return candidate
             }
         }
         return nil
-    }()
+    }
 
-    private static let resolvedEditorialSerifName: String? = {
-        _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
-        for candidate in ["SongtiSC-Bold", "STSongti-SC-Bold", "SongtiSC-Regular", "STSongti-SC-Regular", "STSong"] {
-            if UIFont(name: candidate, size: 20) != nil {
-                return candidate
-            }
-        }
-        return nil
-    }()
+    private static var resolvedDisplaySerifName: String? {
+        resolveAvailableFontName(
+            from: ["SourceHanSerifSC-Heavy", "SongtiSC-Regular", "STSongti-SC-Regular", "STSong"],
+            size: 17
+        )
+    }
 
-    private static let resolvedBrandHeavySerifName: String? = {
-        _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
-        for candidate in ["SourceHanSerifSC-Heavy", "SongtiSC-Black", "SongtiSC-Bold", "STSongti-SC-Bold"] {
-            if UIFont(name: candidate, size: 22) != nil {
-                return candidate
-            }
-        }
-        return nil
-    }()
+    /// Resolves Songti dynamically (never permanently caching `nil` during cold-launch on-demand font download)
+    /// and guarantees immediate fallback to bundled `SourceHanSerifSC-Heavy` so Light & Dark mode titles are 100% Songti.
+    private static var resolvedEditorialSerifName: String? {
+        resolveAvailableFontName(
+            from: ["SongtiSC-Bold", "STSongti-SC-Bold", "SongtiSC-Regular", "STSongti-SC-Regular", "STSong", "SourceHanSerifSC-Heavy"],
+            size: 20
+        )
+    }
+
+    private static var resolvedBrandHeavySerifName: String? {
+        resolveAvailableFontName(
+            from: ["SourceHanSerifSC-Heavy", "SongtiSC-Black", "SongtiSC-Bold", "STSongti-SC-Bold"],
+            size: 22
+        )
+    }
 
     private static let resolvedSharpMonoName: String? = {
         _ = ArtboardFontRegistry.ensureBundledFontsRegistered()

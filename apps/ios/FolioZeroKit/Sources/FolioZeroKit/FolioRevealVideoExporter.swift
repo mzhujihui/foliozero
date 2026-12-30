@@ -2001,13 +2001,18 @@ public enum FolioRevealVideoExporter {
                         out = compositeLinearShadowCI(over: out, rect: shadowRect, startAlpha: 0.18 * veilAlpha, cache: cache)
                     }
 
-                    // Frosted translucent cover beneath the glassine sheet, clipped cleanly to visibleGlassineRect
+                    // Frosted translucent cover beneath the glassine sheet, clipped cleanly to visibleGlassineRect.
+                    // Softened blur alpha + warm vellum veil prevents original cover title double-ghosting behind centered vellum title.
                     out = placeCI(
                         cache.coverGlassineBlurCI,
                         in: cardRect,
                         clipTo: visibleGlassineRect,
-                        alpha: 0.86 * veilAlpha
+                        alpha: 0.62 * veilAlpha
                     ).composited(over: out)
+
+                    let softFrostTint = CIImage(color: makeCIColor(hex: "#F4F1EA", alpha: 0.36 * veilAlpha, in: colorSpace))
+                        .cropped(to: visibleGlassineRect)
+                    out = softFrostTint.composited(over: out)
 
                     if let vellumCI = cache.glassineVellumCI {
                         out = placeCI(
@@ -2148,6 +2153,7 @@ public enum FolioRevealVideoExporter {
         // ACT 2D: 3.15s – 3.60s -> Page Turn from Open Spread to Feature Plate
         if nt < 3.60 {
             let turnP = smoothstep(3.15, 3.60, nt)
+            let featureFade = smoothstep(0.28, 0.95, turnP)
             let settleScale = 0.988 + 0.012 * easeOutCubic(turnP)
             let cardW = (portraitW * settleScale).rounded()
             let cardH = (portraitH * settleScale).rounded()
@@ -2159,9 +2165,11 @@ public enum FolioRevealVideoExporter {
                 canvasH: h
             )
 
-            out = compositeCardShadowCI(over: out, rect: cardRect, opacity: 0.56 * (0.45 + 0.55 * turnP), isWideSpread: false, cache: cache)
-            out = placeCI(cache.featureCI, in: cardRect, alpha: 0.28 + 0.72 * turnP).composited(over: out)
-            out = compositeHairlineBorderCI(over: out, rect: cardRect, alpha: 0.20 * turnP, colorSpace: colorSpace)
+            if featureFade > 0.005 {
+                out = compositeCardShadowCI(over: out, rect: cardRect, opacity: 0.56 * featureFade, isWideSpread: false, cache: cache)
+                out = placeCI(cache.featureCI, in: cardRect, alpha: featureFade).composited(over: out)
+                out = compositeHairlineBorderCI(over: out, rect: cardRect, alpha: 0.20 * featureFade, colorSpace: colorSpace)
+            }
 
             if turnP < 0.99 {
                 let fold = easeInOutCubic(turnP)
@@ -2538,6 +2546,7 @@ public enum FolioRevealVideoExporter {
         // ACT 2D: 3.15s – 3.60s -> Page Turn from Open Spread to Feature Plate
         if nt < 3.60 {
             let turnP = smoothstep(3.15, 3.60, nt)
+            let featureFade = smoothstep(0.28, 0.95, turnP)
             let settleScale = 0.988 + 0.012 * easeOutCubic(turnP)
             let cardW = (portraitW * settleScale).rounded()
             let cardH = (portraitH * settleScale).rounded()
@@ -2549,12 +2558,14 @@ public enum FolioRevealVideoExporter {
                 canvasH: h
             )
 
-            drawCardShadow(in: ctx, rect: cardRect, opacity: 0.56 * (0.45 + 0.55 * turnP), isWideSpread: false, cache: cache, colorSpace: colorSpace)
-            ctx.saveGState()
-            ctx.setAlpha(0.28 + 0.72 * turnP)
-            ctx.draw(storyboard.featurePage, in: cardRect)
-            ctx.restoreGState()
-            drawHairlineBorder(in: ctx, rect: cardRect, alpha: 0.20 * turnP, colorSpace: colorSpace)
+            if featureFade > 0.005 {
+                drawCardShadow(in: ctx, rect: cardRect, opacity: 0.56 * featureFade, isWideSpread: false, cache: cache, colorSpace: colorSpace)
+                ctx.saveGState()
+                ctx.setAlpha(featureFade)
+                ctx.draw(storyboard.featurePage, in: cardRect)
+                ctx.restoreGState()
+                drawHairlineBorder(in: ctx, rect: cardRect, alpha: 0.20 * featureFade, colorSpace: colorSpace)
+            }
 
             if turnP < 0.99 {
                 let fold = easeInOutCubic(turnP)

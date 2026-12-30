@@ -1056,7 +1056,18 @@ public enum PhotoRecommendationClusterer {
             isBuiltInDemo: false
         )
 
-        let title = honestDateTitle(earliest: cluster.earliestDate, latest: cluster.latestDate, now: now, calendar: calendar)
+        let avgClusterLuminance: Double? = {
+            guard !localProbes.isEmpty else { return nil }
+            let sum = localProbes.reduce(0.0) { $0 + $1.averageLuminance }
+            return sum / Double(localProbes.count)
+        }()
+        let title = honestDateTitle(
+            earliest: cluster.earliestDate,
+            latest: cluster.latestDate,
+            now: now,
+            calendar: calendar,
+            averageLuminance: avgClusterLuminance
+        )
         let curatedIds = selectCuratedImportIdentifiers(
             from: cluster.assets,
             coverId: bestCover.localIdentifier,
@@ -1094,21 +1105,24 @@ public enum PhotoRecommendationClusterer {
         )
     }
 
-    /// Generates an honest time/date-based cluster title (never fabricates unverified place names).
+    /// Generates an honest time/date-based cluster title (never fabricates unverified place names,
+    /// and guards bright daytime photos from being mislabeled as "夜色" when EXIF/clock timestamps drift).
     public static func honestDateTitle(
         earliest: Date,
         latest: Date,
         now: Date = Date(),
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        averageLuminance: Double? = nil
     ) -> String {
         let hour = calendar.component(.hour, from: earliest)
+        let isVisuallyBrightDaytime = (averageLuminance ?? 0.0) >= 0.50
         let period: String = {
             switch hour {
             case 5..<11: return "清晨"
             case 11..<14: return "午间"
             case 14..<17: return "午后"
             case 17..<20: return "傍晚"
-            default: return "夜色"
+            default: return isVisuallyBrightDaytime ? "随记" : "夜色"
             }
         }()
 

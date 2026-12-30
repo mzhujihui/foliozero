@@ -265,7 +265,7 @@ public enum DeckSeamlessFlipAnchorPosition: String, Equatable, Hashable, Sendabl
         switch self {
         case .single: return nil
         case .spreadLeft: return "左"
-        case .spreadSeam: return "中"
+        case .spreadSeam: return "跨页"
         case .spreadRight: return "右"
         }
     }
@@ -2257,7 +2257,9 @@ extension RealPhotoArtboardEngine {
                 heroMatte: plan.kind == .cover ? coverMatte : emptyMatte,
                 layoutDensity: effectiveDensity,
                 preferVerticalTitle: effectiveVerticalTitle,
-                issueLabel: pageIssueLabel
+                issueLabel: pageIssueLabel,
+                deckTotalPhotoCount: plan.kind == .cover ? deckFrames.count : nil,
+                deckTotalPageCount: plan.kind == .cover ? plannedPages.count : nil
             )
 
             let built: BuiltLayout
@@ -3572,7 +3574,6 @@ extension RealPhotoArtboardEngine {
         )))
 
         let textFill = useColorFieldWing && rightWingW >= 260.0 ? "colorFieldInk" : "ink"
-        let mutedFill = useColorFieldWing && rightWingW >= 260.0 ? "colorFieldMuted" : "muted"
 
         if let title = ctx.activeTitle, rightWingW >= 220.0 {
             let tid = "poster::title"
@@ -3632,16 +3633,24 @@ extension RealPhotoArtboardEngine {
             fill: "spineRight"
         )))
 
+        let folioX = canvasWidth - 216
+        let colorFieldIsDark: Bool = {
+            guard let c = ArtboardColor.parse(ctx.paletteSpec.colorFieldHex) else { return true }
+            return (0.299 * c.r + 0.587 * c.g + 0.114 * c.b) < 0.48
+        }()
+        let folioLandsOnDarkColorField = useColorFieldWing && rightWingW >= 260.0 && folioX >= rightWingX && colorFieldIsDark
+        let folioFill = folioLandsOnDarkColorField ? "colorFieldMuted" : "muted"
+
         nodes.append(.text(ArtboardTextNode(
             id: "spread_right::folio",
             role: .label,
-            x: canvasWidth - 216,
+            x: folioX,
             y: 1520,
             w: 160,
             h: 24,
             text: String(format: "%02d / %02d", pageNumber, totalPages),
             style: "micro11",
-            fill: mutedFill,
+            fill: folioFill,
             align: .end,
             maxLines: 1
         )))

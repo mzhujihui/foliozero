@@ -16,12 +16,17 @@ final class DemoPreviewRecommendationProvider: PhotoLibraryRecommendationProvide
         let now = Date()
         let cal = Calendar.current
 
-        // Cluster 1: 昨夜雨灯与电车 (4张 -> 暗房电影)
-        let lastNightBase = cal.date(byAdding: .hour, value: -14, to: now) ?? now.addingTimeInterval(-50400)
-        // Cluster 2: 前天清水与斜阳 (3张 -> 极简展板)
-        let twoDaysAgoBase = cal.date(byAdding: .day, value: -2, to: now) ?? now.addingTimeInterval(-172800)
-        // Cluster 3: 周末京都漫步 (6张 -> 杂志画刊)
-        let weekendBase = cal.date(byAdding: .day, value: -4, to: now) ?? now.addingTimeInterval(-345600)
+        // Fixed authentic day/night clock anchors (never drift with midnight Date() so daytime portraits are never labeled "夜色"!)
+        let yesterdayDay = cal.date(byAdding: .day, value: -1, to: now) ?? now.addingTimeInterval(-86400)
+        let twoDaysAgoDay = cal.date(byAdding: .day, value: -2, to: now) ?? now.addingTimeInterval(-172800)
+        let fourDaysAgoDay = cal.date(byAdding: .day, value: -4, to: now) ?? now.addingTimeInterval(-345600)
+
+        // Cluster 1: 昨夜雨灯与电车 (4张 -> 暗房电影, 固定 21:15)
+        let lastNightBase = cal.date(bySettingHour: 21, minute: 15, second: 0, of: yesterdayDay) ?? yesterdayDay
+        // Cluster 2: 前天清水与斜阳 (3张 -> 极简展板, 固定 15:20)
+        let twoDaysAgoBase = cal.date(bySettingHour: 15, minute: 20, second: 0, of: twoDaysAgoDay) ?? twoDaysAgoDay
+        // Cluster 3: 周末京都漫步 (6张 -> 杂志画刊, 固定 14:30 白昼)
+        let weekendBase = cal.date(bySettingHour: 14, minute: 30, second: 0, of: fourDaysAgoDay) ?? fourDaysAgoDay
 
         let pairs: [(id: String, token: String, date: Date, w: Int, h: Int, fav: Bool, depth: Bool)] = [
             // Night cluster (4 photos)
@@ -547,12 +552,6 @@ struct RecommendationConsentExplainerSheet: View {
 
                         Spacer(minLength: 4)
 
-                        Text("0 B 离机")
-                            .font(FolioType.mono)
-                            .tracking(0.6)
-                            .foregroundStyle(palette.copperAccent.opacity(0.85))
-                            .lineLimit(1)
-
                         Button {
                             dismiss()
                         } label: {
@@ -581,11 +580,11 @@ struct RecommendationConsentExplainerSheet: View {
                             .minimumScaleFactor(0.90)
                     }
 
-                    // Tangible 35mm preview strip with sprockets & copper edge code
+                    // Tangible 35mm preview strip with sprockets & copper edge code (matches 4 displayed frames)
                     Folio35mmPreviewFilmStrip(
                         palette: palette,
                         leftCode: "ROLL 01 · 12.28",
-                        rightCode: "06 EXP"
+                        rightCode: "04 EXP"
                     )
 
                     // Processing-slip monospaced checklist (3 crisp lines, high breathing room)

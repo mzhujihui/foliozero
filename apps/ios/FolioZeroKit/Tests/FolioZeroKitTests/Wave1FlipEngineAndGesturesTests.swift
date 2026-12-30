@@ -41,7 +41,7 @@ final class Wave1FlipEngineAndGesturesTests: XCTestCase {
             "01 / 06",
             "02 / 06",
             "03–04 / 06 · 左",
-            "03–04 / 06 · 中",
+            "03–04 / 06 · 跨页",
             "03–04 / 06 · 右",
             "05 / 06",
             "06 / 06",

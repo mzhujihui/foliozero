@@ -318,16 +318,21 @@ public enum ArtboardConstraintSolver {
             var minY = Double.greatestFiniteMagnitude
             var maxX = -Double.greatestFiniteMagnitude
             var maxY = -Double.greatestFiniteMagnitude
+            var rawMinY = Double.greatestFiniteMagnitude
+            var rawMaxY = -Double.greatestFiniteMagnitude
             for f in majorFaces {
                 let r = f.normalizedRect
                 let fx = Double(r.minX) * W
                 let fy = Double(r.minY) * H
                 let fw = Double(r.width) * W
                 let fh = Double(r.height) * H
-                minX = min(minX, fx - 0.15 * fw)
-                minY = min(minY, fy - 0.15 * fh)
-                maxX = max(maxX, fx + 1.15 * fw)
-                maxY = max(maxY, fy + 1.15 * fh)
+                // Physiological asymmetric protection: hair crown (+0.38 fh), chin/neck/collarbone (+0.52 fh), sides (+0.22 fw)
+                minX = min(minX, fx - 0.22 * fw)
+                minY = min(minY, fy - 0.38 * fh)
+                maxX = max(maxX, fx + 1.22 * fw)
+                maxY = max(maxY, fy + 1.52 * fh)
+                rawMinY = min(rawMinY, fy)
+                rawMaxY = max(rawMaxY, fy + fh)
             }
             let u0x = max(0, minX)
             let u0y = max(0, minY)
@@ -338,7 +343,16 @@ public enum ArtboardConstraintSolver {
             if Double(u.width) > cw + 0.5 || Double(u.height) > ch + 0.5 {
                 facesOverflowed = true
             }
-            center = CGPoint(x: u.midX, y: u.midY)
+            let rawFaceMidY = (rawMinY + rawMaxY) * 0.5
+            let rawFaceSpanH = max(1.0, rawMaxY - rawMinY)
+            // When vertical headroom is comfortable, place face visual center at golden upper-third (0.395 from top)
+            // instead of mechanical 0.50 passport centering.
+            if rawFaceSpanH <= ch * 0.55 && Double(u.height) <= ch * 0.92 {
+                let goldenCenterY = rawFaceMidY + (0.50 - 0.395) * ch
+                center = CGPoint(x: u.midX, y: goldenCenterY)
+            } else {
+                center = CGPoint(x: u.midX, y: u.midY)
+            }
         } else if (photo.cropIntent == .salientCenter || photo.cropIntent == .keepAllFaces),
                   let firstSalient = asset.salient.first
         {
@@ -359,8 +373,9 @@ public enum ArtboardConstraintSolver {
         if let u = unionBox {
             if Double(u.minX) < cx { cx = Double(u.minX) }
             if Double(u.maxX) > cx + cw { cx = Double(u.maxX) - cw }
-            if Double(u.minY) < cy { cy = Double(u.minY) }
+            // Check bottom chin margin first, then hair crown top margin second so crown protection wins if tight
             if Double(u.maxY) > cy + ch { cy = Double(u.maxY) - ch }
+            if Double(u.minY) < cy { cy = Double(u.minY) }
             cx = min(max(cx, 0), max(0, W - cw))
             cy = min(max(cy, 0), max(0, H - ch))
         }

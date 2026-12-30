@@ -390,7 +390,7 @@ final class ExportPreviewStageRegressionTests: XCTestCase {
             pixelWidth: 1080,
             pixelHeight: 1920
         )
-        XCTAssertEqual(videoPayload.headerSpecText(), "5.8s · 1080×1920")
+        XCTAssertEqual(videoPayload.headerSpecText(), "翻书开箱短片 · 5.8s")
 
         let spreadPayload = FolioExportPreviewPayload(
             kind: .wechatSpreadImages,

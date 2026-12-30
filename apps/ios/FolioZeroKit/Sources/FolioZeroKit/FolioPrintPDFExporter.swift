@@ -571,10 +571,12 @@ public enum FolioPrintPDFExporter {
 
         ctx.interpolationQuality = .high
 
-        // 1. Fill full 154×216mm MediaBox with authentic page paper background color (zero white gaps in 3mm bleed)
+        // 1. Fill full 154×216mm MediaBox with exact page-sampled paper tone + organic fine cotton paper grain
+        //    so the 3mm bleed & top/bottom A5 extension NEVER show a two-tone white border seam!
         let paperCGColor = resolvePaperColor(hex: backgroundHex, fallbackImage: pageImage, colorSpace: colorSpace)
         ctx.setFillColor(paperCGColor)
         ctx.fill(CGRect(x: 0, y: 0, width: totalW, height: totalH))
+        drawMatchingPaperGrain(in: ctx, width: totalW, height: totalH, paperColor: paperCGColor, colorSpace: colorSpace)
 
         // 2. Detect full-bleed edge-to-edge photographic plates (no paper margin on top/bottom) vs editorial paper-margin pages
         let isFullBleedPhotoPlate = (spreadInfo == nil) && isFullBleedEdgeToEdgePlate(pageImage: pageImage, paperColor: paperCGColor)
@@ -600,13 +602,62 @@ public enum FolioPrintPDFExporter {
         let targetY = ((CGFloat(totalH) - targetH) * 0.5).rounded()
         let contentRect = CGRect(x: targetX, y: targetY, width: targetW, height: targetH)
 
-        // 4. Fill 3mm left/right bleeds:
-        //    - Cross-spread spine edge inherits real adjacent 3mm pixels from opposite spread page;
-        //    - Outer vertical edge extends the outermost 4px color strip across the 3mm bleed (e.g. terracotta color-field wings).
-        let outerStripPx = max(2, min(6, pageImage.width / 300))
+        // 4. Seamlessly extend outer edges ONLY where edge pixels diverge from base paper (e.g. color-field wings /
+        //    edge-touching plates), avoiding stretching pure paper grain dots into vertical streaks across top/bottom A5 margins!
+        //    Cross-spread spines always inherit real adjacent pixels from the opposite spread page.
+        let outerStripPx = max(2, min(8, pageImage.width / 240))
+        let verticalStripPx = max(2, min(8, pageImage.height / 300))
+
+        func edgeHasNonPaperColor(_ strip: CGImage) -> Bool {
+            let sw = min(24, max(1, strip.width))
+            let sh = min(4, max(1, strip.height))
+            let srgb = CGColorSpaceCreateDeviceRGB()
+            var buf = [UInt8](repeating: 0, count: sw * sh * 4)
+            guard let sctx = CGContext(
+                data: &buf,
+                width: sw,
+                height: sh,
+                bitsPerComponent: 8,
+                bytesPerRow: sw * 4,
+                space: srgb,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            sctx.interpolationQuality = .low
+            sctx.draw(strip, in: CGRect(x: 0, y: 0, width: sw, height: sh))
+            let conv = paperCGColor.converted(to: srgb, intent: .defaultIntent, options: nil)
+            let comps = conv?.components ?? [0.95, 0.94, 0.91, 1.0]
+            let pr = (comps.count >= 3 ? comps[0] : comps[0]) * 255.0
+            let pg = (comps.count >= 3 ? comps[1] : comps[0]) * 255.0
+            let pb = (comps.count >= 3 ? comps[2] : comps[0]) * 255.0
+            var diffPixels = 0
+            for i in 0..<(sw * sh) {
+                let off = i * 4
+                let d = max(abs(CGFloat(buf[off]) - pr), max(abs(CGFloat(buf[off + 1]) - pg), abs(CGFloat(buf[off + 2]) - pb)))
+                if d > 14.0 { diffPixels += 1 }
+            }
+            return Double(diffPixels) / Double(max(1, sw * sh)) > 0.12
+        }
+
+        // Top & bottom edge extensions only when a color-field / plate actually touches top or bottom
+        if let topEdgeStrip = pageImage.cropping(to: CGRect(x: 0, y: 0, width: pageImage.width, height: verticalStripPx)),
+           edgeHasNonPaperColor(topEdgeStrip)
+        {
+            let topRemainH = CGFloat(totalH) - contentRect.maxY
+            if topRemainH > 0 {
+                ctx.draw(topEdgeStrip, in: CGRect(x: targetX, y: contentRect.maxY, width: targetW, height: topRemainH))
+            }
+        }
+        if let bottomEdgeStrip = pageImage.cropping(to: CGRect(x: 0, y: max(0, pageImage.height - verticalStripPx), width: pageImage.width, height: verticalStripPx)),
+           edgeHasNonPaperColor(bottomEdgeStrip)
+        {
+            if targetY > 0 {
+                ctx.draw(bottomEdgeStrip, in: CGRect(x: targetX, y: 0, width: targetW, height: targetY))
+            }
+        }
+
         if let spread = spreadInfo {
             if !spread.isLeft {
-                // Right cross-spread page: spine bleed on left from Left page, outer bleed on right from own right edge
+                // Right cross-spread page: spine bleed on left from Left page, outer bleed on right if non-paper
                 if let leftPartner = spread.partnerImage {
                     let partnerBleedSrcW = max(1, Int((CGFloat(leftPartner.width) * (bleedPx / targetW)).rounded()))
                     let cropRect = CGRect(
@@ -619,13 +670,29 @@ public enum FolioPrintPDFExporter {
                         ctx.draw(slice, in: CGRect(x: 0, y: targetY, width: bleedPx, height: targetH))
                     }
                 }
-                if let rightOuter = pageImage.cropping(to: CGRect(x: max(0, pageImage.width - outerStripPx), y: 0, width: outerStripPx, height: pageImage.height)) {
+                if let rightOuter = pageImage.cropping(to: CGRect(x: max(0, pageImage.width - outerStripPx), y: 0, width: outerStripPx, height: pageImage.height)),
+                   edgeHasNonPaperColor(rightOuter)
+                {
                     ctx.draw(rightOuter, in: CGRect(x: contentRect.maxX, y: targetY, width: CGFloat(totalW) - contentRect.maxX, height: targetH))
+                    if let trCorner = pageImage.cropping(to: CGRect(x: max(0, pageImage.width - outerStripPx), y: 0, width: outerStripPx, height: verticalStripPx)) {
+                        ctx.draw(trCorner, in: CGRect(x: contentRect.maxX, y: contentRect.maxY, width: CGFloat(totalW) - contentRect.maxX, height: CGFloat(totalH) - contentRect.maxY))
+                    }
+                    if let brCorner = pageImage.cropping(to: CGRect(x: max(0, pageImage.width - outerStripPx), y: max(0, pageImage.height - verticalStripPx), width: outerStripPx, height: verticalStripPx)) {
+                        ctx.draw(brCorner, in: CGRect(x: contentRect.maxX, y: 0, width: CGFloat(totalW) - contentRect.maxX, height: targetY))
+                    }
                 }
             } else {
-                // Left cross-spread page: outer bleed on left from own left edge, spine bleed on right from Right page
-                if let leftOuter = pageImage.cropping(to: CGRect(x: 0, y: 0, width: outerStripPx, height: pageImage.height)) {
+                // Left cross-spread page: outer bleed on left if non-paper, spine bleed on right from Right page
+                if let leftOuter = pageImage.cropping(to: CGRect(x: 0, y: 0, width: outerStripPx, height: pageImage.height)),
+                   edgeHasNonPaperColor(leftOuter)
+                {
                     ctx.draw(leftOuter, in: CGRect(x: 0, y: targetY, width: bleedPx, height: targetH))
+                    if let tlCorner = pageImage.cropping(to: CGRect(x: 0, y: 0, width: outerStripPx, height: verticalStripPx)) {
+                        ctx.draw(tlCorner, in: CGRect(x: 0, y: contentRect.maxY, width: bleedPx, height: CGFloat(totalH) - contentRect.maxY))
+                    }
+                    if let blCorner = pageImage.cropping(to: CGRect(x: 0, y: max(0, pageImage.height - verticalStripPx), width: outerStripPx, height: verticalStripPx)) {
+                        ctx.draw(blCorner, in: CGRect(x: 0, y: 0, width: bleedPx, height: targetY))
+                    }
                 }
                 if let rightPartner = spread.partnerImage {
                     let partnerBleedSrcW = max(1, Int((CGFloat(rightPartner.width) * (bleedPx / targetW)).rounded()))
@@ -638,6 +705,30 @@ public enum FolioPrintPDFExporter {
                     if let slice = rightPartner.cropping(to: cropRect) {
                         ctx.draw(slice, in: CGRect(x: contentRect.maxX, y: targetY, width: CGFloat(totalW) - contentRect.maxX, height: targetH))
                     }
+                }
+            }
+        } else {
+            // Non-spread editorial page: extend left/right outer strips ONLY when edge diverges from paper (e.g. color-field bar)
+            if let leftOuter = pageImage.cropping(to: CGRect(x: 0, y: 0, width: outerStripPx, height: pageImage.height)),
+               edgeHasNonPaperColor(leftOuter)
+            {
+                ctx.draw(leftOuter, in: CGRect(x: 0, y: targetY, width: bleedPx, height: targetH))
+                if let tlCorner = pageImage.cropping(to: CGRect(x: 0, y: 0, width: outerStripPx, height: verticalStripPx)) {
+                    ctx.draw(tlCorner, in: CGRect(x: 0, y: contentRect.maxY, width: bleedPx, height: CGFloat(totalH) - contentRect.maxY))
+                }
+                if let blCorner = pageImage.cropping(to: CGRect(x: 0, y: max(0, pageImage.height - verticalStripPx), width: outerStripPx, height: verticalStripPx)) {
+                    ctx.draw(blCorner, in: CGRect(x: 0, y: 0, width: bleedPx, height: targetY))
+                }
+            }
+            if let rightOuter = pageImage.cropping(to: CGRect(x: max(0, pageImage.width - outerStripPx), y: 0, width: outerStripPx, height: pageImage.height)),
+               edgeHasNonPaperColor(rightOuter)
+            {
+                ctx.draw(rightOuter, in: CGRect(x: contentRect.maxX, y: targetY, width: CGFloat(totalW) - contentRect.maxX, height: targetH))
+                if let trCorner = pageImage.cropping(to: CGRect(x: max(0, pageImage.width - outerStripPx), y: 0, width: outerStripPx, height: verticalStripPx)) {
+                    ctx.draw(trCorner, in: CGRect(x: contentRect.maxX, y: contentRect.maxY, width: CGFloat(totalW) - contentRect.maxX, height: CGFloat(totalH) - contentRect.maxY))
+                }
+                if let brCorner = pageImage.cropping(to: CGRect(x: max(0, pageImage.width - outerStripPx), y: max(0, pageImage.height - verticalStripPx), width: outerStripPx, height: verticalStripPx)) {
+                    ctx.draw(brCorner, in: CGRect(x: contentRect.maxX, y: 0, width: CGFloat(totalW) - contentRect.maxX, height: targetY))
                 }
             }
         }
@@ -692,11 +783,106 @@ public enum FolioPrintPDFExporter {
         return rowHasPhotoDetail(row: 0) && rowHasPhotoDetail(row: sampleH - 1)
     }
 
+    /// Tiles a deterministic lightweight fine cotton-paper micro-grain tile across the bleed plate
+    /// so the 3mm outer bleed matches `ArtboardNativeRenderer`'s warm paper texture with zero visible seam.
+    private static func drawMatchingPaperGrain(
+        in ctx: CGContext,
+        width: Int,
+        height: Int,
+        paperColor: CGColor,
+        colorSpace: CGColorSpace
+    ) {
+        let tileSide = 128
+        let srgb = CGColorSpaceCreateDeviceRGB()
+        let converted = paperColor.converted(to: srgb, intent: .defaultIntent, options: nil)
+        let comps = converted?.components ?? [0.95, 0.94, 0.91, 1.0]
+        let lum = (comps.count >= 3) ? (0.299 * comps[0] + 0.587 * comps[1] + 0.114 * comps[2]) : comps[0]
+        let isDarkPaper = lum < 0.35
+
+        var pixels = [UInt8](repeating: 0, count: tileSide * tileSide * 4)
+        var seed: UInt64 = 0x9E3779B97F4A7C15
+        for i in 0..<(tileSide * tileSide) {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            let v = Int((seed >> 33) & 0xFF)
+            let centered = v - 128
+            let alpha = UInt8(min(255, max(0, abs(centered) / (isDarkPaper ? 22 : 20))))
+            let tone: UInt8 = centered >= 0 ? (isDarkPaper ? 220 : 255) : (isDarkPaper ? 0 : 120)
+            let off = i * 4
+            pixels[off] = tone
+            pixels[off + 1] = tone
+            pixels[off + 2] = tone
+            pixels[off + 3] = alpha
+        }
+
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData),
+              let tile = CGImage(
+                width: tileSide,
+                height: tileSide,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: tileSide * 4,
+                space: srgb,
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: false,
+                intent: .defaultIntent
+              )
+        else { return }
+
+        ctx.saveGState()
+        ctx.setAlpha(isDarkPaper ? 0.55 : 0.65)
+        let rect = CGRect(x: 0, y: 0, width: width, height: height)
+        ctx.draw(tile, in: CGRect(x: 0, y: 0, width: tileSide * 2, height: tileSide * 2), byTiling: true)
+        _ = rect
+        ctx.restoreGState()
+    }
+
     private static func resolvePaperColor(
         hex: String?,
         fallbackImage: CGImage,
         colorSpace: CGColorSpace
     ) -> CGColor {
+        // Sample the actual rendered page's corner patches first (takes rendered paper texture & warm shift into account)
+        // so the 1819×2551 bleed base matches the rendered page edge to <1/255 RGB delta!
+        let probeSize = 32
+        var pixels = [UInt8](repeating: 0, count: probeSize * probeSize * 4)
+        if let sampleCtx = CGContext(
+            data: &pixels,
+            width: probeSize,
+            height: probeSize,
+            bitsPerComponent: 8,
+            bytesPerRow: probeSize * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) {
+            sampleCtx.interpolationQuality = .medium
+            sampleCtx.draw(fallbackImage, in: CGRect(x: 0, y: 0, width: probeSize, height: probeSize))
+            let corners = [
+                (0, 0), (1, 0), (0, 1),
+                (probeSize - 1, 0), (probeSize - 2, 0), (probeSize - 1, 1),
+                (0, probeSize - 1), (1, probeSize - 1), (0, probeSize - 2),
+                (probeSize - 1, probeSize - 1), (probeSize - 2, probeSize - 1), (probeSize - 1, probeSize - 2),
+            ]
+            var rs: [Int] = []
+            var gs: [Int] = []
+            var bs: [Int] = []
+            for (x, y) in corners {
+                let off = (y * probeSize + x) * 4
+                rs.append(Int(pixels[off]))
+                gs.append(Int(pixels[off + 1]))
+                bs.append(Int(pixels[off + 2]))
+            }
+            rs.sort(); gs.sort(); bs.sort()
+            let mid = rs.count / 2
+            let mr = CGFloat(rs[mid]) / 255.0
+            let mg = CGFloat(gs[mid]) / 255.0
+            let mb = CGFloat(bs[mid]) / 255.0
+            if let sampled = CGColor(colorSpace: colorSpace, components: [mr, mg, mb, 1.0]) {
+                return sampled
+            }
+        }
+
         if let hex {
             let cleaned = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
             if cleaned.count == 6, let val = UInt64(cleaned, radix: 16) {
@@ -709,28 +895,6 @@ public enum FolioPrintPDFExporter {
             }
         }
 
-        // Fallback: sample top-left 1×1 pixel of the page image
-        var pixel = [UInt8](repeating: 243, count: 4)
-        let srgb = CGColorSpaceCreateDeviceRGB()
-        if let sampleCtx = CGContext(
-            data: &pixel,
-            width: 1,
-            height: 1,
-            bitsPerComponent: 8,
-            bytesPerRow: 4,
-            space: srgb,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) {
-            sampleCtx.draw(fallbackImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        }
-        return CGColor(
-            colorSpace: colorSpace,
-            components: [
-                CGFloat(pixel[0]) / 255.0,
-                CGFloat(pixel[1]) / 255.0,
-                CGFloat(pixel[2]) / 255.0,
-                1.0,
-            ]
-        ) ?? CGColor(gray: 0.95, alpha: 1.0)
+        return CGColor(colorSpace: colorSpace, components: [0.95, 0.94, 0.91, 1.0]) ?? CGColor(gray: 0.95, alpha: 1.0)
     }
 }

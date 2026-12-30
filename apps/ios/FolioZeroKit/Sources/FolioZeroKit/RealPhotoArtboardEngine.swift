@@ -2259,14 +2259,21 @@ public enum RealPhotoArtboardEngine {
             let nid = "note::\(tok)"
             let noteW = max(220, min(doc.canvas.width - 96, Double(pRect.width)))
             let noteX = max(48, min(doc.canvas.width - 48 - noteW, Double(pRect.minX)))
-            let noteY = min(doc.canvas.height - 88, Double(pRect.maxY) + 12)
+            var noteY = min(doc.canvas.height - 88, Double(pRect.maxY) + 12)
+            let candidateRect = CGRect(x: noteX, y: noteY, width: noteW, height: 48)
+            let collidesOtherPhoto = photoRectByToken.contains { otherTok, otherRect in
+                otherTok != tok && candidateRect.intersects(otherRect.insetBy(dx: -4, dy: -4))
+            }
+            if collidesOtherPhoto, let lowestBottom = photoRectByToken.values.map(\.maxY).max() {
+                noteY = min(doc.canvas.height - 72, Double(lowestBottom) + 16)
+            }
             doc.nodes.append(.text(ArtboardTextNode(
                 id: nid,
                 role: .caption,
                 x: noteX,
                 y: noteY,
                 w: noteW,
-                h: 56,
+                h: 48,
                 text: noteText,
                 style: fallbackNoteStyleKey,
                 align: .start,
@@ -3262,6 +3269,8 @@ public enum RealPhotoArtboardEngine {
         let layoutDensity: ArtboardDensity
         let preferVerticalTitle: Bool
         let issueLabel: String
+        let deckTotalPhotoCount: Int?
+        let deckTotalPageCount: Int?
 
         init(
             frames: [SemanticFrame],
@@ -3278,7 +3287,9 @@ public enum RealPhotoArtboardEngine {
             heroMatte: VerifiedHeroMatte,
             layoutDensity: ArtboardDensity = .balanced,
             preferVerticalTitle: Bool = false,
-            issueLabel: String = "No.001"
+            issueLabel: String = "No.001",
+            deckTotalPhotoCount: Int? = nil,
+            deckTotalPageCount: Int? = nil
         ) {
             self.frames = frames
             self.heroFrame = heroFrame
@@ -3295,6 +3306,8 @@ public enum RealPhotoArtboardEngine {
             self.layoutDensity = layoutDensity
             self.preferVerticalTitle = preferVerticalTitle
             self.issueLabel = issueLabel
+            self.deckTotalPhotoCount = deckTotalPhotoCount
+            self.deckTotalPageCount = deckTotalPageCount
         }
 
         /// Margin multiplier reflecting user's foreground density setting (`dense` 更满 / `balanced` 适中 / `airy` 更呼吸).
@@ -5114,11 +5127,13 @@ public enum RealPhotoArtboardEngine {
             )
             nodes.append(contentsOf: lockup.nodes)
 
+            let hasHeroNote = (ctx.notesByToken[hero.assetToken] != nil)
             let heroTop = max(130.0, lockup.bottomY + 24.0)
             let rightColW: Double = useVerticalTitle ? 116.0 : 0.0
             let heroAreaW = innerW - rightColW
             let heroW = (hero.aspectRatio >= 1.10) ? heroAreaW : min(heroAreaW * 0.76, 760.0).rounded()
-            let heroH = max(460.0, min(720.0, (heroW / max(0.65, min(1.80, hero.aspectRatio))).rounded()))
+            let heroMaxH: Double = hasHeroNote ? 684.0 : 720.0
+            let heroH = max(440.0, min(heroMaxH, (heroW / max(0.65, min(1.80, hero.aspectRatio))).rounded()))
             let heroX = useVerticalTitle ? wallMargin : ((canvasWidth - heroW) * 0.5).rounded()
             let heroRect = CGRect(x: heroX, y: heroTop, width: heroW, height: heroH)
             let heroId = "photo::\(hero.assetToken)"
@@ -5144,7 +5159,9 @@ public enum RealPhotoArtboardEngine {
             let (rowRects, rawH) = computeProportionalRow(
                 frames: others, x: wallMargin, totalWidth: innerW, gap: gap, minHeight: 220, maxHeight: 380
             )
-            let rowY = heroRect.maxY + max(24.0, gap + 6.0)
+            // Reserve >=54px clean vertical gutter when hero_note is present so caption NEVER touches lower companion row!
+            let heroRowClearance: Double = hasHeroNote ? max(56.0, gap + 32.0) : max(24.0, gap + 6.0)
+            let rowY = heroRect.maxY + heroRowClearance
             let finalH = min(rawH, max(200.0, 1480.0 - rowY)).rounded()
             for (idx, sub) in others.enumerated() where idx < rowRects.count {
                 let r0 = rowRects[idx]
@@ -5164,8 +5181,8 @@ public enum RealPhotoArtboardEngine {
             if let hNote = ctx.notesByToken[hero.assetToken] {
                 let nid = "note::\(hero.assetToken)"
                 nodes.append(.text(ArtboardTextNode(
-                    id: nid, role: .caption, x: heroRect.minX, y: heroRect.maxY + 8,
-                    w: heroRect.width, h: 30, text: hNote, style: "caption", size: 17, maxLines: 1, minScale: 0.72
+                    id: nid, role: .caption, x: heroRect.minX, y: heroRect.maxY + 12,
+                    w: heroRect.width, h: 30, text: hNote, style: "caption", size: 17, vAlign: .middle, maxLines: 1, minScale: 0.72
                 )))
                 textMap[nid] = .photoNote(assetToken: hero.assetToken)
             }
@@ -5444,10 +5461,11 @@ public enum RealPhotoArtboardEngine {
                 cursorY += 80.0
             }
 
+            let hasHeroNote = (ctx.notesByToken[hero.assetToken] != nil)
             let rightColW: Double = useVerticalTitle ? 116.0 : 0.0
             let heroAreaW = innerW - rightColW
             let heroW = (hero.aspectRatio >= 1.10) ? heroAreaW : min(heroAreaW * 0.76, 780.0).rounded()
-            let heroH = max(440.0, min(700.0, (heroW / max(0.65, min(1.80, hero.aspectRatio))).rounded()))
+            let heroH = max(420.0, min(hasHeroNote ? 664.0 : 700.0, (heroW / max(0.65, min(1.80, hero.aspectRatio))).rounded()))
             let heroX = useVerticalTitle ? margin : ((canvasWidth - heroW) * 0.5).rounded()
             let heroRect = CGRect(x: heroX, y: cursorY, width: heroW, height: heroH)
             let heroId = "photo::\(hero.assetToken)"
@@ -5469,7 +5487,7 @@ public enum RealPhotoArtboardEngine {
                 textMap[tid] = .posterTitle
             }
 
-            let dividerY = heroRect.maxY + 22.0
+            let dividerY = heroRect.maxY + (hasHeroNote ? 48.0 : 22.0)
             nodes.append(.line(ArtboardLineNode(
                 id: "daylight::grid_rule",
                 opacity: 0.80,
@@ -5506,8 +5524,8 @@ public enum RealPhotoArtboardEngine {
             if let hNote = ctx.notesByToken[hero.assetToken] {
                 let nid = "note::\(hero.assetToken)"
                 nodes.append(.text(ArtboardTextNode(
-                    id: nid, role: .caption, x: margin, y: dividerY - 20,
-                    w: innerW, h: 20, text: hNote, style: "micro11", fill: "muted", size: 13, align: .end, maxLines: 1, minScale: 0.72
+                    id: nid, role: .caption, x: margin, y: heroRect.maxY + 12,
+                    w: innerW, h: 24, text: hNote, style: "micro11", fill: "muted", size: 14, align: .end, vAlign: .middle, maxLines: 1, minScale: 0.72
                 )))
                 textMap[nid] = .photoNote(assetToken: hero.assetToken)
             }
@@ -5561,12 +5579,17 @@ public enum RealPhotoArtboardEngine {
     }
 
     static func formatAuthenticExifPlate(ctx: LayoutBuildContext) -> String {
-        formatAuthenticExifPlate(
+        let resolvedFrameCount = max(ctx.frames.count, ctx.deckTotalPhotoCount ?? 0)
+        let base = formatAuthenticExifPlate(
             frame: ctx.heroFrame,
             localMetadata: ctx.snapshot.frameLocalMetadata,
             authenticDate: ctx.authenticDate,
-            frameCount: ctx.frames.count
+            frameCount: resolvedFrameCount
         )
+        if let totalPages = ctx.deckTotalPageCount, totalPages > 1, base.hasSuffix("FOLIOZERO") {
+            return "全刊 \(totalPages) 页  ·  \(max(1, resolvedFrameCount)) 帧"
+        }
+        return base
     }
 
     static func editorialMacroAnchor(
@@ -5924,7 +5947,7 @@ public enum RealPhotoArtboardEngine {
             sPhoto.strokeWidth = 1.0
             nodes.append(.photo(sPhoto))
 
-            // Frameless copper vertical side-catalog mark in bottom-left negative space
+            // Frameless copper vertical side-catalog mark in bottom-left negative space (skip if identical to top-right header)
             let pocketW = max(180.0, subRect.minX - margin - 28.0)
             if pocketW >= 200.0 {
                 let subExif = formatAuthenticExifPlate(
@@ -5933,16 +5956,18 @@ public enum RealPhotoArtboardEngine {
                     authenticDate: ctx.authenticDate,
                     frameCount: ctx.frames.count
                 )
-                nodes.append(.line(ArtboardLineNode(
-                    id: "darkroom::side_copper_rule", opacity: 0.65, role: .decor,
-                    x1: margin, y1: subRect.maxY - 56, x2: margin + 36, y2: subRect.maxY - 56,
-                    stroke: "copper", strokeWidth: 1.2
-                )))
-                nodes.append(.text(ArtboardTextNode(
-                    id: "darkroom::side_exif", role: .label,
-                    x: margin, y: subRect.maxY - 40, w: pocketW, h: 24,
-                    text: subExif, style: "micro11", fill: "muted", align: .start, maxLines: 1, minScale: 0.70
-                )))
+                if subExif != exifPlate {
+                    nodes.append(.line(ArtboardLineNode(
+                        id: "darkroom::side_copper_rule", opacity: 0.65, role: .decor,
+                        x1: margin, y1: subRect.maxY - 56, x2: margin + 36, y2: subRect.maxY - 56,
+                        stroke: "copper", strokeWidth: 1.2
+                    )))
+                    nodes.append(.text(ArtboardTextNode(
+                        id: "darkroom::side_exif", role: .label,
+                        x: margin, y: subRect.maxY - 40, w: pocketW, h: 24,
+                        text: subExif, style: "micro11", fill: "muted", align: .start, maxLines: 1, minScale: 0.70
+                    )))
+                }
             }
 
             if let hNote = ctx.notesByToken[hero.assetToken] {
@@ -5955,12 +5980,14 @@ public enum RealPhotoArtboardEngine {
                 textMap[nid] = .photoNote(assetToken: hero.assetToken)
             }
         } else {
+            let hasHeroNote = (ctx.notesByToken[hero.assetToken] != nil)
             let gap: Double = max(16.0, (22.0 * ctx.densityMarginScale).rounded())
             let (subRowRects, rawSubH) = computeProportionalRow(
                 frames: others, x: margin, totalWidth: innerW, gap: gap, minHeight: 220, maxHeight: 340
             )
             let subH = min(350.0, max(220.0, rawSubH)).rounded()
-            let heroAvailH = max(460.0, stageH - subH - 34.0)
+            let heroSubClearance: Double = hasHeroNote ? 54.0 : 26.0
+            let heroAvailH = max(430.0, stageH - subH - heroSubClearance - 8.0)
             let heroAreaW = innerW - rightColW
             let heroAr = max(0.62, min(1.85, hero.aspectRatio))
             var heroW = heroAreaW
@@ -5991,7 +6018,7 @@ public enum RealPhotoArtboardEngine {
                 textMap[tid] = .posterTitle
             }
 
-            let subY = min(stageBottom - subH, heroRect.maxY + 26)
+            let subY = min(stageBottom - subH, heroRect.maxY + heroSubClearance)
             for (idx, sub) in others.enumerated() where idx < subRowRects.count {
                 let r0 = subRowRects[idx]
                 let subRect = CGRect(x: r0.minX, y: subY, width: r0.width, height: subH)
@@ -6014,9 +6041,9 @@ public enum RealPhotoArtboardEngine {
             if let hNote = ctx.notesByToken[hero.assetToken] {
                 let nid = "note::\(hero.assetToken)"
                 nodes.append(.text(ArtboardTextNode(
-                    id: nid, role: .caption, x: heroRect.minX, y: min(1504, subY - 30),
+                    id: nid, role: .caption, x: heroRect.minX, y: heroRect.maxY + 12,
                     w: heroRect.width, h: 28, text: hNote, style: "note", fill: "ink",
-                    align: .start, maxLines: 1, minScale: 0.70
+                    align: .start, vAlign: .middle, maxLines: 1, minScale: 0.70
                 )))
                 textMap[nid] = .photoNote(assetToken: hero.assetToken)
             }
@@ -6839,9 +6866,28 @@ public enum RealPhotoArtboardEngine {
         let subLatinColor = ctx.paletteSpec.isDark ? "#B8B0A4" : "muted"
         let exifPlate = formatAuthenticExifPlate(ctx: ctx)
 
-        /// Enforces uniform flush-aligned 2.35:1 cinema widescreen frames across all strips on the page.
-        func flushCinemaRect(y: Double, stripWidth: Double) -> CGRect {
-            let h = (stripWidth / 2.35).rounded()
+        let singleHeroIsPortrait: Bool = {
+            guard count == 1, let f = ordered.first else { return false }
+            return f.aspectRatio < 0.96 || f.orientation == .portrait
+        }()
+        let singleAspectRatio: Double = {
+            guard count == 1, let f = ordered.first else { return 2.35 }
+            if singleHeroIsPortrait {
+                // Breathing cinema widescreen (16:9 for portrait / 1.85:1 for near-square) to protect head crown & eliminate 70% dead black
+                return (f.containsPortrait == true || ctx.hasFaces(f.assetToken)) ? (16.0 / 9.0) : 1.85
+            }
+            return 2.35
+        }()
+        let lockupRatioLabel: String = {
+            if count == 1 && singleHeroIsPortrait {
+                return abs(singleAspectRatio - (16.0 / 9.0)) < 0.02 ? "16:9" : "1.85:1"
+            }
+            return "2.35:1"
+        }()
+
+        /// Enforces uniform flush-aligned cinema widescreen frames across strips on the page.
+        func flushCinemaRect(y: Double, stripWidth: Double, aspect: Double = 2.35) -> CGRect {
+            let h = (stripWidth / max(1.2, aspect)).rounded()
             let x = ((canvasWidth - stripWidth) * 0.5).rounded()
             return CGRect(x: x, y: y, width: stripWidth, height: h)
         }
@@ -6851,7 +6897,7 @@ public enum RealPhotoArtboardEngine {
             x: cinemaX,
             y: 44,
             width: stripW,
-            issueLabel: "\(ctx.issueLabel)  ·  2.35:1",
+            issueLabel: "\(ctx.issueLabel)  ·  \(lockupRatioLabel)",
             mesoTitle: ctx.preferVerticalTitle ? nil : ctx.activeTitle,
             microText: exifPlate,
             inkFill: subtitleColor,
@@ -6892,11 +6938,21 @@ public enum RealPhotoArtboardEngine {
         switch count {
         case 1:
             let f = ordered[0]
-            let rect = flushCinemaRect(y: max(stageTop + 260, 540), stripWidth: stripW)
+            let frameH = (stripW / singleAspectRatio).rounded()
+            let targetY = singleHeroIsPortrait
+                ? max(stageTop + 120.0, ((1480.0 - stageTop - frameH) * 0.44 + stageTop).rounded())
+                : max(stageTop + 260.0, 540.0)
+            let rect = flushCinemaRect(y: targetY, stripWidth: stripW, aspect: singleAspectRatio)
             let pid = "photo::\(f.assetToken)"
             photoMap[pid] = f.assetToken
-            nodes.append(.photo(makePrintPhotoNode(frame: f, id: pid, rect: rect, isHero: true, ctx: ctx, allowSmartTightCrop: false)))
-            appendCinemaSubtitle(for: f, below: rect, fallbackLatin: "ANAMORPHIC 2.35:1  ·  \(exifPlate)")
+            var photoNode = makePrintPhotoNode(frame: f, id: pid, rect: rect, isHero: true, ctx: ctx, allowSmartTightCrop: false)
+            if singleHeroIsPortrait && !ctx.hasFaces(f.assetToken) && ctx.framingOverride(for: f.assetToken).mode == .auto {
+                // Keep upper-third headroom for portrait silhouettes even when no face box was detected
+                photoNode.focus = ArtboardFocusPoint(x: 0.50, y: 0.36)
+            }
+            nodes.append(.photo(photoNode))
+            let singleFooter = singleHeroIsPortrait ? "SILVER SCOPE  ·  \(lockupRatioLabel)" : "ANAMORPHIC 2.35:1  ·  \(exifPlate)"
+            appendCinemaSubtitle(for: f, below: rect, fallbackLatin: singleFooter)
 
         case 2:
             let rectH = (stripW / 2.35).rounded()
@@ -6907,12 +6963,12 @@ public enum RealPhotoArtboardEngine {
                 let pid = "photo::\(f.assetToken)"
                 photoMap[pid] = f.assetToken
                 nodes.append(.photo(makePrintPhotoNode(frame: f, id: pid, rect: rect, isHero: idx == 0, ctx: ctx, allowSmartTightCrop: false)))
-                let subLine = (idx == 1) ? "SCENE 02  ·  \(exifPlate)" : "SCENE 01"
+                let subLine = (idx == 1) ? exifPlate : nil
                 appendCinemaSubtitle(for: f, below: rect, fallbackLatin: subLine)
             }
 
         case 3:
-            // Three flush-aligned 2.35:1 widescreen strips with clean bilingual cinema subtitle tracks
+            // Three flush-aligned 2.35:1 widescreen strips (zero repetitive FRAME 01 · 2.35:1 machine labels!)
             let threeW = min(stripW, 960.0)
             let rectH = (threeW / 2.35).rounded() // ~409px
             let gap: Double = 58.0
@@ -6923,12 +6979,11 @@ public enum RealPhotoArtboardEngine {
                 let pid = "photo::\(f.assetToken)"
                 photoMap[pid] = f.assetToken
                 nodes.append(.photo(makePrintPhotoNode(frame: f, id: pid, rect: rect, isHero: idx == 0, ctx: ctx, allowSmartTightCrop: false)))
-                let sceneLabel = String(format: "FRAME %02d  ·  2.35:1", idx + 1)
-                appendCinemaSubtitle(for: f, below: rect, fallbackLatin: sceneLabel)
+                appendCinemaSubtitle(for: f, below: rect, fallbackLatin: nil)
             }
 
         default:
-            // 4-frame flush-aligned 2.35:1 widescreen strips (zero dropped photos!)
+            // 4-frame flush-aligned 2.35:1 widescreen strips (zero dropped photos, zero machine spam)
             let fourW = min(stripW, 740.0)
             let rectH = (fourW / 2.35).rounded() // ~315px
             let gap: Double = 38.0
@@ -6939,8 +6994,7 @@ public enum RealPhotoArtboardEngine {
                 let pid = "photo::\(f.assetToken)"
                 photoMap[pid] = f.assetToken
                 nodes.append(.photo(makePrintPhotoNode(frame: f, id: pid, rect: rect, isHero: idx == 0, ctx: ctx, allowSmartTightCrop: false)))
-                let sceneLabel = String(format: "FRAME %02d  ·  2.35:1", idx + 1)
-                appendCinemaSubtitle(for: f, below: rect, fallbackLatin: sceneLabel)
+                appendCinemaSubtitle(for: f, below: rect, fallbackLatin: nil)
             }
         }
 

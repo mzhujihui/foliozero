@@ -155,13 +155,10 @@ public struct HonestFlagshipSampleDetailView: View {
 
                     Text(FolioHonestFirstLaunchSample.photoCountRuleHint)
                         .font(FolioType.micro)
-                        .foregroundStyle(palette.copperAccent)
+                        .foregroundStyle(palette.secondaryText.opacity(0.86))
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(palette.copperFill)
-                        .clipShape(Capsule())
+                        .padding(.top, 2)
 
                     Button {
                         // Record intent only; root view opens picker in fullScreenCover onDismiss to avoid modal collision!

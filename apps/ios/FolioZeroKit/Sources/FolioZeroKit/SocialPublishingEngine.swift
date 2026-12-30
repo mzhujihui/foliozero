@@ -1031,6 +1031,22 @@ public enum SocialCopyGenerator {
         return "日常随记"
     }
 
+    /// Only treats a roll as authentic golden-hour / sunset when verified EXIF timestamps fall in late afternoon (16:00–19:59)
+    /// so warm-toned sunlit midday street photos without EXIF never get mislabeled as "日落时分".
+    private static func hasVerifiedGoldenHour(
+        in frames: [SemanticFrame],
+        localMetadata: [String: FrameLocalMetadata]
+    ) -> Bool {
+        let goldenCount = frames.filter { $0.sceneCategory == .goldenHour }.count
+        guard goldenCount > 0 else { return false }
+        let authenticHours: [Int] = frames.compactMap { f in
+            guard let m = localMetadata[f.assetToken], m.hasReliableCaptureTime, let ts = m.capturedTimestamp else { return nil }
+            return Calendar(identifier: .gregorian).component(.hour, from: Date(timeIntervalSince1970: ts))
+        }
+        guard !authenticHours.isEmpty else { return false }
+        return authenticHours.filter({ $0 >= 16 && $0 <= 19 }).count * 2 >= authenticHours.count
+    }
+
     /// Generates genuine 3-tier human Chinese captions strictly from the FROZEN selected frames:
     /// - `.minimal` (极简): authentic weekday/period + title (e.g. `周六午后 · 公园散步`)
     /// - `.atmosphere` (平实): natural, calm modern Chinese sentence (zero software jargon, zero frame/page counts)
@@ -1062,7 +1078,7 @@ public enum SocialCopyGenerator {
         )
         let hasNight = selected.contains { $0.sceneCategory == .nightScene }
         let hasPortrait = selected.contains { $0.sceneCategory == .portrait || $0.containsPortrait == true }
-        let hasGolden = selected.contains { $0.sceneCategory == .goldenHour }
+        let hasGolden = hasVerifiedGoldenHour(in: selected, localMetadata: localMetadata)
         let hasFood = !isDemo && containsSemanticToken(in: selected, localMetadata: localMetadata, targetSet: foodTagMarkers)
         let hasPet = !isDemo && (
             selected.contains { ($0.containsPet == true) || (localMetadata[$0.assetToken]?.detectedFaceBoxes ?? []).contains(where: { $0.kind == .pet }) }
@@ -1197,7 +1213,7 @@ public enum SocialCopyGenerator {
         let eligible = frames.filter { !$0.isCulled }
         let nightCount = eligible.filter { $0.sceneCategory == .nightScene }.count
         let portraitCount = eligible.filter { $0.sceneCategory == .portrait || $0.containsPortrait == true }.count
-        let goldenCount = eligible.filter { $0.sceneCategory == .goldenHour }.count
+        let hasVerifiedGolden = hasVerifiedGoldenHour(in: eligible, localMetadata: localMetadata)
         let isDemo = isBuiltInDemo ?? (!eligible.isEmpty && eligible.allSatisfy { $0.assetToken.hasPrefix("asset://\(BuiltInFixtures.tripId)/") })
         let hasFood = !isDemo && containsSemanticToken(in: eligible, localMetadata: localMetadata, targetSet: foodTagMarkers)
         let hasPet = !isDemo && (
@@ -1228,7 +1244,7 @@ public enum SocialCopyGenerator {
             let sentence = plainHumanSentence(
                 hasPortrait: portraitCount > 0,
                 hasNight: nightCount > 0,
-                hasGolden: goldenCount > 0,
+                hasGolden: hasVerifiedGolden,
                 hasFood: hasFood,
                 hasPet: hasPet
             )
@@ -1244,7 +1260,7 @@ public enum SocialCopyGenerator {
                     postTitle = minimalFallbackPhrase(
                         hasPortrait: portraitCount > 0,
                         hasNight: nightCount > 0,
-                        hasGolden: goldenCount > 0,
+                        hasGolden: hasVerifiedGolden,
                         hasFood: hasFood,
                         hasPet: hasPet
                     )
@@ -1262,7 +1278,7 @@ public enum SocialCopyGenerator {
                     postTitle = minimalFallbackPhrase(
                         hasPortrait: portraitCount > 0,
                         hasNight: nightCount > 0,
-                        hasGolden: goldenCount > 0,
+                        hasGolden: hasVerifiedGolden,
                         hasFood: hasFood,
                         hasPet: hasPet
                     )
@@ -1291,7 +1307,7 @@ public enum SocialCopyGenerator {
                 tags.append("#人像记录")
             } else if nightCount > 0 {
                 tags.append("#夜色记录")
-            } else if goldenCount > 0 {
+            } else if hasVerifiedGolden {
                 tags.append("#日落时分")
             } else {
                 tags.append("#随手拍")
