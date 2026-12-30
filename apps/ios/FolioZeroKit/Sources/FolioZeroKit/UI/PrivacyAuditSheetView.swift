@@ -308,6 +308,7 @@ public struct PrivacyAuditSheetView: View {
     @State private var serverDraftURL: String = ""
     @State private var serverProbeMessage: String?
     @State private var isProbingServer: Bool = false
+    @FocusState private var isServerURLFieldFocused: Bool
     @State private var recommendationActionBanner: String?
 
     // Isolated 5-case chaos self-test state
@@ -368,18 +369,29 @@ public struct PrivacyAuditSheetView: View {
                 onDismiss: { dismiss() }
             )
 
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 14) {
-                    if activeTab == .cullBasket {
-                        segmentedBar
-                        cullBasketContent
-                    } else {
-                        summaryContent
+            ScrollViewReader { scrollProxy in
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if activeTab == .cullBasket {
+                            segmentedBar
+                            cullBasketContent
+                        } else {
+                            summaryContent
+                        }
+                    }
+                    .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+                    .padding(.top, 10)
+                    .padding(.bottom, isServerURLFieldFocused ? 40 : 32)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: isServerURLFieldFocused) { _, focused in
+                    guard focused else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                        withAnimation(reduceMotion ? .none : .easeOut(duration: 0.22)) {
+                            scrollProxy.scrollTo("privacy_server_section_bottom", anchor: .bottom)
+                        }
                     }
                 }
-                .padding(.horizontal, FolioChromeLayout.horizontalPadding)
-                .padding(.top, 10)
-                .padding(.bottom, 32)
             }
         }
         .background(palette.canvas.ignoresSafeArea())
@@ -1587,18 +1599,32 @@ public struct PrivacyAuditSheetView: View {
             HStack(spacing: 8) {
                 TextField("http://192.168.x.x:8787", text: $serverDraftURL)
                     .font(.system(size: 13, design: .monospaced))
+                    .foregroundStyle(palette.primaryText)
+                    .tint(palette.copperAccent)
+                    .focused($isServerURLFieldFocused)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .submitLabel(.done)
                     .padding(.horizontal, 12)
+                    .padding(.vertical, 11)
                     .frame(minHeight: 44)
                     .background(palette.surface)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(palette.border, lineWidth: hairline)
+                            .stroke(
+                                isServerURLFieldFocused ? palette.copperAccent : palette.border,
+                                lineWidth: isServerURLFieldFocused ? 1.2 : hairline
+                            )
                     )
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        isServerURLFieldFocused = true
+                    }
+                    .accessibilityIdentifier("privacy_server_url_field")
 
                 Button {
+                    isServerURLFieldFocused = false
                     Task {
                         isProbingServer = true
                         store.setServerBaseURL(serverDraftURL)
@@ -1613,12 +1639,15 @@ public struct PrivacyAuditSheetView: View {
                 } label: {
                     Text(isProbingServer ? "探测中" : "保存并探测")
                         .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 14)
                         .frame(minHeight: 44)
                         .background(palette.ghostButtonBg)
                         .foregroundStyle(palette.primaryText)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
+                .fixedSize(horizontal: true, vertical: false)
                 .disabled(isProbingServer || trimmedDraft.isEmpty)
             }
 
@@ -1633,6 +1662,10 @@ public struct PrivacyAuditSheetView: View {
                     .font(.system(size: 13))
                     .foregroundStyle(store.serverConnected ? palette.emeraldText : palette.secondaryText)
             }
+
+            Color.clear
+                .frame(height: 4)
+                .id("privacy_server_section_bottom")
         }
     }
 

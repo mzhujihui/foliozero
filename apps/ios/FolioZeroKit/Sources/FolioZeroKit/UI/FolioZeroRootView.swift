@@ -83,6 +83,8 @@ public struct FolioZeroRootView: View {
     @State var showDiscardCustomComposeConfirm: Bool = false
     @State var customComposePromptDraft: String = ""
     @State var customComposePromptError: String?
+    @FocusState var isCustomComposeFieldFocused: Bool
+    @FocusState var isLayoutAnchorFieldFocused: Bool
     @State var pendingNoteSwap: PendingNoteSwapPrompt? = nil
     @State var exportShutterBounce: Bool = false
     @State var shouldAutoShareAfterSave: Bool = false
@@ -724,6 +726,22 @@ public struct FolioZeroRootView: View {
                 highlightedTextTarget = nil
             }
         }
+        .onChange(of: inlineTextSlot) { oldSlot, newSlot in
+            if oldSlot == nil, let slot = newSlot {
+                inlineTextOriginProjectId = store.snapshot.tripId
+                let draft = store.snapshot.resolvedArtboardDraft()
+                switch slot {
+                case .posterTitle:
+                    inlineTextOriginValue = draft.customTitle ?? ""
+                case .photoNote(let token):
+                    inlineTextOriginValue = draft.notesByAssetToken[token] ?? ""
+                case .footNote:
+                    inlineTextOriginValue = draft.customFootNote ?? ""
+                case .postCaption:
+                    inlineTextOriginValue = draft.customPostCaption ?? ""
+                }
+            }
+        }
         // Batch 0: Exclude system screenshots by default in the photo picker!
         .photosPicker(
             isPresented: $showPhotoPicker,
@@ -907,7 +925,7 @@ public struct FolioZeroRootView: View {
         .sheet(isPresented: $showCustomComposeSheet) {
             customComposePromptSheet
                 .preferredColorScheme(preferredScheme)
-                .folioSheetChrome(palette: palette, detents: [.height(340), .medium])
+                .folioSheetChrome(palette: palette, detents: [.height(340), .medium, .large])
         }
         .confirmationDialog(
             "这张照片上写了旁注，换图后怎么处理？",
@@ -938,7 +956,7 @@ public struct FolioZeroRootView: View {
         .sheet(isPresented: $showLayoutStyleSheet) {
             simplifiedLayoutStyleSheet
                 .preferredColorScheme(preferredScheme)
-                .folioSheetChrome(palette: palette, detents: [.medium])
+                .folioSheetChrome(palette: palette, detents: [.medium, .large])
         }
         .alert("长图超出清晰度上限", isPresented: $showLongFormOverflowAlert) {
             if let wallProjectId = pendingLongFormOverflowProjectId {

@@ -189,6 +189,53 @@ public enum DarkroomDirtyStateEvaluator {
     }
 }
 
+/// Pure layout contract for single-line keyboard-docked `UITextField` wrappers and input-hosting sheets.
+/// Enforces bounded single-line height regardless of greedy vertical proposals from parent `VStack` containers.
+public enum FolioInlineInputLayoutSpec {
+    public static let minimumSingleLineHeight: CGFloat = 44
+    public static let maximumSingleLineHeight: CGFloat = 56
+    public static let verticalInsetPadding: CGFloat = 18
+    public static let idealFallbackWidth: CGFloat = 160
+    public static let flexibleMaxWidth: CGFloat = 10_000
+
+    /// Always clamps a single-line text field to `[44, 56]` pt regardless of tall container proposals.
+    public static func resolvedSingleLineHeight(measuredTextHeight: CGFloat) -> CGFloat {
+        guard measuredTextHeight.isFinite, measuredTextHeight > 0 else {
+            return minimumSingleLineHeight
+        }
+        let target = ceil(measuredTextHeight) + verticalInsetPadding
+        return min(maximumSingleLineHeight, max(minimumSingleLineHeight, target))
+    }
+
+    /// Resolves `UIViewRepresentable.sizeThatFits` so the input fills remaining horizontal space cleanly
+    /// without pushing sibling Cancel/Done buttons or stretching vertically when keyboard/parent height changes.
+    public static func resolvedSize(
+        proposedWidth: CGFloat?,
+        proposedHeight: CGFloat?,
+        measuredTextHeight: CGFloat
+    ) -> CGSize {
+        _ = proposedHeight // Intentionally ignore greedy vertical proposals for single-line fields.
+        let height = resolvedSingleLineHeight(measuredTextHeight: measuredTextHeight)
+        let width: CGFloat
+        if let proposedWidth {
+            if proposedWidth.isInfinite {
+                width = flexibleMaxWidth
+            } else if proposedWidth.isFinite {
+                width = max(0, proposedWidth)
+            } else {
+                width = idealFallbackWidth
+            }
+        } else {
+            width = idealFallbackWidth
+        }
+        return CGSize(width: width, height: height)
+    }
+
+    /// Every sheet containing a text input must permit `.large` expansion so software keyboards + CJK candidate bars never crush content.
+    public static let customComposeSheetAllowsLargeDetent: Bool = true
+    public static let layoutStyleSheetAllowsLargeDetent: Bool = true
+}
+
 #if canImport(UIKit)
 
 // MARK: - Local UIKit Single-Finger Left-Edge Back Pan Strip (Zero Full-Screen Transparent Overlay)
@@ -489,13 +536,16 @@ public struct FolioPullDownPanSurface: UIViewRepresentable {
 
 // MARK: - IME-Safe Inline UITextField Wrapper (Respects markedTextRange Composition)
 
-/// UITextField wrapper that never submits or drops unfinished Chinese/Japanese IME composition (`markedTextRange != nil`).
+/// UITextField wrapper that never submits or drops unfinished Chinese/Japanese IME composition (`markedTextRange != nil`),
+/// and strictly bounds single-line height via `sizeThatFits` so parent `VStack` proposals can never stretch it vertically.
 public struct FolioIMESafeTextField: UIViewRepresentable {
     @Binding public var text: String
     public let placeholder: String
     public let isFocused: Bool
     public let textColor: UIColor
     public let placeholderColor: UIColor
+    public let tintColor: UIColor?
+    public let accessibilityId: String?
     public let onCommit: (String) -> Void
     public let onMarkingChanged: ((Bool) -> Void)?
 
@@ -505,6 +555,8 @@ public struct FolioIMESafeTextField: UIViewRepresentable {
         isFocused: Bool,
         textColor: UIColor,
         placeholderColor: UIColor,
+        tintColor: UIColor? = nil,
+        accessibilityId: String? = nil,
         onCommit: @escaping (String) -> Void,
         onMarkingChanged: ((Bool) -> Void)? = nil
     ) {
@@ -513,6 +565,8 @@ public struct FolioIMESafeTextField: UIViewRepresentable {
         self.isFocused = isFocused
         self.textColor = textColor
         self.placeholderColor = placeholderColor
+        self.tintColor = tintColor
+        self.accessibilityId = accessibilityId
         self.onCommit = onCommit
         self.onMarkingChanged = onMarkingChanged
     }
@@ -523,8 +577,18 @@ public struct FolioIMESafeTextField: UIViewRepresentable {
 
     public func makeUIView(context: Context) -> UITextField {
         let tf = UITextField(frame: .zero)
-        tf.font = UIFont.systemFont(ofSize: FolioType.bodySize, weight: .regular)
+        tf.font = UIFontMetrics(forTextStyle: .body).scaledFont(
+            for: UIFont.systemFont(ofSize: FolioType.bodySize, weight: .regular)
+        )
+        tf.adjustsFontForContentSizeCategory = true
         tf.textColor = textColor
+        if let tintColor {
+            tf.tintColor = tintColor
+        }
+        tf.backgroundColor = .clear
+        tf.borderStyle = .none
+        tf.clipsToBounds = true
+        tf.contentVerticalAlignment = .center
         tf.attributedPlaceholder = NSAttributedString(
             string: placeholder,
             attributes: [.foregroundColor: placeholderColor]
@@ -532,6 +596,10 @@ public struct FolioIMESafeTextField: UIViewRepresentable {
         tf.returnKeyType = .done
         tf.clearButtonMode = .never
         tf.autocorrectionType = .default
+        tf.accessibilityIdentifier = accessibilityId
+        tf.setContentHuggingPriority(.required, for: .vertical)
+        tf.setContentCompressionResistancePriority(.required, for: .vertical)
+        tf.setContentHuggingPriority(.defaultLow, for: .horizontal)
         tf.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         tf.delegate = context.coordinator
         tf.addTarget(context.coordinator, action: #selector(Coordinator.textDidChange(_:)), for: .editingChanged)
@@ -539,9 +607,26 @@ public struct FolioIMESafeTextField: UIViewRepresentable {
         return tf
     }
 
+    public func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextField, context: Context) -> CGSize? {
+        let fontLineHeight = uiView.font?.lineHeight ?? FolioType.bodySize
+        let intrinsicTextHeight = max(
+            fontLineHeight,
+            uiView.sizeThatFits(CGSize(width: FolioInlineInputLayoutSpec.flexibleMaxWidth, height: FolioInlineInputLayoutSpec.maximumSingleLineHeight)).height
+        )
+        return FolioInlineInputLayoutSpec.resolvedSize(
+            proposedWidth: proposal.width,
+            proposedHeight: proposal.height,
+            measuredTextHeight: intrinsicTextHeight
+        )
+    }
+
     public func updateUIView(_ uiView: UITextField, context: Context) {
         context.coordinator.parent = self
         uiView.textColor = textColor
+        if let tintColor {
+            uiView.tintColor = tintColor
+        }
+        uiView.accessibilityIdentifier = accessibilityId
         uiView.attributedPlaceholder = NSAttributedString(
             string: placeholder,
             attributes: [.foregroundColor: placeholderColor]
@@ -552,6 +637,7 @@ public struct FolioIMESafeTextField: UIViewRepresentable {
         }
         if isFocused && !uiView.isFirstResponder {
             DispatchQueue.main.async {
+                guard uiView.window != nil, !uiView.isFirstResponder else { return }
                 uiView.becomeFirstResponder()
             }
         } else if !isFocused && uiView.isFirstResponder {

@@ -246,4 +246,70 @@ final class Wave1FlipEngineAndGesturesTests: XCTestCase {
             groupHasOtherEligibleTargets: true
         ))
     }
+
+    // MARK: 4. Inline Keyboard Input Layout Contract (Prevents UIViewRepresentable Vertical Stretch)
+
+    func testInlineInputLayoutSpecRejectsGreedyVerticalProposalsAndClampsSingleLineHeight() {
+        // Reproduces the exact bug: parent VStack proposes ~240pt (with keyboard) or ~420pt (without keyboard)
+        // to the single-line UITextField wrapper. Height MUST stay clamped to 44pt, never stretching!
+        let withKeyboardSize = FolioInlineInputLayoutSpec.resolvedSize(
+            proposedWidth: 236,
+            proposedHeight: 240,
+            measuredTextHeight: 18
+        )
+        XCTAssertEqual(withKeyboardSize.width, 236, accuracy: 0.01)
+        XCTAssertEqual(withKeyboardSize.height, 44, accuracy: 0.01)
+
+        let withoutKeyboardSize = FolioInlineInputLayoutSpec.resolvedSize(
+            proposedWidth: 236,
+            proposedHeight: 420,
+            measuredTextHeight: 18
+        )
+        XCTAssertEqual(withoutKeyboardSize.width, 236, accuracy: 0.01)
+        XCTAssertEqual(withoutKeyboardSize.height, 44, accuracy: 0.01)
+
+        // Accessibility / large Dynamic Type grows gently up to the 56pt ceiling, never becoming a tall box
+        let largeTypeSize = FolioInlineInputLayoutSpec.resolvedSize(
+            proposedWidth: 200,
+            proposedHeight: 360,
+            measuredTextHeight: 32
+        )
+        XCTAssertEqual(largeTypeSize.height, 50, accuracy: 0.01)
+
+        let extremeTypeSize = FolioInlineInputLayoutSpec.resolvedSize(
+            proposedWidth: 200,
+            proposedHeight: 360,
+            measuredTextHeight: 90
+        )
+        XCTAssertEqual(extremeTypeSize.height, FolioInlineInputLayoutSpec.maximumSingleLineHeight, accuracy: 0.01)
+
+        // Horizontal flexibility probes (0 / nil / .infinity) must always return finite widths
+        let zeroProbe = FolioInlineInputLayoutSpec.resolvedSize(
+            proposedWidth: 0,
+            proposedHeight: 300,
+            measuredTextHeight: 18
+        )
+        XCTAssertEqual(zeroProbe.width, 0, accuracy: 0.01)
+        XCTAssertEqual(zeroProbe.height, 44, accuracy: 0.01)
+
+        let infProbe = FolioInlineInputLayoutSpec.resolvedSize(
+            proposedWidth: .infinity,
+            proposedHeight: .infinity,
+            measuredTextHeight: 18
+        )
+        XCTAssertTrue(infProbe.width.isFinite && infProbe.width > 1000)
+        XCTAssertEqual(infProbe.height, 44, accuracy: 0.01)
+
+        let nilProbe = FolioInlineInputLayoutSpec.resolvedSize(
+            proposedWidth: nil,
+            proposedHeight: nil,
+            measuredTextHeight: 18
+        )
+        XCTAssertEqual(nilProbe.width, FolioInlineInputLayoutSpec.idealFallbackWidth, accuracy: 0.01)
+        XCTAssertEqual(nilProbe.height, 44, accuracy: 0.01)
+
+        // Input-hosting sheets must allow .large expansion for software keyboard + CJK candidate bar
+        XCTAssertTrue(FolioInlineInputLayoutSpec.customComposeSheetAllowsLargeDetent)
+        XCTAssertTrue(FolioInlineInputLayoutSpec.layoutStyleSheetAllowsLargeDetent)
+    }
 }

@@ -641,7 +641,7 @@ extension FolioZeroRootView {
         }
     }
 
-    private func commitInlineDialText(slot: FolioInlineTextSlot, rawText: String) {
+    func commitInlineDialText(slot: FolioInlineTextSlot, rawText: String) {
         // Guard against cross-project write if project switched while editing
         if !inlineTextOriginProjectId.isEmpty && inlineTextOriginProjectId != store.snapshot.tripId {
             highlightedTextTarget = nil
@@ -1313,82 +1313,105 @@ extension FolioZeroRootView {
                 }
             )
 
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 16) {
-                    TextField("写下想要的氛围（留空则自动重排）", text: $customComposePromptDraft)
-                        .font(FolioType.body)
-                        .foregroundStyle(palette.primaryText)
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 48)
-                        .background(palette.surface)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(palette.copperStroke, lineWidth: 1.0)
-                        )
-                        .submitLabel(.go)
-                        .onSubmit {
-                            submitCustomComposePrompt()
-                        }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("灵感方向")
-                            .font(FolioType.micro)
-                            .tracking(FolioType.microTracking)
-                            .foregroundStyle(palette.secondaryText)
-
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(inspirationChips, id: \.self) { chip in
-                                    Button {
-                                        customComposePromptDraft = chip
-                                        customComposePromptError = nil
-                                    } label: {
-                                        Text(chip)
-                                            .font(FolioType.label)
-                                            .foregroundStyle(palette.primaryText)
-                                            .padding(.horizontal, 12)
-                                            .frame(minHeight: 34)
-                                            .background(palette.surface)
-                                            .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
-                                                    .stroke(palette.border, lineWidth: hairline)
-                                            )
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.trailing, 18)
-                        }
-                        .folioHorizontalEdgeFade(trailing: 22)
-                    }
-
-                    if let customComposePromptError {
-                        Text(customComposePromptError)
-                            .font(FolioType.label)
-                            .foregroundStyle(palette.dangerText)
-                    }
-
-                    Button {
-                        submitCustomComposePrompt()
-                    } label: {
-                        Text(customComposePromptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "自动读图重新编排" : "按这个想法重排")
-                            .font(FolioType.bodySemibold)
-                            .frame(maxWidth: .infinity, minHeight: 48)
-                            .background(palette.copperFill)
-                            .foregroundStyle(palette.copperAccent)
+            ScrollViewReader { scrollProxy in
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        TextField("写下想要的氛围（留空则自动重排）", text: $customComposePromptDraft)
+                            .font(FolioType.body)
+                            .foregroundStyle(palette.primaryText)
+                            .tint(palette.copperAccent)
+                            .focused($isCustomComposeFieldFocused)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .frame(minHeight: 48)
+                            .background(palette.surface)
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .stroke(palette.copperAccent, lineWidth: 1.0)
+                                    .stroke(
+                                        isCustomComposeFieldFocused ? palette.copperAccent : palette.copperStroke,
+                                        lineWidth: isCustomComposeFieldFocused ? 1.2 : 1.0
+                                    )
                             )
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                isCustomComposeFieldFocused = true
+                            }
+                            .submitLabel(.go)
+                            .onSubmit {
+                                submitCustomComposePrompt()
+                            }
+                            .accessibilityIdentifier("custom_compose_prompt_field")
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("灵感方向")
+                                .font(FolioType.micro)
+                                .tracking(FolioType.microTracking)
+                                .foregroundStyle(palette.secondaryText)
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(inspirationChips, id: \.self) { chip in
+                                        Button {
+                                            customComposePromptDraft = chip
+                                            customComposePromptError = nil
+                                        } label: {
+                                            Text(chip)
+                                                .font(FolioType.label)
+                                                .foregroundStyle(palette.primaryText)
+                                                .padding(.horizontal, 12)
+                                                .frame(minHeight: 34)
+                                                .background(palette.surface)
+                                                .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
+                                                        .stroke(palette.border, lineWidth: hairline)
+                                                )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.trailing, 18)
+                            }
+                            .folioHorizontalEdgeFade(trailing: 22)
+                        }
+
+                        if let customComposePromptError {
+                            Text(customComposePromptError)
+                                .font(FolioType.label)
+                                .foregroundStyle(palette.dangerText)
+                        }
+
+                        Button {
+                            submitCustomComposePrompt()
+                        } label: {
+                            Text(customComposePromptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "自动读图重新编排" : "按这个想法重排")
+                                .font(FolioType.bodySemibold)
+                                .frame(maxWidth: .infinity, minHeight: 48)
+                                .background(palette.copperFill)
+                                .foregroundStyle(palette.copperAccent)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(palette.copperAccent, lineWidth: 1.0)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .id("custom_compose_submit_anchor")
                     }
-                    .buttonStyle(.plain)
+                    .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+                    .padding(.top, 16)
+                    .padding(.bottom, 24)
                 }
-                .padding(.horizontal, FolioChromeLayout.horizontalPadding)
-                .padding(.top, 16)
-                .padding(.bottom, 24)
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: isCustomComposeFieldFocused) { _, focused in
+                    guard focused else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                        withAnimation(reduceMotion ? .none : .easeOut(duration: 0.2)) {
+                            scrollProxy.scrollTo("custom_compose_submit_anchor", anchor: .bottom)
+                        }
+                    }
+                }
             }
         }
         .background(palette.canvas.ignoresSafeArea())
@@ -1437,82 +1460,106 @@ extension FolioZeroRootView {
                 onDismiss: { showLayoutStyleSheet = false }
             )
 
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 16) {
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                        ForEach(NarrativeStyle.allCases, id: \.self) { style in
-                            let selected = draftStyle == style
-                            Button {
-                                draftStyle = style
-                            } label: {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    HStack {
-                                        Text(style.displayName)
-                                            .font(FolioType.bodySemibold)
-                                            .foregroundStyle(selected ? palette.copperAccent : palette.primaryText)
-                                        Spacer(minLength: 4)
-                                        if selected {
-                                            Image(systemName: "checkmark.circle.fill")
-                                                .font(.system(size: 14, weight: .semibold))
-                                                .foregroundStyle(palette.copperAccent)
+            ScrollViewReader { scrollProxy in
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                            ForEach(NarrativeStyle.allCases, id: \.self) { style in
+                                let selected = draftStyle == style
+                                Button {
+                                    draftStyle = style
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack {
+                                            Text(style.displayName)
+                                                .font(FolioType.bodySemibold)
+                                                .foregroundStyle(selected ? palette.copperAccent : palette.primaryText)
+                                            Spacer(minLength: 4)
+                                            if selected {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .font(.system(size: 14, weight: .semibold))
+                                                    .foregroundStyle(palette.copperAccent)
+                                            }
                                         }
+                                        Text(style.layoutHint)
+                                            .font(FolioType.micro)
+                                            .foregroundStyle(palette.secondaryText)
+                                            .lineLimit(2)
                                     }
-                                    Text(style.layoutHint)
-                                        .font(FolioType.micro)
-                                        .foregroundStyle(palette.secondaryText)
-                                        .lineLimit(2)
+                                    .frame(maxWidth: .infinity, minHeight: 74, alignment: .topLeading)
+                                    .padding(12)
+                                    .background(selected ? palette.copperFill : palette.surface)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .stroke(selected ? palette.copperAccent : palette.border, lineWidth: selected ? 1.2 : hairline)
+                                    )
                                 }
-                                .frame(maxWidth: .infinity, minHeight: 74, alignment: .topLeading)
-                                .padding(12)
-                                .background(selected ? palette.copperFill : palette.surface)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .stroke(selected ? palette.copperAccent : palette.border, lineWidth: selected ? 1.2 : hairline)
-                                )
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
-                    }
 
-                    TextField("标题（选填，留空按拍摄日期命名）", text: $draftAnchor)
-                        .font(FolioType.body)
-                        .foregroundStyle(palette.primaryText)
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 46)
-                        .background(palette.surface)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(palette.border, lineWidth: hairline)
-                        )
-
-                    if let draftError {
-                        Text(draftError)
-                            .font(FolioType.label)
-                            .foregroundStyle(palette.dangerText)
-                    }
-
-                    Button {
-                        applyLayoutStyleSelection()
-                    } label: {
-                        Text("应用版式")
-                            .font(FolioType.bodySemibold)
-                            .frame(maxWidth: .infinity, minHeight: 48)
-                            .background(palette.copperFill)
-                            .foregroundStyle(palette.copperAccent)
+                        TextField("标题（选填，留空按拍摄日期命名）", text: $draftAnchor)
+                            .font(FolioType.body)
+                            .foregroundStyle(palette.primaryText)
+                            .tint(palette.copperAccent)
+                            .focused($isLayoutAnchorFieldFocused)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .frame(minHeight: 46)
+                            .background(palette.surface)
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .stroke(palette.copperAccent, lineWidth: 1.0)
+                                    .stroke(
+                                        isLayoutAnchorFieldFocused ? palette.copperAccent : palette.border,
+                                        lineWidth: isLayoutAnchorFieldFocused ? 1.2 : hairline
+                                    )
                             )
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                isLayoutAnchorFieldFocused = true
+                            }
+                            .submitLabel(.done)
+                            .accessibilityIdentifier("layout_style_title_field")
+
+                        if let draftError {
+                            Text(draftError)
+                                .font(FolioType.label)
+                                .foregroundStyle(palette.dangerText)
+                        }
+
+                        Button {
+                            applyLayoutStyleSelection()
+                        } label: {
+                            Text("应用版式")
+                                .font(FolioType.bodySemibold)
+                                .frame(maxWidth: .infinity, minHeight: 48)
+                                .background(palette.copperFill)
+                                .foregroundStyle(palette.copperAccent)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(palette.copperAccent, lineWidth: 1.0)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isRelayoutRunning)
+                        .id("layout_style_submit_anchor")
                     }
-                    .buttonStyle(.plain)
-                    .disabled(isRelayoutRunning)
+                    .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+                    .padding(.top, 16)
+                    .padding(.bottom, 24)
                 }
-                .padding(.horizontal, FolioChromeLayout.horizontalPadding)
-                .padding(.top, 16)
-                .padding(.bottom, 24)
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: isLayoutAnchorFieldFocused) { _, focused in
+                    guard focused else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                        withAnimation(reduceMotion ? .none : .easeOut(duration: 0.2)) {
+                            scrollProxy.scrollTo("layout_style_submit_anchor", anchor: .bottom)
+                        }
+                    }
+                }
             }
         }
         .background(palette.canvas.ignoresSafeArea())

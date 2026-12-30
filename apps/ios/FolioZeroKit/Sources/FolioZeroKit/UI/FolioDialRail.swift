@@ -584,8 +584,9 @@ public struct FolioDialRail: View {
         }
         .onChange(of: inlineTextSlot) { _, newSlot in
             isInlineTextMarkingIME = false
-            if newSlot != nil {
+            if let expectedSlot = newSlot {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    guard inlineTextSlot == expectedSlot else { return }
                     isInlineFieldFocused = true
                 }
             } else {
@@ -1459,7 +1460,8 @@ public struct FolioDialRail: View {
             HStack(spacing: 8) {
                 textSlotChip(
                     title: "标题",
-                    preview: activeTitle ?? "未显示"
+                    preview: activeTitle ?? "未显示",
+                    accessibilityId: "dial_text_slot_title"
                 ) {
                     inlineTextDraft = activeTitle ?? ""
                     inlineTextSlot = .posterTitle
@@ -1468,7 +1470,8 @@ public struct FolioDialRail: View {
                 if let heroToken {
                     textSlotChip(
                         title: "主角旁注",
-                        preview: heroNote.isEmpty ? "添加" : heroNote
+                        preview: heroNote.isEmpty ? "添加" : heroNote,
+                        accessibilityId: "dial_text_slot_note"
                     ) {
                         inlineTextDraft = heroNote
                         inlineTextSlot = .photoNote(assetToken: heroToken)
@@ -1477,7 +1480,8 @@ public struct FolioDialRail: View {
 
                 textSlotChip(
                     title: "落款",
-                    preview: footNote.isEmpty ? "添加" : footNote
+                    preview: footNote.isEmpty ? "添加" : footNote,
+                    accessibilityId: "dial_text_slot_footnote"
                 ) {
                     inlineTextDraft = footNote
                     inlineTextSlot = .footNote
@@ -1489,7 +1493,12 @@ public struct FolioDialRail: View {
         .padding(.bottom, 8)
     }
 
-    private func textSlotChip(title: String, preview: String, action: @escaping () -> Void) -> some View {
+    private func textSlotChip(
+        title: String,
+        preview: String,
+        accessibilityId: String? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
@@ -1511,6 +1520,7 @@ public struct FolioDialRail: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier(accessibilityId ?? "")
     }
 
     // MARK: - Tab 4: 导出 (Streamlined Core Save + Direct Share + Collapsible Caption; Format Switch Moved to Top Bar!)
@@ -2317,12 +2327,9 @@ public struct FolioDialRail: View {
     // MARK: - Contextual State B: IME-Safe Keyboard-Docked Inline Text Editor
 
     private func inlineKeyboardTextBar(slot: FolioInlineTextSlot) -> some View {
-        let primaryUIColor: UIColor = palette.isDark
-            ? UIColor(red: 0.957, green: 0.949, blue: 0.929, alpha: 1.0)
-            : UIColor(red: 0.102, green: 0.098, blue: 0.094, alpha: 1.0)
-        let placeholderUIColor: UIColor = palette.isDark
-            ? UIColor(red: 0.659, green: 0.643, blue: 0.620, alpha: 1.0)
-            : UIColor(red: 0.400, green: 0.373, blue: 0.345, alpha: 1.0)
+        let primaryUIColor = UIColor(palette.primaryText)
+        let placeholderUIColor = UIColor(palette.secondaryText)
+        let tintUIColor = UIColor(palette.copperAccent)
 
         return VStack(alignment: .leading, spacing: 10) {
             if slot == .posterTitle && !suggestedTitles.isEmpty {
@@ -2354,6 +2361,8 @@ public struct FolioDialRail: View {
                     onCancelInlineText()
                 }
                 .font(FolioType.label)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(palette.secondaryText)
                 .padding(.horizontal, 8)
                 .frame(minWidth: 44, minHeight: 44)
@@ -2365,6 +2374,8 @@ public struct FolioDialRail: View {
                     isFocused: isInlineFieldFocused,
                     textColor: primaryUIColor,
                     placeholderColor: placeholderUIColor,
+                    tintColor: tintUIColor,
+                    accessibilityId: "inline_text_input_field",
                     onCommit: { finalText in
                         onCommitInlineText(slot, finalText)
                         inlineTextSlot = nil
@@ -2374,7 +2385,11 @@ public struct FolioDialRail: View {
                     }
                 )
                 .padding(.horizontal, 12)
-                .frame(minHeight: 44)
+                .frame(
+                    minHeight: FolioInlineInputLayoutSpec.minimumSingleLineHeight,
+                    maxHeight: FolioInlineInputLayoutSpec.maximumSingleLineHeight
+                )
+                .fixedSize(horizontal: false, vertical: true)
                 .background(palette.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(
@@ -2403,6 +2418,7 @@ public struct FolioDialRail: View {
                             )
                     }
                     .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
                     .accessibilityLabel("清空并移除文字")
                 }
 
@@ -2415,6 +2431,8 @@ public struct FolioDialRail: View {
                     inlineTextSlot = nil
                 }
                 .font(FolioType.bodySemibold)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(palette.primaryButtonFg)
                 .padding(.horizontal, 14)
                 .frame(minHeight: 44)
@@ -2423,8 +2441,10 @@ public struct FolioDialRail: View {
                 .accessibilityIdentifier("inline_text_done_button")
             }
         }
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
+        .accessibilityIdentifier("inline_text_editor_bar")
     }
 
     // MARK: - Progressive Fast Film-Stock Thumbnails (144–180px Downsampled Source; Raw + Selected First, Then Remaining 4 One-by-One)

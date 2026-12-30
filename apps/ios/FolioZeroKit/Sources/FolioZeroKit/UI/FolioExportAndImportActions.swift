@@ -1859,17 +1859,33 @@ extension FolioZeroRootView {
                 if store.isViewingEmptyLanding || store.isViewingGalleryWall {
                     store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk)
                 }
-                store.setPublishMode(.xiaohongshuCarousel)
+                if scriptName == "inline_footnote_keyboard" {
+                    store.setPublishMode(.artboardPoster)
+                } else {
+                    store.setPublishMode(.xiaohongshuCarousel)
+                }
                 Task { @MainActor in
-                    // Deterministically wait until initial cold-start deck finishes rendering before starting choreography
-                    for _ in 0..<80 {
-                        if deckStageCache.buffer.projectId == store.snapshot.tripId,
-                           deckStageCache.buffer.hasCommittedDeck,
-                           !deckStageCache.buffer.isRefreshingInBackground
-                        {
-                            break
+                    if scriptName != "inline_footnote_keyboard" {
+                        // Deterministically wait until initial cold-start deck finishes rendering before starting choreography
+                        for _ in 0..<80 {
+                            if deckStageCache.buffer.projectId == store.snapshot.tripId,
+                               deckStageCache.buffer.hasCommittedDeck,
+                               !deckStageCache.buffer.isRefreshingInBackground
+                            {
+                                break
+                            }
+                            try? await Task.sleep(nanoseconds: 150_000_000)
                         }
-                        try? await Task.sleep(nanoseconds: 150_000_000)
+                    } else {
+                        // Deterministically wait until initial artboard poster finishes rendering onto stage
+                        // so video recording probe and inline keyboard choreography stay synchronized.
+                        for _ in 0..<120 {
+                            if !activeIncludedTokens.isEmpty {
+                                break
+                            }
+                            try? await Task.sleep(nanoseconds: 150_000_000)
+                        }
+                        try? await Task.sleep(nanoseconds: 600_000_000)
                     }
                     if scriptName == "contact_sheet_pin" {
                         isShowingContactSheet = true
@@ -1920,6 +1936,16 @@ extension FolioZeroRootView {
                         requestPublishModeSwitch(to: .longFormZine)
                         try? await Task.sleep(nanoseconds: 900_000_000)
                         requestPublishModeSwitch(to: .xiaohongshuCarousel)
+                    case "inline_footnote_keyboard":
+                        activeDialTab = .text
+                        try? await Task.sleep(nanoseconds: 700_000_000)
+                        inlineTextDraft = store.snapshot.resolvedArtboardDraft().customFootNote ?? ""
+                        inlineTextSlot = .footNote
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                        inlineTextDraft = "京都 · 冬日午后落款"
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        commitInlineDialText(slot: .footNote, rawText: inlineTextDraft)
+                        inlineTextSlot = nil
                     default:
                         break
                     }
