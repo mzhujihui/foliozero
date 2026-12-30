@@ -1,5 +1,6 @@
 import CoreGraphics
 import CryptoKit
+import Darwin
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -98,12 +99,116 @@ public final class LocalAssetStore: @unchecked Sendable {
     private var captureTimestamps: [String: TimeInterval] = [:]
     private var registryDirty: Bool = false
     private var _registryWriteCount: Int = 0
-    private let cgCache: NSCache<NSString, CGImage> = {
-        let cache = NSCache<NSString, CGImage>()
+    private struct FileStamp: Equatable {
+        let size: UInt64
+        let mtimeSec: Int64
+        let mtimeNsec: Int64
+        let inode: UInt64
+    }
+
+    private final class CachedCGImageEntry: NSObject {
+        let image: CGImage
+        let path: String
+        let stamp: FileStamp
+
+        init(image: CGImage, path: String, stamp: FileStamp) {
+            self.image = image
+            self.path = path
+            self.stamp = stamp
+        }
+
+        func matches(path: String, stamp: FileStamp) -> Bool {
+            self.path == path && self.stamp == stamp
+        }
+    }
+
+    private let cgCache: NSCache<NSString, CachedCGImageEntry> = {
+        let cache = NSCache<NSString, CachedCGImageEntry>()
         cache.countLimit = 64
         cache.totalCostLimit = 64 * 1024 * 1024 // 64 MB ceiling
         return cache
     }()
+
+    private static let allRenderTiers: [AssetRenderTier] = [.analysis, .display, .export]
+
+    private func invalidateCachedImages(for assetTokens: [String]) {
+        for token in assetTokens {
+            for tier in Self.allRenderTiers {
+                cgCache.removeObject(forKey: "\(token)#\(tier.rawValue)" as NSString)
+            }
+        }
+    }
+
+    private static func fileStamp(for url: URL) -> FileStamp? {
+        var st = stat()
+        guard stat(url.path, &st) == 0, st.st_size > 0 else {
+            return nil
+        }
+        return FileStamp(
+            size: UInt64(st.st_size),
+            mtimeSec: Int64(st.st_mtimespec.tv_sec),
+            mtimeNsec: Int64(st.st_mtimespec.tv_nsec),
+            inode: UInt64(st.st_ino)
+        )
+    }
+
+    /// Fast O(1) header + trailer integrity check catching truncated JPEGs (missing EOI `FF D9`)
+    /// and truncated PNGs (missing `IEND` chunk) that ImageIO can otherwise partially decode as half-gray frames.
+    private static func hasCompleteImageContainer(at url: URL, fileSize: UInt64) -> Bool {
+        guard fileSize >= 12 else { return false }
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+
+        guard let head = try? handle.read(upToCount: 8), head.count >= 8 else { return false }
+        let h = [UInt8](head)
+
+        // JPEG: SOI = FF D8 -> must contain EOI (FF D9) in tail window
+        if h[0] == 0xFF && h[1] == 0xD8 {
+            let tailLen = min(UInt64(64), fileSize)
+            do {
+                try handle.seek(toOffset: fileSize - tailLen)
+                guard let tail = try handle.read(upToCount: Int(tailLen)), tail.count >= 2 else {
+                    return false
+                }
+                let bytes = [UInt8](tail)
+                for idx in 0..<(bytes.count - 1) {
+                    if bytes[idx] == 0xFF && bytes[idx + 1] == 0xD9 {
+                        return true
+                    }
+                }
+                return false
+            } catch {
+                return false
+            }
+        }
+
+        // PNG: 89 50 4E 47 0D 0A 1A 0A -> must contain IEND chunk marker (49 45 4E 44) in tail window
+        if h[0] == 0x89 && h[1] == 0x50 && h[2] == 0x4E && h[3] == 0x47
+            && h[4] == 0x0D && h[5] == 0x0A && h[6] == 0x1A && h[7] == 0x0A
+        {
+            let tailLen = min(UInt64(64), fileSize)
+            do {
+                try handle.seek(toOffset: fileSize - tailLen)
+                guard let tail = try handle.read(upToCount: Int(tailLen)), tail.count >= 12 else {
+                    return false
+                }
+                let bytes = [UInt8](tail)
+                for idx in 0..<(bytes.count - 7) {
+                    if bytes[idx] == 0x49 && bytes[idx + 1] == 0x45
+                        && bytes[idx + 2] == 0x4E && bytes[idx + 3] == 0x44
+                    {
+                        return true
+                    }
+                }
+                return false
+            } catch {
+                return false
+            }
+        }
+
+        // Other formats (HEIC, TIFF, WebP, etc.): rely on strict ImageIO status & pixel verification
+        return true
+    }
 
     /// Exposed for automated regression tests verifying O(1) batch atomic registry writes instead of O(n^2).
     public var registryWriteCount: Int {
@@ -412,6 +517,7 @@ public final class LocalAssetStore: @unchecked Sendable {
             captureTimestamps[token] = exifDate.timeIntervalSince1970
         }
         registryDirty = true
+        invalidateCachedImages(for: [token])
         do {
             if commitRegistryImmediately {
                 try saveRegistryToDiskLocked()
@@ -580,6 +686,7 @@ public final class LocalAssetStore: @unchecked Sendable {
             captureTimestamps[token] = exifDate.timeIntervalSince1970
         }
         registryDirty = true
+        invalidateCachedImages(for: [token])
         do {
             if commitRegistryImmediately {
                 try saveRegistryToDiskLocked()
@@ -689,6 +796,8 @@ public final class LocalAssetStore: @unchecked Sendable {
             }
         }
         lock.unlock()
+
+        invalidateCachedImages(for: Array(tokenSet))
 
         for url in urlsToDelete {
             try? FileManager.default.removeItem(at: url)
@@ -926,45 +1035,112 @@ public final class LocalAssetStore: @unchecked Sendable {
         tier: AssetRenderTier,
         cacheResult: Bool = true
     ) -> CGImage? {
+        guard let url = fileURL(for: assetToken),
+              let currentStamp = Self.fileStamp(for: url)
+        else {
+            invalidateCachedImages(for: [assetToken])
+            return nil
+        }
+
         let cacheKey = "\(assetToken)#\(tier.rawValue)" as NSString
-        if cacheResult, let cached = cgCache.object(forKey: cacheKey) {
-            return cached
+        if cacheResult,
+           let cached = cgCache.object(forKey: cacheKey),
+           cached.matches(path: url.path, stamp: currentStamp)
+        {
+            return cached.image
         }
-        guard let url = fileURL(for: assetToken) else {
+
+        guard Self.hasCompleteImageContainer(at: url, fileSize: currentStamp.size),
+              let image = Self.downsampleImage(at: url, maxPixelSize: tier.rawValue)
+        else {
+            invalidateCachedImages(for: [assetToken])
             return nil
         }
-        guard let image = Self.downsampleImage(at: url, maxPixelSize: tier.rawValue) else {
-            return nil
-        }
+
         if cacheResult {
             let estimatedCost = image.bytesPerRow * image.height
-            cgCache.setObject(image, forKey: cacheKey, cost: estimatedCost)
+            cgCache.setObject(
+                CachedCGImageEntry(image: image, path: url.path, stamp: currentStamp),
+                forKey: cacheKey,
+                cost: estimatedCost
+            )
         }
         return image
     }
 
-    /// Lightweight integrity check verifying an asset exists on disk and decodes real pixel data
-    /// without allocating a full 2048px bitmap into heap (uses existing cache hit or a 64px ImageIO probe).
+    /// Lightweight integrity check verifying an asset exists on disk, has a valid unmodified file stamp,
+    /// has a complete image container, and decodes real pixel data cleanly (64px ImageIO probe)
+    /// without allocating a full 2048px bitmap into heap.
     public func canDecodeAsset(for assetToken: String) -> Bool {
+        guard let url = fileURL(for: assetToken),
+              let currentStamp = Self.fileStamp(for: url)
+        else {
+            invalidateCachedImages(for: [assetToken])
+            return false
+        }
+
         for tier in [AssetRenderTier.display, .export, .analysis] {
             let cacheKey = "\(assetToken)#\(tier.rawValue)" as NSString
-            if cgCache.object(forKey: cacheKey) != nil {
+            if let cached = cgCache.object(forKey: cacheKey),
+               cached.matches(path: url.path, stamp: currentStamp)
+            {
                 return true
             }
         }
-        guard let url = fileURL(for: assetToken) else {
+
+        guard Self.hasCompleteImageContainer(at: url, fileSize: currentStamp.size) else {
+            invalidateCachedImages(for: [assetToken])
             return false
         }
+
         return autoreleasepool {
-            Self.downsampleImage(at: url, maxPixelSize: 64) != nil
+            let sourceOptions: [CFString: Any] = [
+                kCGImageSourceShouldCache: false,
+            ]
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary),
+                  CGImageSourceGetCount(source) > 0,
+                  CGImageSourceGetStatus(source) == .statusComplete,
+                  CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+                  let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let pxW = props[kCGImagePropertyPixelWidth] as? CGFloat,
+                  let pxH = props[kCGImagePropertyPixelHeight] as? CGFloat,
+                  pxW > 0, pxH > 0
+            else {
+                invalidateCachedImages(for: [assetToken])
+                return false
+            }
+
+            let thumbOptions: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 64,
+            ]
+            guard let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary),
+                  thumb.width > 0, thumb.height > 0,
+                  CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
+            else {
+                invalidateCachedImages(for: [assetToken])
+                return false
+            }
+            return true
         }
     }
 
     public static func downsampleImage(at url: URL, maxPixelSize: Int) -> CGImage? {
+        guard let stamp = fileStamp(for: url),
+              hasCompleteImageContainer(at: url, fileSize: stamp.size)
+        else {
+            return nil
+        }
         let sourceOptions: [CFString: Any] = [
             kCGImageSourceShouldCache: false,
         ]
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary),
+              CGImageSourceGetCount(source) > 0,
+              CGImageSourceGetStatus(source) == .statusComplete,
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
+        else {
             return nil
         }
         let thumbOptions: [CFString: Any] = [
@@ -973,7 +1149,13 @@ public final class LocalAssetStore: @unchecked Sendable {
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
         ]
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary),
+              image.width > 0, image.height > 0,
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
+        else {
+            return nil
+        }
+        return image
     }
 
     public static func downsampleImage(data: Data, maxPixelSize: Int) -> CGImage? {

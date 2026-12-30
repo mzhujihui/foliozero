@@ -6,6 +6,9 @@ import CoreText
 import CoreVideo
 import Foundation
 import Metal
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Pure on-device offline 5.8-second glassine-unveil & tactile paper-turn vertical video exporter
 /// (1080×1920, 30fps, 174 frames, H.264 + optional procedural offline AAC paper-sound ASMR track).
@@ -189,6 +192,102 @@ public enum FolioRevealVideoExporter {
     ])
     static let supportsMetalGPUCompositor: Bool = (MTLCreateSystemDefaultDevice() != nil)
 
+    #if canImport(UIKit)
+    private final class BackgroundGPUStateTracker: @unchecked Sendable {
+        static let shared = BackgroundGPUStateTracker()
+        private let lock = NSLock()
+        private var _isBackgrounded = false
+
+        private init() {
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.setBackgrounded(true)
+            }
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.willEnterForegroundNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.setBackgrounded(false)
+            }
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.setBackgrounded(false)
+            }
+        }
+
+        var isBackgrounded: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return _isBackgrounded
+        }
+
+        func setBackgrounded(_ value: Bool) {
+            lock.lock()
+            _isBackgrounded = value
+            lock.unlock()
+        }
+
+        func syncFromMainActor() async -> Bool {
+            let bg = await MainActor.run {
+                UIApplication.shared.applicationState == .background
+            }
+            setBackgrounded(bg)
+            return bg
+        }
+    }
+    #endif
+
+    private static func syncIsAppInBackgroundForGPU() async -> Bool {
+        #if canImport(UIKit)
+        return await BackgroundGPUStateTracker.shared.syncFromMainActor()
+        #else
+        return false
+        #endif
+    }
+
+    private static func isAppInBackgroundForGPUNow() -> Bool {
+        #if canImport(UIKit)
+        return BackgroundGPUStateTracker.shared.isBackgrounded
+        #else
+        return false
+        #endif
+    }
+
+    /// Submits a frame to Metal via `CIRenderDestination` + `CIContext.startTask` and awaits completion
+    /// so any Metal command-buffer failure (such as iOS denying background GPU work) throws and returns `false`
+    /// instead of silently writing blank or corrupted frames.
+    private static func renderFrameWithMetal(
+        _ image: CIImage,
+        to pixelBuffer: CVPixelBuffer,
+        bounds: CGRect,
+        colorSpace: CGColorSpace
+    ) -> Bool {
+        guard !isAppInBackgroundForGPUNow() else {
+            return false
+        }
+        let destination = CIRenderDestination(pixelBuffer: pixelBuffer)
+        destination.colorSpace = colorSpace
+        do {
+            let task = try sharedHardwareCIContext.startTask(
+                toRender: image,
+                from: bounds,
+                to: destination,
+                at: .zero
+            )
+            _ = try task.waitUntilCompleted()
+            return true
+        } catch {
+            return false
+        }
+    }
+
     // MARK: - Public Entry Point
 
     /// Renders a 5.8s 1080×1920 H.264 (+ optional offline AAC paper-turn audio) `.mp4` reel completely offline.
@@ -200,7 +299,28 @@ public enum FolioRevealVideoExporter {
         imageProvider: ((String) -> CGImage?)? = nil,
         onProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> ExportResult {
+        try await exportRevealVideoInternal(
+            from: snapshot,
+            configuration: configuration,
+            outputURL: outputURL,
+            assetStore: assetStore,
+            imageProvider: imageProvider,
+            onProgress: onProgress,
+            gpuRenderOverride: nil
+        )
+    }
+
+    static func exportRevealVideoInternal(
+        from snapshot: FolioSnapshot,
+        configuration: ExportConfiguration = .standardVertical,
+        outputURL: URL? = nil,
+        assetStore: LocalAssetStore = .shared,
+        imageProvider: ((String) -> CGImage?)? = nil,
+        onProgress: (@Sendable (Double) -> Void)? = nil,
+        gpuRenderOverride: (@Sendable (CIImage, CVPixelBuffer, CGRect, CGColorSpace) -> Bool)? = nil
+    ) async throws -> ExportResult {
         _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
+        let initiallyBackgrounded = await syncIsAppInBackgroundForGPU()
         let exportStartTime = CFAbsoluteTimeGetCurrent()
         let overallDeadline = exportStartTime + configuration.overallTimeoutSeconds
 
@@ -284,8 +404,8 @@ public enum FolioRevealVideoExporter {
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
         videoInput.expectsMediaDataInRealTime = false
 
-        let useGPUCompositor = supportsMetalGPUCompositor
-        let pixelBufferAttrs: [String: Any] = useGPUCompositor
+        let initialUseGPU = (gpuRenderOverride != nil) || (supportsMetalGPUCompositor && !initiallyBackgrounded)
+        let pixelBufferAttrs: [String: Any] = initialUseGPU
             ? [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
                 kCVPixelBufferWidthKey as String: configuration.width,
@@ -418,13 +538,44 @@ public enum FolioRevealVideoExporter {
                 includeMicroStamp: configuration.includeMicroStamp,
                 colorSpace: colorSpace,
                 bitmapInfo: bitmapInfo,
-                includeCPUBackdropBytes: !useGPUCompositor
+                includeCPUBackdropBytes: !initialUseGPU
             )
-            // Reusable cacheable-RAM scratch buffer ONLY used when Metal GPU is unavailable (never draw CGContext directly onto IOSurface!)
-            var cpuScratchBytes: [UInt8] = useGPUCompositor
-                ? []
-                : [UInt8](repeating: 0, count: configuration.height * configuration.width * 4)
+            // Dynamic GPU->CPU failover state: stays zero-overhead on foreground Metal, and lazily allocates
+            // cacheable-RAM scratch buffers if Metal is unavailable or iOS backgrounds the app mid-export.
+            var gpuActive = initialUseGPU
             let cpuScratchBytesPerRow = configuration.width * 4
+            let cpuFrameByteCount = configuration.height * cpuScratchBytesPerRow
+            var cpuBackdropBytes: [UInt8] = renderCache.backdropBytes
+            var cpuScratchBytes: [UInt8] = initialUseGPU
+                ? []
+                : [UInt8](repeating: 0, count: cpuFrameByteCount)
+
+            func ensureCPUFallbackBuffers() -> Bool {
+                if cpuScratchBytes.count != cpuFrameByteCount {
+                    cpuScratchBytes = [UInt8](repeating: 0, count: cpuFrameByteCount)
+                }
+                if cpuBackdropBytes.count != cpuFrameByteCount {
+                    var baked = [UInt8](repeating: 0, count: cpuFrameByteCount)
+                    let ok: Bool = baked.withUnsafeMutableBytes { buf in
+                        guard let base = buf.baseAddress,
+                              let ctx = CGContext(
+                                  data: base,
+                                  width: configuration.width,
+                                  height: configuration.height,
+                                  bitsPerComponent: 8,
+                                  bytesPerRow: cpuScratchBytesPerRow,
+                                  space: colorSpace,
+                                  bitmapInfo: bitmapInfo.rawValue
+                              )
+                        else { return false }
+                        drawStudioBackdrop(in: ctx, canvasSize: canvasSize, colorSpace: colorSpace)
+                        return true
+                    }
+                    guard ok else { return false }
+                    cpuBackdropBytes = baked
+                }
+                return true
+            }
 
             func appendOneAudioChunk() throws {
                 guard let aInput = audioInput, let aDesc = audioFormatDesc else { return }
@@ -464,7 +615,8 @@ public enum FolioRevealVideoExporter {
                     let timeSeconds = Double(currentFrame) / Double(fps)
                     let totalDuration = Double(totalFrames) / Double(fps)
 
-                    if useGPUCompositor {
+                    var renderedOnGPU = false
+                    if gpuActive {
                         let frameCI = composeFrameCI(
                             size: canvasSize,
                             time: timeSeconds,
@@ -474,20 +626,34 @@ public enum FolioRevealVideoExporter {
                             includeMicroStamp: configuration.includeMicroStamp,
                             colorSpace: colorSpace
                         ).cropped(to: canvasBounds)
-                        sharedHardwareCIContext.render(
-                            frameCI,
-                            to: pixelBuffer,
-                            bounds: canvasBounds,
-                            colorSpace: colorSpace
-                        )
-                    } else {
+                        let gpuOK: Bool
+                        if let override = gpuRenderOverride {
+                            gpuOK = override(frameCI, pixelBuffer, canvasBounds, colorSpace)
+                        } else {
+                            gpuOK = renderFrameWithMetal(
+                                frameCI,
+                                to: pixelBuffer,
+                                bounds: canvasBounds,
+                                colorSpace: colorSpace
+                            )
+                        }
+                        if gpuOK {
+                            renderedOnGPU = true
+                        } else {
+                            // Metal denied (e.g. app backgrounded mid-export) or errored: seamlessly switch to CPU RAM-scratch fallback
+                            gpuActive = false
+                        }
+                    }
+
+                    if !renderedOnGPU {
+                        guard ensureCPUFallbackBuffers() else {
+                            return .frameAppendFailed("无法初始化 CPU 帧绘制缓冲")
+                        }
                         // Cacheable-RAM scratch buffer fallback (avoids CPU read-modify-write on uncached IOSurface)
-                        if renderCache.backdropBytes.count == cpuScratchBytes.count {
-                            cpuScratchBytes.withUnsafeMutableBytes { dst in
-                                renderCache.backdropBytes.withUnsafeBytes { src in
-                                    if let d = dst.baseAddress, let s = src.baseAddress {
-                                        memcpy(d, s, dst.count)
-                                    }
+                        cpuScratchBytes.withUnsafeMutableBytes { dst in
+                            cpuBackdropBytes.withUnsafeBytes { src in
+                                if let d = dst.baseAddress, let s = src.baseAddress {
+                                    memcpy(d, s, cpuFrameByteCount)
                                 }
                             }
                         }
@@ -524,23 +690,28 @@ public enum FolioRevealVideoExporter {
                             return .frameAppendFailed("无法创建帧绘制上下文")
                         }
 
-                        // Single sequential write-only copy into CVPixelBuffer, then unlock BEFORE adaptor.append
-                        CVPixelBufferLockBaseAddress(pixelBuffer, [])
-                        if let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) {
-                            let dstBytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-                            let copyWidthBytes = min(dstBytesPerRow, cpuScratchBytesPerRow)
-                            cpuScratchBytes.withUnsafeBytes { srcBuf in
-                                if let srcBase = srcBuf.baseAddress {
-                                    if dstBytesPerRow == cpuScratchBytesPerRow {
-                                        memcpy(baseAddress, srcBase, configuration.height * dstBytesPerRow)
-                                    } else {
-                                        for row in 0..<configuration.height {
-                                            memcpy(
-                                                baseAddress.advanced(by: row * dstBytesPerRow),
-                                                srcBase.advanced(by: row * cpuScratchBytesPerRow),
-                                                copyWidthBytes
-                                            )
-                                        }
+                        // Single sequential write-only copy into CVPixelBuffer; abort cleanly if lock or baseAddress fails
+                        let lockStatus = CVPixelBufferLockBaseAddress(pixelBuffer, [])
+                        guard lockStatus == kCVReturnSuccess else {
+                            return .frameAppendFailed("无法锁定视频帧缓冲区(\(lockStatus))")
+                        }
+                        guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else {
+                            CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
+                            return .frameAppendFailed("视频帧缓冲区地址为空")
+                        }
+                        let dstBytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+                        let copyWidthBytes = min(dstBytesPerRow, cpuScratchBytesPerRow)
+                        cpuScratchBytes.withUnsafeBytes { srcBuf in
+                            if let srcBase = srcBuf.baseAddress {
+                                if dstBytesPerRow == cpuScratchBytesPerRow {
+                                    memcpy(baseAddress, srcBase, configuration.height * dstBytesPerRow)
+                                } else {
+                                    for row in 0..<configuration.height {
+                                        memcpy(
+                                            baseAddress.advanced(by: row * dstBytesPerRow),
+                                            srcBase.advanced(by: row * cpuScratchBytesPerRow),
+                                            copyWidthBytes
+                                        )
                                     }
                                 }
                             }
@@ -1142,7 +1313,9 @@ public enum FolioRevealVideoExporter {
         blur.setValue(clamped, forKey: kCIInputImageKey)
         blur.setValue(3.75, forKey: kCIInputRadiusKey)
         guard let blurred = blur.outputImage?.cropped(to: extent) else { return base }
-        if let cg = sharedHardwareCIContext.createCGImage(blurred, from: extent, format: .RGBA8, colorSpace: sharedSRGBColorSpace) {
+        if !isAppInBackgroundForGPUNow(),
+           let cg = sharedHardwareCIContext.createCGImage(blurred, from: extent, format: .RGBA8, colorSpace: sharedSRGBColorSpace)
+        {
             return cg
         }
         return sharedSoftwareCIContext.createCGImage(blurred, from: extent, format: .RGBA8, colorSpace: sharedSRGBColorSpace) ?? base

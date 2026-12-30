@@ -1,6 +1,9 @@
 import AVFoundation
 import CoreGraphics
+import CoreImage
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import XCTest
 @testable import FolioZeroKit
 
@@ -308,7 +311,44 @@ final class ReelLoadingAndAsyncGuardTests: XCTestCase {
         XCTAssertLessThan(elapsed, 1.5, "checkHealth must return false promptly on wedged endpoints")
     }
 
-    // MARK: - 8. Lightweight Decode Probe & 2048px Working-Copy Multi-Page Reel Budget
+    private func averageLuma(in image: CGImage, rect: CGRect) -> Double {
+        let clamped = rect.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard !clamped.isNull, clamped.width >= 2, clamped.height >= 2,
+              let cropped = image.cropping(to: clamped)
+        else { return 0 }
+        let w = min(64, cropped.width)
+        let h = min(64, cropped.height)
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &rgba,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return 0 }
+        ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var sum = 0.0
+        for i in 0..<(w * h) {
+            let off = i * 4
+            sum += 0.2126 * Double(rgba[off]) + 0.7152 * Double(rgba[off + 1]) + 0.0722 * Double(rgba[off + 2])
+        }
+        return sum / Double(w * h)
+    }
+
+    private func makePNGData(from cgImage: CGImage) throws -> Data {
+        let data = NSMutableData()
+        let dest = try XCTUnwrap(
+            CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)
+        )
+        CGImageDestinationAddImage(dest, cgImage, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        return data as Data
+    }
+
+    // MARK: - 8. Lightweight Decode Probe, Hot-Cache Invalidation & 2048px Multi-Page Reel Budget
 
     func testLocalAssetCanDecodeProbeAnd2048pxWorkingCopyMultiPageReelBudget() async throws {
         let tempDir = FileManager.default.temporaryDirectory
@@ -329,14 +369,14 @@ final class ReelLoadingAndAsyncGuardTests: XCTestCase {
         var workingMeta: [String: FrameLocalMetadata] = [:]
 
         for frame in rawFrames {
-            guard let srcCG = LocalAssetStore.shared.loadDownsampledCGImage(for: frame.assetToken, tier: .display) else {
-                XCTFail("Missing built-in sample for \(frame.assetToken)")
-                return
-            }
+            let srcCG = try XCTUnwrap(
+                LocalAssetStore.shared.loadDownsampledCGImage(for: frame.assetToken, tier: .display),
+                "Missing built-in sample for \(frame.assetToken)"
+            )
             let targetW = srcCG.width >= srcCG.height ? 2048 : Int((2048.0 * Double(srcCG.width) / Double(max(1, srcCG.height))).rounded())
             let targetH = srcCG.height > srcCG.width ? 2048 : Int((2048.0 * Double(srcCG.height) / Double(max(1, srcCG.width))).rounded())
             let cs = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
-            guard let ctx = CGContext(
+            let ctx = try XCTUnwrap(CGContext(
                 data: nil,
                 width: targetW,
                 height: targetH,
@@ -344,10 +384,7 @@ final class ReelLoadingAndAsyncGuardTests: XCTestCase {
                 bytesPerRow: 0,
                 space: cs,
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else {
-                XCTFail("Failed to allocate 2048px working image context")
-                return
-            }
+            ))
             ctx.interpolationQuality = .low
             ctx.draw(srcCG, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
             let upCG = try XCTUnwrap(ctx.makeImage())
@@ -362,20 +399,7 @@ final class ReelLoadingAndAsyncGuardTests: XCTestCase {
             XCTAssertTrue(tempStore.canDecodeAsset(for: reg.token), "Valid 2048px working copy must pass lightweight decode probe")
         }
         try tempStore.commitRegistry()
-
-        // Verify corrupt file fails lightweight decode probe cleanly
-        if let lastTok = workingFrames.last?.assetToken,
-           let lastURL = tempStore.fileURL(for: lastTok)
-        {
-            let corruptStoreDir = tempDir.appendingPathComponent("corrupt", isDirectory: true)
-            let corruptStore = LocalAssetStore(baseDirectory: corruptStoreDir)
-            let validBytes = try Data(contentsOf: lastURL)
-            let reg = try corruptStore.registerStreamingImageData(validBytes, tripId: "corrupt_check", commitRegistryImmediately: true)
-            if let regURL = corruptStore.fileURL(for: reg.token) {
-                try Data("not-a-jpeg".utf8).write(to: regURL, options: [.atomic])
-                XCTAssertFalse(corruptStore.canDecodeAsset(for: reg.token), "Corrupted asset file must be rejected by decode probe")
-            }
-        }
+        XCTAssertEqual(workingFrames.count, 7)
 
         let snap = FolioSnapshot(
             tripId: "reel_guard_2048x7",
@@ -410,5 +434,252 @@ final class ReelLoadingAndAsyncGuardTests: XCTestCase {
         XCTAssertEqual(res.frameCount, 174)
         XCTAssertTrue(res.hasAudioTrack)
         XCTAssertGreaterThan(res.fileSizeBytes, 50_000)
+
+        // Verify real decoded frames across acts are non-black / non-empty editorial plates
+        let asset = AVURLAsset(url: res.fileURL)
+        let gen = AVAssetImageGenerator(asset: asset)
+        gen.appliesPreferredTrackTransform = true
+        gen.requestedTimeToleranceBefore = CMTime(seconds: 0.05, preferredTimescale: 600)
+        gen.requestedTimeToleranceAfter = CMTime(seconds: 0.05, preferredTimescale: 600)
+
+        let centerRect = CGRect(x: 240, y: 500, width: 600, height: 800)
+        for sec in [0.2, 2.5, 5.4] {
+            let (cg, _) = try await gen.image(at: CMTime(seconds: sec, preferredTimescale: 600))
+            XCTAssertEqual(cg.width, 1080)
+            XCTAssertEqual(cg.height, 1920)
+            let luma = averageLuma(in: cg, rect: centerRect)
+            XCTAssertGreaterThan(luma, 35.0, "Decoded frame at \(sec)s must render visible editorial content, not blank/black (luma=\(luma))")
+        }
+    }
+
+    // MARK: - 9. Hot-Cache Deletion/Overwrite Invalidation & Zero-Byte / Truncated JPEG/PNG Rejection
+
+    func testAssetStoreHotCacheInvalidationAndTruncatedCorruptRejectionBlockRevealExport() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZero-AssetIntegrity-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = LocalAssetStore(baseDirectory: tempDir)
+        let rawFrames = Array(BuiltInFixtures.kyotoFrames().filter { !$0.isCulled }.prefix(5))
+        let rawMeta = BuiltInFixtures.kyotoLocalMetadata()
+
+        var frames: [SemanticFrame] = []
+        var meta: [String: FrameLocalMetadata] = [:]
+        var sampleJPEGBytes: Data?
+        var samplePNGBytes: Data?
+
+        for (idx, frame) in rawFrames.enumerated() {
+            let srcCG = try XCTUnwrap(LocalAssetStore.shared.loadDownsampledCGImage(for: frame.assetToken, tier: .display))
+            let jpeg = try XCTUnwrap(ArtboardNativeRenderer.shared.exportDisplayP3JPEGData(from: srcCG, quality: 0.90))
+            if idx == 0 {
+                sampleJPEGBytes = jpeg
+                samplePNGBytes = try makePNGData(from: srcCG)
+            }
+            let reg = try store.registerStreamingImageData(jpeg, tripId: "integrity", commitRegistryImmediately: true)
+            var updated = frame
+            updated.assetToken = reg.token
+            frames.append(updated)
+            if let m = rawMeta[frame.assetToken] {
+                meta[reg.token] = m
+            }
+        }
+
+        let validJPEG = try XCTUnwrap(sampleJPEGBytes)
+        let validPNG = try XCTUnwrap(samplePNGBytes)
+
+        func makeSnap(_ activeFrames: [SemanticFrame]) -> FolioSnapshot {
+            FolioSnapshot(
+                tripId: "integrity_snap",
+                title: "完整性核验",
+                narrativeAnchor: "完整性核验",
+                publishMode: .xiaohongshuCarousel,
+                frames: activeFrames,
+                palette: BuiltInFixtures.showcasePalette(for: .kyotoFullWalk),
+                userLockedCoverToken: activeFrames.first?.assetToken,
+                frameLocalMetadata: meta,
+                projectRevision: 1,
+                artboardDraft: RealPhotoArtboardDraft(
+                    layoutKind: FolioStylePack.warmCotton.primaryLayout,
+                    customTitle: "完整性核验",
+                    toneVariantIndex: FolioStylePack.warmCotton.defaultToneVariant,
+                    stylePack: .warmCotton
+                ),
+                issueNumber: 3
+            )
+        }
+
+        // 1) Hot-cache warm -> removeRegisteredAsset immediately invalidates memory cache & blocks export
+        let deleteToken = frames[0].assetToken
+        XCTAssertNotNil(store.loadDownsampledCGImage(for: deleteToken, tier: .display))
+        XCTAssertNotNil(store.loadDownsampledCGImage(for: deleteToken, tier: .export))
+        XCTAssertTrue(store.canDecodeAsset(for: deleteToken))
+        store.removeRegisteredAsset(for: deleteToken)
+        XCTAssertFalse(store.canDecodeAsset(for: deleteToken), "Deleted asset must never hit stale hot cache")
+        XCTAssertNil(store.loadDownsampledCGImage(for: deleteToken, tier: .display), "Deleted asset must be evicted from display cache")
+        XCTAssertNil(store.loadDownsampledCGImage(for: deleteToken, tier: .export), "Deleted asset must be evicted from export cache")
+
+        do {
+            _ = try await FolioRevealVideoExporter.exportRevealVideo(
+                from: makeSnap(frames),
+                configuration: FolioRevealVideoExporter.ExportConfiguration(durationSeconds: 1.0),
+                assetStore: store
+            )
+            XCTFail("Expected missingPhotoAsset after removing hot-cached asset")
+        } catch let error as FolioRevealVideoExporter.ExportError {
+            guard case .missingPhotoAsset = error else {
+                XCTFail("Expected .missingPhotoAsset, got \(error)")
+                return
+            }
+        }
+
+        // Re-register frame 0 so subsequent corruption checks target a single bad file cleanly
+        let restored0 = try store.registerStreamingImageData(validJPEG, tripId: "integrity_restore", commitRegistryImmediately: true)
+        frames[0].assetToken = restored0.token
+        if let m = rawMeta[rawFrames[0].assetToken] { meta[restored0.token] = m }
+
+        // 2) Hot-cache warm -> 0-byte overwrite immediately invalidates cache & fails decode + export
+        let targetToken = frames[1].assetToken
+        let targetURL = try XCTUnwrap(store.fileURL(for: targetToken))
+        XCTAssertNotNil(store.loadDownsampledCGImage(for: targetToken, tier: .display))
+        XCTAssertTrue(store.canDecodeAsset(for: targetToken))
+
+        try Data().write(to: targetURL, options: [.atomic])
+        XCTAssertFalse(store.canDecodeAsset(for: targetToken), "0-byte overwritten asset must be rejected immediately")
+        XCTAssertNil(store.loadDownsampledCGImage(for: targetToken, tier: .display), "0-byte overwritten asset must invalidate hot display cache")
+        do {
+            _ = try await FolioRevealVideoExporter.exportRevealVideo(
+                from: makeSnap(frames),
+                configuration: FolioRevealVideoExporter.ExportConfiguration(durationSeconds: 1.0),
+                assetStore: store
+            )
+            XCTFail("Expected missingPhotoAsset for 0-byte file")
+        } catch let error as FolioRevealVideoExporter.ExportError {
+            guard case .missingPhotoAsset = error else {
+                XCTFail("Expected .missingPhotoAsset, got \(error)")
+                return
+            }
+        }
+
+        // 3) Truncated JPEG (missing EOI FF D9) -> rejected by canDecodeAsset, loadDownsampledCGImage, and reveal export
+        let truncatedJPEG = validJPEG.prefix(max(128, validJPEG.count / 2))
+        try Data(truncatedJPEG).write(to: targetURL, options: [.atomic])
+        XCTAssertFalse(store.canDecodeAsset(for: targetToken), "Truncated JPEG without EOI must fail decode probe")
+        XCTAssertNil(store.loadDownsampledCGImage(for: targetToken, tier: .display), "Truncated JPEG must not decode partial gray image")
+        do {
+            _ = try await FolioRevealVideoExporter.exportRevealVideo(
+                from: makeSnap(frames),
+                configuration: FolioRevealVideoExporter.ExportConfiguration(durationSeconds: 1.0),
+                assetStore: store
+            )
+            XCTFail("Expected missingPhotoAsset for truncated JPEG")
+        } catch let error as FolioRevealVideoExporter.ExportError {
+            guard case .missingPhotoAsset = error else {
+                XCTFail("Expected .missingPhotoAsset, got \(error)")
+                return
+            }
+        }
+
+        // 4) Truncated PNG (missing IEND) -> rejected by canDecodeAsset, loadDownsampledCGImage, and reveal export
+        let truncatedPNG = validPNG.prefix(max(128, validPNG.count / 2))
+        try Data(truncatedPNG).write(to: targetURL, options: [.atomic])
+        XCTAssertFalse(store.canDecodeAsset(for: targetToken), "Truncated PNG without IEND must fail decode probe")
+        XCTAssertNil(store.loadDownsampledCGImage(for: targetToken, tier: .display), "Truncated PNG must not decode partial image")
+        do {
+            _ = try await FolioRevealVideoExporter.exportRevealVideo(
+                from: makeSnap(frames),
+                configuration: FolioRevealVideoExporter.ExportConfiguration(durationSeconds: 1.0),
+                assetStore: store
+            )
+            XCTFail("Expected missingPhotoAsset for truncated PNG")
+        } catch let error as FolioRevealVideoExporter.ExportError {
+            guard case .missingPhotoAsset = error else {
+                XCTFail("Expected .missingPhotoAsset, got \(error)")
+                return
+            }
+        }
+
+        // 5) Plain non-image garbage -> rejected unconditionally (no skippable guard)
+        try Data("not-a-valid-image-payload".utf8).write(to: targetURL, options: [.atomic])
+        XCTAssertFalse(store.canDecodeAsset(for: targetToken), "Non-image garbage must be rejected by decode probe")
+        XCTAssertNil(store.loadDownsampledCGImage(for: targetToken, tier: .display))
+    }
+
+    // MARK: - 10. Mid-Export Metal GPU Failure Seamlessly Falls Back to CPU RAM-Scratch Without Invalid Frames
+
+    func testRevealVideoMidExportGPUFailureSeamlesslyFallsBackToCPUAndProducesValidFrames() async throws {
+        let snap = makeBuiltInMultiPageSnapshot(pack: .warmCotton, mode: .xiaohongshuCarousel)
+        let cfg = FolioRevealVideoExporter.ExportConfiguration(
+            durationSeconds: 2.0,
+            includeMicroStamp: true,
+            includePaperAudio: true
+        )
+
+        final class GPUCallTracker: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _calls = 0
+            let ciContext = CIContext(options: [.cacheIntermediates: false])
+            func nextCall() -> Int {
+                lock.lock()
+                defer { lock.unlock() }
+                let idx = _calls
+                _calls += 1
+                return idx
+            }
+            var totalCalls: Int {
+                lock.lock()
+                defer { lock.unlock() }
+                return _calls
+            }
+        }
+
+        let tracker = GPUCallTracker()
+        let result = try await FolioRevealVideoExporter.exportRevealVideoInternal(
+            from: snap,
+            configuration: cfg,
+            gpuRenderOverride: { frameCI, pixelBuffer, bounds, colorSpace in
+                let callIdx = tracker.nextCall()
+                // Succeed on frames 0..<6, then simulate iOS background Metal denial on frame 6
+                if callIdx >= 6 {
+                    return false
+                }
+                let dest = CIRenderDestination(pixelBuffer: pixelBuffer)
+                dest.colorSpace = colorSpace
+                do {
+                    let task = try tracker.ciContext.startTask(toRender: frameCI, from: bounds, to: dest, at: .zero)
+                    _ = try task.waitUntilCompleted()
+                    return true
+                } catch {
+                    return false
+                }
+            }
+        )
+        defer { try? FileManager.default.removeItem(at: result.fileURL.deletingLastPathComponent()) }
+
+        // After frame 6 failed on GPU, exporter must permanently switch to CPU fallback for frames 6..<60
+        XCTAssertEqual(tracker.totalCalls, 7, "GPU should be called for frames 0..5 plus rejected frame 6, then remain on CPU fallback")
+        XCTAssertEqual(result.frameCount, 60)
+        XCTAssertTrue(result.hasAudioTrack)
+        XCTAssertGreaterThan(result.fileSizeBytes, 50_000)
+
+        let asset = AVURLAsset(url: result.fileURL)
+        let vTracks = try await asset.loadTracks(withMediaType: .video)
+        let aTracks = try await asset.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(vTracks.count, 1)
+        XCTAssertEqual(aTracks.count, 1)
+
+        // Verify frames BOTH before fallback (0.10s, GPU), right at fallback (0.20s, frame 6 CPU), and after (1.0s, 1.88s CPU) are non-black
+        let gen = AVAssetImageGenerator(asset: asset)
+        gen.appliesPreferredTrackTransform = true
+        gen.requestedTimeToleranceBefore = CMTime(seconds: 0.02, preferredTimescale: 600)
+        gen.requestedTimeToleranceAfter = CMTime(seconds: 0.02, preferredTimescale: 600)
+
+        let centerRect = CGRect(x: 240, y: 500, width: 600, height: 800)
+        for sec in [0.10, 0.20, 1.00, 1.88] {
+            let (cg, _) = try await gen.image(at: CMTime(seconds: sec, preferredTimescale: 600))
+            XCTAssertEqual(cg.width, 1080)
+            XCTAssertEqual(cg.height, 1920)
+            let luma = averageLuma(in: cg, rect: centerRect)
+            XCTAssertGreaterThan(luma, 35.0, "Frame at \(sec)s after GPU->CPU failover must contain real visible content (luma=\(luma))")
+        }
     }
 }
