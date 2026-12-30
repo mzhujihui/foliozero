@@ -190,11 +190,14 @@ public final class DarkroomRenderer: @unchecked Sendable {
         var base = source
         if let filmLUT, clampedScale > 0.001, !isMonochrome || filmLUT == .ilfordHP5Darkroom {
             let stock = RealPhotoArtboardEngine.filmStock(for: filmLUT, isDarkroom: false)
+            // `clampedScale` is already the resolved effective LUT mix (`0.0...1.0`) matching Poster & Multi-Page Deck,
+            // so pass it once as `lutIntensity` with `lutStrengthScale = 1.0` (never double-multiply by `stock.intensity`).
+            let opticalScale = stock.intensity > 1e-4 ? min(1.25, clampedScale / stock.intensity) : clampedScale
             let artboardGrade = ArtboardPhotoGrade(
                 lut: filmLUT,
-                lutIntensity: stock.intensity,
-                lutStrengthScale: clampedScale,
-                proMistBloom: stock.proMistBloom * clampedScale,
+                lutIntensity: clampedScale,
+                lutStrengthScale: 1.0,
+                proMistBloom: stock.proMistBloom * opticalScale,
                 agxRollOff: stock.agxRollOff
             )
             base = ArtboardNativeRenderer.shared.applyGrade(

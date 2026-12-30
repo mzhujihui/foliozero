@@ -414,11 +414,15 @@ public final class SurfaceStore: ObservableObject {
                 }
                 if hadGrade { clearedCount += 1 }
             }
-            // Only clear artboard/deck film override when actually in artboard or multi-page mode
-            if working.publishMode == .artboardPoster || working.publishMode == .xiaohongshuCarousel {
+            // Clear active 33^3 LUT & set explicit 0% intensity across Poster, Multi-Page Deck, and Moments Grid
+            // so selecting "原图" truly restores raw ungraded pixels without falling back to the style pack's default LUT.
+            if working.publishMode == .artboardPoster
+                || working.publishMode == .xiaohongshuCarousel
+                || working.publishMode == .momentsGrid
+            {
                 var draft = working.resolvedArtboardDraft()
                 draft.filmLUTOverride = nil
-                draft.filmIntensityScale = nil
+                draft.filmIntensityScale = 0.0
                 working.artboardDraft = draft
             }
             working.gradeStrategy = nil
@@ -1397,7 +1401,7 @@ public final class SurfaceStore: ObservableObject {
         guard prev != (bounded ?? "") else { return }
         pushUndoSnapshot(kind: .relayout, label: "撤回改署名")
         draft.colophonAuthor = bounded
-        if persistAsDefault, let bounded, !bounded.isEmpty {
+        if persistAsDefault {
             Self.persistDefaultColophonAuthor(bounded)
         }
         snapshot.artboardDraft = draft

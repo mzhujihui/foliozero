@@ -1005,7 +1005,7 @@ public struct FolioGalleryWallView: View {
                     .lineSpacing(4)
                     .fixedSize(horizontal: false, vertical: true)
 
-                Text("1–4 张单页画报 · 5 张起自动分章")
+                Text("1–2 张单页画报 · 3 张起自动分章")
                     .font(FolioType.label)
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)

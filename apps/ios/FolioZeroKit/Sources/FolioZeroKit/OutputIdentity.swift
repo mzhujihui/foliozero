@@ -623,11 +623,16 @@ public enum FolioWallCoverRenderer {
 
         let gridTop = headerY + 56
         let gridAvailH = h - gridTop - pad - 24
+        let activeFilm = snapshot.resolvedEffectiveFilmSetting()
+        let activeFilmLUT: ArtboardFilmLUT? = activeFilm.intensityPercent > 0 ? activeFilm.filmLUT : nil
+        let activeFilmScale = Double(activeFilm.intensityPercent) / 100.0
 
         if cells.count == 1, let solo = cells.first {
             guard let graded = loadGradedFrameCG(
                 solo.frame,
                 isMonochrome: snapshot.monochromeAssets.contains(solo.frame.assetToken),
+                filmLUT: activeFilmLUT,
+                filmIntensityScale: activeFilmScale,
                 assetStore: assetStore,
                 imageProvider: imageProvider
             ) else {
@@ -665,6 +670,8 @@ public enum FolioWallCoverRenderer {
                     guard let graded = loadGradedFrameCG(
                         cell.frame,
                         isMonochrome: snapshot.monochromeAssets.contains(cell.frame.assetToken),
+                        filmLUT: activeFilmLUT,
+                        filmIntensityScale: activeFilmScale,
                         assetStore: assetStore,
                         imageProvider: imageProvider
                     ) else {
@@ -949,6 +956,8 @@ public enum FolioWallCoverRenderer {
     private static func loadGradedFrameCG(
         _ frame: SemanticFrame,
         isMonochrome: Bool,
+        filmLUT: ArtboardFilmLUT? = nil,
+        filmIntensityScale: Double = 0.0,
         assetStore: LocalAssetStore,
         imageProvider: ((String) -> CGImage?)?
     ) -> CGImage? {
@@ -959,13 +968,16 @@ public enum FolioWallCoverRenderer {
             raw = assetStore.loadDownsampledCGImage(for: frame.assetToken, tier: .analysis)
         }
         guard let raw else { return nil }
-        if frame.manualGrade == nil && !isMonochrome {
+        let hasActiveFilmLUT = (filmLUT != nil && filmIntensityScale > 0.005)
+        if frame.manualGrade == nil && !isMonochrome && !hasActiveFilmLUT {
             return raw
         }
         return DarkroomRenderer.shared.renderGradedCGImage(
             source: raw,
             grade: frame.manualGrade,
-            isMonochrome: isMonochrome
+            isMonochrome: isMonochrome,
+            filmLUT: hasActiveFilmLUT ? filmLUT : nil,
+            filmIntensityScale: hasActiveFilmLUT ? filmIntensityScale : 0.0
         )
     }
 

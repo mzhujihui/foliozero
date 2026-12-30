@@ -3041,6 +3041,9 @@ extension RealPhotoArtboardEngine {
             var badge: String
             var domain: NarrativeSceneDomain
             var regularFrames: [SemanticFrame]
+            /// Preserves original chapter boundaries so even if thin buckets merge under overflow,
+            /// intra-chapter harmony pairing NEVER pairs frames across original chapter seams.
+            var originalChapterGroups: [[SemanticFrame]]
             var containsCrossSpread: Bool
         }
 
@@ -3053,6 +3056,7 @@ extension RealPhotoArtboardEngine {
                 badge: ch.badgeTitle,
                 domain: ch.sceneDomain,
                 regularFrames: reg,
+                originalChapterGroups: reg.isEmpty ? [] : [reg],
                 containsCrossSpread: hasCrossHere
             )
         }.filter { !$0.regularFrames.isEmpty || $0.containsCrossSpread }
@@ -3082,6 +3086,7 @@ extension RealPhotoArtboardEngine {
             }
             let right = buckets.remove(at: bestPairIdx + 1)
             buckets[bestPairIdx].regularFrames.append(contentsOf: right.regularFrames)
+            buckets[bestPairIdx].originalChapterGroups.append(contentsOf: right.originalChapterGroups)
             buckets[bestPairIdx].containsCrossSpread = buckets[bestPairIdx].containsCrossSpread || right.containsCrossSpread
         }
 
@@ -3138,9 +3143,9 @@ extension RealPhotoArtboardEngine {
 
         for (bIdx, bucket) in buckets.enumerated() {
             let pagesForBucket = pageAlloc[bIdx] ?? 0
-            // W2-3: Intra-chapter harmony pairing (window <= 5): pairs frames with compatible luminance (Δ <= 0.32)
-            // and matching portrait/landscape aspect ratios without breaking chapter chronology; isolates high-contrast outliers.
-            let harmonizedRegular = reorderIntraChapterForHarmony(bucket.regularFrames)
+            // W2-3: Intra-chapter harmony pairing (window <= 5) strictly locked to each original chapter boundary,
+            // so merging thin chapters under overflow NEVER cross-pairs frames across original chapter seams.
+            let harmonizedRegular = bucket.originalChapterGroups.flatMap { reorderIntraChapterForHarmony($0) }
             let sizes = pagesForBucket > 0
                 ? partitionRegularMiddle(count: harmonizedRegular.count, minPages: pagesForBucket, maxPages: pagesForBucket)
                 : []

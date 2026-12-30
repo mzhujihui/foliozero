@@ -1444,7 +1444,31 @@ extension SurfaceStore {
         statusBanner = nil
     }
 
+    private func applySyncedProjectTitle(_ newTitle: String, to snap: inout FolioSnapshot) {
+        snap.title = newTitle
+        snap.narrativeAnchor = newTitle
+        var draft = snap.resolvedArtboardDraft()
+        draft.customTitle = newTitle
+        draft.hideAutoTitle = false
+        snap.artboardDraft = draft
+        for (compId, existingComp) in snap.components {
+            guard let compName = existingComp.componentName else { continue }
+            var updatedProps = existingComp.props
+            if (compId == snap.rootComponentId && updatedProps["title"] != nil)
+                || compName == "HeroSpread"
+                || compName == "EditorialSpread"
+                || compName == "LongFormZine"
+            {
+                updatedProps["title"] = .string(newTitle)
+                var nextComp = existingComp
+                nextComp.component[compName] = .object(updatedProps)
+                snap.components[compId] = nextComp
+            }
+        }
+    }
+
     /// Renames a persisted user project title on shelf & disk (read-only demo cannot be renamed).
+    /// Atomic fail-safe: rolls back disk & in-memory state if either project JSON or index persistence fails.
     @discardableResult
     public func renameProject(projectId: String, newTitle: String) -> Bool {
         guard !BuiltInFixtures.isBuiltInDemoTripId(projectId) else { return false }
@@ -1456,11 +1480,7 @@ extension SurfaceStore {
         guard var targetSnap = isActiveOpen ? snapshot : loadPersistedSnapshot(projectId: projectId) else {
             return false
         }
-        targetSnap.title = bounded
-        var draft = targetSnap.resolvedArtboardDraft()
-        draft.customTitle = bounded
-        draft.hideAutoTitle = false
-        targetSnap.artboardDraft = draft
+        applySyncedProjectTitle(bounded, to: &targetSnap)
         targetSnap.projectRevision &+= 1
         targetSnap.updatedAt = Date()
 
@@ -1469,19 +1489,32 @@ extension SurfaceStore {
         guard let data = try? encoder.encode(targetSnap),
               let snapURL = snapshotFileURL(forProjectId: projectId)
         else { return false }
-        try? Self.writeAtomically(data, to: snapURL)
+
+        let previousSnapData = try? Data(contentsOf: snapURL)
+        let previousStorageData = isActiveOpen ? (try? Data(contentsOf: storageURL)) : nil
+
+        do {
+            try Self.writeAtomically(data, to: snapURL)
+        } catch {
+            return false
+        }
 
         if isActiveOpen {
-            snapshot = targetSnap
-            try? Self.writeAtomically(data, to: storageURL)
-            mutationGeneration += 1
-            invalidateTransientExportState()
+            do {
+                try Self.writeAtomically(data, to: storageURL)
+            } catch {
+                if let previousSnapData {
+                    try? Self.writeAtomically(previousSnapData, to: snapURL)
+                }
+                return false
+            }
         }
 
         let newIdentity = FolioOutputIdentity.compute(from: targetSnap, assetStore: assetStore).layoutIdentity
-        if let idx = projectSummaries.firstIndex(where: { $0.projectId == projectId }) {
-            let old = projectSummaries[idx]
-            projectSummaries[idx] = FolioProjectSummary(
+        var nextSummaries = projectSummaries
+        if let idx = nextSummaries.firstIndex(where: { $0.projectId == projectId }) {
+            let old = nextSummaries[idx]
+            nextSummaries[idx] = FolioProjectSummary(
                 projectId: old.projectId,
                 title: bounded,
                 coverAssetToken: old.coverAssetToken,
@@ -1496,21 +1529,38 @@ extension SurfaceStore {
                 updatedAt: targetSnap.updatedAt,
                 isBuiltInDemo: false
             )
-            projectSummaries.sort { $0.updatedAt > $1.updatedAt }
+            nextSummaries.sort { $0.updatedAt > $1.updatedAt }
         }
+
+        let activeId = (!isReadOnlyDemoSession && !isViewingEmptyLanding) ? targetSnap.tripId : nextSummaries.first?.projectId
+        let index = ProjectsIndex(
+            version: 1,
+            activeProjectId: activeId,
+            projects: nextSummaries
+        )
+        do {
+            let idxData = try JSONEncoder().encode(index)
+            try Self.writeAtomically(idxData, to: projectsIndexURL)
+        } catch {
+            if let previousSnapData {
+                try? Self.writeAtomically(previousSnapData, to: snapURL)
+            }
+            if isActiveOpen, let previousStorageData {
+                try? Self.writeAtomically(previousStorageData, to: storageURL)
+            }
+            return false
+        }
+
+        if isActiveOpen {
+            snapshot = targetSnap
+            mutationGeneration += 1
+            invalidateTransientExportState()
+        }
+        projectSummaries = nextSummaries
         #if canImport(UIKit)
         FolioMemoryCoverCache.shared.invalidate(projectId: projectId)
         #endif
         FolioDiskCoverCache.shared.invalidate(projectId: projectId)
-        let activeId = (!isReadOnlyDemoSession && !isViewingEmptyLanding) ? snapshot.tripId : projectSummaries.first?.projectId
-        let index = ProjectsIndex(
-            version: 1,
-            activeProjectId: activeId,
-            projects: projectSummaries
-        )
-        if let idxData = try? JSONEncoder().encode(index) {
-            try? Self.writeAtomically(idxData, to: projectsIndexURL)
-        }
         bumpArchiveMutationGeneration()
         return true
     }
@@ -1518,6 +1568,7 @@ extension SurfaceStore {
     /// Zero-copy duplicates an existing user project into a new shelf edition reusing all existing `asset://` working-copy tokens.
     /// Strictly bumps `assetReferenceMutationGeneration` BEFORE and AFTER disk write so concurrent orphan GC
     /// never deletes shared assets; deleting the duplicate later leaves the original project 100% intact.
+    /// Atomic fail-safe: removes created duplicate folder and keeps in-memory state untouched if index write fails.
     @discardableResult
     public func duplicateProject(projectId: String) -> String? {
         guard !BuiltInFixtures.isBuiltInDemoTripId(projectId) else { return nil }
@@ -1536,17 +1587,10 @@ extension SurfaceStore {
         copiedSnap.tripId = newId
         copiedSnap.threadId = "thread_\(newId)"
         copiedSnap.surfaceId = "surf_\(newId)"
-        copiedSnap.title = copyTitle
         copiedSnap.issueNumber = nextIssue
         copiedSnap.projectRevision = 1
         copiedSnap.updatedAt = Date()
-        if var copiedDraft = copiedSnap.artboardDraft,
-           let ct = copiedDraft.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !ct.isEmpty
-        {
-            copiedDraft.customTitle = ct
-            copiedSnap.artboardDraft = copiedDraft
-        }
+        applySyncedProjectTitle(copyTitle, to: &copiedSnap)
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -1595,17 +1639,22 @@ extension SurfaceStore {
         var updatedList = projectSummaries.filter { $0.projectId != newId }
         updatedList.insert(newSummary, at: 0)
         updatedList.sort { $0.updatedAt > $1.updatedAt }
-        projectSummaries = updatedList
 
-        let activeId = (!isReadOnlyDemoSession && !isViewingEmptyLanding) ? snapshot.tripId : projectSummaries.first?.projectId
+        let activeId = (!isReadOnlyDemoSession && !isViewingEmptyLanding) ? snapshot.tripId : updatedList.first?.projectId
         let index = ProjectsIndex(
             version: 1,
             activeProjectId: activeId,
-            projects: projectSummaries
+            projects: updatedList
         )
-        if let idxData = try? JSONEncoder().encode(index) {
-            try? Self.writeAtomically(idxData, to: projectsIndexURL)
+        do {
+            let idxData = try JSONEncoder().encode(index)
+            try Self.writeAtomically(idxData, to: projectsIndexURL)
+        } catch {
+            try? FileManager.default.removeItem(at: newURL.deletingLastPathComponent())
+            return nil
         }
+
+        projectSummaries = updatedList
         bumpArchiveMutationGeneration()
         bumpAssetReferenceMutationGeneration()
         return newId
@@ -1681,22 +1730,47 @@ extension SurfaceStore {
     }
 
     /// Scans `Folios/` on disk to see whether any surviving project directories remain outside `excludedProjectIds`.
-    /// Returns `nil` if `foliosDir` exists but cannot be enumerated or if ANY entry's `.isDirectoryKey` cannot be read
+    /// Returns `nil` if `foliosDir` (or its parent path) is unreachable, hits any permission/IO error,
+    /// cannot be enumerated, or if ANY entry's `.isDirectoryKey` cannot be read
     /// (caller MUST fail-safe and abort orphan asset deletion!).
+    /// Returns `[]` ONLY when the parent directory is verified accessible and `foliosDir` genuinely does not exist (`ENOENT`)
+    /// or is an empty readable directory.
     internal nonisolated static func enumerateSurvivingDiskSnapshotURLs(
         in foliosDir: URL,
         excludingProjectIds: Set<String>
     ) -> [URL]? {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: foliosDir.path) else {
+        let entries: [URL]
+        do {
+            entries = try fm.contentsOfDirectory(
+                at: foliosDir,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            )
+        } catch let error as NSError {
+            let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError
+            let isNoSuchFile = (error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError)
+                || (error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT))
+                || (underlying?.domain == NSPOSIXErrorDomain && underlying?.code == Int(ENOENT))
+            guard isNoSuchFile else {
+                return nil
+            }
+            // Double-check via POSIX lstat/access so an unreadable parent directory (EACCES/EPERM)
+            // is NEVER mistaken for a legitimately absent Folios directory!
+            var st = stat()
+            if lstat(foliosDir.path, &st) == 0 {
+                // Path actually exists on disk despite contentsOfDirectory failing -> fail-safe abort!
+                return nil
+            }
+            let statErr = errno
+            guard statErr == ENOENT else {
+                return nil
+            }
+            let parentPath = foliosDir.deletingLastPathComponent().path
+            guard access(parentPath, R_OK | X_OK) == 0 else {
+                return nil
+            }
             return []
-        }
-        guard let entries = try? fm.contentsOfDirectory(
-            at: foliosDir,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return nil
         }
         var urls: [URL] = []
         for entry in entries {
@@ -1786,16 +1860,18 @@ extension SurfaceStore {
 
         // Fast empty-library path ONLY when 0 indexed projects remain, 0 other project directories exist on disk,
         // 0 in-memory/importing frames are alive, and we already have the deleted project's authoritative tokens.
-        let diskSurvivingCheck = projectSummaries.isEmpty
+        let diskSurvivingCheck: [URL]? = projectSummaries.isEmpty
             ? Self.enumerateSurvivingDiskSnapshotURLs(in: foliosDirectoryURL, excludingProjectIds: excludedFromDiskScan)
             : nil
+        let abortedByUnreachableArchiveDir = projectSummaries.isEmpty && (diskSurvivingCheck == nil)
         let isVerifiedCompletelyEmpty = projectSummaries.isEmpty
             && !hasUnresolvableSurvivingProject
+            && !abortedByUnreachableArchiveDir
             && !needsDiskDeletedRead
             && liveMemoryProtected.isEmpty
             && diskSurvivingCheck?.isEmpty == true
 
-        if hasUnresolvableSurvivingProject {
+        if hasUnresolvableSurvivingProject || abortedByUnreachableArchiveDir {
             if let dir = deletedDirURL {
                 try? FileManager.default.removeItem(at: dir)
             }

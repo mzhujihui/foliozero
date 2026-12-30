@@ -3597,7 +3597,9 @@ public enum RealPhotoArtboardEngine {
                 cropRect: crop,
                 photoWindowRect: heroRect,
                 titleBoxInCanvas: tightBox,
-                characterCount: readableCharCount
+                characterCount: readableCharCount,
+                titleText: titleText,
+                textStyle: style
             )
             let occ = metrics.overallOcclusion
             let maxChar = metrics.maxCharacterOcclusion

@@ -310,14 +310,23 @@ final class Wave1OutputIdentityAndGuardsTests: XCTestCase {
         XCTAssertNotNil(env.store.snapshot.frames.first(where: { $0.assetToken == token19 })?.manualGrade)
 
         _ = env.store.applyOneTapStylePreset(.original)
-        XCTAssertEqual(env.store.snapshot.resolvedArtboardDraft().filmLUTOverride, .cinema2383TealAmber)
-        XCTAssertEqual(env.store.snapshot.resolvedArtboardDraft().filmIntensityScale ?? -1, 0.72, accuracy: 0.001)
+        // W2-3: Moments Grid now shares the 33^3 Display-P3 LUT pipeline, so selecting "原图" must clear LUT override
+        // and explicitly zero intensity (0%) rather than falling back to the style pack's default LUT.
+        XCTAssertNil(env.store.snapshot.resolvedArtboardDraft().filmLUTOverride)
+        XCTAssertEqual(env.store.snapshot.resolvedArtboardDraft().filmIntensityScale ?? -1, 0.0, accuracy: 0.001)
+        XCTAssertEqual(env.store.resolvedEffectiveFilmSetting().intensityPercent, 0)
 
+        // Restore an explicit artboard LUT override and verify Long-Form Zine preserves it when resetting to original.
+        env.store.setFilmLUTOverride(.cinema2383TealAmber)
+        env.store.setFilmIntensityScale(0.72)
         env.store.setPublishMode(.longFormZine)
         let zineApplied = env.store.applyOneTapStylePreset(.kyotoGold)
         XCTAssertEqual(zineApplied, 20)
         XCTAssertNotNil(env.store.snapshot.frames.first(where: { $0.assetToken == token19 })?.manualGrade)
         XCTAssertNotNil(env.store.snapshot.frames.first(where: { $0.assetToken == token20 })?.manualGrade)
+        _ = env.store.applyOneTapStylePreset(.original)
+        XCTAssertEqual(env.store.snapshot.resolvedArtboardDraft().filmLUTOverride, .cinema2383TealAmber)
+        XCTAssertEqual(env.store.snapshot.resolvedArtboardDraft().filmIntensityScale ?? -1, 0.72, accuracy: 0.001)
     }
 
     // MARK: 6. Deck Page Count Stale-Identity Guard & Sort Stability

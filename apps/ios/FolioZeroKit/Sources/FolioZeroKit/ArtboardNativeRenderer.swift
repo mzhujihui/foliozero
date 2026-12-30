@@ -2362,15 +2362,19 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
     }
 
     /// Measures exact foreground-alpha occlusion fraction (`0.0...1.0`) both across the whole title box
-    /// and per character cell (`N` equal horizontal slices across `titleBoxInCanvas`), guarding against
-    /// any single glyph being covered >36% and becoming illegible.
+    /// and per readable character cell, guarding against any single glyph being covered >36% and becoming illegible.
+    /// When `titleText` and `textStyle` are supplied, computes true CoreText proportional glyph horizontal spans
+    /// via `CTLineGetOffsetForStringIndex` (accurately reflecting narrow glyphs like `I` vs wide glyphs like `W`/CJK);
+    /// otherwise falls back to `characterCount` equal horizontal slices.
     public static func measureForegroundAlphaOcclusionMetrics(
         mask: CGImage,
         sourcePixelSize: CGSize,
         cropRect: CGRect,
         photoWindowRect: CGRect,
         titleBoxInCanvas: CGRect,
-        characterCount: Int
+        characterCount: Int,
+        titleText: String? = nil,
+        textStyle: ArtboardResolvedTextStyle? = nil
     ) -> ForegroundOcclusionMetrics {
         let inter = titleBoxInCanvas.intersection(photoWindowRect)
         guard !inter.isNull, inter.width >= 2, inter.height >= 2 else {
@@ -2438,18 +2442,33 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         }
 
         let overall = measureBox(titleBoxInCanvas)
-        let nChars = max(1, min(24, characterCount))
-        let cellW = titleBoxInCanvas.width / CGFloat(nChars)
+        let glyphBoxes: [CGRect] = {
+            if let text = titleText, !text.isEmpty, let style = textStyle {
+                let computed = computeProportionalGlyphBoxes(
+                    text: text,
+                    style: style,
+                    in: titleBoxInCanvas
+                )
+                if !computed.isEmpty {
+                    return computed
+                }
+            }
+            let nChars = max(1, min(24, characterCount))
+            let cellW = titleBoxInCanvas.width / CGFloat(nChars)
+            return (0..<nChars).map { idx in
+                CGRect(
+                    x: titleBoxInCanvas.minX + cellW * CGFloat(idx),
+                    y: titleBoxInCanvas.minY,
+                    width: cellW,
+                    height: titleBoxInCanvas.height
+                )
+            }
+        }()
+
         var perChar: [Double] = []
-        perChar.reserveCapacity(nChars)
+        perChar.reserveCapacity(glyphBoxes.count)
         var maxChar = 0.0
-        for idx in 0..<nChars {
-            let cellRect = CGRect(
-                x: titleBoxInCanvas.minX + cellW * CGFloat(idx),
-                y: titleBoxInCanvas.minY,
-                width: cellW,
-                height: titleBoxInCanvas.height
-            )
+        for cellRect in glyphBoxes {
             let cOcc = measureBox(cellRect)
             perChar.append(cOcc)
             if cOcc > maxChar { maxChar = cOcc }
@@ -2459,6 +2478,104 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
             maxCharacterOcclusion: maxChar,
             characterOcclusions: perChar
         )
+    }
+
+    /// Computes proportional horizontal bounding rectangles for each readable glyph in `text`
+    /// using CoreText `CTLineGetOffsetForStringIndex`, mapped accurately into `titleBoxInCanvas`.
+    public static func computeProportionalGlyphBoxes(
+        text: String,
+        style: ArtboardResolvedTextStyle,
+        in titleBoxInCanvas: CGRect
+    ) -> [CGRect] {
+        guard !text.isEmpty, titleBoxInCanvas.width >= 2, titleBoxInCanvas.height >= 2 else {
+            return []
+        }
+        var didFallback = false
+        let font = ArtboardFontRegistry.makeCTFont(style: style, didFallback: &didFallback)
+        let attrStr = ArtboardConstraintSolver.makeHorizontalAttributedString(
+            text: text,
+            font: font,
+            style: style,
+            align: .start,
+            color: ArtboardColor.black.cgColor
+        )
+        let line = CTLineCreateWithAttributedString(attrStr)
+        let lineWidth = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+        guard lineWidth > 1.0 else { return [] }
+
+        let scaleX: CGFloat
+        let originX: CGFloat
+        if lineWidth <= titleBoxInCanvas.width {
+            scaleX = 1.0
+            originX = titleBoxInCanvas.minX + (titleBoxInCanvas.width - lineWidth) * 0.5
+        } else {
+            scaleX = titleBoxInCanvas.width / lineWidth
+            originX = titleBoxInCanvas.minX
+        }
+
+        let utf16 = text.utf16
+        var boxes: [CGRect] = []
+        var idx = text.startIndex
+        while idx < text.endIndex {
+            let nextIdx = text.index(after: idx)
+            let ch = text[idx]
+            let isReadable = !ch.isWhitespace && ch != "·" && ch != "•" && ch != "。" && ch != "."
+            if isReadable {
+                let startUTF16 = utf16.distance(from: utf16.startIndex, to: idx.samePosition(in: utf16) ?? utf16.startIndex)
+                let endUTF16 = utf16.distance(from: utf16.startIndex, to: nextIdx.samePosition(in: utf16) ?? utf16.endIndex)
+                let x0 = CTLineGetOffsetForStringIndex(line, startUTF16, nil)
+                let x1 = CTLineGetOffsetForStringIndex(line, endUTF16, nil)
+                let minGlyphX = min(x0, x1)
+                let maxGlyphX = max(x0, x1)
+                let mappedX = originX + minGlyphX * scaleX
+                let mappedW = max(2.0, (maxGlyphX - minGlyphX) * scaleX)
+                boxes.append(CGRect(
+                    x: mappedX,
+                    y: titleBoxInCanvas.minY,
+                    width: mappedW,
+                    height: titleBoxInCanvas.height
+                ))
+            }
+            idx = nextIdx
+        }
+        return boxes
+    }
+
+    /// Re-verifies a high-resolution (e.g. 896px) foreground matte mask against all 3 mask-dependent 2.5D depth-cover
+    /// guardrails (`haloRisk <= 0.42`, overall title occlusion `4%...20%`, max single-glyph occlusion `<= 36%`)
+    /// so HD / A5 300dpi exports never blindly trust the 512px preview mask.
+    public static func verifyHighResMatteGuardrails(
+        mask: CGImage,
+        haloRisk: Double,
+        sourcePixelSize: CGSize,
+        cropRect: CGRect,
+        photoWindowRect: CGRect,
+        titleBoxInCanvas: CGRect,
+        titleText: String,
+        textStyle: ArtboardResolvedTextStyle
+    ) -> Bool {
+        guard haloRisk <= 0.42 else { return false }
+        let readableCount = max(
+            1,
+            titleText.filter { !$0.isWhitespace && $0 != "·" && $0 != "•" && $0 != "。" && $0 != "." }.count
+        )
+        let metrics = measureForegroundAlphaOcclusionMetrics(
+            mask: mask,
+            sourcePixelSize: sourcePixelSize,
+            cropRect: cropRect,
+            photoWindowRect: photoWindowRect,
+            titleBoxInCanvas: titleBoxInCanvas,
+            characterCount: readableCount,
+            titleText: titleText,
+            textStyle: textStyle
+        )
+        guard metrics.overallOcclusion >= 0.04 && metrics.overallOcclusion <= 0.20 else {
+            return false
+        }
+        guard metrics.maxCharacterOcclusion <= 0.36 else {
+            return false
+        }
+        return true
     }
 
     /// Measures exact foreground-alpha occlusion fraction (`0.0...1.0`) over a title bounding box in canvas coordinates.
@@ -2567,6 +2684,22 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         return entry
     }
 
+    private static func findTextNode(withId targetId: String, in nodes: [ArtboardNode]) -> ArtboardTextNode? {
+        for n in nodes {
+            switch n {
+            case .text(let t):
+                if t.id == targetId { return t }
+            case .group(let g):
+                if let found = findTextNode(withId: targetId, in: g.children) {
+                    return found
+                }
+            default:
+                break
+            }
+        }
+        return nil
+    }
+
     private func renderForegroundMatteOverlay(
         _ node: ArtboardPhotoNode,
         mode: ArtboardMatteMode,
@@ -2591,13 +2724,71 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         let resTag = targetVisionSide > 512 ? "|hd\(targetVisionSide)" : ""
         let matteCacheKey = "\(contentFP)|\(mode.rawValue)\(resTag)"
         let gradeKey = "\(state.cacheNamespace)|\(asset.file)|\(contentFP)|\(mode.rawValue)"
-        guard let maskCG = foregroundSegmentationMask(
+        guard let maskResult = computeOrFetchForegroundMask(
             for: rawImage,
             mode: mode,
             key: matteCacheKey,
             maxVisionSide: targetVisionSide
         ) else {
             return
+        }
+        let maskCG = maskResult.mask
+
+        let pathKey = path.map(String.init).joined(separator: ".")
+        let crop = state.photoCrops[pathKey]
+            ?? (node.id.flatMap { state.photoCrops[$0] })
+            ?? ArtboardConstraintSolver.computeCropRect(photo: node, asset: asset).crop
+
+        // HD / A5 300dpi export guardrail re-verification: never blindly trust the 512px preview mask.
+        // Re-check overall occlusion (4%–20%), max per-glyph occlusion (<=36%), and haloRisk (<=0.42) on the 896px mask;
+        // if the HD mask fails any guardrail, gracefully skip `hero::matte_fg` so the title remains cleanly legible in front.
+        if isHighResExport {
+            guard maskResult.quality.haloRisk <= 0.42 else { return }
+            if let titleNode = Self.findTextNode(withId: "poster::title", in: state.doc.nodes) {
+                let displayText = state.bindContext.resolveText(for: titleNode)
+                if !displayText.isEmpty {
+                    let resolvedStyle = state.doc.resolveTextStyle(for: titleNode)
+                    let align = titleNode.align ?? .center
+                    var fb = false
+                    let measured = ArtboardConstraintSolver.measureText(
+                        text: displayText,
+                        style: resolvedStyle,
+                        boxSize: CGSize(width: titleNode.w, height: titleNode.h),
+                        writingMode: titleNode.writingMode ?? .horizontalTB,
+                        align: align,
+                        fontFallbackOut: &fb
+                    )
+                    let tightW = max(resolvedStyle.size * 1.4, min(titleNode.w, Double(measured.neededSize.width) + 12.0))
+                    let tightH = max(resolvedStyle.size * 0.80, min(titleNode.h, Double(measured.neededSize.height)))
+                    let tightX: Double
+                    switch align {
+                    case .center:
+                        tightX = titleNode.x + (titleNode.w - tightW) * 0.5
+                    case .end:
+                        tightX = titleNode.x + titleNode.w - tightW
+                    default:
+                        tightX = titleNode.x
+                    }
+                    let tightBox = CGRect(
+                        x: tightX,
+                        y: titleNode.y + (titleNode.h - tightH) * 0.5,
+                        width: tightW,
+                        height: tightH
+                    )
+                    guard Self.verifyHighResMatteGuardrails(
+                        mask: maskCG,
+                        haloRisk: maskResult.quality.haloRisk,
+                        sourcePixelSize: asset.cgPixelSize,
+                        cropRect: crop,
+                        photoWindowRect: win,
+                        titleBoxInCanvas: tightBox,
+                        titleText: displayText,
+                        textStyle: resolvedStyle
+                    ) else {
+                        return
+                    }
+                }
+            }
         }
 
         let graded = applyGrade(node.grade, to: rawImage, cacheKeyPrefix: gradeKey, renderScale: Double(state.scale))
@@ -2634,10 +2825,6 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
               let mattedCG = makeCGImage(outCI, from: ciPhoto.extent, format: .RGBA8, colorSpace: p3ColorSpace)
         else { return }
 
-        let pathKey = path.map(String.init).joined(separator: ".")
-        let crop = state.photoCrops[pathKey]
-            ?? (node.id.flatMap { state.photoCrops[$0] })
-            ?? ArtboardConstraintSolver.computeCropRect(photo: node, asset: asset).crop
         let PW = asset.cgPixelSize.width
         let PH = asset.cgPixelSize.height
         let s = win.width / max(1, crop.width)

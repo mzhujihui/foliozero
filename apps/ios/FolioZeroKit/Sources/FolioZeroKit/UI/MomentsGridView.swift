@@ -388,8 +388,11 @@ public struct MomentsGridView: View {
                 grade: frame.manualGrade,
                 isMonochrome: isMono,
                 tier: .analysis,
+                bypassGrade: isComparingOriginal,
                 saliencyBox: frame.saliencyBox,
-                placeholderHex: frame.dominantPalette.first
+                placeholderHex: frame.dominantPalette.first,
+                filmLUT: activeFilm.filmLUT,
+                filmIntensityScale: Double(activeFilm.intensityPercent) / 100.0
             )
             .frame(width: 72, height: 72)
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))

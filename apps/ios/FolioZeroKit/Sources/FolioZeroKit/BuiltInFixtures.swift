@@ -831,7 +831,7 @@ public struct FolioHonestFirstLaunchSample: Identifiable, Sendable, Equatable {
     public let customTitle: String
 
     /// Unified photo count rule surfaced before entering the system photo picker.
-    public static let photoCountRuleHint: String = "1–4 张单页画报 · 5 张起多页画刊"
+    public static let photoCountRuleHint: String = "1–2 张单页画报 · 3 张起多页画刊"
     public static let photoCountRuleFootnote: String = "以可用清晰照片为准 · 原图不出手机"
 
     /// The 4 proprietary FolioZero editions shown on the First-Launch Bookshelf:

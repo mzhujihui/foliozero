@@ -448,20 +448,20 @@ public struct FolioDialRail: View {
 
     private var usesNativeArtboardFilmDial: Bool {
         switch store.snapshot.publishMode {
-        case .artboardPoster:
+        case .artboardPoster, .momentsGrid:
             return true
         case .xiaohongshuCarousel:
             return (store.snapshot.curatedArtboardDeck?.pages.isEmpty == false)
                 || RealPhotoArtboardEngine.shouldUseOfflineNativeDeck(for: store.snapshot)
-        case .momentsGrid, .longFormZine:
+        case .longFormZine:
             return false
         }
     }
 
     /// Mode-accurate visible tabs:
     /// - Artboard / Native Multi-page: 流派 · 胶片 · 文字 · 导出
-    /// - Legacy Multi-page (<5 photos): 胶片(调色) · 导出
-    /// - Moments Grid: 调色 · 导出 (reorder stays in canvas)
+    /// - Legacy Multi-page (<3 photos): 胶片(调色) · 导出
+    /// - Moments Grid: 调色 · 导出 (unified 33^3 film LUT dial; reorder stays in canvas)
     /// - Long-Form Zine: 版式 · 调色 · 导出
     private var visibleDialTabs: [FolioDialTab] {
         switch store.snapshot.publishMode {
@@ -517,6 +517,7 @@ public struct FolioDialRail: View {
     }
 
     private var shouldShowQuartzDateToggle: Bool {
+        guard store.snapshot.publishMode != .momentsGrid else { return false }
         let optics = RealPhotoArtboardEngine.darkroomOpticsSpec(for: draft.layoutKind, stylePack: draft.stylePack)
         guard optics.allowQuartzDate else { return false }
         return cachedQuartzDateAvailable
@@ -1182,7 +1183,7 @@ public struct FolioDialRail: View {
                         filmCommitDebounceTask?.cancel()
                         liveFilmStrengthPercent = 0
                         liveFilmTargetTripId = store.snapshot.tripId
-                        store.setFilmIntensityScale(0.0)
+                        _ = store.applyOneTapStylePreset(.original)
                     }
 
                     ForEach(ArtboardFilmLUT.flagshipStocks, id: \.rawValue) { lut in
@@ -1217,7 +1218,7 @@ public struct FolioDialRail: View {
                             filmCommitDebounceTask?.cancel()
                             liveFilmStrengthPercent = 0
                             liveFilmTargetTripId = store.snapshot.tripId
-                            store.setFilmIntensityScale(0.0)
+                            _ = store.applyOneTapStylePreset(.original)
                         }
 
                         ForEach(ArtboardFilmLUT.flagshipStocks, id: \.rawValue) { lut in
@@ -2440,7 +2441,7 @@ public struct FolioDialRail: View {
                         .accessibilityIdentifier("photo_context_framing_button")
                     }
 
-                    if usesNativeArtboardFilmDial {
+                    if usesNativeArtboardFilmDial && store.snapshot.publishMode != .momentsGrid {
                         photoActionButton(
                             title: currentNote.isEmpty ? "旁注" : "改旁注",
                             icon: "text.bubble",

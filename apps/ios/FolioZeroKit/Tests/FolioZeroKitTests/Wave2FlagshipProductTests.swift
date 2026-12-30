@@ -782,6 +782,515 @@ final class Wave2FlagshipProductTests: XCTestCase {
         XCTAssertNotNil(store.loadPersistedSnapshot(projectId: "proj_original"), "Original project must remain readable on disk")
     }
 
+    // MARK: - Wave 2 Dual-Review R2 Regression Tests (4 P1 + 3 P2)
+
+    @MainActor
+    func testUnreachableArchiveParentDirectoryAbortsOrphanGCInEmptyIndexFastPath() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory
+            .appendingPathComponent("FolioZeroWave2UnreachableGC-\(UUID().uuidString)", isDirectory: true)
+        let archiveParent = root.appendingPathComponent("ArchiveBox", isDirectory: true)
+        let foliosDir = archiveParent.appendingPathComponent("Folios", isDirectory: true)
+        let otherDir = foliosDir.appendingPathComponent("proj_unindexed_survivor", isDirectory: true)
+        try fm.createDirectory(at: otherDir, withIntermediateDirectories: true)
+        defer {
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: archiveParent.path)
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: foliosDir.path)
+            try? fm.removeItem(at: root)
+        }
+
+        let assetStore = LocalAssetStore(baseDirectory: root.appendingPathComponent("Assets", isDirectory: true))
+        let img = try makeTestImage(width: 180, height: 180, fill: (132, 164, 188))
+        let jpeg = try XCTUnwrap(ArtboardNativeRenderer.shared.exportDisplayP3JPEGData(from: img, quality: 0.9))
+        let sharedTok = try assetStore.registerStreamingImageData(jpeg, tripId: "unreachable_gc", commitRegistryImmediately: true).token
+
+        let store = SurfaceStore(
+            storageURL: archiveParent.appendingPathComponent("snap.json"),
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false
+        )
+        store.isReadOnlyDemoSession = false
+        store.isViewingEmptyLanding = false
+        store.snapshot = FolioSnapshot(
+            tripId: "proj_only_indexed",
+            title: "唯一索引卷",
+            publishMode: .artboardPoster,
+            frames: [makeFrame(token: sharedTok)]
+        )
+        store.persistToDisk()
+        // Keep only proj_only_indexed in index so deleting it enters the `projectSummaries.isEmpty` fast path
+        store.projectSummaries = store.projectSummaries.filter { $0.projectId == "proj_only_indexed" }
+
+        // Lock parent directory permissions so `fileExists(atPath: foliosDir.path)` returns false (EACCES)
+        try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: archiveParent.path)
+        let isRootUser = (geteuid() == 0)
+        if !isRootUser {
+            XCTAssertNil(
+                SurfaceStore.enumerateSurvivingDiskSnapshotURLs(in: foliosDir, excludingProjectIds: ["proj_only_indexed"]),
+                "Unreachable parent directory MUST return nil instead of empty array []"
+            )
+            XCTAssertTrue(store.deleteProject(projectId: "proj_only_indexed"))
+            await store.waitForLegacyOrphanCleanupForTesting()
+            XCTAssertTrue(
+                assetStore.hasAsset(for: sharedTok),
+                "Empty-index fast path MUST fail-safe abort orphan GC when archive directory is unreachable"
+            )
+        }
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: archiveParent.path)
+    }
+
+    @MainActor
+    func testRenameAndDuplicateRollbackWhenDiskWriteFails() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory
+            .appendingPathComponent("FolioZeroWave2WriteFail-\(UUID().uuidString)", isDirectory: true)
+        let archiveDir = root.appendingPathComponent("Archive", isDirectory: true)
+        try fm.createDirectory(at: archiveDir, withIntermediateDirectories: true)
+        defer {
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: archiveDir.path)
+            try? fm.removeItem(at: root)
+        }
+
+        let assetStore = LocalAssetStore(baseDirectory: root.appendingPathComponent("Assets", isDirectory: true))
+        let img = try makeTestImage(width: 180, height: 180, fill: (170, 140, 120))
+        let jpeg = try XCTUnwrap(ArtboardNativeRenderer.shared.exportDisplayP3JPEGData(from: img, quality: 0.9))
+        let tok = try assetStore.registerStreamingImageData(jpeg, tripId: "write_fail", commitRegistryImmediately: true).token
+
+        let store = SurfaceStore(
+            storageURL: archiveDir.appendingPathComponent("snap.json"),
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false
+        )
+        store.isReadOnlyDemoSession = false
+        store.isViewingEmptyLanding = false
+        store.snapshot = FolioSnapshot(
+            tripId: "proj_wf",
+            title: "原始稳态标题",
+            publishMode: .artboardPoster,
+            frames: [makeFrame(token: tok)]
+        )
+        store.persistToDisk()
+        let beforeSummaries = store.projectSummaries
+        let foliosDir = archiveDir.appendingPathComponent("Folios", isDirectory: true)
+        let beforeFolderCount = (try? fm.contentsOfDirectory(atPath: foliosDir.path).count) ?? 0
+
+        let isRootUser = (geteuid() == 0)
+        if !isRootUser {
+            // Make archive root read-only so writing `projects_index.json` / `snap.json` fails
+            try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: archiveDir.path)
+            defer {
+                try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: archiveDir.path)
+            }
+
+            XCTAssertFalse(
+                store.renameProject(projectId: "proj_wf", newTitle: "不应生效的新标题"),
+                "renameProject MUST return false when disk write fails"
+            )
+            XCTAssertEqual(store.snapshot.title, "原始稳态标题")
+            XCTAssertEqual(store.projectSummaries.first(where: { $0.projectId == "proj_wf" })?.title, "原始稳态标题")
+
+            XCTAssertNil(
+                store.duplicateProject(projectId: "proj_wf"),
+                "duplicateProject MUST return nil when index persistence fails"
+            )
+            XCTAssertEqual(store.projectSummaries.count, beforeSummaries.count)
+            let afterFolderCount = (try? fm.contentsOfDirectory(atPath: foliosDir.path).count) ?? 0
+            XCTAssertEqual(afterFolderCount, beforeFolderCount, "Failed duplicateProject MUST clean up orphan folder on rollback")
+        }
+    }
+
+    @MainActor
+    func testRenameAndDuplicateSyncInternalTitlesAndSurviveSubsequentSave() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory
+            .appendingPathComponent("FolioZeroWave2TitleSync-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let assetStore = LocalAssetStore(baseDirectory: root.appendingPathComponent("Assets", isDirectory: true))
+        let img = try makeTestImage(width: 220, height: 280, fill: (144, 152, 138))
+        let jpeg = try XCTUnwrap(ArtboardNativeRenderer.shared.exportDisplayP3JPEGData(from: img, quality: 0.9))
+        let tok = try assetStore.registerStreamingImageData(jpeg, tripId: "title_sync", commitRegistryImmediately: true).token
+
+        let store = SurfaceStore(
+            storageURL: root.appendingPathComponent("snap.json"),
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false
+        )
+        store.isReadOnlyDemoSession = false
+        store.isViewingEmptyLanding = false
+        store.snapshot = FolioSnapshot(
+            tripId: "proj_ts",
+            rootComponentId: "root_hero",
+            title: "旧标题",
+            narrativeAnchor: "旧锚点标题",
+            publishMode: .momentsGrid,
+            frames: [makeFrame(token: tok)],
+            components: [
+                "root_hero": A2UIComponentNode(
+                    id: "root_hero",
+                    component: ["HeroSpread": .object(["title": .string("旧根标题")])]
+                )
+            ],
+            artboardDraft: RealPhotoArtboardDraft(customTitle: "旧封面自定义标题")
+        )
+        store.persistToDisk()
+
+        // 1. Rename must sync title, narrativeAnchor, customTitle, and root component title
+        XCTAssertTrue(store.renameProject(projectId: "proj_ts", newTitle: "秋日岚山新名"))
+        XCTAssertEqual(store.snapshot.title, "秋日岚山新名")
+        XCTAssertEqual(store.snapshot.narrativeAnchor, "秋日岚山新名")
+        XCTAssertEqual(store.snapshot.resolvedArtboardDraft().customTitle, "秋日岚山新名")
+        XCTAssertEqual(store.snapshot.components["root_hero"]?.props["title"], .string("秋日岚山新名"))
+        // Subsequent edit & persist MUST NOT revert shelf title back to old title
+        store.persistToDisk()
+        XCTAssertEqual(store.projectSummaries.first(where: { $0.projectId == "proj_ts" })?.title, "秋日岚山新名")
+
+        // 2. Duplicate must also sync internal titles so editing & saving the copy never reverts to the original name
+        let dupId = try XCTUnwrap(store.duplicateProject(projectId: "proj_ts"))
+        let dupSnap = try XCTUnwrap(store.loadPersistedSnapshot(projectId: dupId))
+        XCTAssertEqual(dupSnap.title, "秋日岚山新名 副本")
+        XCTAssertEqual(dupSnap.narrativeAnchor, "秋日岚山新名 副本")
+        XCTAssertEqual(dupSnap.resolvedArtboardDraft().customTitle, "秋日岚山新名 副本")
+        XCTAssertEqual(dupSnap.components["root_hero"]?.props["title"], .string("秋日岚山新名 副本"))
+
+        XCTAssertTrue(store.switchToProject(projectId: dupId))
+        store.persistToDisk()
+        XCTAssertEqual(
+            store.projectSummaries.first(where: { $0.projectId == dupId })?.title,
+            "秋日岚山新名 副本",
+            "Re-saving a duplicated folio MUST keep the duplicate title without reverting to the source project title"
+        )
+    }
+
+    @MainActor
+    func testMomentsGridSingleMultiplyLUTIntensityShelfCoverLUTAndOriginalReset() throws {
+        func avgRGB(_ cg: CGImage) -> (Double, Double, Double) {
+            let srgb = CGColorSpaceCreateDeviceRGB()
+            var buf = [UInt8](repeating: 0, count: 32 * 32 * 4)
+            let ctx = CGContext(
+                data: &buf,
+                width: 32,
+                height: 32,
+                bitsPerComponent: 8,
+                bytesPerRow: 32 * 4,
+                space: srgb,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 32, height: 32))
+            var r = 0.0, g = 0.0, b = 0.0
+            for i in 0..<(32 * 32) {
+                r += Double(buf[i * 4])
+                g += Double(buf[i * 4 + 1])
+                b += Double(buf[i * 4 + 2])
+            }
+            return (r / 1024.0, g / 1024.0, b / 1024.0)
+        }
+
+        // 1. DarkroomRenderer MUST apply filmIntensityScale exactly once (identical to ArtboardNativeRenderer)
+        let img = try makeTestImage(width: 240, height: 240, fill: (210, 140, 88))
+        let stock = RealPhotoArtboardEngine.filmStock(for: .ilfordHP5Darkroom, isDarkroom: false)
+        let targetScale = 0.65
+        let momentsCG = DarkroomRenderer.shared.renderGradedCGImage(
+            source: img,
+            grade: nil,
+            isMonochrome: false,
+            filmLUT: .ilfordHP5Darkroom,
+            filmIntensityScale: targetScale,
+            cacheKeyPrefix: "w2r2_single_mul_moments"
+        )
+        let opticalScale = stock.intensity > 1e-4 ? min(1.25, targetScale / stock.intensity) : targetScale
+        let expectedArtboardCG = ArtboardNativeRenderer.shared.applyGrade(
+            ArtboardPhotoGrade(
+                lut: .ilfordHP5Darkroom,
+                lutIntensity: targetScale,
+                lutStrengthScale: 1.0,
+                proMistBloom: stock.proMistBloom * opticalScale,
+                agxRollOff: stock.agxRollOff
+            ),
+            to: img,
+            cacheKeyPrefix: "w2r2_single_mul_artboard"
+        )
+        let cMoments = avgRGB(momentsCG)
+        let cExpected = avgRGB(expectedArtboardCG)
+        XCTAssertEqual(cMoments.0, cExpected.0, accuracy: 1.5, "Moments Grid LUT red channel must match single-multiplied Artboard LUT")
+        XCTAssertEqual(cMoments.1, cExpected.1, accuracy: 1.5, "Moments Grid LUT green channel must match single-multiplied Artboard LUT")
+        XCTAssertEqual(cMoments.2, cExpected.2, accuracy: 1.5, "Moments Grid LUT blue channel must match single-multiplied Artboard LUT")
+
+        // 2. Moments Grid shelf cover MUST render with active 33^3 LUT (not ungraded raw pixels)
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("FolioZeroWave2MomentsCover-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let assetStore = LocalAssetStore(baseDirectory: root.appendingPathComponent("Assets", isDirectory: true))
+        let jpeg = try XCTUnwrap(ArtboardNativeRenderer.shared.exportDisplayP3JPEGData(from: img, quality: 0.92))
+        let tok = try assetStore.registerStreamingImageData(jpeg, tripId: "mc_trip", commitRegistryImmediately: true).token
+
+        let snapBW = FolioSnapshot(
+            tripId: "mc_trip",
+            title: "色准核验",
+            publishMode: .momentsGrid,
+            frames: [makeFrame(token: tok)],
+            artboardDraft: RealPhotoArtboardDraft(filmLUTOverride: .ilfordHP5Darkroom, filmIntensityScale: 1.0)
+        )
+        let snapOriginal = FolioSnapshot(
+            tripId: "mc_trip",
+            title: "色准核验",
+            publishMode: .momentsGrid,
+            frames: [makeFrame(token: tok)],
+            artboardDraft: RealPhotoArtboardDraft(filmLUTOverride: nil, filmIntensityScale: 0.0)
+        )
+        let coverBW = try XCTUnwrap(FolioWallCoverRenderer.renderCover(for: snapBW, assetStore: assetStore).cgImage)
+        let coverOrig = try XCTUnwrap(FolioWallCoverRenderer.renderCover(for: snapOriginal, assetStore: assetStore).cgImage)
+        let rgbBW = avgRGB(coverBW)
+        let rgbOrig = avgRGB(coverOrig)
+        let origRB = rgbOrig.0 - rgbOrig.2
+        let bwRB = rgbBW.0 - rgbBW.2
+        let coverChromaDelta = abs(origRB - bwRB)
+        XCTAssertGreaterThan(coverChromaDelta, 12.0, "Moments Grid shelf cover MUST apply active 33^3 LUT (delta=\(coverChromaDelta))")
+
+        // 3. Selecting "原图" in Moments Grid MUST clear filmLUTOverride, set filmIntensityScale = 0.0, and truly output raw pixels
+        let store = SurfaceStore(
+            storageURL: root.appendingPathComponent("snap.json"),
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false
+        )
+        store.isReadOnlyDemoSession = false
+        store.isViewingEmptyLanding = false
+        store.snapshot = snapBW
+        _ = store.applyOneTapStylePreset(.original)
+        XCTAssertNil(store.snapshot.resolvedArtboardDraft().filmLUTOverride)
+        XCTAssertEqual(store.snapshot.resolvedArtboardDraft().filmIntensityScale ?? -1, 0.0, accuracy: 0.001)
+        let afterOrigSetting = store.resolvedEffectiveFilmSetting()
+        XCTAssertEqual(afterOrigSetting.intensityPercent, 0)
+        let restoredCG = DarkroomRenderer.shared.renderGradedCGImage(
+            source: img,
+            grade: store.snapshot.frames[0].manualGrade,
+            isMonochrome: store.isMonochrome(assetToken: tok),
+            filmLUT: afterOrigSetting.filmLUT,
+            filmIntensityScale: Double(afterOrigSetting.intensityPercent) / 100.0
+        )
+        let cOrigRaw = avgRGB(img)
+        let cRestored = avgRGB(restoredCG)
+        XCTAssertEqual(cRestored.0, cOrigRaw.0, accuracy: 1.5, "Restored original red channel must match raw photo")
+        XCTAssertEqual(cRestored.2, cOrigRaw.2, accuracy: 1.5, "Restored original blue channel must match raw photo")
+    }
+
+    func testProportionalGlyphOcclusionAndHighRes896MatteReverification() throws {
+        let style = ArtboardResolvedTextStyle(
+            family: .InstrumentSerif,
+            weight: .regular,
+            italic: false,
+            size: 160,
+            letterSpacing: 2.0,
+            lineHeight: 1.05,
+            fill: "#FAF7F2"
+        )
+        let titleBox = CGRect(x: 120, y: 80, width: 760, height: 180)
+        let boxes = ArtboardNativeRenderer.computeProportionalGlyphBoxes(
+            text: "IIIIW",
+            style: style,
+            in: titleBox
+        )
+        XCTAssertEqual(boxes.count, 5)
+        let narrowIWidth = boxes[0].width
+        let wideWWidth = boxes[4].width
+        XCTAssertGreaterThan(
+            wideWWidth,
+            narrowIWidth * 1.6,
+            "Proportional CoreText glyph width for 'W' (\(wideWWidth)) must be significantly wider than 'I' (\(narrowIWidth))"
+        )
+
+        // Verify 896px HD matte guardrail re-verification rejects degraded masks
+        let maskSize = CGSize(width: 896, height: 896)
+        let heroRect = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+        let cropRect = CGRect(x: 0, y: 0, width: 896, height: 896)
+
+        // Case A: Clean 896px mask overlapping ~12% overall and <= 30% on any single glyph -> PASS
+        let cleanHDMask = try makeSyntheticAlphaMask(
+            width: 896,
+            height: 896,
+            foregroundRects: [
+                CGRect(
+                    x: 0.0,
+                    y: (titleBox.maxY - titleBox.height * 0.14) / 1000.0,
+                    width: 1.0,
+                    height: (titleBox.height * 0.14) / 1000.0
+                )
+            ]
+        )
+        XCTAssertTrue(
+            ArtboardNativeRenderer.verifyHighResMatteGuardrails(
+                mask: cleanHDMask,
+                haloRisk: 0.22,
+                sourcePixelSize: maskSize,
+                cropRect: cropRect,
+                photoWindowRect: heroRect,
+                titleBoxInCanvas: titleBox,
+                titleText: "FOLIO",
+                textStyle: style
+            ),
+            "Clean 896px HD mask within 4%–20% overall, <=36% per glyph, and haloRisk<=0.42 must pass"
+        )
+
+        // Case B: High haloRisk on 896px HD mask (> 0.42) -> MUST FAIL and degrade
+        XCTAssertFalse(
+            ArtboardNativeRenderer.verifyHighResMatteGuardrails(
+                mask: cleanHDMask,
+                haloRisk: 0.54,
+                sourcePixelSize: maskSize,
+                cropRect: cropRect,
+                photoWindowRect: heroRect,
+                titleBoxInCanvas: titleBox,
+                titleText: "FOLIO",
+                textStyle: style
+            ),
+            "896px HD mask with haloRisk > 0.42 MUST fail re-verification"
+        )
+
+        // Case C: Single-glyph occlusion > 36% on 896px HD mask -> MUST FAIL and degrade
+        let targetGlyph = boxes[0]
+        let singleGlyphBlockedHDMask = try makeSyntheticAlphaMask(
+            width: 896,
+            height: 896,
+            foregroundRects: [
+                CGRect(
+                    x: targetGlyph.minX / 1000.0,
+                    y: titleBox.minY / 1000.0,
+                    width: targetGlyph.width / 1000.0,
+                    height: (titleBox.height * 0.80) / 1000.0
+                )
+            ]
+        )
+        XCTAssertFalse(
+            ArtboardNativeRenderer.verifyHighResMatteGuardrails(
+                mask: singleGlyphBlockedHDMask,
+                haloRisk: 0.18,
+                sourcePixelSize: maskSize,
+                cropRect: cropRect,
+                photoWindowRect: heroRect,
+                titleBoxInCanvas: titleBox,
+                titleText: "IIIIW",
+                textStyle: style
+            ),
+            "896px HD mask covering a single proportional glyph > 36% MUST fail re-verification"
+        )
+    }
+
+    @MainActor
+    func testClearingColophonAuthorClearsPersistedDefaultAndPhotoCountCopyMatchesThreeMin() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("FolioZeroWave2ClearAuthor-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            SurfaceStore.persistDefaultColophonAuthor(nil)
+            try? fm.removeItem(at: root)
+        }
+
+        let store = SurfaceStore(
+            storageURL: root.appendingPathComponent("snap.json"),
+            assetStore: LocalAssetStore(baseDirectory: root.appendingPathComponent("Assets", isDirectory: true)),
+            autoLoadBuiltInIfEmpty: false
+        )
+        store.isReadOnlyDemoSession = false
+        store.isViewingEmptyLanding = false
+        store.snapshot = FolioSnapshot(
+            tripId: "author_clear_test",
+            title: "署名清除核验",
+            publishMode: .xiaohongshuCarousel,
+            frames: Array(BuiltInFixtures.kyotoFrames().prefix(3))
+        )
+
+        store.setArtboardColophonAuthor("清风", persistAsDefault: true)
+        XCTAssertEqual(store.snapshot.resolvedArtboardDraft().colophonAuthor, "清风")
+        XCTAssertEqual(SurfaceStore.savedDefaultColophonAuthor(), "清风")
+
+        // Explicitly clear author -> persisted default MUST also be cleared so new folios never silently backfill "清风"
+        store.setArtboardColophonAuthor("   ", persistAsDefault: true)
+        XCTAssertNil(store.snapshot.resolvedArtboardDraft().colophonAuthor)
+        XCTAssertNil(
+            SurfaceStore.savedDefaultColophonAuthor(),
+            "Explicitly clearing colophon author MUST clear UserDefaults default so new folios do not backfill the old name"
+        )
+
+        // Verify P2 copy update matches offlineDeckMinPhotoCount = 3
+        XCTAssertTrue(
+            FolioHonestFirstLaunchSample.photoCountRuleHint.contains("1–2 张")
+                && FolioHonestFirstLaunchSample.photoCountRuleHint.contains("3 张起"),
+            "photoCountRuleHint must reflect 3-photo multi-page deck threshold, got: \(FolioHonestFirstLaunchSample.photoCountRuleHint)"
+        )
+    }
+
+    func testMergedThinChaptersPreserveOriginalChapterBoundariesDuringHarmonyPairing() throws {
+        // Construct 7 distinct thin chapters (14 total frames) to force bucket overflow merging (maxRegularPages = 4/6).
+        // Chapter A ends with bright portrait, Chapter B starts with dark wide and ends with bright portrait.
+        // Harmony pairing MUST stay strictly inside each original chapter and NEVER move Chapter B's frame before Chapter A's frames!
+        let domains: [(SceneCategory, [String], String)] = [
+            (.daylight, ["architecture", "building"], "ch1"),
+            (.indoor, ["food", "coffee"], "ch2"),
+            (.daylight, ["street", "alley"], "ch3"),
+            (.portrait, ["portrait", "person"], "ch4"),
+            (.goldenHour, ["nature", "forest"], "ch5"),
+            (.indoor, ["cafe", "matcha"], "ch6"),
+            (.daylight, ["temple", "architecture"], "ch7"),
+        ]
+        var frames: [SemanticFrame] = []
+        var meta: [String: FrameLocalMetadata] = [:]
+        var chapterIndexByToken: [String: Int] = [:]
+        let baseTs: TimeInterval = 1_760_000_000
+        for (cIdx, (cat, tags, prefix)) in domains.enumerated() {
+            for j in 0..<2 {
+                let tok = "asset://merge/\(prefix)_\(j)"
+                var f = makeFrame(token: tok, aspectRatio: j == 0 ? 0.75 : 1.50)
+                f.sceneCategory = cat
+                f.semanticTags = tags
+                f.relativeStopLabel = "Stop_\(cIdx)"
+                f.clusterId = "cluster_\(cIdx)"
+                f.toneProfile = ToneProfile(
+                    highlightRatio: j == 0 ? 0.55 : 0.08,
+                    midtoneRatio: 0.35,
+                    shadowRatio: j == 0 ? 0.10 : 0.57,
+                    keyMood: j == 0 ? .highKey : .lowKey
+                )
+                frames.append(f)
+                chapterIndexByToken[tok] = cIdx
+                // 3-hour gaps force distinct narrative chapters
+                meta[tok] = FrameLocalMetadata(
+                    capturedTimestamp: baseTs + Double(cIdx) * 10_800.0 + Double(j) * 120.0,
+                    hasReliableCaptureTime: true
+                )
+            }
+        }
+        let snap = FolioSnapshot(
+            tripId: "merged_chapter_harmony_guard",
+            title: "多章边界守卫",
+            publishMode: .xiaohongshuCarousel,
+            frames: frames,
+            frameLocalMetadata: meta,
+            artboardDraft: RealPhotoArtboardDraft(stylePack: .warmCotton)
+        )
+        let deck = try XCTUnwrap(RealPhotoArtboardEngine.buildOfflineNativeDeck(from: snap))
+        // Collect interior page tokens (excluding cover P0, cross-spread if any, finale, and colophon)
+        var interiorChapterOrder: [Int] = []
+        let interiorPages = deck.pageOutputs.dropFirst().dropLast(2)
+        for p in interiorPages {
+            for tok in p.includedTokens {
+                if let cIdx = chapterIndexByToken[tok] {
+                    interiorChapterOrder.append(cIdx)
+                }
+            }
+        }
+        XCTAssertFalse(interiorChapterOrder.isEmpty)
+        // Chapter indices in interior flow must be monotonically non-decreasing (zero cross-chapter interleaving!)
+        for i in 1..<interiorChapterOrder.count {
+            XCTAssertGreaterThanOrEqual(
+                interiorChapterOrder[i],
+                interiorChapterOrder[i - 1],
+                "Merged thin chapters MUST NOT cross-pair frames out of original chapter order: \(interiorChapterOrder)"
+            )
+        }
+    }
+
     // MARK: - On-Demand Wave 2 Offline Visual Artifact Dump (active ONLY when FOLIOZERO_WAVE2_SNAP_DIR is set)
 
     func testWave2VisualSnapsDumpWhenEnvEnabled() async throws {
