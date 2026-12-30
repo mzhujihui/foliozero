@@ -1118,6 +1118,7 @@ extension SurfaceStore {
         try? Self.writeAtomically(data, to: storageURL)
         syncSnapshotIntoMultiProjectIndex()
         bumpArchiveMutationGeneration()
+        bumpAssetReferenceMutationGeneration()
     }
 
     func syncSnapshotIntoMultiProjectIndex() {
@@ -1470,8 +1471,43 @@ extension SurfaceStore {
         await Task.yield()
     }
 
+    /// Scans `Folios/` on disk to see whether any surviving project directories remain outside `excludedProjectIds`.
+    /// Returns `nil` if `foliosDir` exists but cannot be enumerated (caller MUST fail-safe!).
+    private nonisolated static func enumerateSurvivingDiskSnapshotURLs(
+        in foliosDir: URL,
+        excludingProjectIds: Set<String>
+    ) -> [URL]? {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: foliosDir.path) else {
+            return []
+        }
+        guard let entries = try? fm.contentsOfDirectory(
+            at: foliosDir,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+        var urls: [URL] = []
+        for entry in entries {
+            let pid = entry.lastPathComponent
+            if excludingProjectIds.contains(pid) { continue }
+            let isDir = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if isDir {
+                urls.append(entry.appendingPathComponent("snapshot.json"))
+            }
+        }
+        return urls
+    }
+
     /// Deletes a user project directory, cleans up orphaned working-copy assets not referenced by other projects,
     /// and updates the index (read-only demo cannot be deleted).
+    ///
+    /// Security & correctness invariants:
+    /// - NEVER trusts secondary index `summary.assetTokens` to decide deletions (index write may lag behind project JSON).
+    /// - Always scans real on-disk surviving project JSONs (disk `Folios/*` union index surviving IDs) off main thread.
+    /// - Fail-safe: ANY read/decode error on a surviving archive immediately aborts orphan asset deletion (0 false removals).
+    /// - Fences background completion against `assetReferenceMutationGeneration` (bumped on persist/import, NOT read-only switch).
     @discardableResult
     public func deleteProject(projectId: String) -> Bool {
         guard !BuiltInFixtures.isBuiltInDemoTripId(projectId) else { return false }
@@ -1490,20 +1526,21 @@ extension SurfaceStore {
         let deletedSnapURL = snapshotFileURL(forProjectId: projectId)
         let deletedDirURL = deletedSnapURL?.deletingLastPathComponent()
 
-        // Prefer cached tokens from in-memory snapshot or summary (zero main-thread JSON decode!).
+        let hasAuthoritativeInMemoryDeletedTokens = (!isReadOnlyDemoSession && !isViewingEmptyLanding && snapshot.tripId == projectId)
         var candidateTokensToClean: Set<String> = []
-        var needsLegacyDeletedRead = false
-        if snapshot.tripId == projectId {
+        if hasAuthoritativeInMemoryDeletedTokens {
             candidateTokensToClean.formUnion(snapshot.frames.map(\.assetToken))
-        } else if let cached = deletedSummary?.assetTokens {
-            candidateTokensToClean.formUnion(cached)
-        } else if deletedSnapURL != nil {
-            needsLegacyDeletedRead = true
         }
+        if let cached = deletedSummary?.assetTokens {
+            candidateTokensToClean.formUnion(cached)
+        }
+        let needsDiskDeletedRead = !hasAuthoritativeInMemoryDeletedTokens && deletedSnapURL != nil
 
         projectSummaries.removeAll { $0.projectId == projectId }
         bumpArchiveMutationGeneration()
-        let expectedArchiveGeneration = archiveMutationGeneration
+        // NOTE: Do NOT bump `assetReferenceMutationGeneration` here (nor on read-only switchToProject below),
+        // because deleting a project & switching to the next surviving project adds zero new asset references.
+        let expectedAssetRefGeneration = assetReferenceMutationGeneration
 
         resolvedDeckPageCountByProject.removeValue(forKey: projectId)
         resolvedDeckPageIdentityByProject.removeValue(forKey: projectId)
@@ -1519,49 +1556,65 @@ extension SurfaceStore {
         }
         RecommendationLocalPreferenceStore.shared.removeProjectMapping(projectId: projectId)
 
-        var survivingTokens = collectLiveInMemoryProtectedAssetTokens(excludingProjectId: projectId)
-        var legacySurvivingTargets: [(projectId: String, url: URL)] = []
+        var survivingIndexSnapURLs: [URL] = []
         var hasUnresolvableSurvivingProject = false
         for summary in projectSummaries {
-            if let tokens = summary.assetTokens {
-                survivingTokens.formUnion(tokens)
-            } else if let snapURL = snapshotFileURL(forProjectId: summary.projectId) {
-                legacySurvivingTargets.append((summary.projectId, snapURL))
+            if let snapURL = snapshotFileURL(forProjectId: summary.projectId) {
+                survivingIndexSnapURLs.append(snapURL)
             } else {
-                // Fail-safe: cannot locate surviving project's archive -> abort orphan asset GC.
                 hasUnresolvableSurvivingProject = true
             }
         }
+
+        let liveMemoryProtected = collectLiveInMemoryProtectedAssetTokens(excludingProjectId: projectId)
+        var excludedFromDiskScan = deletingProjectIdsInFlight
+        excludedFromDiskScan.insert(projectId)
+
+        // Fast empty-library path ONLY when 0 indexed projects remain, 0 other project directories exist on disk,
+        // 0 in-memory/importing frames are alive, and we already have the deleted project's authoritative tokens.
+        let diskSurvivingCheck = projectSummaries.isEmpty
+            ? Self.enumerateSurvivingDiskSnapshotURLs(in: foliosDirectoryURL, excludingProjectIds: excludedFromDiskScan)
+            : nil
+        let isVerifiedCompletelyEmpty = projectSummaries.isEmpty
+            && !hasUnresolvableSurvivingProject
+            && !needsDiskDeletedRead
+            && liveMemoryProtected.isEmpty
+            && diskSurvivingCheck?.isEmpty == true
 
         if hasUnresolvableSurvivingProject {
             if let dir = deletedDirURL {
                 try? FileManager.default.removeItem(at: dir)
             }
-        } else if !needsLegacyDeletedRead && legacySurvivingTargets.isEmpty {
-            // Fast O(N) pure in-memory reference count path (0 JSON disk reads on main thread).
+        } else if isVerifiedCompletelyEmpty {
             if let dir = deletedDirURL {
                 try? FileManager.default.removeItem(at: dir)
             }
-            if !candidateTokensToClean.isEmpty {
-                let orphanTokens = candidateTokensToClean.filter {
-                    !survivingTokens.contains($0) && !$0.hasPrefix("asset://\(LocalAssetStore.builtInTripId)/")
-                }
-                if !orphanTokens.isEmpty {
-                    assetStore.removeRegisteredAssets(for: Array(orphanTokens), commitRegistry: true)
-                }
+            let allOrphans = candidateTokensToClean
+                .union(pendingOrphanCandidateTokens)
+                .filter { !$0.hasPrefix("asset://\(LocalAssetStore.builtInTripId)/") }
+            pendingOrphanCandidateTokens.removeAll()
+            if !allOrphans.isEmpty {
+                assetStore.removeRegisteredAssets(for: Array(allOrphans), commitRegistry: true)
             }
         } else {
-            // Legacy index missing cached `assetTokens`: move disk JSON scan off main thread on a serial queue,
-            // abort fail-safe on ANY surviving read/decode failure, and re-verify generation + live refs on @MainActor
-            // before physically removing any asset from disk.
+            // If we already captured authoritative deleted tokens from memory, remove the deleted directory now
+            // so a rapid follow-up delete won't see a stale folder; otherwise read deleted snapshot first off main thread.
+            if !needsDiskDeletedRead, let dir = deletedDirURL {
+                try? FileManager.default.removeItem(at: dir)
+            } else {
+                deletingProjectIdsInFlight.insert(projectId)
+            }
+            pendingOrphanCandidateTokens.formUnion(candidateTokensToClean)
+
             let capturedCandidates = candidateTokensToClean
-            let capturedSurviving = survivingTokens
-            let capturedLegacyTargets = legacySurvivingTargets
-            let capturedLegacyProjectIds = Set(legacySurvivingTargets.map(\.projectId))
             let capturedDeletedSnapURL = deletedSnapURL
             let capturedDeletedDirURL = deletedDirURL
-            let capturedNeedsDeletedRead = needsLegacyDeletedRead
+            let capturedNeedsDeletedRead = needsDiskDeletedRead
+            let capturedFoliosDir = foliosDirectoryURL
+            let capturedIndexSurvivingURLs = survivingIndexSnapURLs
+            let capturedExcludedIds = excludedFromDiskScan
             let beforeScanHook = onBeforeLegacyOrphanDiskScanForTesting
+
             Self.legacyOrphanCleanupQueue.async { [weak self] in
                 beforeScanHook?()
                 var candidates = capturedCandidates
@@ -1569,46 +1622,74 @@ extension SurfaceStore {
                 if capturedNeedsDeletedRead, let snapURL = capturedDeletedSnapURL {
                     if let decodedDeleted = Self.decodeLegacyAssetTokens(from: snapURL) {
                         candidates.formUnion(decodedDeleted)
-                    } else {
+                    } else if FileManager.default.fileExists(atPath: snapURL.path) {
                         abortedByReadFailure = true
                     }
+                    if let dir = capturedDeletedDirURL {
+                        try? FileManager.default.removeItem(at: dir)
+                    }
                 }
-                if let dir = capturedDeletedDirURL {
-                    try? FileManager.default.removeItem(at: dir)
+                guard !abortedByReadFailure, !candidates.isEmpty else {
+                    Task { @MainActor [weak self] in
+                        self?.deletingProjectIdsInFlight.remove(projectId)
+                    }
+                    return
                 }
-                guard !abortedByReadFailure, !candidates.isEmpty else { return }
 
-                var surviving = capturedSurviving
-                for target in capturedLegacyTargets {
-                    // Fail-safe: if ANY surviving archive fails to read or decode, abort orphan asset deletion immediately!
-                    guard let decodedTokens = Self.decodeLegacyAssetTokens(from: target.url) else {
+                // Real on-disk source-of-truth scan: union disk `Folios/*` snapshot files + indexed surviving snapshot URLs.
+                // NEVER trust secondary index `summary.assetTokens`!
+                guard let diskSurvivingURLs = Self.enumerateSurvivingDiskSnapshotURLs(
+                    in: capturedFoliosDir,
+                    excludingProjectIds: capturedExcludedIds
+                ) else {
+                    // Fail-safe: unable to enumerate Folios directory -> abort orphan deletion.
+                    Task { @MainActor [weak self] in
+                        self?.deletingProjectIdsInFlight.remove(projectId)
+                    }
+                    return
+                }
+
+                var uniqueSurvivingURLsByPath: [String: URL] = [:]
+                for url in capturedIndexSurvivingURLs + diskSurvivingURLs {
+                    let key = url.standardizedFileURL.resolvingSymlinksInPath().path
+                    uniqueSurvivingURLsByPath[key] = url
+                }
+
+                var survivingFromDisk: Set<String> = []
+                for url in uniqueSurvivingURLsByPath.values {
+                    // Fail-safe: if ANY surviving project archive fails to read or decode, abort immediately!
+                    guard let decodedTokens = Self.decodeLegacyAssetTokens(from: url) else {
+                        Task { @MainActor [weak self] in
+                            self?.deletingProjectIdsInFlight.remove(projectId)
+                        }
                         return
                     }
-                    surviving.formUnion(decodedTokens)
+                    survivingFromDisk.formUnion(decodedTokens)
                 }
 
                 let candidateOrphans = candidates.filter {
-                    !surviving.contains($0) && !$0.hasPrefix("asset://\(LocalAssetStore.builtInTripId)/")
+                    !survivingFromDisk.contains($0) && !$0.hasPrefix("asset://\(LocalAssetStore.builtInTripId)/")
                 }
-                guard !candidateOrphans.isEmpty else { return }
+                guard !candidateOrphans.isEmpty else {
+                    Task { @MainActor [weak self] in
+                        self?.deletingProjectIdsInFlight.remove(projectId)
+                    }
+                    return
+                }
 
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    guard self.archiveMutationGeneration == expectedArchiveGeneration else {
+                    self.deletingProjectIdsInFlight.remove(projectId)
+                    // Fence ONLY on asset-reference-adding mutations (persist/import), NOT read-only project switches.
+                    guard self.assetReferenceMutationGeneration == expectedAssetRefGeneration else {
                         return
                     }
-                    var liveProtected = self.collectLiveInMemoryProtectedAssetTokens(excludingProjectId: projectId)
-                    for summary in self.projectSummaries {
-                        if let tokens = summary.assetTokens {
-                            liveProtected.formUnion(tokens)
-                        } else if !capturedLegacyProjectIds.contains(summary.projectId) {
-                            // Unscanned legacy summary appeared -> fail-safe skip deletion.
-                            return
-                        }
-                    }
+                    // Union with current live in-memory open project & active streaming import tokens right before deletion.
+                    let liveProtected = self.collectLiveInMemoryProtectedAssetTokens(excludingProjectId: projectId)
                     let finalOrphans = candidateOrphans.filter {
                         !liveProtected.contains($0) && !$0.hasPrefix("asset://\(LocalAssetStore.builtInTripId)/")
                     }
+                    self.pendingOrphanCandidateTokens.subtract(candidateOrphans)
                     guard !finalOrphans.isEmpty else { return }
                     self.assetStore.removeRegisteredAssets(for: Array(finalOrphans), commitRegistry: true)
                 }

@@ -536,6 +536,7 @@ extension SurfaceStore {
                         loadedSoFar += 1
                         self.activeImportReferencedTokensByEpoch[myEpoch, default: []].insert(reg.token)
                         self.bumpArchiveMutationGeneration()
+                        self.bumpAssetReferenceMutationGeneration()
                     }
 
                     self.recordSlotRegistrationProgress(

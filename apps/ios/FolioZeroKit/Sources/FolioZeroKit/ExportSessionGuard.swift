@@ -1178,8 +1178,9 @@ extension SurfaceStore {
     }
 
     /// Safely selects up to `PrivacyFirewall.maxFramesCount` (60) frames for outbound structured payloads,
-    /// using strict 3-tier priority:
-    /// - Tier 3 (highest, unconditional): user-locked cover, user-locked closing, and pinned/locked frames
+    /// using strict 4-tier priority:
+    /// - Tier 4 (absolute top / Tier 0 exclusive): user-locked cover (`userLockedCoverToken`), guaranteed even if all 65+ frames are locked
+    /// - Tier 3: user-locked closing and other pinned/locked frames
     /// - Tier 2: resolved auto cover and active carousel/moments layout frames
     /// - Tier 1: remaining frames ordered by aesthetics score then original index
     /// so valid 61–100 photo local rolls never trigger false red-light `INVALID_FRAMES_COUNT` errors
@@ -1191,11 +1192,11 @@ extension SurfaceStore {
     ) -> [SemanticFrame] {
         guard limit > 0, frames.count > limit else { return frames }
 
-        var pinnedTokens: Set<String> = []
-        if let cover = snapshot.userLockedCoverToken { pinnedTokens.insert(cover) }
-        if let closing = snapshot.userLockedClosingToken { pinnedTokens.insert(closing) }
+        let lockedCoverToken = snapshot.userLockedCoverToken
+        var otherPinnedTokens: Set<String> = []
+        if let closing = snapshot.userLockedClosingToken { otherPinnedTokens.insert(closing) }
         for (token, rec) in snapshot.lockedAssets where rec.locked {
-            pinnedTokens.insert(token)
+            otherPinnedTokens.insert(token)
         }
 
         var activeLayoutTokens: Set<String> = []
@@ -1204,7 +1205,10 @@ extension SurfaceStore {
         for token in snapshot.activeMomentsOrder { activeLayoutTokens.insert(token) }
 
         func priorityTier(for frame: SemanticFrame) -> Int {
-            if pinnedTokens.contains(frame.assetToken) || frame.locked {
+            if let lockedCoverToken, frame.assetToken == lockedCoverToken {
+                return 4
+            }
+            if otherPinnedTokens.contains(frame.assetToken) || frame.locked {
                 return 3
             }
             if activeLayoutTokens.contains(frame.assetToken) {

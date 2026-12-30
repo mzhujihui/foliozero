@@ -96,13 +96,24 @@ public final class SurfaceStore: ObservableObject {
     @Published public internal(set) var verifiedRemoteRunId: String?
     @Published public internal(set) var verifiedRemoteHost: String?
     @Published public internal(set) var mutationGeneration: Int = 0
-    /// Monotonic archive/project reference mutation counter used to fence async orphan asset cleanup against races.
+    /// Monotonic archive/project navigation & mutation counter.
     public internal(set) var archiveMutationGeneration: UInt64 = 0
+    /// Monotonic counter bumped ONLY when asset references may be added/overwritten (persist/import),
+    /// NOT on read-only project switching so deleting the active project still reclaims its orphan assets.
+    public internal(set) var assetReferenceMutationGeneration: UInt64 = 0
+    /// Candidate orphan tokens queued by recent deletions (drained immediately if all user projects are deleted).
+    internal var pendingOrphanCandidateTokens: Set<String> = []
+    /// Project IDs currently queued for background directory removal so consecutive deletes don't see them as surviving.
+    internal var deletingProjectIdsInFlight: Set<String> = []
     /// Test-only synchronization hook invoked on the legacy orphan cleanup background queue right before scanning disk.
     internal var onBeforeLegacyOrphanDiskScanForTesting: (@Sendable () -> Void)? = nil
 
     func bumpArchiveMutationGeneration() {
         archiveMutationGeneration &+= 1
+    }
+
+    func bumpAssetReferenceMutationGeneration() {
+        assetReferenceMutationGeneration &+= 1
     }
 
     // Wave 2: Multi-project, Safe Draft, Read-Only Demo, Style Memory, Anti-Duplicate Save

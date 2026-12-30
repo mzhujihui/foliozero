@@ -752,6 +752,43 @@ public final class LocalAssetStore: @unchecked Sendable {
         )
     }
 
+    /// Atomically verifies under `exportLeaseLock` that `itemURL` is neither statically protected nor leased
+    /// and satisfies either the TTL `cutoff` or the `recentWriteGraceInterval` before executing `removeItem`,
+    /// eliminating any TOCTOU race window between lease inspection and disk deletion.
+    private static func atomicEvictIfUnprotected(
+        itemURL: URL,
+        fallbackStamp: Date,
+        requireOlderThan cutoff: Date?,
+        recentWriteGraceInterval: TimeInterval,
+        staticProtectedPaths: [String],
+        now: Date,
+        fileManager fm: FileManager
+    ) -> Bool {
+        let itemPath = normalizedExportLeasePath(for: itemURL)
+        if staticProtectedPaths.contains(where: { $0 == itemPath || $0.hasPrefix(itemPath + "/") }) {
+            return false
+        }
+        exportLeaseLock.lock()
+        defer { exportLeaseLock.unlock() }
+
+        if activeExportLeaseCounts.keys.contains(where: { $0 == itemPath || $0.hasPrefix(itemPath + "/") }) {
+            return false
+        }
+        let values = try? itemURL.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey])
+        let latestStamp = values?.contentModificationDate ?? values?.creationDate ?? fallbackStamp
+        if let cutoff {
+            guard latestStamp < cutoff else { return false }
+        } else if recentWriteGraceInterval > 0 {
+            guard now.timeIntervalSince(latestStamp) >= recentWriteGraceInterval else { return false }
+        }
+        do {
+            try fm.removeItem(at: itemURL)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     private static func cleanupTempDirectory(
         root: URL,
         olderThan age: TimeInterval,
@@ -770,32 +807,16 @@ public final class LocalAssetStore: @unchecked Sendable {
         }
 
         let staticProtectedPaths: [String] = protectedURLs.map { normalizedExportLeasePath(for: $0) }
-        func isProtectedNow(_ itemURL: URL) -> Bool {
+        func isStaticProtected(_ itemURL: URL) -> Bool {
             let itemPath = normalizedExportLeasePath(for: itemURL)
-            if staticProtectedPaths.contains(where: { $0 == itemPath || $0.hasPrefix(itemPath + "/") }) {
-                return true
-            }
-            let liveLeased = activeLeasedExportPaths()
-            if !liveLeased.isEmpty,
-               liveLeased.contains(where: { $0 == itemPath || $0.hasPrefix(itemPath + "/") })
-            {
-                return true
-            }
-            return false
-        }
-
-        func isWithinRecentWriteGrace(_ itemURL: URL, fallbackStamp: Date) -> Bool {
-            guard recentWriteGraceInterval > 0 else { return false }
-            let values = try? itemURL.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey])
-            let latestStamp = values?.contentModificationDate ?? values?.creationDate ?? fallbackStamp
-            return now.timeIntervalSince(latestStamp) < recentWriteGraceInterval
+            return staticProtectedPaths.contains(where: { $0 == itemPath || $0.hasPrefix(itemPath + "/") })
         }
 
         struct TempEntry {
             let url: URL
             let stamp: Date
             let byteSize: Int64
-            let protected: Bool
+            let staticProtected: Bool
         }
 
         let cutoff = now.addingTimeInterval(-max(0, age))
@@ -806,38 +827,43 @@ public final class LocalAssetStore: @unchecked Sendable {
         for itemURL in entries {
             let values = try? itemURL.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey])
             let stamp = values?.contentModificationDate ?? values?.creationDate ?? .distantFuture
-            let protected = isProtectedNow(itemURL)
-            if !protected && stamp < cutoff && !isProtectedNow(itemURL) {
-                do {
-                    try fm.removeItem(at: itemURL)
+            let staticProtected = isStaticProtected(itemURL)
+            if !staticProtected && stamp < cutoff {
+                if atomicEvictIfUnprotected(
+                    itemURL: itemURL,
+                    fallbackStamp: stamp,
+                    requireOlderThan: cutoff,
+                    recentWriteGraceInterval: 0,
+                    staticProtectedPaths: staticProtectedPaths,
+                    now: now,
+                    fileManager: fm
+                ) {
                     removedCount += 1
                     continue
-                } catch {
-                    // Best-effort cleanup
                 }
             }
             let size = directoryOrFileByteSize(at: itemURL, fileManager: fm)
-            surviving.append(TempEntry(url: itemURL, stamp: stamp, byteSize: size, protected: protected))
+            surviving.append(TempEntry(url: itemURL, stamp: stamp, byteSize: size, staticProtected: staticProtected))
             totalSurvivingBytes += size
         }
 
         if let maxTotalBytes, totalSurvivingBytes > maxTotalBytes {
             let evictable = surviving
-                .filter { !$0.protected }
+                .filter { !$0.staticProtected }
                 .sorted { $0.stamp < $1.stamp }
             for entry in evictable {
                 guard totalSurvivingBytes > maxTotalBytes else { break }
-                // Re-verify live leases AND recent-write grace window right before each removal
-                // so files opened in Preview Stage / cached rerenders / Share Sheet after sweep start are NEVER deleted.
-                if isProtectedNow(entry.url) || isWithinRecentWriteGrace(entry.url, fallbackStamp: entry.stamp) {
-                    continue
-                }
-                do {
-                    try fm.removeItem(at: entry.url)
+                if atomicEvictIfUnprotected(
+                    itemURL: entry.url,
+                    fallbackStamp: entry.stamp,
+                    requireOlderThan: nil,
+                    recentWriteGraceInterval: recentWriteGraceInterval,
+                    staticProtectedPaths: staticProtectedPaths,
+                    now: now,
+                    fileManager: fm
+                ) {
                     removedCount += 1
                     totalSurvivingBytes = max(0, totalSurvivingBytes - entry.byteSize)
-                } catch {
-                    // Best-effort cleanup
                 }
             }
         }

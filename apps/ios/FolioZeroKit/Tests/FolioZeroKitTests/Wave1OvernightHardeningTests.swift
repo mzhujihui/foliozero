@@ -1004,4 +1004,252 @@ final class Wave1OvernightHardeningTests: XCTestCase {
         let (_, report) = PrivacyFirewall.encodeAndInspectOutboundPayload(payload)
         XCTAssertTrue(report.isAllowed, "Truncated 60-frame payload must pass PrivacyFirewall, violations=\(report.violations)")
     }
+
+    // MARK: - 13. Codex R2 P0: Stale Secondary Index Never Causes False Orphan Deletion (Disk JSON Is Source of Truth)
+
+    @MainActor
+    func testDeleteProjectIgnoresStaleSecondaryIndexAndProtectsDiskSharedAsset() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZeroCodexR2StaleIndex-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let assetStore = LocalAssetStore(baseDirectory: dir.appendingPathComponent("Assets", isDirectory: true))
+        let sharedReg = try assetStore.registerStreamingImageData(
+            try makeTinyJPEGData(),
+            tripId: "stale_idx_shared",
+            commitRegistryImmediately: true
+        )
+        let sharedToken = sharedReg.token
+
+        let store = SurfaceStore(
+            storageURL: dir.appendingPathComponent("folio-snapshot.json"),
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false
+        )
+
+        let foliosDir = dir.appendingPathComponent("Folios", isDirectory: true)
+        let delDir = foliosDir.appendingPathComponent("proj_del", isDirectory: true)
+        let keepDir = foliosDir.appendingPathComponent("proj_keep", isDirectory: true)
+        try FileManager.default.createDirectory(at: delDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: keepDir, withIntermediateDirectories: true)
+
+        let delSnap = FolioSnapshot(
+            tripId: "proj_del",
+            title: "待删卷",
+            publishMode: .xiaohongshuCarousel,
+            frames: [makeFrame(token: sharedToken)]
+        )
+        // Real on-disk JSON of surviving proj_keep DOES reference `sharedToken`...
+        let keepSnap = FolioSnapshot(
+            tripId: "proj_keep",
+            title: "磁盘含共享照的存活卷",
+            publishMode: .xiaohongshuCarousel,
+            frames: [makeFrame(token: sharedToken)]
+        )
+        try JSONEncoder().encode(delSnap).write(to: delDir.appendingPathComponent("snapshot.json"))
+        try JSONEncoder().encode(keepSnap).write(to: keepDir.appendingPathComponent("snapshot.json"))
+
+        // ...while secondary index `summary.assetTokens` is STALE and missing `sharedToken`!
+        store.projectSummaries = [
+            FolioProjectSummary(
+                projectId: "proj_del",
+                title: "待删卷",
+                coverAssetToken: sharedToken,
+                totalPhotoCount: 1,
+                selectedPhotoCount: 1,
+                publishMode: .xiaohongshuCarousel,
+                assetTokens: [sharedToken]
+            ),
+            FolioProjectSummary(
+                projectId: "proj_keep",
+                title: "磁盘含共享照的存活卷",
+                coverAssetToken: nil,
+                totalPhotoCount: 0,
+                selectedPhotoCount: 0,
+                publishMode: .xiaohongshuCarousel,
+                assetTokens: ["asset://stale_old/unrelated"]
+            ),
+        ]
+
+        XCTAssertTrue(store.deleteProject(projectId: "proj_del"))
+        await store.waitForLegacyOrphanCleanupForTesting()
+        await Task.yield()
+
+        XCTAssertTrue(
+            assetStore.hasAsset(for: sharedToken),
+            "Codex R2 P0: stale secondary index MUST NOT be trusted; real on-disk snapshot JSON must protect shared asset!"
+        )
+    }
+
+    // MARK: - 14. Codex R2 P1: Deleting Active Project & Auto-Switching Still Reclaims Exclusive Orphans
+
+    @MainActor
+    func testDeleteActiveProjectAutoSwitchingToNextStillReclaimsExclusiveOrphanAssets() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZeroCodexR2ActiveDeleteGC-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let assetStore = LocalAssetStore(baseDirectory: dir.appendingPathComponent("Assets", isDirectory: true))
+        let orphanJPEG = try makeTinyJPEGData()
+        var sharedJPEG = try makeTinyJPEGData()
+        sharedJPEG.append(contentsOf: [0x21, 0x22, 0x23, 0x24])
+
+        let orphanReg = try assetStore.registerStreamingImageData(
+            orphanJPEG,
+            tripId: "active_only",
+            deduplicateByContentHash: false,
+            commitRegistryImmediately: true
+        )
+        let sharedReg = try assetStore.registerStreamingImageData(
+            sharedJPEG,
+            tripId: "shared_both",
+            deduplicateByContentHash: false,
+            commitRegistryImmediately: true
+        )
+        let orphanToken = orphanReg.token
+        let sharedToken = sharedReg.token
+
+        let store = SurfaceStore(
+            storageURL: dir.appendingPathComponent("folio-snapshot.json"),
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false
+        )
+
+        // Persist surviving next project first
+        store.isReadOnlyDemoSession = false
+        store.isViewingEmptyLanding = false
+        store.snapshot = FolioSnapshot(
+            tripId: "proj_next",
+            title: "下一卷",
+            publishMode: .xiaohongshuCarousel,
+            frames: [makeFrame(token: sharedToken)]
+        )
+        store.persistToDisk()
+
+        // Persist currently active project referencing both an exclusive orphan and a shared asset
+        store.snapshot = FolioSnapshot(
+            tripId: "proj_active",
+            title: "当前活跃卷",
+            publishMode: .xiaohongshuCarousel,
+            frames: [makeFrame(token: orphanToken), makeFrame(token: sharedToken)]
+        )
+        store.persistToDisk()
+        XCTAssertEqual(store.snapshot.tripId, "proj_active")
+        let refGenBeforeDelete = store.assetReferenceMutationGeneration
+
+        // Deleting active project automatically calls switchToProject("proj_next")
+        XCTAssertTrue(store.deleteProject(projectId: "proj_active"))
+        XCTAssertEqual(store.snapshot.tripId, "proj_next")
+        XCTAssertEqual(
+            store.assetReferenceMutationGeneration,
+            refGenBeforeDelete,
+            "Read-only auto-switch after deleting active project MUST NOT bump assetReferenceMutationGeneration"
+        )
+
+        await store.waitForLegacyOrphanCleanupForTesting()
+        await Task.yield()
+
+        XCTAssertFalse(
+            assetStore.hasAsset(for: orphanToken),
+            "Codex R2 P1: exclusive orphan asset of deleted active project MUST still be reclaimed after auto-switch!"
+        )
+        XCTAssertTrue(
+            assetStore.hasAsset(for: sharedToken),
+            "Shared asset still referenced by proj_next MUST remain intact"
+        )
+    }
+
+    // MARK: - 15. Codex R2 P1 + P2: Atomic Lease Eviction Concurrency Safety & 65 All-Locked Frames Keep Cover
+
+    @MainActor
+    func testConcurrentExportLeaseBlocksAtomicEvictionAndAll65LockedFramesPreserveLockedCover() throws {
+        // Part A (P1): Concurrent lease vs atomic LRU eviction stress test (zero TOCTOU false deletion)
+        LocalAssetStore.resetExportLeasesForTesting()
+        defer { LocalAssetStore.resetExportLeasesForTesting() }
+
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory
+            .appendingPathComponent("FolioZeroCodexR2AtomicLease-\(UUID().uuidString)", isDirectory: true)
+        let exportsDir = root.appendingPathComponent("FolioZeroExports", isDirectory: true)
+        try fm.createDirectory(at: exportsDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let now = Date()
+        let leasedFolder = exportsDir.appendingPathComponent("RevealVideo-LeasedConcurrent", isDirectory: true)
+        try fm.createDirectory(at: leasedFolder, withIntermediateDirectories: true)
+        let leasedFile = leasedFolder.appendingPathComponent("reveal.mp4")
+        try Data(repeating: 0x33, count: 2 * 1024 * 1024).write(to: leasedFile)
+        let oldMtime = now.addingTimeInterval(-3600)
+        try fm.setAttributes([.modificationDate: oldMtime], ofItemAtPath: leasedFile.path)
+        try fm.setAttributes([.modificationDate: oldMtime], ofItemAtPath: leasedFolder.path)
+
+        LocalAssetStore.retainExportLease(for: leasedFile)
+        let group = DispatchGroup()
+        let queue = DispatchQueue(label: "foliozero.test.atomic-lease-stress", attributes: .concurrent)
+        for _ in 0..<12 {
+            group.enter()
+            queue.async {
+                _ = LocalAssetStore.enforceTemporaryDiskBudget(
+                    exportsDirectory: exportsDir,
+                    exportMaxAge: 60,
+                    exportMaxTotalBytes: 0,
+                    exportRecentWriteGraceInterval: 0,
+                    isImportInProgress: false,
+                    protectedURLs: [],
+                    now: now
+                )
+                group.leave()
+            }
+        }
+        XCTAssertEqual(group.wait(timeout: .now() + 10), .success)
+        XCTAssertTrue(
+            fm.fileExists(atPath: leasedFile.path),
+            "Atomic lock-guarded eviction MUST NEVER delete a leased export directory under concurrent sweeps!"
+        )
+        LocalAssetStore.releaseExportLease(for: leasedFile)
+
+        // Part B (P2): Even when ALL 65 frames are locked with 0.99 aesthetics, lowest-score lockedCoverToken wins Tier 0
+        let dir = fm.temporaryDirectory
+            .appendingPathComponent("FolioZeroCodexR2AllLocked65-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let assetStore = LocalAssetStore(baseDirectory: dir.appendingPathComponent("Assets", isDirectory: true))
+        let store = SurfaceStore(
+            storageURL: dir.appendingPathComponent("snap.json"),
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false
+        )
+
+        var lockedMap: [String: LockedAssetRecord] = [:]
+        let frames: [SemanticFrame] = (0..<65).map { idx in
+            let token = String(format: "asset://all_locked_65/f_%03d", idx)
+            lockedMap[token] = LockedAssetRecord(locked: true)
+            var frame = makeFrame(token: token, aestheticsScore: idx == 64 ? 0.01 : 0.99)
+            frame.locked = true
+            return frame
+        }
+        let lockedCoverToken = frames[64].assetToken
+
+        store.snapshot = FolioSnapshot(
+            tripId: "all_locked_65",
+            title: "全锁封面独占测试",
+            publishMode: .xiaohongshuCarousel,
+            frames: frames,
+            lockedAssets: lockedMap,
+            userConfirmedAudit: true,
+            userLockedCoverToken: lockedCoverToken
+        )
+
+        let payload = store.buildOutboundPrivacyPayload(confirmedOverride: true)
+        XCTAssertEqual(payload.frames.count, PrivacyFirewall.maxFramesCount)
+        XCTAssertTrue(
+            payload.frames.contains(where: { $0.assetToken == lockedCoverToken }),
+            "Codex R2 P2: userLockedCoverToken MUST occupy exclusive Tier 0 even when all 65 frames are locked!"
+        )
+        let (_, report) = PrivacyFirewall.encodeAndInspectOutboundPayload(payload)
+        XCTAssertTrue(report.isAllowed, "All-locked 65-frame truncated payload must pass PrivacyFirewall")
+    }
 }
