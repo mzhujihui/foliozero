@@ -1215,7 +1215,7 @@ private struct AllFramesPickerSheet: View {
         VStack(spacing: 0) {
             FolioSheetHeader(
                 title: "全部 \(store.snapshot.eligibleFrames.count) 张精选",
-                subtitle: "轻点任意一张进入暗房微调",
+                subtitle: "轻点任意一张微调画面与影调",
                 palette: palette,
                 onDismiss: { dismiss() }
             )

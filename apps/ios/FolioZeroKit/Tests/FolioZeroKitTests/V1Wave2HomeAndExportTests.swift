@@ -516,4 +516,110 @@ final class V1Wave2HomeAndExportTests: XCTestCase {
         // Readback must self-heal and confirm backup exclusion via parent directory policy
         XCTAssertTrue(assetStore.isAssetExcludedFromBackup(for: reg.token))
     }
+
+    // MARK: - 9. Privacy Seal Hero Redesign & Cross-Sheet De-Jargon Regression Guards
+
+    func testPrivacySealPresentationOfflineDefaultAndBoundaryStates() {
+        // Default 0-Key offline mode (empty or normal photo set): pure offline darkroom signal, zero remote-server confusion
+        let offlineEmpty = FolioPrivacySealPresentation.resolve(
+            outboundState: .localPreflight,
+            hasPrivacyViolation: false,
+            hasPendingRemotePrompt: false,
+            isRemoteServerConfigured: false,
+            frameCount: 0
+        )
+        XCTAssertEqual(offlineEmpty.heroCounter, "0 B")
+        XCTAssertEqual(offlineEmpty.heroHeadline, "原图不出手机")
+        XCTAssertEqual(offlineEmpty.signalLabel, "纯离线暗房 · 断网可用")
+        XCTAssertEqual(offlineEmpty.signalTone, .verifiedOffline)
+        XCTAssertNil(offlineEmpty.liveStatusNote)
+        XCTAssertFalse(offlineEmpty.showsRemoteDisclosureInDetails)
+
+        // Core 3 promise badges must stay crisp, scannable, and never bind mismatched permission labels like "未开启"
+        XCTAssertEqual(offlineEmpty.pillars.count, 3)
+        XCTAssertEqual(offlineEmpty.pillars.map(\.title), ["零上传", "零账号", "不改原片"])
+        for pillar in offlineEmpty.pillars {
+            XCTAssertLessThanOrEqual(pillar.title.count, 6)
+            XCTAssertLessThanOrEqual(pillar.caption.count, 8)
+            XCTAssertFalse(pillar.caption.contains("未开启"))
+            XCTAssertFalse(pillar.caption.contains("摘要"))
+            XCTAssertFalse(pillar.title.contains("外部"))
+        }
+
+        // Pending remote confirmation explicitly surfaces pending signal and enables remote disclosure in details
+        let pendingRemote = FolioPrivacySealPresentation.resolve(
+            outboundState: .localPreflight,
+            hasPrivacyViolation: false,
+            hasPendingRemotePrompt: true,
+            isRemoteServerConfigured: true,
+            frameCount: 9
+        )
+        XCTAssertEqual(pendingRemote.signalTone, .pendingRemote)
+        XCTAssertTrue(pendingRemote.showsRemoteDisclosureInDetails)
+
+        // Privacy firewall violation must switch hero signal immediately to blocked state
+        let blocked = FolioPrivacySealPresentation.resolve(
+            outboundState: .localPreflight,
+            hasPrivacyViolation: true,
+            hasPendingRemotePrompt: false,
+            isRemoteServerConfigured: false,
+            frameCount: 6
+        )
+        XCTAssertEqual(blocked.signalTone, .blocked)
+        XCTAssertNotNil(blocked.liveStatusNote)
+    }
+
+    func testConsumerSheetsDeJargonedAndPrivacyBackupDisclosurePreserved() throws {
+        let packageRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let uiDir = packageRoot.appendingPathComponent("Sources/FolioZeroKit/UI", isDirectory: true)
+        let sheetFiles = [
+            "PrivacyAuditSheetView.swift",
+            "PhotoRecommendationViews.swift",
+            "HonestFlagshipSampleDetailView.swift",
+            "ProjectsAndPoolSheets.swift",
+            "FolioGalleryWallView.swift",
+            "FolioWorkspaceChromeViews.swift",
+            "FolioDialRail.swift",
+        ]
+        let bannedUIJargon = [
+            "取片袋",
+            "冲我的照片",
+            "进台 ›",
+            "待成刊",
+            "校样台",
+            "还没付印",
+            "外部排版须逐次确认",
+            "白边印样",
+            "接触印样",
+        ]
+
+        for name in sheetFiles {
+            let source = try String(contentsOf: uiDir.appendingPathComponent(name), encoding: .utf8)
+            for term in bannedUIJargon {
+                XCTAssertFalse(
+                    source.contains(term),
+                    "Consumer UI file \(name) must not regress into jargon or confusing privacy copy: \(term)"
+                )
+            }
+        }
+
+        // Honest backup policy disclosure must remain preserved inside the collapsible details section
+        let privacySource = try String(
+            contentsOf: uiDir.appendingPathComponent("PrivacyAuditSheetView.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(privacySource.contains("LocalAssetStore.backupPolicy.plainLanguageExplanation"))
+        XCTAssertTrue(privacySource.contains("离线技术依据与本组明细"))
+
+        // Official sample detail CTA & hint stay plain-language
+        XCTAssertFalse(FolioHonestFirstLaunchSample.photoCountRuleHint.contains("付印"))
+        for sample in FolioHonestFirstLaunchSample.flagshipSamples {
+            XCTAssertFalse(sample.subtitle.contains("清负 01"))
+            XCTAssertFalse(sample.subtitle.contains("暖肤 02"))
+            XCTAssertFalse(sample.subtitle.contains("银盐 03"))
+        }
+    }
 }

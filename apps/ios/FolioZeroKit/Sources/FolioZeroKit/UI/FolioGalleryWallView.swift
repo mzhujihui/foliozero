@@ -42,7 +42,7 @@ public enum FolioGalleryHomeHeroState: Equatable, Sendable {
             let cleaned = emptyStateMessage?.trimmingCharacters(in: .whitespacesAndNewlines)
             let hint = (cleaned?.isEmpty == false)
                 ? cleaned
-                : "最近相册里暂未发现成组拍摄，随时手动选几张即可成刊。"
+                : "最近暂无成组照片，随时手动选几张开始。"
             let secondary: FolioGalleryWelcomeSecondaryAction = (accessStatus == .limited) ? .manageLimitedPhotos : .none
             return .manualGlassineWelcome(secondaryAction: secondary, authorizedEmptyHint: hint)
         }
@@ -391,7 +391,7 @@ public struct FolioGalleryWallView: View {
                 }
             }
         } message: {
-            Text("只会移除零印里的排版草稿，手机系统相册里的原图完全不受影响。")
+            Text("仅移除零印草稿，系统相册原图不受影响。")
         }
     }
 
@@ -889,7 +889,7 @@ public struct FolioGalleryWallView: View {
         return VStack(alignment: .leading, spacing: 16) {
             // Top editorial sleeve eyebrow
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("NO.001 · 待成刊")
+                Text("NO.001 · 你的第一本")
                     .font(FolioType.monoSemibold)
                     .tracking(1.1)
                     .monospacedDigit()
@@ -901,7 +901,7 @@ public struct FolioGalleryWallView: View {
                 Button {
                     onOpenPrivacy()
                 } label: {
-                    Text("0 字节离机")
+                    Text("0 B 离机")
                         .font(FolioType.mono)
                         .tracking(0.6)
                         .foregroundStyle(palette.secondaryText)
@@ -918,10 +918,11 @@ public struct FolioGalleryWallView: View {
                     .lineSpacing(4)
                     .fixedSize(horizontal: false, vertical: true)
 
-                Text("选 1 张做画报 · 5 张起自动分章成册")
+                Text("1–4 张单页画报 · 5 张起自动分章")
                     .font(FolioType.label)
                     .foregroundStyle(palette.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.90)
 
                 if let authorizedEmptyHint, !authorizedEmptyHint.isEmpty {
                     Text(authorizedEmptyHint)
@@ -1025,7 +1026,7 @@ public struct FolioGalleryWallView: View {
 
                         Spacer(minLength: 6)
 
-                        Text("\(curatedCount) 帧精选")
+                        Text("\(curatedCount) 张精选")
                             .font(FolioType.monoSemibold)
                             .monospacedDigit()
                             .foregroundStyle(palette.primaryText)
@@ -1064,7 +1065,7 @@ public struct FolioGalleryWallView: View {
 
                 // Interactive tear-strip footer (tap or swipe right to unseal directly into stage)
                 HStack(spacing: 8) {
-                    Text("轻点或横滑拆封，直接看成刊")
+                    Text("轻点或右滑拆开，直接看成片")
                         .font(FolioType.labelSemibold)
                         .foregroundStyle(palette.copperAccent)
                         .lineLimit(1)
@@ -1114,7 +1115,7 @@ public struct FolioGalleryWallView: View {
                     }
             )
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("待拆封，\(periodLabel)，\(curatedCount) 帧精选，轻点或横滑拆封直接看成刊")
+            .accessibilityLabel("待拆封，\(periodLabel)，\(curatedCount) 张精选，轻点或右滑拆开直接看成片")
             .accessibilityIdentifier("gallery_unseal_hero_card")
 
             // Quiet secondary row: manual picker entry + remaining rolls toggle
@@ -1240,9 +1241,9 @@ public struct FolioGalleryWallView: View {
         let copy: (title: String, subtitle: String, icon: String) = {
             switch action {
             case .requestAutoScan:
-                return ("开启本机相册扫描", "自动挑出最近一卷待拆封高光 · 0 字节离机", "film.stack")
+                return ("开启本机相册扫描", "自动挑出最近一组好照片 · 原图不出手机", "film.stack")
             case .reenableAutoScan:
-                return ("重新开启本机相册扫描", "已暂停自动选卷，点此随时恢复 · 0 字节离机", "film.stack")
+                return ("重新开启本机相册扫描", "已暂停自动扫描，点此随时恢复", "film.stack")
             case .manageLimitedPhotos:
                 return ("管理可见照片", "可补充更多允许读取的照片以自动成卷", "photo.on.rectangle.angled")
             case .none:

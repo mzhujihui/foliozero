@@ -537,7 +537,7 @@ public struct RealPhotoArtboardStageView: View {
             } else {
                 VStack(spacing: 10) {
                     FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
-                    Text("准备显影首帧…")
+                    Text("正在准备照片…")
                         .font(FolioType.mono)
                         .foregroundStyle(palette.secondaryText)
                 }

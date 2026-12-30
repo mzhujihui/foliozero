@@ -1,5 +1,154 @@
 import SwiftUI
 
+/// Single-source-of-truth pillar badge shown in the primary 0 B privacy hero card.
+/// Keeps every consumer-facing promise scannable (4-6 char headline + 4-8 char micro-note).
+public struct FolioPrivacyPillar: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let iconName: String
+    public let title: String
+    public let caption: String
+
+    public init(id: String, iconName: String, title: String, caption: String) {
+        self.id = id
+        self.iconName = iconName
+        self.title = title
+        self.caption = caption
+    }
+}
+
+/// Pure-Swift presentation model for `PrivacyAuditSheetView`'s 0 B hero seal.
+/// Guarantees zero jargon, zero scary mismatched permission labels, and zero remote-server confusion in offline mode.
+public struct FolioPrivacySealPresentation: Equatable, Sendable {
+    public enum SignalTone: Equatable, Sendable {
+        case verifiedOffline
+        case pendingRemote
+        case blocked
+    }
+
+    public let heroCounter: String
+    public let heroHeadline: String
+    public let signalLabel: String
+    public let signalIcon: String
+    public let signalTone: SignalTone
+    public let liveStatusNote: String?
+    public let showsRemoteDisclosureInDetails: Bool
+    public let pillars: [FolioPrivacyPillar]
+
+    public static let corePillars: [FolioPrivacyPillar] = [
+        FolioPrivacyPillar(
+            id: "zero_upload",
+            iconName: "wifi.slash",
+            title: "零上传",
+            caption: "断网也能做"
+        ),
+        FolioPrivacyPillar(
+            id: "zero_account",
+            iconName: "person.slash",
+            title: "零账号",
+            caption: "免登录即用"
+        ),
+        FolioPrivacyPillar(
+            id: "untouched_originals",
+            iconName: "photo.badge.checkmark",
+            title: "不改原片",
+            caption: "不入云备份"
+        ),
+    ]
+
+    public static func resolve(
+        outboundState: OutboundTransmissionState,
+        hasPrivacyViolation: Bool,
+        hasPendingRemotePrompt: Bool,
+        isRemoteServerConfigured: Bool,
+        frameCount: Int
+    ) -> FolioPrivacySealPresentation {
+        if hasPrivacyViolation {
+            return FolioPrivacySealPresentation(
+                heroCounter: "0 B",
+                heroHeadline: "原图不出手机",
+                signalLabel: "已拦截不合规内容",
+                signalIcon: "exclamationmark.shield.fill",
+                signalTone: .blocked,
+                liveStatusNote: "检测到敏感字段，已自动中止发送",
+                showsRemoteDisclosureInDetails: isRemoteServerConfigured || hasPendingRemotePrompt,
+                pillars: corePillars
+            )
+        }
+
+        switch outboundState {
+        case .blocked(let reasons):
+            return FolioPrivacySealPresentation(
+                heroCounter: "0 B",
+                heroHeadline: "原图不出手机",
+                signalLabel: "已拦截不合规内容",
+                signalIcon: "xmark.shield.fill",
+                signalTone: .blocked,
+                liveStatusNote: reasons.first ?? "未通过安全检查",
+                showsRemoteDisclosureInDetails: isRemoteServerConfigured || hasPendingRemotePrompt,
+                pillars: corePillars
+            )
+        case .sending(let host):
+            return FolioPrivacySealPresentation(
+                heroCounter: "0 B",
+                heroHeadline: "原图不出手机",
+                signalLabel: "仅发文字摘要",
+                signalIcon: "arrow.up.circle",
+                signalTone: .pendingRemote,
+                liveStatusNote: "目标：\(host)",
+                showsRemoteDisclosureInDetails: true,
+                pillars: corePillars
+            )
+        case .unconfirmedTimeout(let host, _):
+            return FolioPrivacySealPresentation(
+                heroCounter: "0 B",
+                heroHeadline: "原图不出手机",
+                signalLabel: "纯离线暗房 · 断网可用",
+                signalIcon: "checkmark.shield",
+                signalTone: .verifiedOffline,
+                liveStatusNote: "未连通 \(host)，继续离线运行",
+                showsRemoteDisclosureInDetails: true,
+                pillars: corePillars
+            )
+        case .serverConfirmed(let host, let sentBytes, let count, _):
+            let kb = sentBytes < 1024 ? "\(sentBytes) B" : String(format: "%.1f KB", Double(sentBytes) / 1024.0)
+            return FolioPrivacySealPresentation(
+                heroCounter: "0 B",
+                heroHeadline: "原图不出手机",
+                signalLabel: "仅发文字摘要 · 原图零上传",
+                signalIcon: "checkmark.shield.fill",
+                signalTone: .verifiedOffline,
+                liveStatusNote: "\(host) · 仅发 \(count) 条描述（\(kb)）",
+                showsRemoteDisclosureInDetails: true,
+                pillars: corePillars
+            )
+        case .localPreflight:
+            if hasPendingRemotePrompt {
+                return FolioPrivacySealPresentation(
+                    heroCounter: "0 B",
+                    heroHeadline: "原图不出手机",
+                    signalLabel: "待确认 · 尚未发送",
+                    signalIcon: "checkmark.shield",
+                    signalTone: .pendingRemote,
+                    liveStatusNote: nil,
+                    showsRemoteDisclosureInDetails: true,
+                    pillars: corePillars
+                )
+            }
+            let statusNote: String? = frameCount > 60 ? "当前 \(frameCount) 张 · 纯本机离线排版" : nil
+            return FolioPrivacySealPresentation(
+                heroCounter: "0 B",
+                heroHeadline: "原图不出手机",
+                signalLabel: "纯离线暗房 · 断网可用",
+                signalIcon: "checkmark.shield.fill",
+                signalTone: .verifiedOffline,
+                liveStatusNote: statusNote,
+                showsRemoteDisclosureInDetails: isRemoteServerConfigured,
+                pillars: corePillars
+            )
+        }
+    }
+}
+
 #if canImport(UIKit)
 import UIKit
 
@@ -29,7 +178,7 @@ public struct PrivacyAuditSheetView: View {
     @Environment(\.openURL) private var openURL
 
     @State private var activeTab: Tab
-    @State private var showFrameAuditDrawer: Bool = false
+    @State private var showTechnicalDetailsDrawer: Bool = false
     @State private var showCulledDescriptions: Bool = false
     #if DEBUG
     @State private var showAllSerializedFields: Bool = false
@@ -79,6 +228,10 @@ public struct PrivacyAuditSheetView: View {
         1.0 / max(1.0, displayScale)
     }
 
+    private var isRemoteServerConfigured: Bool {
+        !FolioSnapshot.isLoopbackServerURL(store.snapshot.serverBaseURL) && store.serverConnected
+    }
+
     private var preflightPayload: OutboundPrivacyPayload {
         store.buildOutboundPrivacyPayload(
             editorialGoal: pendingRemotePrompt,
@@ -94,14 +247,12 @@ public struct PrivacyAuditSheetView: View {
         VStack(spacing: 0) {
             FolioSheetHeader(
                 title: "隐私与安心",
-                subtitle: "本机离线排版 · 原图 0 字节离机",
-                eyebrow: "FOLIO PRIVACY SEAL",
                 palette: palette,
                 onDismiss: { dismiss() }
             )
 
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 14) {
                     if activeTab == .cullBasket {
                         segmentedBar
                         cullBasketContent
@@ -110,7 +261,7 @@ public struct PrivacyAuditSheetView: View {
                     }
                 }
                 .padding(.horizontal, FolioChromeLayout.horizontalPadding)
-                .padding(.top, 18)
+                .padding(.top, 10)
                 .padding(.bottom, 32)
             }
         }
@@ -121,12 +272,15 @@ public struct PrivacyAuditSheetView: View {
             let configuredURL = store.snapshot.serverBaseURL
             let usesLoopback = FolioSnapshot.isLoopbackServerURL(configuredURL)
             if pendingRemotePrompt != nil {
-                showFrameAuditDrawer = true
+                showTechnicalDetailsDrawer = true
                 if !store.serverConnected || usesLoopback {
                     showDeveloperOptions = true
                 }
             }
             #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--folio-privacy-expand=1") {
+                showTechnicalDetailsDrawer = true
+            }
             if !usesLoopback && !store.serverConnected && !isProbingServer {
                 Task {
                     isProbingServer = true
@@ -134,7 +288,7 @@ public struct PrivacyAuditSheetView: View {
                     store.setServerConnected(ok)
                     isProbingServer = false
                     if !ok {
-                        serverProbeMessage = "未连通 \(store.normalizedServerHost)，请确认手机与 Mac 在同一 Wi-Fi 且已允许本地网络"
+                        serverProbeMessage = "未连通 \(store.normalizedServerHost)，将继续离线运行"
                     }
                 }
             }
@@ -172,127 +326,43 @@ public struct PrivacyAuditSheetView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Tab 1: Privacy Seal Page (Compact Editorial Stamp, Zero Accordion White-Card Stack)
+    // MARK: - Tab 1: Privacy Seal Page (0 B Hero Card + Separate Photo Scan Control + Folded Technical Details)
 
     private var summaryContent: some View {
         let inspection = preflightInspection
         let report = inspection.report
         let hasPendingRequest = pendingRemotePrompt != nil
+        let seal = FolioPrivacySealPresentation.resolve(
+            outboundState: store.outboundState,
+            hasPrivacyViolation: report.hasPrivacyViolation,
+            hasPendingRemotePrompt: hasPendingRequest,
+            isRemoteServerConfigured: isRemoteServerConfigured,
+            frameCount: store.snapshot.frames.count
+        )
 
-        return VStack(alignment: .leading, spacing: 16) {
-            // Unified Editorial Privacy Seal Sheet (combines 0-byte stamp + promises + photo library access status)
-            VStack(alignment: .leading, spacing: 16) {
-                zeroBytesHeroStage(report: report, hasPendingRequest: hasPendingRequest)
+        return VStack(alignment: .leading, spacing: 14) {
+            // 1. Primary Hero Card: Monumental "0 B · 原图不出手机" Darkroom Copper Seal
+            zeroBytesHeroStage(seal: seal)
 
-                if let recController = recommendationController {
-                    Rectangle()
-                        .fill(palette.border.opacity(0.7))
-                        .frame(height: hairline)
-                    photoLibraryRecommendationPrivacyCard(controller: recController)
-                }
-            }
-            .padding(18)
-            .background(palette.surface)
-            .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
-                    .stroke(palette.copperStroke.opacity(0.65), lineWidth: hairline)
-            )
-
+            // 2. Pending remote approval card (only shown when explicitly requesting remote relayout)
             if let prompt = pendingRemotePrompt {
                 pendingRemoteApprovalCard(prompt: prompt, report: report)
             }
 
-            if !store.snapshot.frames.isEmpty {
-                VStack(alignment: .leading, spacing: 0) {
-                    Button {
-                        withAnimation(reduceMotion ? .easeOut(duration: 0.12) : FolioMotion.snap) {
-                            showFrameAuditDrawer.toggle()
-                        }
-                    } label: {
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("当前这组的本地分析摘要")
-                                    .font(FolioType.bodySemibold)
-                                    .foregroundStyle(palette.primaryText)
-                                Text("共 \(report.totalFrameCount) 张 · 原图均未离开手机")
-                                    .font(FolioType.mono)
-                                    .monospacedDigit()
-                                    .foregroundStyle(palette.secondaryText)
-                            }
-                            Spacer(minLength: 6)
-                            Text(showFrameAuditDrawer ? "收起" : "查看")
-                                .font(FolioType.labelSemibold)
-                                .foregroundStyle(palette.copperAccent)
-                            Image(systemName: showFrameAuditDrawer ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(palette.secondaryText)
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 14)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    if showFrameAuditDrawer {
-                        Rectangle().fill(palette.border).frame(height: hairline)
-                        localVsStructuredSection(report: report, encodedData: inspection.data)
-                            .padding(16)
-                    }
-                }
-                .background(palette.surface)
-                .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
-                        .stroke(palette.border, lineWidth: hairline)
-                )
+            // 3. Dedicated compact Photo Library Scan control card (decoupled from privacy manifesto)
+            if let recController = recommendationController {
+                photoLibraryRecommendationPrivacyCard(controller: recController)
             }
+
+            // 4. Single-line collapsible technical basis & current-set audit drawer (folded by default)
+            technicalDetailsAccordion(
+                seal: seal,
+                report: report,
+                encodedData: inspection.data
+            )
 
             #if DEBUG
-            VStack(alignment: .leading, spacing: 0) {
-                Button {
-                    withAnimation(reduceMotion ? .easeOut(duration: 0.12) : FolioMotion.snap) {
-                        showDeveloperOptions.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("开发者调试与安全自检（DEBUG）")
-                                .font(FolioType.labelSemibold)
-                                .foregroundStyle(palette.secondaryText)
-                            Text("仅调试版可见：本机拦截自检与局域网联调")
-                                .font(FolioType.micro)
-                                .foregroundStyle(palette.secondaryText.opacity(0.85))
-                        }
-                        Spacer(minLength: 6)
-                        Image(systemName: showDeveloperOptions ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(palette.secondaryText)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 13)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                if showDeveloperOptions {
-                    Rectangle().fill(palette.border).frame(height: hairline)
-                    VStack(alignment: .leading, spacing: 20) {
-                        isolatedChaosSelfTestSection
-                        if shouldExposeLanServerTools {
-                            Rectangle().fill(palette.border).frame(height: hairline)
-                            advancedServerConnectionSection
-                        }
-                    }
-                    .padding(16)
-                }
-            }
-            .background(palette.surface.opacity(0.68))
-            .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
-                    .stroke(palette.border, lineWidth: hairline)
-            )
+            developerDebugAccordion
             #endif
 
             // Quiet footer version caption — tap 5 times in Release builds to unlock developer LAN debugging.
@@ -300,7 +370,7 @@ public struct PrivacyAuditSheetView: View {
                 Spacer()
                 Text(appVersionFooterLabel)
                     .font(FolioType.mono)
-                    .foregroundStyle(palette.secondaryText.opacity(0.72))
+                    .foregroundStyle(palette.secondaryText.opacity(0.68))
                     .padding(.vertical, 6)
                     .contentShape(Rectangle())
                     .onTapGesture {
@@ -331,123 +401,286 @@ public struct PrivacyAuditSheetView: View {
     private var appVersionFooterLabel: String {
         let shortVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
         let buildVersion = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
-        return "零印 v\(shortVersion) (\(buildVersion)) · 纯本机离线暗房"
+        return "零印 v\(shortVersion) (\(buildVersion)) · 纯离线暗房"
     }
 
-    // MARK: - 0 Bytes Raw Image Editorial Seal (Sharp Monospaced Numeral + Processing Slip Promises)
+    // MARK: - 0 B Darkroom Copper Seal Hero Card (Zero Dense Paragraphs, Visual-First)
 
-    private func zeroBytesHeroStage(report: PrivacyAuditReport, hasPendingRequest: Bool) -> some View {
-        let statusPresentation = resolveStatusPresentation(report: report, hasPendingRequest: hasPendingRequest)
+    private func zeroBytesHeroStage(seal: FolioPrivacySealPresentation) -> some View {
+        let signalColors = resolveSignalColors(for: seal.signalTone)
 
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 7) {
-                        Text("0")
-                            .font(FolioType.displayMono)
-                            .monospacedDigit()
-                            .foregroundStyle(palette.copperAccent)
-                        Text("BYTES · 原图零离机")
-                            .font(FolioType.labelMono)
-                            .tracking(0.6)
-                            .foregroundStyle(palette.primaryText)
-                    }
-                    Text(statusPresentation.detail)
-                        .font(FolioType.label)
-                        .foregroundStyle(palette.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
+        return VStack(alignment: .leading, spacing: 18) {
+            // Top signal row: single crisp offline darkroom signal pill
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(signalColors.dot)
+                        .frame(width: 7, height: 7)
+                    Text(seal.signalLabel)
+                        .font(FolioType.monoSemibold)
+                        .tracking(0.4)
+                        .foregroundStyle(signalColors.text)
+                        .lineLimit(1)
                 }
+                .padding(.horizontal, 10)
+                .frame(height: 26)
+                .background(signalColors.fill)
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(signalColors.stroke, lineWidth: hairline)
+                )
 
                 Spacer(minLength: 6)
 
-                // Editorial verification stamp (crisp plate corners instead of puffy capsule)
-                HStack(spacing: 4) {
-                    Image(systemName: statusPresentation.icon)
-                        .font(.system(size: 11, weight: .semibold))
-                    Text(statusPresentation.shortPill)
-                        .font(FolioType.monoSemibold)
-                        .lineLimit(1)
+                Image(systemName: seal.signalIcon)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(palette.copperAccent)
+            }
+
+            // Monumental 0 B copper numeral + Songti anchor headline
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("0")
+                        .font(FolioType.heroSealMono)
+                        .monospacedDigit()
+                        .foregroundStyle(palette.copperAccent)
+                    Text("B")
+                        .font(FolioType.displayMono)
+                        .foregroundStyle(palette.copperAccent.opacity(0.88))
                 }
-                .foregroundStyle(statusPresentation.tint)
-                .padding(.horizontal, 9)
-                .frame(height: 26)
-                .background(statusPresentation.pillBackground)
-                .clipShape(RoundedRectangle(cornerRadius: FolioRadius.plate + 2, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: FolioRadius.plate + 2, style: .continuous)
-                        .stroke(statusPresentation.pillStroke, lineWidth: hairline)
-                )
+                .lineLimit(1)
+
+                Text(seal.heroHeadline)
+                    .font(FolioType.editorialTitle)
+                    .foregroundStyle(palette.primaryText)
+                    .lineLimit(1)
+
+                if let note = seal.liveStatusNote, !note.isEmpty {
+                    Text(note)
+                        .font(FolioType.label)
+                        .foregroundStyle(palette.secondaryText)
+                        .lineLimit(1)
+                        .padding(.top, 2)
+                }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("原图不离手机，上传原图 0 字节，\(statusPresentation.heading)")
+            .accessibilityLabel("\(seal.heroCounter)，\(seal.heroHeadline)，\(seal.signalLabel)")
 
-            Rectangle().fill(palette.border.opacity(0.75)).frame(height: hairline)
+            // 3 high-breathing-room core promise tiles (Icon + 3-4 char title + 5-6 char note)
+            HStack(spacing: 8) {
+                ForEach(seal.pillars) { pillar in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Image(systemName: pillar.iconName)
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(palette.copperAccent)
+                            .frame(height: 18)
 
-            VStack(alignment: .leading, spacing: 9) {
-                privacyStampLine(
-                    title: "选片、调色与成片全在本机完成",
-                    tag: "无需账号"
-                )
-                privacyStampLine(
-                    title: "永不改动或删除系统相册原片",
-                    tag: recommendationController?.accessStatus.shortBadgeText ?? "未开启"
-                )
-                privacyStampLine(
-                    title: "默认零联网 · 外部排版须逐次确认",
-                    tag: "仅发摘要"
-                )
-                privacyStampLine(
-                    title: LocalAssetStore.backupPolicy.headline,
-                    tag: LocalAssetStore.backupPolicy.shortBadge
-                )
-                Text(LocalAssetStore.backupPolicy.plainLanguageExplanation)
-                    .font(FolioType.micro)
-                    .foregroundStyle(palette.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 20)
-            }
-
-            if let anchor = store.snapshot.narrativeAnchor, !anchor.isEmpty {
-                HStack(spacing: 6) {
-                    Text("CURRENT ISSUE")
-                        .font(FolioType.mono)
-                        .tracking(0.8)
-                        .foregroundStyle(palette.secondaryText)
-                    Text("「\(anchor)」")
-                        .font(FolioType.labelSemibold)
-                        .foregroundStyle(palette.copperAccent)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(pillar.title)
+                                .font(FolioType.labelSemibold)
+                                .foregroundStyle(palette.primaryText)
+                                .lineLimit(1)
+                            Text(pillar.caption)
+                                .font(FolioType.micro)
+                                .foregroundStyle(palette.secondaryText)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.86)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 12)
+                    .background(palette.surface.opacity(palette.isDark ? 0.68 : 0.86))
+                    .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
+                            .stroke(palette.border.opacity(0.65), lineWidth: hairline)
+                    )
                 }
-                .padding(.top, 2)
             }
         }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            ZStack {
+                LinearGradient(
+                    colors: [palette.envelopeInnerSurface, palette.envelopeSurface],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                FolioPaperGrainOverlay(palette: palette)
+            }
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(palette.copperStroke.opacity(palette.isDark ? 0.62 : 0.55), lineWidth: max(0.75, hairline))
+        )
+        .folioPrintShadow(isDark: palette.isDark)
+        .accessibilityIdentifier("privacy_zero_bytes_hero_card")
     }
 
-    private func privacyStampLine(title: String, tag: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text("☑")
-                .font(FolioType.labelMono)
-                .foregroundStyle(palette.copperAccent)
-            Text(title)
-                .font(FolioType.label)
-                .foregroundStyle(palette.primaryText)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            Text(tag)
-                .font(FolioType.mono)
-                .foregroundStyle(palette.secondaryText)
-                .lineLimit(1)
+    private func resolveSignalColors(for tone: FolioPrivacySealPresentation.SignalTone) -> (dot: Color, text: Color, fill: Color, stroke: Color) {
+        switch tone {
+        case .verifiedOffline:
+            return (palette.emeraldDot, palette.emeraldText, palette.emeraldFill, palette.emeraldStroke)
+        case .pendingRemote:
+            return (palette.copperAccent, palette.copperAccent, palette.copperFill, palette.copperStroke)
+        case .blocked:
+            return (palette.dangerText, palette.dangerText, palette.dangerBg, palette.dangerStroke)
         }
     }
 
-    private var dynamicPermissionHeadline: String {
-        guard let controller = recommendationController else {
-            return PhotoRecommendationAccessStatus.notDetermined.shortPrivacyHeadline
+    // MARK: - Collapsible Technical Details & Current-Set Audit Drawer (Folded by Default)
+
+    private func technicalDetailsAccordion(
+        seal: FolioPrivacySealPresentation,
+        report: PrivacyAuditReport,
+        encodedData: Data?
+    ) -> some View {
+        let countSuffix = store.snapshot.frames.isEmpty ? nil : "\(report.totalFrameCount) 张"
+
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(reduceMotion ? .easeOut(duration: 0.12) : FolioMotion.snap) {
+                    showTechnicalDetailsDrawer.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text("离线技术依据与本组明细")
+                        .font(FolioType.labelSemibold)
+                        .foregroundStyle(palette.primaryText)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    if let countSuffix {
+                        Text(countSuffix)
+                            .font(FolioType.mono)
+                            .monospacedDigit()
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                    Image(systemName: showTechnicalDetailsDrawer ? "chevron.up" : "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.secondaryText)
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 48)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("privacy_technical_details_toggle")
+
+            if showTechnicalDetailsDrawer {
+                Rectangle().fill(palette.border).frame(height: hairline)
+
+                VStack(alignment: .leading, spacing: 16) {
+                    // 1. Transparent local working-copy & iCloud backup exclusion boundary
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Text(LocalAssetStore.backupPolicy.headline)
+                                .font(FolioType.labelSemibold)
+                                .foregroundStyle(palette.primaryText)
+                            Spacer(minLength: 4)
+                            Text(LocalAssetStore.backupPolicy.shortBadge)
+                                .font(FolioType.mono)
+                                .foregroundStyle(palette.copperAccent)
+                        }
+                        Text(LocalAssetStore.backupPolicy.plainLanguageExplanation)
+                            .font(FolioType.label)
+                            .foregroundStyle(palette.secondaryText)
+                            .lineSpacing(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    // 2. Honest boundary on network & optional remote relayout (only detailed here, zero clutter on hero)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("离线运行与网络边界")
+                            .font(FolioType.labelSemibold)
+                            .foregroundStyle(palette.primaryText)
+                        Text(
+                            seal.showsRemoteDisclosureInDetails
+                                ? "排版、调色与导出均在手机离线完成；仅当你主动连接外部排版服务并逐次确认时，才会发送不含原图的文字摘要。"
+                                : "当前处于纯离线模式，未连接任何外部服务器；选片、调色、成片与翻书短片均在手机本地完成，原图字节零出站。"
+                        )
+                        .font(FolioType.label)
+                        .foregroundStyle(palette.secondaryText)
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if let anchor = store.snapshot.narrativeAnchor, !anchor.isEmpty {
+                        HStack(spacing: 6) {
+                            Text("当前作品")
+                                .font(FolioType.micro)
+                                .foregroundStyle(palette.secondaryText)
+                            Text("「\(anchor)」")
+                                .font(FolioType.labelSemibold)
+                                .foregroundStyle(palette.copperAccent)
+                        }
+                    }
+
+                    // 3. Per-frame local original vs structured summary audit (when photos exist)
+                    if !store.snapshot.frames.isEmpty {
+                        Rectangle().fill(palette.border).frame(height: hairline)
+                        localVsStructuredSection(report: report, encodedData: encodedData)
+                    }
+                }
+                .padding(16)
+            }
         }
-        if controller.accessStatus.canReadLibrary && !controller.isFeatureEnabled {
-            return "相册读取权限：已暂停自动推荐 · 当前仅看你手动选的照片"
-        }
-        return controller.accessStatus.shortPrivacyHeadline
+        .background(palette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(palette.border, lineWidth: hairline)
+        )
+        .accessibilityIdentifier("privacy_technical_details_card")
     }
+
+    #if DEBUG
+    private var developerDebugAccordion: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(reduceMotion ? .easeOut(duration: 0.12) : FolioMotion.snap) {
+                    showDeveloperOptions.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text("开发者调试与安全自检（DEBUG）")
+                        .font(FolioType.label)
+                        .foregroundStyle(palette.secondaryText)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    Image(systemName: showDeveloperOptions ? "chevron.up" : "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.secondaryText)
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if showDeveloperOptions {
+                Rectangle().fill(palette.border).frame(height: hairline)
+                VStack(alignment: .leading, spacing: 20) {
+                    isolatedChaosSelfTestSection
+                    if shouldExposeLanServerTools {
+                        Rectangle().fill(palette.border).frame(height: hairline)
+                        advancedServerConnectionSection
+                    }
+                }
+                .padding(16)
+            }
+        }
+        .background(palette.surface.opacity(0.68))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(palette.border, lineWidth: hairline)
+        )
+    }
+    #endif
 
     private func photoLibraryRecommendationPrivacyCard(controller: PhotoLibraryRecommendationController) -> some View {
         RecommendationPrivacyStatusCardView(
@@ -465,108 +698,6 @@ public struct PrivacyAuditSheetView: View {
                 }
             }
         )
-    }
-
-    private struct StatusPresentation {
-        let heading: String
-        let shortPill: String
-        let detail: String
-        let icon: String
-        let tint: Color
-        let pillBackground: Color
-        let pillStroke: Color
-    }
-
-    private func resolveStatusPresentation(report: PrivacyAuditReport, hasPendingRequest: Bool) -> StatusPresentation {
-        if store.snapshot.frames.isEmpty {
-            return StatusPresentation(
-                heading: "本机运行 · 尚未联网",
-                shortPill: "离线中",
-                detail: "尚未选择照片，全部流程均在手机本地待命",
-                icon: "checkmark.shield",
-                tint: palette.emeraldText,
-                pillBackground: palette.emeraldFill,
-                pillStroke: palette.emeraldStroke
-            )
-        }
-        if report.hasPrivacyViolation {
-            return StatusPresentation(
-                heading: "已拦下发送",
-                shortPill: "已拦截",
-                detail: "检测到不合规内容，已自动停止发送",
-                icon: "exclamationmark.shield.fill",
-                tint: palette.dangerText,
-                pillBackground: palette.dangerBg,
-                pillStroke: palette.dangerStroke
-            )
-        }
-        if store.snapshot.frames.count > 60 {
-            return StatusPresentation(
-                heading: "仅在本机排版",
-                shortPill: "本机模式",
-                detail: "当前 \(store.snapshot.frames.count) 张，全部在手机内离线完成",
-                icon: "checkmark.shield",
-                tint: palette.copperAccent,
-                pillBackground: palette.copperFill,
-                pillStroke: palette.copperStroke
-            )
-        }
-        switch store.outboundState {
-        case .localPreflight:
-            let label = hasPendingRequest ? "待确认 · 尚未发送" : "本机运行 · 尚未联网"
-            let sizeLine = "当前 \(report.totalFrameCount) 张照片均在手机内离线排版"
-            return StatusPresentation(
-                heading: label,
-                shortPill: hasPendingRequest ? "待确认" : "纯离线",
-                detail: sizeLine,
-                icon: "checkmark.shield",
-                tint: hasPendingRequest ? palette.copperAccent : palette.emeraldText,
-                pillBackground: hasPendingRequest ? palette.copperFill : palette.emeraldFill,
-                pillStroke: hasPendingRequest ? palette.copperStroke : palette.emeraldStroke
-            )
-        case .blocked(let reasons):
-            return StatusPresentation(
-                heading: "已拦下发送",
-                shortPill: "已拦截",
-                detail: reasons.first ?? "未通过安全检查",
-                icon: "xmark.shield.fill",
-                tint: palette.dangerText,
-                pillBackground: palette.dangerBg,
-                pillStroke: palette.dangerStroke
-            )
-        case .sending(let host):
-            return StatusPresentation(
-                heading: "正在发送文字信息…",
-                shortPill: "发送中",
-                detail: "目标地址：\(host)",
-                icon: "arrow.up.circle",
-                tint: palette.copperAccent,
-                pillBackground: palette.copperFill,
-                pillStroke: palette.copperStroke
-            )
-        case .unconfirmedTimeout(let host, let reason):
-            return StatusPresentation(
-                heading: "未收到响应",
-                shortPill: "未连通",
-                detail: "\(host) · \(reason)",
-                icon: "clock.badge.exclamationmark",
-                tint: palette.copperAccent,
-                pillBackground: palette.copperFill,
-                pillStroke: palette.copperStroke
-            )
-        case .serverConfirmed(let host, let sentBytes, let frameCount, let at):
-            let kb = sentBytes < 1024 ? "\(sentBytes) 字节" : String(format: "%.2f KB", Double(sentBytes) / 1024.0)
-            let timeStr = at.formatted(date: .omitted, time: .shortened)
-            return StatusPresentation(
-                heading: "服务已响应 · \(timeStr)",
-                shortPill: "仅发文字",
-                detail: "\(host) · 仅发 \(frameCount) 条文字说明 \(kb)",
-                icon: "checkmark.shield.fill",
-                tint: palette.emeraldText,
-                pillBackground: palette.emeraldFill,
-                pillStroke: palette.emeraldStroke
-            )
-        }
     }
 
     // MARK: - Pending Remote Send Approval Card (Single-Use SHA-256 Byte-Bound ConsentGrant)
@@ -891,10 +1022,11 @@ public struct PrivacyAuditSheetView: View {
         let eligible = store.snapshot.eligibleFrames
 
         return VStack(alignment: .leading, spacing: 16) {
-            Text("重复、有点糊或截图类的照片会先放在这里，每张都写明了原因，随时可以一键放回。")
-                .font(FolioFonts.secondary())
+            Text("重复、偏糊或截图照片会暂存于此，随时可一键放回。")
+                .font(FolioType.label)
                 .foregroundStyle(palette.secondaryText)
-                .lineSpacing(3)
+                .lineLimit(1)
+                .minimumScaleFactor(0.90)
 
             if culled.isEmpty {
                 VStack(spacing: 10) {

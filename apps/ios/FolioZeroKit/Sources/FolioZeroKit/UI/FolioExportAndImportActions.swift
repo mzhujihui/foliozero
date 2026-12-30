@@ -1795,6 +1795,18 @@ extension FolioZeroRootView {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                     showRecommendationExplainerSheet = true
                 }
+            } else if arg == "--folio-sheet=honest-sample" {
+                if let sample = FolioHonestFirstLaunchSample.flagshipSamples.first {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        activeHonestSampleUsesNativeZoom = false
+                        activeHonestSample = sample
+                    }
+                }
+            } else if arg == "--folio-sheet=custom-compose" {
+                if store.isViewingEmptyLanding { store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    showCustomComposeSheet = true
+                }
             } else if arg == "--folio-streaming-preview=1" {
                 let sampleTokens = [
                     "asset://kyoto_citywalk_01/museum_concrete_sky",

@@ -125,13 +125,15 @@ public struct HonestFlagshipSampleDetailView: View {
                         .font(FolioType.label)
                         .foregroundStyle(palette.secondaryText)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.88)
 
                     Text(FolioHonestFirstLaunchSample.photoCountRuleHint)
                         .font(FolioType.micro)
                         .foregroundStyle(palette.copperAccent)
-                        .multilineTextAlignment(.center)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.86)
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
+                        .frame(height: 28)
                         .background(palette.copperFill)
                         .clipShape(Capsule())
 
@@ -143,7 +145,7 @@ public struct HonestFlagshipSampleDetailView: View {
                         HStack(spacing: 7) {
                             Image(systemName: "photo.on.rectangle.angled")
                                 .font(.system(size: 14, weight: .semibold))
-                            Text("用「\(sample.styleTag)」冲我的照片")
+                            Text("用「\(sample.styleTag)」排我的照片")
                                 .font(FolioType.bodySemibold)
                         }
                         .frame(maxWidth: .infinity, minHeight: 50)

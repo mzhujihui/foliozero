@@ -1293,16 +1293,16 @@ extension FolioZeroRootView {
 
     var customComposePromptSheet: some View {
         let inspirationChips: [String] = [
-            "暗房黑刊 · 极简竖排标题",
+            "暗房黑刊 · 极简竖排",
             "素棉日刊 · 大留白单页",
-            "银盐宽幅 · 宽银幕分镜",
-            "素棉日刊 · 暖棉纸编排",
+            "日光画报 · 明朗清透",
+            "银盐宽幅 · 电影分镜",
         ]
         let hasCustomComposeDraft = !customComposePromptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(spacing: 0) {
             FolioSheetHeader(
                 title: "自由构图重排",
-                subtitle: "写下想要的氛围，保留已钉住的主角",
+                subtitle: "保留已钉主角 · 其余自动重排",
                 palette: palette,
                 onDismiss: {
                     if hasCustomComposeDraft {
@@ -1315,7 +1315,7 @@ extension FolioZeroRootView {
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 16) {
-                    TextField("描述想要的画面感觉（留空则自动读图编排）", text: $customComposePromptDraft)
+                    TextField("写下想要的氛围（留空则自动重排）", text: $customComposePromptDraft)
                         .font(FolioType.body)
                         .foregroundStyle(palette.primaryText)
                         .padding(.horizontal, 14)
@@ -1475,7 +1475,7 @@ extension FolioZeroRootView {
                         }
                     }
 
-                    TextField("标题（选填，不填按拍摄时间命名）", text: $draftAnchor)
+                    TextField("标题（选填，留空按拍摄日期命名）", text: $draftAnchor)
                         .font(FolioType.body)
                         .foregroundStyle(palette.primaryText)
                         .padding(.horizontal, 14)

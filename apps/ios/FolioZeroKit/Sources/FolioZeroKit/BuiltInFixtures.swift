@@ -831,7 +831,7 @@ public struct FolioHonestFirstLaunchSample: Identifiable, Sendable, Equatable {
     public let customTitle: String
 
     /// Unified photo count rule surfaced before entering the system photo picker.
-    public static let photoCountRuleHint: String = "选 1–4 张做单页海报，5 张起自动编排多页画刊"
+    public static let photoCountRuleHint: String = "1–4 张单页画报 · 5 张起多页画刊"
     public static let photoCountRuleFootnote: String = "以可用清晰照片为准 · 原图不出手机"
 
     /// The 4 proprietary FolioZero editions shown on the First-Launch Bookshelf:
@@ -842,7 +842,7 @@ public struct FolioHonestFirstLaunchSample: Identifiable, Sendable, Equatable {
             stylePack: .warmCotton,
             title: "午后杉木",
             styleTag: "素棉日刊",
-            subtitle: "暖棉纸压纹 · 呼吸留白 · 清负 01",
+            subtitle: "暖棉纸肌理 · 呼吸留白 · 清透日间影调",
             demoKind: .kyotoFullWalk,
             sampleFrameTokens: [
                 BuiltInFixtures.heroToken,
@@ -856,7 +856,7 @@ public struct FolioHonestFirstLaunchSample: Identifiable, Sendable, Equatable {
             stylePack: .daylightPress,
             title: "白川日光",
             styleTag: "日光画报",
-            subtitle: "白瓷画报纸 · 自然清透显影 · 现代衬线编目",
+            subtitle: "白瓷画报纸 · 自然清透 · 现代衬线大标",
             demoKind: .kyotoFullWalk,
             sampleFrameTokens: [
                 BuiltInFixtures.portraitToken,
@@ -870,7 +870,7 @@ public struct FolioHonestFirstLaunchSample: Identifiable, Sendable, Equatable {
             stylePack: .darkroomNoir,
             title: "清水与斜阳",
             styleTag: "暗房黑刊",
-            subtitle: "深炭雾面纸 · 显影铜编目 · 暖肤 02",
+            subtitle: "深炭雾面纸 · 暖铜编目 · 柔和暖调肤色",
             demoKind: .concreteAndSun,
             sampleFrameTokens: [
                 BuiltInFixtures.archToken,
@@ -884,7 +884,7 @@ public struct FolioHonestFirstLaunchSample: Identifiable, Sendable, Equatable {
             stylePack: .silverScope,
             title: "雨夜电车",
             styleTag: "银盐宽幅",
-            subtitle: "2.35:1 宽银幕 · 电影字幕 · 银盐 03",
+            subtitle: "2.35:1 宽银幕 · 电影字幕 · 银盐夜色",
             demoKind: .rainyNightCinema,
             sampleFrameTokens: [
                 BuiltInFixtures.nightToken,

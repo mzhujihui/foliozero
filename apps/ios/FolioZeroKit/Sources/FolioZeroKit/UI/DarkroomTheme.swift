@@ -172,6 +172,7 @@ public enum FolioMotion {
 /// 2. Restrained Sans: interface controls and concise labels
 /// 3. Sharp Monospaced Numerals: all counters, page indices, film edge codes & readouts (zero SF Pro Rounded)
 public enum FolioType {
+    public static let heroSealSize: CGFloat = 52
     public static let displaySize: CGFloat = 34
     public static let titleSize: CGFloat = 20
     public static let bodySize: CGFloat = 15
@@ -297,6 +298,16 @@ public enum FolioType {
         }
         #endif
         return .system(.footnote, design: .monospaced, weight: .semibold)
+    }
+
+    /// Monumental sharp monospaced numeral for the 0 B darkroom privacy seal hero.
+    public static var heroSealMono: Font {
+        #if canImport(UIKit)
+        if let name = resolvedSharpMonoBoldName {
+            return .custom(name, size: heroSealSize, relativeTo: .largeTitle)
+        }
+        #endif
+        return .system(size: heroSealSize, weight: .bold, design: .monospaced)
     }
 
     /// Sharp monospaced hero numeral (e.g. privacy seal `0` bytes — strictly replaces SF Pro Rounded).

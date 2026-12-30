@@ -54,7 +54,7 @@ public struct UnselectedPoolSheetView: View {
         VStack(spacing: 0) {
             FolioSheetHeader(
                 title: "备选照片",
-                subtitle: "随时换进画布，原图永不改动",
+                subtitle: "轻点即可换入当前作品",
                 palette: palette,
                 onDismiss: { dismiss() }
             )
@@ -82,18 +82,20 @@ public struct UnselectedPoolSheetView: View {
                                     .tracking(FolioType.microTracking)
                                     .foregroundStyle(palette.secondaryText)
                                 Spacer()
-                                Text(String(format: "%02d 张", overflowEligible.count))
+                                Text("已用 \(activeGridTokens.count) · 可换 \(overflowEligible.count)")
                                     .font(FolioType.mono)
                                     .monospacedDigit()
                                     .foregroundStyle(palette.secondaryText)
                             }
                             Text(
                                 store.snapshot.publishMode == .xiaohongshuCarousel
-                                    ? "本刊用了 \(activeGridTokens.count) 张，另有 \(overflowEligible.count) 张可换；轻点下方可换入封面，或在画布点选某格原地替换。"
-                                    : "当前用了 \(activeGridTokens.count) 张，另有 \(overflowEligible.count) 张可换；轻点下方可换入主图，或在画布点选某格原地替换。"
+                                    ? "轻点换入封面，或在画布点选某格替换"
+                                    : "轻点换入主图，或在画布点选某格替换"
                             )
-                                .font(FolioType.label)
-                                .foregroundStyle(palette.secondaryText)
+                            .font(FolioType.label)
+                            .foregroundStyle(palette.secondaryText)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.90)
 
                             photoGrid(frames: overflowEligible, isCulledSection: false)
                         }
@@ -117,11 +119,15 @@ public struct UnselectedPoolSheetView: View {
                         }
                     }
 
-                    Text("所有原图都安安静静留在你的相册里，不会修改或删除任何一张。")
-                        .font(FolioType.label)
-                        .foregroundStyle(palette.secondaryText)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.top, 8)
+                    HStack(spacing: 5) {
+                        Image(systemName: "checkmark.shield")
+                            .font(.system(size: 11, weight: .medium))
+                        Text("相册原图始终保留，永不修改或删除")
+                            .font(FolioType.micro)
+                    }
+                    .foregroundStyle(palette.secondaryText)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.top, 6)
                 }
                 .padding(.horizontal, FolioChromeLayout.horizontalPadding)
                 .padding(.top, 18)
@@ -268,8 +274,7 @@ public struct ProjectsLibrarySheetView: View {
         VStack(spacing: 0) {
             FolioSheetHeader(
                 title: "我的作品",
-                subtitle: "轻点切换草稿 · 原图始终留在系统相册",
-                eyebrow: "FOLIO ARCHIVE",
+                subtitle: "轻点切换 · 本机离线保存",
                 palette: palette,
                 onDismiss: { dismiss() }
             )
@@ -344,10 +349,11 @@ public struct ProjectsLibrarySheetView: View {
                                 Text("还没有保存的作品")
                                     .font(FolioType.bodySemibold)
                                     .foregroundStyle(palette.primaryText)
-                                Text("点上面的「新建一组」，挑几张最近喜欢的照片就行。")
+                                Text("点上方「新建一组」，挑几张照片即可开始")
                                     .font(FolioType.label)
                                     .foregroundStyle(palette.secondaryText)
-                                    .multilineTextAlignment(.center)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.90)
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 28)
@@ -400,9 +406,10 @@ public struct ProjectsLibrarySheetView: View {
                                             .foregroundStyle(palette.copperAccent)
                                             .clipShape(Capsule())
                                     }
-                                    Text("12 张样片 · 随便试试效果，不会动你的照片")
+                                    Text("12 张样片 · 随时试玩，不动相册")
                                         .font(FolioType.label)
                                         .foregroundStyle(palette.secondaryText)
+                                        .lineLimit(1)
                                 }
 
                                 Spacer()
@@ -462,7 +469,7 @@ public struct ProjectsLibrarySheetView: View {
                 }
             }
         } message: {
-            Text("只会移除零印里的排版草稿，手机系统相册里的原图完全不受影响。")
+            Text("仅移除零印草稿，系统相册原图不受影响。")
         }
     }
 

@@ -2654,7 +2654,7 @@ public struct FolioMoreLayoutsSheet: View {
                                 .tracking(FolioType.microTracking)
                                 .foregroundStyle(palette.secondaryText)
                             Spacer()
-                            Text(String(format: "%02d LAYOUTS", longTailLayouts.count))
+                            Text("共 \(longTailLayouts.count) 款")
                                 .font(FolioType.mono)
                                 .monospacedDigit()
                                 .foregroundStyle(palette.secondaryText)

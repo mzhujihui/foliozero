@@ -240,9 +240,9 @@ struct Folio35mmFilmTongueEntryView: View {
 
     init(
         palette: DarkroomPalette,
-        headline: String = "开启本机相册扫描，自动挑最近一卷",
-        edgeLeftCode: String = "FOLIO 400 · 自动选卷",
-        edgeRightCode: String = "AUTO ROLL",
+        headline: String = "开启本机相册扫描，自动挑最近一组",
+        edgeLeftCode: String = "AUTO PICK · 本机挑片",
+        edgeRightCode: String = "0 B 离机",
         onTap: @escaping () -> Void
     ) {
         self.palette = palette
@@ -465,7 +465,7 @@ struct Folio35mmRollCardView: View {
 
                 Spacer(minLength: 4)
 
-                Text("进台 ›")
+                Text("打开 ›")
                     .font(FolioType.mono)
                     .foregroundStyle(palette.studioCopperInk.opacity(0.86))
                     .lineLimit(1)
@@ -489,8 +489,8 @@ struct Folio35mmRollCardView: View {
             onTap()
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("待拆封照片卷 \(card.title)，\(edgeCode)")
-        .accessibilityHint("轻点进入版面")
+        .accessibilityLabel("推荐照片组 \(card.title)，\(edgeCode)")
+        .accessibilityHint("轻点打开排版")
     }
 }
 
@@ -507,7 +507,7 @@ struct RecommendationOptInBannerCard: View {
     var body: some View {
         Folio35mmFilmTongueEntryView(
             palette: palette,
-            headline: "开启本机相册扫描，自动挑最近一卷",
+            headline: "开启本机相册扫描，自动挑最近一组",
             onTap: onTapAction
         )
     }
@@ -539,17 +539,17 @@ struct RecommendationConsentExplainerSheet: View {
                 VStack(alignment: .leading, spacing: 14) {
                     // Eyebrow kicker + quiet frameless close button
                     HStack(alignment: .center, spacing: 8) {
-                        Text("FOLIO 400 · 取片袋")
+                        Text("AUTO PICK · 本机自动挑片")
                             .font(FolioType.monoSemibold)
-                            .tracking(1.3)
+                            .tracking(1.0)
                             .foregroundStyle(palette.copperAccent)
                             .lineLimit(1)
 
                         Spacer(minLength: 4)
 
-                        Text("0 BYTES")
+                        Text("0 B 离机")
                             .font(FolioType.mono)
-                            .tracking(1.0)
+                            .tracking(0.6)
                             .foregroundStyle(palette.copperAccent.opacity(0.85))
                             .lineLimit(1)
 
@@ -567,17 +567,18 @@ struct RecommendationConsentExplainerSheet: View {
                         .accessibilityIdentifier("folio_sheet_close_button")
                     }
 
-                    // Songti editorial headline + concise lead
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("替你找出还没成刊的照片卷")
+                    // Songti editorial headline + concise 1-line lead
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("自动挑出最近拍好的一组")
                             .font(FolioType.editorialTitle)
                             .foregroundStyle(palette.primaryText)
                             .fixedSize(horizontal: false, vertical: true)
 
-                        Text("按时间与场景自动整理成卷，点一卷直接进版面")
+                        Text("按时间与场景整理好，点开就能直接排版")
                             .font(FolioType.label)
                             .foregroundStyle(palette.secondaryText)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.90)
                     }
 
                     // Tangible 35mm preview strip with sprockets & copper edge code
@@ -587,21 +588,21 @@ struct RecommendationConsentExplainerSheet: View {
                         rightCode: "06 EXP"
                     )
 
-                    // Processing-slip monospaced checklist (3 crisp lines, zero circle icons, zero nested white card)
-                    VStack(spacing: 8) {
+                    // Processing-slip monospaced checklist (3 crisp lines, high breathing room)
+                    VStack(spacing: 10) {
                         Rectangle()
-                            .fill(palette.copperStroke.opacity(0.65))
+                            .fill(palette.copperStroke.opacity(0.55))
                             .frame(height: hairline)
 
                         slipCheckRow(left: "仅打开时整理", right: "无后台扫描")
-                        slipCheckRow(left: "原图 0 字节离机", right: "不改动相册")
+                        slipCheckRow(left: "原图不出手机", right: "不改动相册")
                         slipCheckRow(left: "随时一键停用", right: "作品不受影响")
 
                         Rectangle()
-                            .fill(palette.copperStroke.opacity(0.65))
+                            .fill(palette.copperStroke.opacity(0.55))
                             .frame(height: hairline)
                     }
-                    .padding(.vertical, 2)
+                    .padding(.vertical, 4)
 
                     // Full-width shutter CTA + minimal secondary text link
                     VStack(spacing: 6) {
@@ -609,7 +610,7 @@ struct RecommendationConsentExplainerSheet: View {
                             dismiss()
                             onConfirmAuthorize()
                         } label: {
-                            Text("允许读取相册 · 开始找卷")
+                            Text("开启本机相册扫描")
                                 .font(FolioType.bodySemibold)
                                 .frame(maxWidth: .infinity, minHeight: 50)
                                 .background(palette.primaryButtonBg)
@@ -702,8 +703,8 @@ struct RecommendedAlbumCarouselSection: View {
             HStack(spacing: 8) {
                 Text(
                     controller.accessStatus == .limited
-                        ? "仅看允许的照片 · \(controller.cards.count) 卷"
-                        : (controller.cards.isEmpty ? "最近胶卷" : "最近 · \(controller.cards.count) 卷待拆封")
+                        ? "仅看允许的照片 · \(controller.cards.count) 组"
+                        : (controller.cards.isEmpty ? "最近好照片" : "最近 · \(controller.cards.count) 组可排版")
                 )
                 .font(FolioType.monoSemibold)
                 .tracking(0.8)
@@ -736,7 +737,7 @@ struct RecommendedAlbumCarouselSection: View {
                             .frame(width: 30, height: 30)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("刷新待拆封照片卷")
+                    .accessibilityLabel("刷新最近推荐")
                 }
             }
             .padding(.horizontal, horizontalMargin)
@@ -840,7 +841,7 @@ struct InlineZeroPermissionPickerSheet: View {
         VStack(spacing: 0) {
             FolioSheetHeader(
                 title: createNewProject ? "挑几张照片" : "再加几张照片",
-                subtitle: "只看你亲手挑出的照片，自动跳过截图",
+                subtitle: "只读你选的照片 · 自动跳过截图",
                 palette: palette,
                 onDismiss: {
                     if selection.isEmpty {
@@ -874,7 +875,7 @@ struct InlineZeroPermissionPickerSheet: View {
                     Text(selection.isEmpty ? "点选 2–36 张照片" : "已选 \(selection.count) 张")
                         .font(FolioType.bodySemibold)
                         .foregroundStyle(palette.primaryText)
-                    Text("原图稳稳留在你手机里，选好马上成刊")
+                    Text("原图不出手机 · 选好即排版")
                         .font(FolioType.micro)
                         .foregroundStyle(palette.secondaryText)
                 }
@@ -1061,87 +1062,94 @@ struct RecommendationPrivacyStatusCardView: View {
     private var statusDetailText: String {
         switch controller.accessStatus {
         case .notDetermined:
-            return "目前没有申请相册读取权限。开启后只在打开 App 时在手机里翻看近期照片，绝不会后台扫描。"
+            return "仅打开时在本机找卷，绝不后台扫描"
         case .limited:
-            if controller.isFeatureEnabled {
-                return "目前只在你允许的这几张照片里帮你整理，随时可以增减范围，不用开放整个相册。"
-            }
-            return "目前是部分照片授权，自动推荐已关掉，临时预览缓存也已清空。"
+            return controller.isFeatureEnabled
+                ? "仅整理你允许的几张，随时可增减"
+                : "已暂停自动找卷，临时缓存已清空"
         case .authorized:
-            if controller.isFeatureEnabled {
-                return "正在手机里帮你整理最近一起拍的好照片，原图和相册记录都不会上传。"
-            }
-            return "自动推荐已关掉，临时预览缓存已清空；你已经做好的作品不会受影响。"
+            return controller.isFeatureEnabled
+                ? "仅在本机整理近期照片，原图零上传"
+                : "已暂停自动找卷，已有作品不受影响"
         case .denied:
-            return "目前没有开启相册读取权限。你随时可以直接手动挑图，也可以去系统设置里打开。"
+            return "未开启权限，随时可直接手动挑图"
         case .restricted:
-            return "系统限制读取相册，不过你随时可以直接手动挑图，正常整理和保存。"
+            return "系统受限，随时可直接手动挑图"
         }
     }
 
     var body: some View {
+        let isActive = controller.isFeatureEnabled && controller.accessStatus.canReadLibrary
+
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Text("最近胶卷与相册读取")
+                Image(systemName: "film.stack")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(palette.copperAccent)
+                Text("本机相册扫描")
                     .font(FolioType.bodySemibold)
                     .foregroundStyle(palette.primaryText)
                 Spacer(minLength: 4)
                 Text(statusBadgeText)
                     .font(FolioType.monoSemibold)
-                    .foregroundStyle(controller.isFeatureEnabled && controller.accessStatus.canReadLibrary ? palette.emeraldText : palette.secondaryText)
+                    .foregroundStyle(isActive ? palette.emeraldText : palette.secondaryText)
+                    .padding(.horizontal, 8)
+                    .frame(height: 22)
+                    .background(isActive ? palette.emeraldFill : palette.ghostButtonBg)
+                    .clipShape(Capsule())
             }
 
             Text(statusDetailText)
                 .font(FolioType.label)
                 .foregroundStyle(palette.secondaryText)
-                .lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(1)
+                .minimumScaleFactor(0.88)
 
             if let actionBanner {
                 Text(actionBanner)
-                    .font(FolioType.label)
+                    .font(FolioType.micro)
                     .foregroundStyle(palette.emeraldText)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(palette.emeraldFill)
                     .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
             }
 
-            // Action row tailored to exact authorization & toggle state
-            VStack(spacing: 8) {
-                if controller.accessStatus == .notDetermined {
-                    Button {
-                        onRequestEnableRecommendation()
-                    } label: {
-                        Text("开启本机相册扫描")
-                            .font(FolioType.labelSemibold)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(palette.primaryButtonBg)
-                            .foregroundStyle(palette.primaryButtonFg)
-                            .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                } else if controller.accessStatus == .denied {
-                    Button {
-                        onOpenSettings()
-                    } label: {
-                        Text("去系统设置开启相册读取")
-                            .font(FolioType.labelSemibold)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(palette.ghostButtonBg)
-                            .foregroundStyle(palette.primaryText)
-                            .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                } else if controller.accessStatus.canReadLibrary {
+            // Compact action controls tailored to exact authorization & toggle state
+            if controller.accessStatus == .notDetermined {
+                Button {
+                    onRequestEnableRecommendation()
+                } label: {
+                    Text("开启本机相册扫描")
+                        .font(FolioType.labelSemibold)
+                        .frame(maxWidth: .infinity, minHeight: 42)
+                        .background(palette.primaryButtonBg)
+                        .foregroundStyle(palette.primaryButtonFg)
+                        .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            } else if controller.accessStatus == .denied {
+                Button {
+                    onOpenSettings()
+                } label: {
+                    Text("去系统设置开启")
+                        .font(FolioType.labelSemibold)
+                        .frame(maxWidth: .infinity, minHeight: 42)
+                        .background(palette.ghostButtonBg)
+                        .foregroundStyle(palette.primaryText)
+                        .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            } else if controller.accessStatus.canReadLibrary {
+                HStack(spacing: 8) {
                     if controller.accessStatus == .limited {
                         Button {
                             controller.presentLimitedLibraryPicker()
                         } label: {
                             Text("管理可见照片")
                                 .font(FolioType.labelSemibold)
-                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .frame(maxWidth: .infinity, minHeight: 42)
                                 .background(palette.ghostButtonBg)
                                 .foregroundStyle(palette.primaryText)
                                 .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
@@ -1152,11 +1160,11 @@ struct RecommendationPrivacyStatusCardView: View {
                     if controller.isFeatureEnabled {
                         Button {
                             controller.stopRecommendationsAndClearCache()
-                            actionBanner = "已停用自动推荐并清空临时缓存，已做好的作品不受影响。"
+                            actionBanner = "已暂停自动扫描并清空临时缓存，已有作品不受影响"
                         } label: {
-                            Text("停止自动找卷并清除缓存")
+                            Text(controller.accessStatus == .limited ? "暂停并清缓存" : "暂停扫描并清缓存")
                                 .font(FolioType.labelSemibold)
-                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .frame(maxWidth: .infinity, minHeight: 42)
                                 .background(palette.dangerBg)
                                 .foregroundStyle(palette.dangerText)
                                 .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
@@ -1171,9 +1179,9 @@ struct RecommendationPrivacyStatusCardView: View {
                             actionBanner = nil
                             controller.enableRecommendationsIfAuthorized()
                         } label: {
-                            Text("重新开启本机相册扫描")
+                            Text("重新开启扫描")
                                 .font(FolioType.labelSemibold)
-                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .frame(maxWidth: .infinity, minHeight: 42)
                                 .background(palette.primaryButtonBg)
                                 .foregroundStyle(palette.primaryButtonFg)
                                 .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
@@ -1183,7 +1191,14 @@ struct RecommendationPrivacyStatusCardView: View {
                 }
             }
         }
-        .padding(.vertical, 4)
+        .padding(16)
+        .background(palette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(palette.border, lineWidth: hairline)
+        )
+        .accessibilityIdentifier("privacy_photo_scan_card")
     }
 }
 #endif
