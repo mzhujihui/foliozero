@@ -1545,14 +1545,14 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         }
 
         public var isCleanForCutout: Bool {
-            coverage >= 0.045 && coverage <= 0.88 && haloRisk <= 0.45
+            coverage >= 0.045 && coverage <= 0.88 && haloRisk <= 0.42
         }
 
         /// Phase 2A strict gate for On-Device Subject Relight:
-        /// balanced subject proportion (`8%–78%`) and `haloRisk <= 0.45` so relight never creates sticker halos
+        /// balanced subject proportion (`8%–78%`) and `haloRisk <= 0.42` so relight never creates sticker halos
         /// or darkens an already full-frame close-up.
         public var isEligibleForSubjectRelight: Bool {
-            coverage >= 0.08 && coverage <= 0.78 && haloRisk <= 0.45
+            coverage >= 0.08 && coverage <= 0.78 && haloRisk <= 0.42
         }
     }
 
@@ -2184,34 +2184,45 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         )
     }
 
-    /// Measures exact foreground-alpha occlusion fraction (`0.0...1.0`) over a title bounding box in canvas coordinates.
-    /// Maps `titleBoxInCanvas` back through the photo's exact cover-crop transform into the segmentation `mask`
-    /// so depth-matte placement can enforce the strict `4%–22%` readable 2.5D overlap window.
-    public static func measureForegroundAlphaOcclusion(
+    public struct ForegroundOcclusionMetrics: Sendable, Equatable {
+        public let overallOcclusion: Double
+        public let maxCharacterOcclusion: Double
+        public let characterOcclusions: [Double]
+
+        public init(
+            overallOcclusion: Double,
+            maxCharacterOcclusion: Double,
+            characterOcclusions: [Double]
+        ) {
+            self.overallOcclusion = overallOcclusion
+            self.maxCharacterOcclusion = maxCharacterOcclusion
+            self.characterOcclusions = characterOcclusions
+        }
+    }
+
+    /// Measures exact foreground-alpha occlusion fraction (`0.0...1.0`) both across the whole title box
+    /// and per character cell (`N` equal horizontal slices across `titleBoxInCanvas`), guarding against
+    /// any single glyph being covered >36% and becoming illegible.
+    public static func measureForegroundAlphaOcclusionMetrics(
         mask: CGImage,
         sourcePixelSize: CGSize,
         cropRect: CGRect,
         photoWindowRect: CGRect,
-        titleBoxInCanvas: CGRect
-    ) -> Double {
+        titleBoxInCanvas: CGRect,
+        characterCount: Int
+    ) -> ForegroundOcclusionMetrics {
         let inter = titleBoxInCanvas.intersection(photoWindowRect)
-        guard !inter.isNull, inter.width >= 2, inter.height >= 2 else { return 0.0 }
+        guard !inter.isNull, inter.width >= 2, inter.height >= 2 else {
+            return ForegroundOcclusionMetrics(overallOcclusion: 0.0, maxCharacterOcclusion: 0.0, characterOcclusions: [])
+        }
         guard photoWindowRect.width >= 1, cropRect.width >= 1,
-              sourcePixelSize.width >= 1, sourcePixelSize.height >= 1
-        else { return 0.0 }
+              sourcePixelSize.width >= 1, sourcePixelSize.height >= 1,
+              titleBoxInCanvas.width >= 2, titleBoxInCanvas.height >= 2
+        else {
+            return ForegroundOcclusionMetrics(overallOcclusion: 0.0, maxCharacterOcclusion: 0.0, characterOcclusions: [])
+        }
 
         let s = Double(photoWindowRect.width) / Double(cropRect.width)
-        let srcX0 = Double(cropRect.minX) + Double(inter.minX - photoWindowRect.minX) / s
-        let srcY0 = Double(cropRect.minY) + Double(inter.minY - photoWindowRect.minY) / s
-        let srcX1 = Double(cropRect.minX) + Double(inter.maxX - photoWindowRect.minX) / s
-        let srcY1 = Double(cropRect.minY) + Double(inter.maxY - photoWindowRect.minY) / s
-
-        let nx0 = max(0.0, min(1.0, srcX0 / Double(sourcePixelSize.width)))
-        let ny0 = max(0.0, min(1.0, srcY0 / Double(sourcePixelSize.height)))
-        let nx1 = max(nx0, min(1.0, srcX1 / Double(sourcePixelSize.width)))
-        let ny1 = max(ny0, min(1.0, srcY1 / Double(sourcePixelSize.height)))
-        guard nx1 > nx0 + 1e-4, ny1 > ny0 + 1e-4 else { return 0.0 }
-
         let gridW = 128
         let gridH = 128
         let grayCS = CGColorSpaceCreateDeviceGray()
@@ -2225,42 +2236,102 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
             space: grayCS,
             bitmapInfo: CGImageAlphaInfo.none.rawValue
         ) else {
-            return 0.0
+            return ForegroundOcclusionMetrics(overallOcclusion: 0.0, maxCharacterOcclusion: 0.0, characterOcclusions: [])
         }
         mCtx.interpolationQuality = .low
         mCtx.draw(mask, in: CGRect(x: 0, y: 0, width: gridW, height: gridH))
 
-        let x0 = max(0, min(gridW - 1, Int((nx0 * Double(gridW)).rounded(.down))))
-        let x1 = max(x0 + 1, min(gridW, Int((nx1 * Double(gridW)).rounded(.up))))
-        let y0 = max(0, min(gridH - 1, Int((ny0 * Double(gridH)).rounded(.down))))
-        let y1 = max(y0 + 1, min(gridH, Int((ny1 * Double(gridH)).rounded(.up))))
+        func measureBox(_ box: CGRect) -> Double {
+            let subInter = box.intersection(photoWindowRect)
+            guard !subInter.isNull, subInter.width >= 1, subInter.height >= 1 else { return 0.0 }
+            let srcX0 = Double(cropRect.minX) + Double(subInter.minX - photoWindowRect.minX) / s
+            let srcY0 = Double(cropRect.minY) + Double(subInter.minY - photoWindowRect.minY) / s
+            let srcX1 = Double(cropRect.minX) + Double(subInter.maxX - photoWindowRect.minX) / s
+            let srcY1 = Double(cropRect.minY) + Double(subInter.maxY - photoWindowRect.minY) / s
 
-        var covered = 0
-        var total = 0
-        for y in y0..<y1 {
-            let row = y * gridW
-            for x in x0..<x1 {
-                if maskBuf[row + x] >= 96 {
-                    covered += 1
+            let nx0 = max(0.0, min(1.0, srcX0 / Double(sourcePixelSize.width)))
+            let ny0 = max(0.0, min(1.0, srcY0 / Double(sourcePixelSize.height)))
+            let nx1 = max(nx0, min(1.0, srcX1 / Double(sourcePixelSize.width)))
+            let ny1 = max(ny0, min(1.0, srcY1 / Double(sourcePixelSize.height)))
+            guard nx1 > nx0 + 1e-4, ny1 > ny0 + 1e-4 else { return 0.0 }
+
+            let x0 = max(0, min(gridW - 1, Int((nx0 * Double(gridW)).rounded(.down))))
+            let x1 = max(x0 + 1, min(gridW, Int((nx1 * Double(gridW)).rounded(.up))))
+            let y0 = max(0, min(gridH - 1, Int((ny0 * Double(gridH)).rounded(.down))))
+            let y1 = max(y0 + 1, min(gridH, Int((ny1 * Double(gridH)).rounded(.up))))
+
+            var covered = 0
+            var total = 0
+            for y in y0..<y1 {
+                let row = y * gridW
+                for x in x0..<x1 {
+                    if maskBuf[row + x] >= 96 {
+                        covered += 1
+                    }
+                    total += 1
                 }
-                total += 1
             }
+            guard total > 0 else { return 0.0 }
+            let interFrac = Double(subInter.width * subInter.height) / max(1.0, Double(box.width * box.height))
+            return (Double(covered) / Double(total)) * interFrac
         }
-        guard total > 0 else { return 0.0 }
-        let interFracOfTitle = Double(inter.width * inter.height) / max(1.0, Double(titleBoxInCanvas.width * titleBoxInCanvas.height))
-        return (Double(covered) / Double(total)) * interFracOfTitle
+
+        let overall = measureBox(titleBoxInCanvas)
+        let nChars = max(1, min(24, characterCount))
+        let cellW = titleBoxInCanvas.width / CGFloat(nChars)
+        var perChar: [Double] = []
+        perChar.reserveCapacity(nChars)
+        var maxChar = 0.0
+        for idx in 0..<nChars {
+            let cellRect = CGRect(
+                x: titleBoxInCanvas.minX + cellW * CGFloat(idx),
+                y: titleBoxInCanvas.minY,
+                width: cellW,
+                height: titleBoxInCanvas.height
+            )
+            let cOcc = measureBox(cellRect)
+            perChar.append(cOcc)
+            if cOcc > maxChar { maxChar = cOcc }
+        }
+        return ForegroundOcclusionMetrics(
+            overallOcclusion: overall,
+            maxCharacterOcclusion: maxChar,
+            characterOcclusions: perChar
+        )
+    }
+
+    /// Measures exact foreground-alpha occlusion fraction (`0.0...1.0`) over a title bounding box in canvas coordinates.
+    /// Maps `titleBoxInCanvas` back through the photo's exact cover-crop transform into the segmentation `mask`
+    /// so depth-matte placement can enforce the strict `4%–20%` readable 2.5D overlap window.
+    public static func measureForegroundAlphaOcclusion(
+        mask: CGImage,
+        sourcePixelSize: CGSize,
+        cropRect: CGRect,
+        photoWindowRect: CGRect,
+        titleBoxInCanvas: CGRect
+    ) -> Double {
+        measureForegroundAlphaOcclusionMetrics(
+            mask: mask,
+            sourcePixelSize: sourcePixelSize,
+            cropRect: cropRect,
+            photoWindowRect: photoWindowRect,
+            titleBoxInCanvas: titleBoxInCanvas,
+            characterCount: 1
+        ).overallOcclusion
     }
 
     /// Pre-flight check used by the artboard layout engine so 2.5D magazine depth-matte only triggers when
-    /// Vision actually produces a clean, halo-free (`haloRisk <= 0.45`) foreground cutout overlapping the masthead zone.
+    /// Vision actually produces a clean, halo-free (`haloRisk <= 0.42`) foreground cutout overlapping the masthead zone.
     /// The verified mask is cached and reused 1:1 during rendering with zero duplicate Vision cost.
     public func checkForegroundMatteAvailability(
         for image: CGImage,
-        preferredMode: ArtboardMatteMode
+        preferredMode: ArtboardMatteMode,
+        maxVisionSide: Int = 512
     ) -> (isAvailable: Bool, resolvedMode: ArtboardMatteMode, quality: ForegroundMaskQuality?, mask: CGImage?) {
         let contentFP = Self.imageContentFingerprint(for: image)
-        let key = "\(contentFP)|\(preferredMode.rawValue)"
-        if let result = computeOrFetchForegroundMask(for: image, mode: preferredMode, key: key) {
+        let resTag = maxVisionSide > 512 ? "|hd\(maxVisionSide)" : ""
+        let key = "\(contentFP)|\(preferredMode.rawValue)\(resTag)"
+        if let result = computeOrFetchForegroundMask(for: image, mode: preferredMode, key: key, maxVisionSide: maxVisionSide) {
             return (true, result.resolvedMode, result.quality, result.mask)
         }
         return (false, preferredMode, nil, nil)
@@ -2353,10 +2424,18 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
             return
         }
 
+        let isHighResExport = state.scale >= 1.2
+        let targetVisionSide = isHighResExport ? 896 : 512
         let contentFP = Self.imageContentFingerprint(for: rawImage)
-        let matteCacheKey = "\(contentFP)|\(mode.rawValue)"
+        let resTag = targetVisionSide > 512 ? "|hd\(targetVisionSide)" : ""
+        let matteCacheKey = "\(contentFP)|\(mode.rawValue)\(resTag)"
         let gradeKey = "\(state.cacheNamespace)|\(asset.file)|\(contentFP)|\(mode.rawValue)"
-        guard let maskCG = foregroundSegmentationMask(for: rawImage, mode: mode, key: matteCacheKey) else {
+        guard let maskCG = foregroundSegmentationMask(
+            for: rawImage,
+            mode: mode,
+            key: matteCacheKey,
+            maxVisionSide: targetVisionSide
+        ) else {
             return
         }
 
@@ -2367,17 +2446,19 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         let sy = ciPhoto.extent.height / max(1, ciMask.extent.height)
         ciMask = ciMask.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
 
-        // Subpixel matte edge polish: gently erode 0.75px background fringe + 0.80px soft feather to eliminate sticker halos
+        // Subpixel matte edge polish: gently erode background fringe + soft feather to eliminate sticker halos,
+        // scaling radii proportionally for high-DPI / A5 300dpi PDF output (896px mask).
+        let polishScale = max(1.0, min(2.0, Double(state.scale)))
         if let erode = CIFilter(name: "CIMorphologyMinimum") {
             erode.setValue(ciMask, forKey: kCIInputImageKey)
-            erode.setValue(0.75, forKey: kCIInputRadiusKey)
+            erode.setValue(0.75 * polishScale, forKey: kCIInputRadiusKey)
             if let eroded = erode.outputImage {
                 ciMask = eroded.cropped(to: ciPhoto.extent)
             }
         }
         if let blur = CIFilter(name: "CIGaussianBlur") {
             blur.setValue(ciMask, forKey: kCIInputImageKey)
-            blur.setValue(0.80, forKey: kCIInputRadiusKey)
+            blur.setValue(0.80 * polishScale, forKey: kCIInputRadiusKey)
             if let blurred = blur.outputImage {
                 ciMask = blurred.cropped(to: ciPhoto.extent)
             }
@@ -2416,7 +2497,8 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
     private func computeOrFetchForegroundMask(
         for image: CGImage,
         mode: ArtboardMatteMode,
-        key: String
+        key: String,
+        maxVisionSide: Int = 512
     ) -> (mask: CGImage, resolvedMode: ArtboardMatteMode, quality: ForegroundMaskQuality)? {
         if let cached = matteMaskCache.object(forKey: key as NSString) {
             cacheLock.lock()
@@ -2437,12 +2519,13 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         }
         cacheLock.unlock()
 
-        // Downsample large working images to <= 512px max side before Vision segmentation:
-        // person/subject masks are natively low-res alpha fields, cutting Vision latency by 2-3x with zero quality loss.
+        // Downsample large working images to <= targetSide (512px stage preview / 896px print & HD export)
+        // before Vision segmentation to preserve zero-lag stage feel while delivering razor-sharp 300dpi edges.
+        let clampedTargetSide = max(256, min(1024, maxVisionSide))
         let visionInput: CGImage = {
             let maxSide = max(image.width, image.height)
-            guard maxSide > 576 else { return image }
-            let scale = 512.0 / CGFloat(maxSide)
+            guard maxSide > clampedTargetSide + 64 else { return image }
+            let scale = CGFloat(clampedTargetSide) / CGFloat(maxSide)
             let ci = CIImage(cgImage: image).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
             return makeCGImage(ci, from: ci.extent, format: .RGBA8, colorSpace: p3ColorSpace) ?? image
         }()
@@ -2455,7 +2538,7 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         // 1. Dedicated person segmentation when mode == .person
         if mode == .person {
             let personReq = VNGeneratePersonSegmentationRequest()
-            personReq.qualityLevel = .balanced
+            personReq.qualityLevel = clampedTargetSide >= 800 ? .accurate : .balanced
             personReq.outputPixelFormat = kCVPixelFormatType_OneComponent8
             if (try? handler.perform([personReq])) != nil,
                let pixelBuffer = personReq.results?.first?.pixelBuffer
@@ -2472,7 +2555,7 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
             }
         }
 
-        // 2. iOS 17+ / macOS 14+ arbitrary foreground subject mask (pets, coffee cups, dishes, objects, or cleaner person cutout)
+        // 2. iOS 17+ / macOS 14+ arbitrary foreground subject mask (architecture, portraits, pets, coffee cups, objects)
         if candidateMask == nil {
             let subjectReq = VNGenerateForegroundInstanceMaskRequest()
             if (try? handler.perform([subjectReq])) != nil,
@@ -2505,7 +2588,8 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         if matteQualityCache.count >= 32 { matteQualityCache.removeAll() }
         matteQualityCache[key] = quality
         if resolvedMode != mode {
-            let altKey = "\(Self.imageContentFingerprint(for: image))|\(resolvedMode.rawValue)"
+            let resTag = clampedTargetSide > 512 ? "|hd\(clampedTargetSide)" : ""
+            let altKey = "\(Self.imageContentFingerprint(for: image))|\(resolvedMode.rawValue)\(resTag)"
             matteMaskCache.setObject(validMask, forKey: altKey as NSString, cost: maskCost)
             matteQualityCache[altKey] = quality
         }
@@ -2513,8 +2597,13 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         return (validMask, resolvedMode, quality)
     }
 
-    private func foregroundSegmentationMask(for image: CGImage, mode: ArtboardMatteMode, key: String) -> CGImage? {
-        computeOrFetchForegroundMask(for: image, mode: mode, key: key)?.mask
+    private func foregroundSegmentationMask(
+        for image: CGImage,
+        mode: ArtboardMatteMode,
+        key: String,
+        maxVisionSide: Int = 512
+    ) -> CGImage? {
+        computeOrFetchForegroundMask(for: image, mode: mode, key: key, maxVisionSide: maxVisionSide)?.mask
     }
 
     private func drawImageFlipped(_ image: CGImage, in rect: CGRect, context ctx: CGContext) {

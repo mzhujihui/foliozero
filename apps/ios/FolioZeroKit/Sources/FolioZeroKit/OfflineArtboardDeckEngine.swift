@@ -2050,9 +2050,13 @@ extension RealPhotoArtboardEngine {
             fingerprint: fingerprint
         )
 
-        // 8. Pre-flight Vision 2.5D matte ONLY once for P1 cover hero (disabled if user overrode hero framing)
+        // 8. Pre-flight Vision 2.5D matte once for P1 cover hero across flagship cover layouts (disabled if user overrode hero framing)
         let coverFraming = draft.framingOverride(for: heroFrame.assetToken)
-        let coverMatte: VerifiedHeroMatte = (coverLayout == .coverBleed && coverFraming.mode == .auto)
+        let supportsDepthCover = (coverLayout == .magazinePage
+            || coverLayout == .daylightEditorial
+            || coverLayout == .atmosphericPlate
+            || coverLayout == .coverBleed)
+        let coverMatte: VerifiedHeroMatte = (supportsDepthCover && coverFraming.mode == .auto)
             ? resolveVerifiedHeroMatte(heroFrame: heroFrame, assetStore: assetStore, imageProvider: imageProvider)
             : VerifiedHeroMatte(isAvailable: false, mode: .none, upperBandCoverage: 0, lowerBandCoverage: 0, mask: nil)
         let emptyMatte = VerifiedHeroMatte(isAvailable: false, mode: .none, upperBandCoverage: 0, lowerBandCoverage: 0, mask: nil)
@@ -2259,7 +2263,9 @@ extension RealPhotoArtboardEngine {
                 preferVerticalTitle: effectiveVerticalTitle,
                 issueLabel: pageIssueLabel,
                 deckTotalPhotoCount: plan.kind == .cover ? deckFrames.count : nil,
-                deckTotalPageCount: plan.kind == .cover ? plannedPages.count : nil
+                deckTotalPageCount: plan.kind == .cover ? plannedPages.count : nil,
+                hideAutoTitle: draft.hideAutoTitle,
+                isCoverPage: plan.kind == .cover
             )
 
             let built: BuiltLayout

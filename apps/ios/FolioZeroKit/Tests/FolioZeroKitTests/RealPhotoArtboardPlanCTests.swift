@@ -1337,8 +1337,8 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
             asset: asset,
             matteMask: heavyMask
         )
-        XCTAssertFalse(heavyDecision.shouldPlaceBehindForeground, "Foreground occlusion >22% must fall back to foreground safe placement")
-        XCTAssertEqual(heavyDecision.rejectionReason, "occlusion_over_22pct")
+        XCTAssertFalse(heavyDecision.shouldPlaceBehindForeground, "Foreground occlusion >20% must fall back to foreground safe placement")
+        XCTAssertEqual(heavyDecision.rejectionReason, "occlusion_over_20pct")
 
         // 2. Lower-body region (y > 0.42 * photoHeight, e.g. D03 pants zone!) MUST strictly reject!
         let lowerBodyMask = try makeSyntheticAlphaMask(

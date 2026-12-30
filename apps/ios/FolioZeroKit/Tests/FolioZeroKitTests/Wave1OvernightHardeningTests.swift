@@ -518,17 +518,24 @@ final class Wave1OvernightHardeningTests: XCTestCase {
             return (r / max(1, n), g / max(1, n), b / max(1, n))
         }
 
-        // Compare outer top bleed zone (y: 6..<18) against interior top paper margin (y: 66..<78) at center-left clean paper
-        let outerBleed = avgRGB(xRange: 300..<600, yRange: 6..<18)
-        let innerPaper = avgRGB(xRange: 300..<600, yRange: 66..<78)
+        // Page 1 is a full-bleed photographic cover: verify zero two-tone white bleed frame across the 3mm trim seam
+        // (outer 3mm bleed at y=13..<17 vs immediately inside trim at y=18..<22, plus confirm no pure-white border frame).
+        let outerTrimEdge = avgRGB(xRange: 300..<600, yRange: 13..<17)
+        let innerTrimEdge = avgRGB(xRange: 300..<600, yRange: 18..<22)
         let maxDelta = max(
-            abs(outerBleed.0 - innerPaper.0),
-            max(abs(outerBleed.1 - innerPaper.1), abs(outerBleed.2 - innerPaper.2))
+            abs(outerTrimEdge.0 - innerTrimEdge.0),
+            max(abs(outerTrimEdge.1 - innerTrimEdge.1), abs(outerTrimEdge.2 - innerTrimEdge.2))
         )
         XCTAssertLessThan(
             maxDelta,
-            6.0,
-            "A5 PDF outer bleed \(outerBleed) must seamlessly match interior paper \(innerPaper) (delta=\(maxDelta))"
+            8.0,
+            "A5 PDF page 1 full-bleed cover trim seam \(outerTrimEdge) vs \(innerTrimEdge) must be continuous with no white border (delta=\(maxDelta))"
+        )
+        let topBorderAvg = avgRGB(xRange: 100..<800, yRange: 0..<6)
+        XCTAssertLessThan(
+            (topBorderAvg.0 + topBorderAvg.1 + topBorderAvg.2) / 3.0,
+            230.0,
+            "A5 PDF page 1 full-bleed cover must extend photo pixels all the way into the 3mm outer bleed with zero white border"
         )
     }
 

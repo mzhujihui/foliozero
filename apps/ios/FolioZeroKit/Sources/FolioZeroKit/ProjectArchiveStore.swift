@@ -1472,8 +1472,9 @@ extension SurfaceStore {
     }
 
     /// Scans `Folios/` on disk to see whether any surviving project directories remain outside `excludedProjectIds`.
-    /// Returns `nil` if `foliosDir` exists but cannot be enumerated (caller MUST fail-safe!).
-    private nonisolated static func enumerateSurvivingDiskSnapshotURLs(
+    /// Returns `nil` if `foliosDir` exists but cannot be enumerated or if ANY entry's `.isDirectoryKey` cannot be read
+    /// (caller MUST fail-safe and abort orphan asset deletion!).
+    internal nonisolated static func enumerateSurvivingDiskSnapshotURLs(
         in foliosDir: URL,
         excludingProjectIds: Set<String>
     ) -> [URL]? {
@@ -1492,7 +1493,11 @@ extension SurfaceStore {
         for entry in entries {
             let pid = entry.lastPathComponent
             if excludingProjectIds.contains(pid) { continue }
-            let isDir = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            guard let values = try? entry.resourceValues(forKeys: [.isDirectoryKey]),
+                  let isDir = values.isDirectory
+            else {
+                return nil
+            }
             if isDir {
                 urls.append(entry.appendingPathComponent("snapshot.json"))
             }
