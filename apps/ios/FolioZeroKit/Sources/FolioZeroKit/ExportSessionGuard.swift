@@ -18,6 +18,17 @@ public enum ExportSessionGuard {
         }
         return bundle.fileURLs.allSatisfy { fileManager.fileExists(atPath: $0.path) }
     }
+
+    /// Resolves an in-place retry dispatch strictly from a non-nil `failedAction`.
+    /// When `failedAction` is missing (e.g. already cleared by a late PhotoKit settlement),
+    /// returns `nil` so retry NEVER falls back to saving image plates by mistake.
+    public static func resolveRetryDispatch(
+        failedAction: ExportActionKind?,
+        failedRequestID: UUID?
+    ) -> (action: ExportActionKind, requestID: UUID?)? {
+        guard let failedAction else { return nil }
+        return (failedAction, failedRequestID)
+    }
 }
 
 /// Exact artifact variant exported for a publish mode, strictly isolating per-page carousel saves
@@ -524,8 +535,11 @@ extension SurfaceStore {
     }
 
     /// Records the genuine PhotoKit completion outcome (even if the user cancelled locally or a 25s timeout fired earlier).
-    /// - `succeeded == true`: promotes both per-request and per-binding idempotency ledgers to `.confirmedSaved` and syncs `lastSavedExport`.
+    /// - `succeeded == true`: promotes both per-request and per-binding idempotency ledgers to `.confirmedSaved`,
+    ///   syncs `lastSavedExport`, and clears any matching stale timeout/failure banner so UI returns to the saved receipt.
     /// - `succeeded == false`: clears only `.submittedInFlight` so genuinely failed writes remain retryable.
+    /// Returns `true` if a matching stale failure banner was cleared on late success.
+    @discardableResult
     public func recordPhotoLibraryCommitSettled(
         binding: ExportBindingKey,
         fileURLs: [URL],
@@ -533,7 +547,7 @@ extension SurfaceStore {
         succeeded: Bool,
         requestID: UUID? = nil,
         fileManager: FileManager = .default
-    ) {
+    ) -> Bool {
         if succeeded {
             if let requestID {
                 photosCommitStateByRequestID[requestID] = .confirmedSaved(binding: binding, savedAt: Date())
@@ -556,15 +570,32 @@ extension SurfaceStore {
                 for: snapshot.publishMode,
                 deckShareMode: binding.artifactKind.deckShareLayoutMode
             )
+            var clearedStaleFailure = false
             if binding == liveBinding {
-                lastFailedExportAction = nil
-                lastFailedSaveRequestID = nil
+                let isMatchingPhotoFailure: Bool = {
+                    guard case .saveToPhotos = lastFailedExportAction else { return false }
+                    if let requestID, let failedReq = lastFailedSaveRequestID {
+                        return failedReq == requestID
+                    }
+                    return true
+                }()
+                if isMatchingPhotoFailure {
+                    clearedStaleFailure = (exportFailureMessage != nil
+                        || exportPermissionDenied
+                        || exportPermissionRestrictedMessage != nil)
+                    lastFailedExportAction = nil
+                    lastFailedSaveRequestID = nil
+                    exportFailureMessage = nil
+                    exportPermissionDenied = false
+                    exportPermissionRestrictedMessage = nil
+                }
                 if !fileURLs.isEmpty, fileURLs.allSatisfy({ fileManager.fileExists(atPath: $0.path) }) {
                     lastSavedExport = record
                 } else if lastSavedExport == nil || !(lastSavedExport?.matches(binding: binding) ?? false) {
                     lastSavedExport = record
                 }
             }
+            return clearedStaleFailure
         } else {
             if let requestID, case .submittedInFlight = photosCommitStateByRequestID[requestID] {
                 photosCommitStateByRequestID.removeValue(forKey: requestID)
@@ -572,6 +603,7 @@ extension SurfaceStore {
             if case .submittedInFlight = photosCommitStateByBinding[binding] {
                 photosCommitStateByBinding.removeValue(forKey: binding)
             }
+            return false
         }
     }
 
@@ -625,12 +657,15 @@ extension SurfaceStore {
     }
 
     /// Records the genuine PhotoKit outcome for a reveal-video save without overwriting the image-edition `lastSavedExport` receipt.
+    /// When a late success matches the currently displayed timeout/failure request, clears the stale failure banner too.
+    /// Returns `true` if a matching stale failure banner was cleared on late success.
+    @discardableResult
     public func recordRevealVideoCommitSettled(
         binding: ExportBindingKey,
         fileURL: URL,
         requestID: UUID,
         succeeded: Bool
-    ) {
+    ) -> Bool {
         if succeeded {
             let now = Date()
             photosCommitStateByRequestID[requestID] = .confirmedSaved(binding: binding, savedAt: now)
@@ -648,10 +683,20 @@ extension SurfaceStore {
                 savedAt: now
             )
             photosCommitStateByBinding[binding] = .confirmedSaved(record)
-            if lastFailedExportAction == .saveRevealVideoToPhotos {
+            let matchesFailedVideoRequest = (lastFailedExportAction == .saveRevealVideoToPhotos)
+                && (lastFailedSaveRequestID == nil || lastFailedSaveRequestID == requestID)
+            if matchesFailedVideoRequest {
+                let hadBanner = (exportFailureMessage != nil
+                    || exportPermissionDenied
+                    || exportPermissionRestrictedMessage != nil)
                 lastFailedExportAction = nil
                 lastFailedSaveRequestID = nil
+                exportFailureMessage = nil
+                exportPermissionDenied = false
+                exportPermissionRestrictedMessage = nil
+                return hadBanner
             }
+            return false
         } else {
             if case .submittedInFlight = photosCommitStateByRequestID[requestID] {
                 photosCommitStateByRequestID.removeValue(forKey: requestID)
@@ -659,6 +704,7 @@ extension SurfaceStore {
             if case .submittedInFlight = photosCommitStateByBinding[binding] {
                 photosCommitStateByBinding.removeValue(forKey: binding)
             }
+            return false
         }
     }
 

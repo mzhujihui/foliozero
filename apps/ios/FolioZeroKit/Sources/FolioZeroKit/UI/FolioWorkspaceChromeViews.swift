@@ -707,24 +707,29 @@ extension FolioZeroRootView {
     }
 
     private func handleRetryExportAction(_ action: ExportActionKind?, retryRequestID: UUID? = nil) {
-        switch action {
+        // Never fall back to saving image plates when `action` is missing (e.g. cleared by a late settlement).
+        guard let dispatch = ExportSessionGuard.resolveRetryDispatch(
+            failedAction: action,
+            failedRequestID: retryRequestID
+        ) else {
+            return
+        }
+        switch dispatch.action {
         case .directShare(let deckShareMode):
             handleDialDirectShareTap(deckShareMode: deckShareMode)
         case .saveToPhotos(let forceRepeat):
             if forceRepeat {
                 shouldAutoShareAfterSave = false
-                triggerShutterAndSave(forceRepeatWrite: true, retryRequestID: retryRequestID)
+                triggerShutterAndSave(forceRepeatWrite: true, retryRequestID: dispatch.requestID)
             } else {
-                handleDialSaveToPhotosTap(retryRequestID: retryRequestID)
+                handleDialSaveToPhotosTap(retryRequestID: dispatch.requestID)
             }
         case .revealVideo:
             triggerRevealVideoExport()
         case .saveRevealVideoToPhotos:
-            triggerSaveReadyRevealVideoToPhotos(retryRequestID: retryRequestID)
+            triggerSaveReadyRevealVideoToPhotos(retryRequestID: dispatch.requestID)
         case .printPDF:
             triggerPrintPDFExport()
-        case .none:
-            handleDialSaveToPhotosTap(retryRequestID: retryRequestID)
         }
     }
 

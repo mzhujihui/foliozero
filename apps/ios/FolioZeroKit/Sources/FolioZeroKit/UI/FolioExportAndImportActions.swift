@@ -383,12 +383,16 @@ extension FolioZeroRootView {
             onRealPhotoKitOutcome: { outcome in
                 switch outcome {
                 case .success:
-                    store.recordRevealVideoCommitSettled(
+                    let clearedStaleFailure = store.recordRevealVideoCommitSettled(
                         binding: expectedVideoBinding,
                         fileURL: videoURL,
                         requestID: saveRequestID,
                         succeeded: true
                     )
+                    if clearedStaleFailure {
+                        FolioHaptics.trigger(.shutter)
+                        presentToast("5.8 秒翻书短片已存入相册")
+                    }
                 case .failure:
                     store.recordRevealVideoCommitSettled(
                         binding: expectedVideoBinding,
@@ -662,13 +666,19 @@ extension FolioZeroRootView {
                 // Always reconcile genuine PhotoKit outcome even if the UI task was cancelled or timed out earlier.
                 switch outcome {
                 case .success(let savedCount):
-                    store.recordPhotoLibraryCommitSettled(
+                    let clearedStaleFailure = store.recordPhotoLibraryCommitSettled(
                         binding: bundle.binding,
                         fileURLs: bundle.fileURLs,
                         savedCount: savedCount,
                         succeeded: true,
                         requestID: saveRequestID
                     )
+                    if clearedStaleFailure && bundle.binding == store.currentExportBindingKey {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            showCompletionCard = true
+                        }
+                        FolioHaptics.trigger(.shutter)
+                    }
                 case .failure:
                     store.recordPhotoLibraryCommitSettled(
                         binding: bundle.binding,

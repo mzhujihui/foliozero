@@ -797,4 +797,81 @@ final class UXUnsealOverhaulRegressionTests: XCTestCase {
             .writeToPhotos
         )
     }
+
+    /// P1-3 (R3 final edge): If a reveal-video save times out and the genuine PhotoKit success arrives
+    /// BEFORE the user taps Retry, the stale timeout error banner MUST clear by matching requestID,
+    /// and any subsequent retry dispatch with nil action MUST NOT fall back to saving image plates.
+    @MainActor
+    func testP1_3d_RevealVideoLateSuccessClearsTimeoutBannerAndEmptyRetryNeverSavesImages() throws {
+        let env = try makeTempStore()
+        defer { env.cleanup() }
+
+        let frames = (0..<5).map { idx in
+            makeSemanticFrame(token: "asset://ux/video_late_\(idx)", aspectRatio: 0.75)
+        }
+        env.store.snapshot = FolioSnapshot(
+            tripId: "ux_video_late_settle",
+            title: "短片迟到回调清错防误存图",
+            publishMode: .xiaohongshuCarousel,
+            frames: frames
+        )
+
+        let videoURL = env.dir.appendingPathComponent("reveal-late.mp4")
+        try Data([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]).write(to: videoURL)
+        let videoBinding = env.store.revealVideoExportBindingKey(configuration: .standardVertical)
+        let videoRequestID = UUID()
+
+        let (taskID, _) = env.store.beginExportTask(
+            action: .saveRevealVideoToPhotos,
+            saveRequestID: videoRequestID
+        )
+        env.store.recordRevealVideoCommitStarted(
+            binding: videoBinding,
+            fileURL: videoURL,
+            requestID: videoRequestID
+        )
+
+        // Timeout surfaces error banner on screen
+        env.store.recordExportFailure(
+            forTaskID: taskID,
+            message: "存入短视频到系统相册响应超时",
+            clearPendingBundle: false
+        )
+        XCTAssertNotNil(env.store.exportFailureMessage)
+        XCTAssertEqual(env.store.lastFailedExportAction, .saveRevealVideoToPhotos)
+        XCTAssertEqual(env.store.lastFailedSaveRequestID, videoRequestID)
+
+        // An unrelated request ID settling MUST NOT clear this request's failure banner
+        let unrelatedCleared = env.store.recordRevealVideoCommitSettled(
+            binding: videoBinding,
+            fileURL: videoURL,
+            requestID: UUID(),
+            succeeded: true
+        )
+        XCTAssertFalse(unrelatedCleared)
+        XCTAssertNotNil(env.store.exportFailureMessage)
+
+        // Genuine late PhotoKit success for `videoRequestID` arrives before user taps Retry ->
+        // MUST clear both pending retry action AND the stale timeout error banner!
+        let clearedStaleFailure = env.store.recordRevealVideoCommitSettled(
+            binding: videoBinding,
+            fileURL: videoURL,
+            requestID: videoRequestID,
+            succeeded: true
+        )
+        XCTAssertTrue(clearedStaleFailure)
+        XCTAssertNil(env.store.exportFailureMessage)
+        XCTAssertNil(env.store.lastFailedExportAction)
+        XCTAssertNil(env.store.lastFailedSaveRequestID)
+
+        // Even if a retry tap races with the cleared action, empty retry MUST resolve to nil (NEVER falling back to saving images!)
+        XCTAssertNil(
+            ExportSessionGuard.resolveRetryDispatch(
+                failedAction: env.store.lastFailedExportAction,
+                failedRequestID: env.store.lastFailedSaveRequestID
+            )
+        )
+        XCTAssertFalse(env.store.hasAlreadySavedCurrentExport())
+        XCTAssertNil(env.store.lastSavedExport)
+    }
 }
