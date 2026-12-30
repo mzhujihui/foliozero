@@ -943,6 +943,23 @@ public final class LocalAssetStore: @unchecked Sendable {
         return image
     }
 
+    /// Lightweight integrity check verifying an asset exists on disk and decodes real pixel data
+    /// without allocating a full 2048px bitmap into heap (uses existing cache hit or a 64px ImageIO probe).
+    public func canDecodeAsset(for assetToken: String) -> Bool {
+        for tier in [AssetRenderTier.display, .export, .analysis] {
+            let cacheKey = "\(assetToken)#\(tier.rawValue)" as NSString
+            if cgCache.object(forKey: cacheKey) != nil {
+                return true
+            }
+        }
+        guard let url = fileURL(for: assetToken) else {
+            return false
+        }
+        return autoreleasepool {
+            Self.downsampleImage(at: url, maxPixelSize: 64) != nil
+        }
+    }
+
     public static func downsampleImage(at url: URL, maxPixelSize: Int) -> CGImage? {
         let sourceOptions: [CFString: Any] = [
             kCGImageSourceShouldCache: false,

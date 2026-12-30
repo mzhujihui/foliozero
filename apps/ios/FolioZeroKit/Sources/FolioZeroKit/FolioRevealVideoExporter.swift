@@ -5,6 +5,7 @@ import CoreMedia
 import CoreText
 import CoreVideo
 import Foundation
+import Metal
 
 /// Pure on-device offline 5.8-second glassine-unveil & tactile paper-turn vertical video exporter
 /// (1080×1920, 30fps, 174 frames, H.264 + optional procedural offline AAC paper-sound ASMR track).
@@ -135,8 +136,8 @@ public enum FolioRevealVideoExporter {
         let title: String?
     }
 
-    /// Pre-baked static graphics (backdrop bitmap, soft card drop shadows, text stamps) built ONCE per export
-    /// so the 174-frame loop never runs per-frame CPU Gaussian shadows, full-screen gradients, or CoreText layout.
+    /// Pre-baked static graphics (backdrop bitmap, soft card drop shadows, text stamps, GPU CIImages) built ONCE per export
+    /// so the 174-frame loop runs zero-copy on Metal GPU directly into CVPixelBuffer (no CPU read-modify-write on IOSurface).
     private struct PreparedRenderCache {
         let backdropBytes: [UInt8]
         let backdropBytesPerRow: Int
@@ -150,10 +151,43 @@ public enum FolioRevealVideoExporter {
         let glassineTitleSize: CGSize
         let microStampImage: CGImage?
         let microStampRect: CGRect
+        // GPU zero-copy CIImage handles (built once from the pre-baked CGImages)
+        let backdropCI: CIImage
+        let coverCI: CIImage
+        let coverGlassineBlurCI: CIImage
+        let spreadCI: CIImage
+        let featureCI: CIImage
+        let finaleCI: CIImage
+        let portraitShadowCI: CIImage?
+        let wideSpreadShadowCI: CIImage?
+        let glassineVellumCI: CIImage?
+        let glassineTitleCI: CIImage?
+        let microStampCI: CIImage?
+        let unitLinearShadowCI: CIImage?
     }
 
-    private static let sharedHardwareCIContext = CIContext(options: [.useSoftwareRenderer: false])
-    private static let sharedSoftwareCIContext = CIContext(options: [.useSoftwareRenderer: true])
+    private static let sharedSRGBColorSpace: CGColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    private static let sharedHardwareCIContext: CIContext = {
+        if let device = MTLCreateSystemDefaultDevice() {
+            return CIContext(mtlDevice: device, options: [
+                .cacheIntermediates: false,
+                .priorityRequestLow: false,
+                .workingColorSpace: sharedSRGBColorSpace,
+                .outputColorSpace: sharedSRGBColorSpace,
+            ])
+        }
+        return CIContext(options: [
+            .useSoftwareRenderer: false,
+            .cacheIntermediates: false,
+            .workingColorSpace: sharedSRGBColorSpace,
+            .outputColorSpace: sharedSRGBColorSpace,
+        ])
+    }()
+    private static let sharedSoftwareCIContext = CIContext(options: [
+        .useSoftwareRenderer: true,
+        .cacheIntermediates: false,
+    ])
+    static let supportsMetalGPUCompositor: Bool = (MTLCreateSystemDefaultDevice() != nil)
 
     // MARK: - Public Entry Point
 
@@ -250,13 +284,22 @@ public enum FolioRevealVideoExporter {
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
         videoInput.expectsMediaDataInRealTime = false
 
-        let pixelBufferAttrs: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferWidthKey as String: configuration.width,
-            kCVPixelBufferHeightKey as String: configuration.height,
-            kCVPixelBufferCGImageCompatibilityKey as String: true,
-            kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
-        ]
+        let useGPUCompositor = supportsMetalGPUCompositor
+        let pixelBufferAttrs: [String: Any] = useGPUCompositor
+            ? [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: configuration.width,
+                kCVPixelBufferHeightKey as String: configuration.height,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+                kCVPixelBufferMetalCompatibilityKey as String: true,
+            ]
+            : [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: configuration.width,
+                kCVPixelBufferHeightKey as String: configuration.height,
+                kCVPixelBufferCGImageCompatibilityKey as String: true,
+                kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+            ]
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: videoInput,
             sourcePixelBufferAttributes: pixelBufferAttrs
@@ -365,16 +408,23 @@ public enum FolioRevealVideoExporter {
                 throw ExportError.pixelBufferPoolUnavailable
             }
 
-            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            let colorSpace = sharedSRGBColorSpace
             let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
             let canvasSize = CGSize(width: configuration.width, height: configuration.height)
+            let canvasBounds = CGRect(origin: .zero, size: canvasSize)
             let renderCache = buildPreparedRenderCache(
                 canvasSize: canvasSize,
                 storyboard: storyboard,
                 includeMicroStamp: configuration.includeMicroStamp,
                 colorSpace: colorSpace,
-                bitmapInfo: bitmapInfo
+                bitmapInfo: bitmapInfo,
+                includeCPUBackdropBytes: !useGPUCompositor
             )
+            // Reusable cacheable-RAM scratch buffer ONLY used when Metal GPU is unavailable (never draw CGContext directly onto IOSurface!)
+            var cpuScratchBytes: [UInt8] = useGPUCompositor
+                ? []
+                : [UInt8](repeating: 0, count: configuration.height * configuration.width * 4)
+            let cpuScratchBytesPerRow = configuration.width * 4
 
             func appendOneAudioChunk() throws {
                 guard let aInput = audioInput, let aDesc = audioFormatDesc else { return }
@@ -411,63 +461,92 @@ public enum FolioRevealVideoExporter {
                         return .pixelBufferPoolUnavailable
                     }
 
-                    CVPixelBufferLockBaseAddress(pixelBuffer, [])
-                    defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
+                    let timeSeconds = Double(currentFrame) / Double(fps)
+                    let totalDuration = Double(totalFrames) / Double(fps)
 
-                    guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else {
-                        return .frameAppendFailed("帧缓冲区地址为空")
-                    }
-
-                    let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-                    // Fast row-wise memcpy of the pre-baked studio backdrop (<0.4ms instead of per-frame 1080×1920 radial gradient)
-                    let copyWidthBytes = min(bytesPerRow, renderCache.backdropBytesPerRow)
-                    if renderCache.backdropBytes.count >= configuration.height * renderCache.backdropBytesPerRow {
-                        renderCache.backdropBytes.withUnsafeBytes { srcBuf in
-                            if let srcBase = srcBuf.baseAddress {
-                                if bytesPerRow == renderCache.backdropBytesPerRow {
-                                    memcpy(baseAddress, srcBase, configuration.height * bytesPerRow)
-                                } else {
-                                    for row in 0..<configuration.height {
-                                        memcpy(
-                                            baseAddress.advanced(by: row * bytesPerRow),
-                                            srcBase.advanced(by: row * renderCache.backdropBytesPerRow),
-                                            copyWidthBytes
-                                        )
+                    if useGPUCompositor {
+                        let frameCI = composeFrameCI(
+                            size: canvasSize,
+                            time: timeSeconds,
+                            duration: totalDuration,
+                            storyboard: storyboard,
+                            cache: renderCache,
+                            includeMicroStamp: configuration.includeMicroStamp,
+                            colorSpace: colorSpace
+                        ).cropped(to: canvasBounds)
+                        sharedHardwareCIContext.render(
+                            frameCI,
+                            to: pixelBuffer,
+                            bounds: canvasBounds,
+                            colorSpace: colorSpace
+                        )
+                    } else {
+                        // Cacheable-RAM scratch buffer fallback (avoids CPU read-modify-write on uncached IOSurface)
+                        if renderCache.backdropBytes.count == cpuScratchBytes.count {
+                            cpuScratchBytes.withUnsafeMutableBytes { dst in
+                                renderCache.backdropBytes.withUnsafeBytes { src in
+                                    if let d = dst.baseAddress, let s = src.baseAddress {
+                                        memcpy(d, s, dst.count)
                                     }
                                 }
                             }
                         }
+                        let drawOK: Bool = cpuScratchBytes.withUnsafeMutableBytes { scratchBuf in
+                            guard let scratchBase = scratchBuf.baseAddress,
+                                  let ctx = CGContext(
+                                      data: scratchBase,
+                                      width: configuration.width,
+                                      height: configuration.height,
+                                      bitsPerComponent: 8,
+                                      bytesPerRow: cpuScratchBytesPerRow,
+                                      space: colorSpace,
+                                      bitmapInfo: bitmapInfo.rawValue
+                                  )
+                            else {
+                                return false
+                            }
+                            ctx.interpolationQuality = .low
+                            ctx.setAllowsAntialiasing(true)
+                            ctx.setShouldAntialias(true)
+                            drawFrame(
+                                in: ctx,
+                                size: canvasSize,
+                                time: timeSeconds,
+                                duration: totalDuration,
+                                storyboard: storyboard,
+                                cache: renderCache,
+                                includeMicroStamp: configuration.includeMicroStamp,
+                                colorSpace: colorSpace
+                            )
+                            return true
+                        }
+                        guard drawOK else {
+                            return .frameAppendFailed("无法创建帧绘制上下文")
+                        }
+
+                        // Single sequential write-only copy into CVPixelBuffer, then unlock BEFORE adaptor.append
+                        CVPixelBufferLockBaseAddress(pixelBuffer, [])
+                        if let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) {
+                            let dstBytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+                            let copyWidthBytes = min(dstBytesPerRow, cpuScratchBytesPerRow)
+                            cpuScratchBytes.withUnsafeBytes { srcBuf in
+                                if let srcBase = srcBuf.baseAddress {
+                                    if dstBytesPerRow == cpuScratchBytesPerRow {
+                                        memcpy(baseAddress, srcBase, configuration.height * dstBytesPerRow)
+                                    } else {
+                                        for row in 0..<configuration.height {
+                                            memcpy(
+                                                baseAddress.advanced(by: row * dstBytesPerRow),
+                                                srcBase.advanced(by: row * cpuScratchBytesPerRow),
+                                                copyWidthBytes
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
                     }
-
-                    guard let ctx = CGContext(
-                        data: baseAddress,
-                        width: configuration.width,
-                        height: configuration.height,
-                        bitsPerComponent: 8,
-                        bytesPerRow: bytesPerRow,
-                        space: colorSpace,
-                        bitmapInfo: bitmapInfo.rawValue
-                    ) else {
-                        return .frameAppendFailed("无法创建帧绘制上下文")
-                    }
-
-                    // Stage assets are already high-quality pre-scaled to exact stage dimensions;
-                    // bilinear (.medium) compositing preserves crisp edges while running >10x faster on iPhone CPU.
-                    ctx.interpolationQuality = .medium
-                    ctx.setAllowsAntialiasing(true)
-                    ctx.setShouldAntialias(true)
-
-                    let timeSeconds = Double(currentFrame) / Double(fps)
-                    drawFrame(
-                        in: ctx,
-                        size: canvasSize,
-                        time: timeSeconds,
-                        duration: Double(totalFrames) / Double(fps),
-                        storyboard: storyboard,
-                        cache: renderCache,
-                        includeMicroStamp: configuration.includeMicroStamp,
-                        colorSpace: colorSpace
-                    )
 
                     let presentationTime = CMTime(value: CMTimeValue(currentFrame), timescale: fps)
                     if !adaptor.append(pixelBuffer, withPresentationTime: presentationTime) {
@@ -559,7 +638,7 @@ public enum FolioRevealVideoExporter {
                         }
                     }
                 } else {
-                    try await Task.sleep(nanoseconds: 3_000_000)
+                    try await Task.sleep(nanoseconds: 1_500_000)
                 }
             }
 
@@ -730,27 +809,38 @@ public enum FolioRevealVideoExporter {
         }
 
         // Pre-verify every photo referenced across the active pages is readable & decodable (never draw X placeholder!)
+        // Deduplicates tokens and uses lightweight 64px decode probe instead of decoding every 2048px bitmap up front.
+        var verifiedTokens = Set<String>()
         for (idx, pageOut) in outputs.enumerated() {
             if hasMissingOrUndecodablePhoto(
                 in: pageOut.document.nodes,
                 assetStore: assetStore,
-                imageProvider: imageProvider
+                imageProvider: imageProvider,
+                verifiedTokens: &verifiedTokens
             ) {
                 throw ExportError.missingPhotoAsset(idx + 1)
             }
         }
 
+        // Right-sized supersampled stage scales for 1080×1920 video:
+        // - Portrait plates render at 0.85x (1020×1360 vs 880×1173 target -> 1.16× supersampled) using `.display` 1024px tier & sharing Stage cache
+        // - Wide cross-spread halves render at 0.65x (780×1040 each -> 1560×1040 merged vs 1008×672 target -> 1.55× supersampled)
+        let portraitStageScale = 0.85
+        let spreadHalfStageScale = 0.65
+
         if resolvedScope.isMultiPageDeck {
             let contactItems = RealPhotoArtboardEngine.buildContactSheetItems(from: outputs)
 
             // 1. Cover page (index 0) — strict render only
-            let coverCG = try renderOutputStrict(
-                outputs[0],
-                pageNumber: 1,
-                scale: 1.0,
-                assetStore: assetStore,
-                imageProvider: imageProvider
-            )
+            let coverCG: CGImage = try autoreleasepool {
+                try renderOutputStrict(
+                    outputs[0],
+                    pageNumber: 1,
+                    scale: portraitStageScale,
+                    assetStore: assetStore,
+                    imageProvider: imageProvider
+                )
+            }
 
             // Identify colophon index so we NEVER include the software spec-table colophon inside the viral reel!
             let colophonIdx: Int? = {
@@ -776,28 +866,30 @@ public enum FolioRevealVideoExporter {
                    leftIdx < outputs.count, rightIdx < outputs.count,
                    leftIdx != colophonIdx, rightIdx != colophonIdx
                 {
-                    let leftImg = try renderOutputStrict(
-                        outputs[leftIdx],
-                        pageNumber: leftIdx + 1,
-                        scale: 1.0,
-                        assetStore: assetStore,
-                        imageProvider: imageProvider
-                    )
-                    let rightImg = try renderOutputStrict(
-                        outputs[rightIdx],
-                        pageNumber: rightIdx + 1,
-                        scale: 1.0,
-                        assetStore: assetStore,
-                        imageProvider: imageProvider
-                    )
-                    guard let merged = ArtboardNativeRenderer.shared.composeCrossSpreadImage(
-                        left: leftImg,
-                        right: rightImg,
-                        addSpineShadow: true
-                    ) else {
-                        throw ExportError.pageRenderFailed(leftIdx + 1)
+                    spreadCG = try autoreleasepool {
+                        let leftImg = try renderOutputStrict(
+                            outputs[leftIdx],
+                            pageNumber: leftIdx + 1,
+                            scale: spreadHalfStageScale,
+                            assetStore: assetStore,
+                            imageProvider: imageProvider
+                        )
+                        let rightImg = try renderOutputStrict(
+                            outputs[rightIdx],
+                            pageNumber: rightIdx + 1,
+                            scale: spreadHalfStageScale,
+                            assetStore: assetStore,
+                            imageProvider: imageProvider
+                        )
+                        guard let merged = ArtboardNativeRenderer.shared.composeCrossSpreadImage(
+                            left: leftImg,
+                            right: rightImg,
+                            addSpineShadow: true
+                        ) else {
+                            throw ExportError.pageRenderFailed(leftIdx + 1)
+                        }
+                        return merged
                     }
-                    spreadCG = merged
                     spreadIsWide = true
                     usedSpreadIndices.insert(leftIdx)
                     usedSpreadIndices.insert(rightIdx)
@@ -809,40 +901,43 @@ public enum FolioRevealVideoExporter {
                 if photoInteriorIndices.count >= 2 {
                     let lIdx = photoInteriorIndices[0]
                     let rIdx = photoInteriorIndices[1]
-                    let lImg = try renderOutputStrict(
-                        outputs[lIdx],
-                        pageNumber: lIdx + 1,
-                        scale: 1.0,
-                        assetStore: assetStore,
-                        imageProvider: imageProvider
-                    )
-                    let rImg = try renderOutputStrict(
-                        outputs[rIdx],
-                        pageNumber: rIdx + 1,
-                        scale: 1.0,
-                        assetStore: assetStore,
-                        imageProvider: imageProvider
-                    )
-                    guard let merged = ArtboardNativeRenderer.shared.composeCrossSpreadImage(
-                        left: lImg,
-                        right: rImg,
-                        addSpineShadow: true
-                    ) else {
-                        throw ExportError.pageRenderFailed(lIdx + 1)
+                    spreadCG = try autoreleasepool {
+                        let lImg = try renderOutputStrict(
+                            outputs[lIdx],
+                            pageNumber: lIdx + 1,
+                            scale: spreadHalfStageScale,
+                            assetStore: assetStore,
+                            imageProvider: imageProvider
+                        )
+                        let rImg = try renderOutputStrict(
+                            outputs[rIdx],
+                            pageNumber: rIdx + 1,
+                            scale: spreadHalfStageScale,
+                            assetStore: assetStore,
+                            imageProvider: imageProvider
+                        )
+                        guard let merged = ArtboardNativeRenderer.shared.composeCrossSpreadImage(
+                            left: lImg,
+                            right: rImg,
+                            addSpineShadow: true
+                        ) else {
+                            throw ExportError.pageRenderFailed(lIdx + 1)
+                        }
+                        return merged
                     }
-                    spreadCG = merged
                     spreadIsWide = true
                     usedSpreadIndices.insert(lIdx)
                     usedSpreadIndices.insert(rIdx)
                 } else if let firstInner = photoInteriorIndices.first {
-                    let img = try renderOutputStrict(
-                        outputs[firstInner],
-                        pageNumber: firstInner + 1,
-                        scale: 1.0,
-                        assetStore: assetStore,
-                        imageProvider: imageProvider
-                    )
-                    spreadCG = img
+                    spreadCG = try autoreleasepool {
+                        try renderOutputStrict(
+                            outputs[firstInner],
+                            pageNumber: firstInner + 1,
+                            scale: portraitStageScale,
+                            assetStore: assetStore,
+                            imageProvider: imageProvider
+                        )
+                    }
                     spreadIsWide = false
                     usedSpreadIndices.insert(firstInner)
                 }
@@ -852,13 +947,15 @@ public enum FolioRevealVideoExporter {
             let finaleIdx = photoInteriorIndices.last ?? 0
             let finaleCG: CGImage = (finaleIdx == 0)
                 ? coverCG
-                : try renderOutputStrict(
-                    outputs[finaleIdx],
-                    pageNumber: finaleIdx + 1,
-                    scale: 1.0,
-                    assetStore: assetStore,
-                    imageProvider: imageProvider
-                )
+                : try autoreleasepool {
+                    try renderOutputStrict(
+                        outputs[finaleIdx],
+                        pageNumber: finaleIdx + 1,
+                        scale: portraitStageScale,
+                        assetStore: assetStore,
+                        imageProvider: imageProvider
+                    )
+                }
 
             // 4. Feature inner highlight plate (prefer distinct from cover, spread, and finale when available)
             let featureIdx = photoInteriorIndices.first(where: { !usedSpreadIndices.contains($0) && $0 != finaleIdx })
@@ -870,16 +967,18 @@ public enum FolioRevealVideoExporter {
             } else if featureIdx == finaleIdx {
                 featureCG = finaleCG
             } else {
-                featureCG = try renderOutputStrict(
-                    outputs[featureIdx],
-                    pageNumber: featureIdx + 1,
-                    scale: 1.0,
-                    assetStore: assetStore,
-                    imageProvider: imageProvider
-                )
+                featureCG = try autoreleasepool {
+                    try renderOutputStrict(
+                        outputs[featureIdx],
+                        pageNumber: featureIdx + 1,
+                        scale: portraitStageScale,
+                        assetStore: assetStore,
+                        imageProvider: imageProvider
+                    )
+                }
             }
 
-            // Pre-scale stage assets ONCE with high quality so the 174-frame loop composites 1:1 without per-frame Lanczos resampling
+            // Pre-scale stage assets ONCE with high quality so the 174-frame loop composites cleanly without excess memory
             let targetPortraitW = max(240, Int((min(canvasSize.width, 1080) * 0.84).rounded()))
             let targetPortraitH = max(320, Int((Double(targetPortraitW) * 4.0 / 3.0).rounded()))
             let scaledCover = prescaleStageImage(coverCG, targetWidth: targetPortraitW, targetHeight: targetPortraitH)
@@ -917,13 +1016,15 @@ public enum FolioRevealVideoExporter {
 
         // Single poster / small-set mode: strictly render the active poster selection (never pull unselected pool photos)
         let posterOutput = outputs[0]
-        let coverCG = try renderOutputStrict(
-            posterOutput,
-            pageNumber: 1,
-            scale: 1.0,
-            assetStore: assetStore,
-            imageProvider: imageProvider
-        )
+        let coverCG: CGImage = try autoreleasepool {
+            try renderOutputStrict(
+                posterOutput,
+                pageNumber: 1,
+                scale: portraitStageScale,
+                assetStore: assetStore,
+                imageProvider: imageProvider
+            )
+        }
 
         // Build an alternate plate strictly from the publish-scoped snapshot & selected poster tokens
         let altSnapshot: FolioSnapshot = {
@@ -957,13 +1058,15 @@ public enum FolioRevealVideoExporter {
         }()
         let altCG: CGImage
         if let altOut = RealPhotoArtboardEngine.buildArtboard(from: altSnapshot, assetStore: assetStore, imageProvider: imageProvider) {
-            altCG = try renderOutputStrict(
-                altOut,
-                pageNumber: 1,
-                scale: 1.0,
-                assetStore: assetStore,
-                imageProvider: imageProvider
-            )
+            altCG = try autoreleasepool {
+                try renderOutputStrict(
+                    altOut,
+                    pageNumber: 1,
+                    scale: portraitStageScale,
+                    assetStore: assetStore,
+                    imageProvider: imageProvider
+                )
+            }
         } else {
             altCG = coverCG
         }
@@ -1028,17 +1131,21 @@ public enum FolioRevealVideoExporter {
     }
 
     private static func makeGlassineFrostedCopy(of image: CGImage) -> CGImage {
-        let ciImage = CIImage(cgImage: image)
+        // Downsample 0.5x before Gaussian blur (radius 3.75 at 0.5x == 7.5 at 1.0x): 4x faster & 4x smaller, identical frosted optical look.
+        let halfW = max(64, image.width / 2)
+        let halfH = max(64, image.height / 2)
+        let base = prescaleStageImage(image, targetWidth: halfW, targetHeight: halfH)
+        let ciImage = CIImage(cgImage: base)
         let extent = ciImage.extent
         let clamped = ciImage.clampedToExtent()
-        guard let blur = CIFilter(name: "CIGaussianBlur") else { return image }
+        guard let blur = CIFilter(name: "CIGaussianBlur") else { return base }
         blur.setValue(clamped, forKey: kCIInputImageKey)
-        blur.setValue(7.5, forKey: kCIInputRadiusKey)
-        guard let blurred = blur.outputImage?.cropped(to: extent) else { return image }
-        if let cg = sharedHardwareCIContext.createCGImage(blurred, from: extent) {
+        blur.setValue(3.75, forKey: kCIInputRadiusKey)
+        guard let blurred = blur.outputImage?.cropped(to: extent) else { return base }
+        if let cg = sharedHardwareCIContext.createCGImage(blurred, from: extent, format: .RGBA8, colorSpace: sharedSRGBColorSpace) {
             return cg
         }
-        return sharedSoftwareCIContext.createCGImage(blurred, from: extent) ?? image
+        return sharedSoftwareCIContext.createCGImage(blurred, from: extent, format: .RGBA8, colorSpace: sharedSRGBColorSpace) ?? base
     }
 
     // MARK: - One-Time Pre-Baked Backdrop, Soft Shadows & Typography Cache
@@ -1048,42 +1155,67 @@ public enum FolioRevealVideoExporter {
         storyboard: StoryboardAssets,
         includeMicroStamp: Bool,
         colorSpace: CGColorSpace,
-        bitmapInfo: CGBitmapInfo
+        bitmapInfo: CGBitmapInfo,
+        includeCPUBackdropBytes: Bool
     ) -> PreparedRenderCache {
         let w = max(1, Int(canvasSize.width.rounded()))
         let h = max(1, Int(canvasSize.height.rounded()))
         let bytesPerRow = w * 4
-        var backdrop = [UInt8](repeating: 0, count: bytesPerRow * h)
-        backdrop.withUnsafeMutableBytes { buf in
-            if let base = buf.baseAddress,
-               let ctx = CGContext(
-                   data: base,
-                   width: w,
-                   height: h,
-                   bitsPerComponent: 8,
-                   bytesPerRow: bytesPerRow,
-                   space: colorSpace,
-                   bitmapInfo: bitmapInfo.rawValue
-               )
-            {
-                ctx.setFillColor(makeColor(hex: "#0B0B0C", alpha: 1.0, in: colorSpace))
-                ctx.fill(CGRect(origin: .zero, size: canvasSize))
-                let glowColors = [
-                    makeColor(hex: "#191715", alpha: 0.62, in: colorSpace),
-                    makeColor(hex: "#0B0B0C", alpha: 0.0, in: colorSpace),
-                ] as CFArray
-                if let radial = CGGradient(colorsSpace: colorSpace, colors: glowColors, locations: [0.0, 1.0]) {
-                    ctx.drawRadialGradient(
-                        radial,
-                        startCenter: CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.52),
-                        startRadius: 24,
-                        endCenter: CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.52),
-                        endRadius: canvasSize.width * 0.90,
-                        options: [.drawsAfterEndLocation]
-                    )
-                }
+        var backdrop: [UInt8] = includeCPUBackdropBytes ? [UInt8](repeating: 0, count: bytesPerRow * h) : []
+
+        let backdropCG: CGImage?
+        if includeCPUBackdropBytes {
+            backdropCG = backdrop.withUnsafeMutableBytes { buf -> CGImage? in
+                guard let base = buf.baseAddress,
+                      let ctx = CGContext(
+                          data: base,
+                          width: w,
+                          height: h,
+                          bitsPerComponent: 8,
+                          bytesPerRow: bytesPerRow,
+                          space: colorSpace,
+                          bitmapInfo: bitmapInfo.rawValue
+                      )
+                else { return nil }
+                drawStudioBackdrop(in: ctx, canvasSize: canvasSize, colorSpace: colorSpace)
+                return ctx.makeImage()
+            }
+        } else {
+            // Render backdrop at 0.25x for GPU (smooth radial glow upscales cleanly with zero banding on Metal!)
+            let bw = max(16, w / 4)
+            let bh = max(16, h / 4)
+            if let ctx = CGContext(
+                data: nil,
+                width: bw,
+                height: bh,
+                bitsPerComponent: 8,
+                bytesPerRow: bw * 4,
+                space: colorSpace,
+                bitmapInfo: bitmapInfo.rawValue
+            ) {
+                ctx.scaleBy(x: CGFloat(bw) / canvasSize.width, y: CGFloat(bh) / canvasSize.height)
+                drawStudioBackdrop(in: ctx, canvasSize: canvasSize, colorSpace: colorSpace)
+                backdropCG = ctx.makeImage()
+            } else {
+                backdropCG = nil
             }
         }
+
+        let backdropCI: CIImage = {
+            if let cg = backdropCG {
+                let raw = CIImage(cgImage: cg)
+                let sx = canvasSize.width / max(1, raw.extent.width)
+                let sy = canvasSize.height / max(1, raw.extent.height)
+                if abs(sx - 1.0) > 1e-3 || abs(sy - 1.0) > 1e-3 {
+                    return raw.clampedToExtent()
+                        .transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+                        .cropped(to: CGRect(origin: .zero, size: canvasSize))
+                }
+                return raw
+            }
+            let fallbackColor = makeCIColor(hex: "#0B0B0C", alpha: 1.0, in: colorSpace)
+            return CIImage(color: fallbackColor).cropped(to: CGRect(origin: .zero, size: canvasSize))
+        }()
 
         // Pre-bake 1/4-resolution Gaussian drop shadows (blur=12 at 0.25x == blur=48 at 1.0x) ONCE
         let portraitBaseW: CGFloat = 880
@@ -1109,6 +1241,15 @@ public enum FolioRevealVideoExporter {
             colorSpace: colorSpace
         )
 
+        // Pre-bake glassine vellum overlay (translucent warm film + right sheen + white 1.5px edge) ONCE
+        let glassineVellumCG = makePrebakedGlassineVellumSheet(colorSpace: colorSpace)
+
+        // Pre-bake unit horizontal linear shadow (1.0 -> 0.0 alpha) ONCE
+        let unitLinearShadowCG = makePrebakedUnitLinearShadow(colorSpace: colorSpace)
+
+        // Bake center spine crease ONCE into spread image so GPU loop avoids per-frame gradient compositing
+        let spreadWithSpine = makeSpreadWithCenterSpine(storyboard.spread, colorSpace: colorSpace)
+
         // Pre-bake glassine copper issue mark + title into a small transparent bitmap ONCE
         let titleCanvasSize = CGSize(width: 820, height: 220)
         let glassineTitleImage = makePrebakedGlassineTitle(
@@ -1127,6 +1268,16 @@ public enum FolioRevealVideoExporter {
             )
             : nil
 
+        let coverCI = CIImage(cgImage: storyboard.cover)
+        let coverBlurCI = CIImage(cgImage: storyboard.coverGlassineBlur)
+        let spreadCI = CIImage(cgImage: spreadWithSpine)
+        let finaleCI: CIImage = (storyboard.finalePage === storyboard.cover) ? coverCI : CIImage(cgImage: storyboard.finalePage)
+        let featureCI: CIImage = {
+            if storyboard.featurePage === storyboard.cover { return coverCI }
+            if storyboard.featurePage === storyboard.finalePage { return finaleCI }
+            return CIImage(cgImage: storyboard.featurePage)
+        }()
+
         return PreparedRenderCache(
             backdropBytes: backdrop,
             backdropBytesPerRow: bytesPerRow,
@@ -1139,8 +1290,149 @@ public enum FolioRevealVideoExporter {
             glassineTitleImage: glassineTitleImage,
             glassineTitleSize: titleCanvasSize,
             microStampImage: microStampResult?.image,
-            microStampRect: microStampResult?.rect ?? .zero
+            microStampRect: microStampResult?.rect ?? .zero,
+            backdropCI: backdropCI,
+            coverCI: coverCI,
+            coverGlassineBlurCI: coverBlurCI,
+            spreadCI: spreadCI,
+            featureCI: featureCI,
+            finaleCI: finaleCI,
+            portraitShadowCI: portraitShadow.map { CIImage(cgImage: $0) },
+            wideSpreadShadowCI: wideSpreadShadow.map { CIImage(cgImage: $0) },
+            glassineVellumCI: glassineVellumCG.map { CIImage(cgImage: $0) },
+            glassineTitleCI: glassineTitleImage.map { CIImage(cgImage: $0) },
+            microStampCI: microStampResult.map { CIImage(cgImage: $0.image) },
+            unitLinearShadowCI: unitLinearShadowCG.map { CIImage(cgImage: $0) }
         )
+    }
+
+    private static func drawStudioBackdrop(in ctx: CGContext, canvasSize: CGSize, colorSpace: CGColorSpace) {
+        ctx.setFillColor(makeColor(hex: "#0B0B0C", alpha: 1.0, in: colorSpace))
+        ctx.fill(CGRect(origin: .zero, size: canvasSize))
+        let glowColors = [
+            makeColor(hex: "#191715", alpha: 0.62, in: colorSpace),
+            makeColor(hex: "#0B0B0C", alpha: 0.0, in: colorSpace),
+        ] as CFArray
+        if let radial = CGGradient(colorsSpace: colorSpace, colors: glowColors, locations: [0.0, 1.0]) {
+            ctx.drawRadialGradient(
+                radial,
+                startCenter: CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.52),
+                startRadius: 24,
+                endCenter: CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.52),
+                endRadius: canvasSize.width * 0.90,
+                options: [.drawsAfterEndLocation]
+            )
+        }
+    }
+
+    private static func makePrebakedGlassineVellumSheet(colorSpace: CGColorSpace) -> CGImage? {
+        let w = 440
+        let h = 587
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        guard let ctx = CGContext(
+            data: nil,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo.rawValue
+        ) else { return nil }
+        ctx.clear(CGRect(x: 0, y: 0, width: w, height: h))
+        let rect = CGRect(x: 0, y: 0, width: w, height: h)
+        let glassineFillColors = [
+            makeColor(hex: "#F6F3EC", alpha: 0.56, in: colorSpace),
+            makeColor(hex: "#F1ECE2", alpha: 0.62, in: colorSpace),
+            makeColor(hex: "#F7F5F0", alpha: 0.52, in: colorSpace),
+        ] as CFArray
+        if let grad = CGGradient(colorsSpace: colorSpace, colors: glassineFillColors, locations: [0.0, 0.55, 1.0]) {
+            ctx.drawLinearGradient(
+                grad,
+                start: CGPoint(x: rect.minX, y: rect.maxY),
+                end: CGPoint(x: rect.maxX, y: rect.minY),
+                options: []
+            )
+        }
+        let sheenW: CGFloat = 9.0 // 18px at 880w -> 9px at 440w
+        let sheenRect = CGRect(x: rect.maxX - sheenW, y: 0, width: sheenW, height: rect.height)
+        let sheenColors = [
+            makeColor(hex: "#FFFFFF", alpha: 0.0, in: colorSpace),
+            makeColor(hex: "#FFFFFF", alpha: 0.28, in: colorSpace),
+        ] as CFArray
+        if let sheenGrad = CGGradient(colorsSpace: colorSpace, colors: sheenColors, locations: [0.0, 1.0]) {
+            ctx.drawLinearGradient(
+                sheenGrad,
+                start: CGPoint(x: sheenRect.minX, y: sheenRect.midY),
+                end: CGPoint(x: sheenRect.maxX, y: sheenRect.midY),
+                options: []
+            )
+        }
+        ctx.setFillColor(makeColor(hex: "#FFFFFF", alpha: 0.42, in: colorSpace))
+        ctx.fill(CGRect(x: rect.maxX - 1.0, y: 0, width: 1.0, height: rect.height))
+        return ctx.makeImage()
+    }
+
+    private static func makePrebakedUnitLinearShadow(colorSpace: CGColorSpace) -> CGImage? {
+        let w = 64
+        let h = 2
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        guard let ctx = CGContext(
+            data: nil,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo.rawValue
+        ) else { return nil }
+        ctx.clear(CGRect(x: 0, y: 0, width: w, height: h))
+        let colors = [
+            makeColor(hex: "#000000", alpha: 1.0, in: colorSpace),
+            makeColor(hex: "#000000", alpha: 0.0, in: colorSpace),
+        ] as CFArray
+        if let grad = CGGradient(colorsSpace: colorSpace, colors: colors, locations: [0.0, 1.0]) {
+            ctx.drawLinearGradient(
+                grad,
+                start: CGPoint(x: 0, y: 1),
+                end: CGPoint(x: CGFloat(w), y: 1),
+                options: []
+            )
+        }
+        return ctx.makeImage()
+    }
+
+    private static func makeSpreadWithCenterSpine(_ spread: CGImage, colorSpace: CGColorSpace) -> CGImage {
+        let w = spread.width
+        let h = spread.height
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        guard let ctx = CGContext(
+            data: nil,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo.rawValue
+        ) else { return spread }
+        let fullRect = CGRect(x: 0, y: 0, width: w, height: h)
+        ctx.draw(spread, in: fullRect)
+        let spineX = CGFloat(w) * 0.5
+        let span = max(12.0, CGFloat(w) * (32.0 / 1008.0))
+        let spineColors = [
+            makeColor(hex: "#000000", alpha: 0.0, in: colorSpace),
+            makeColor(hex: "#000000", alpha: 0.22, in: colorSpace),
+            makeColor(hex: "#FFFFFF", alpha: 0.07, in: colorSpace),
+            makeColor(hex: "#000000", alpha: 0.0, in: colorSpace),
+        ] as CFArray
+        if let grad = CGGradient(colorsSpace: colorSpace, colors: spineColors, locations: [0.0, 0.48, 0.54, 1.0]) {
+            ctx.drawLinearGradient(
+                grad,
+                start: CGPoint(x: spineX - span, y: CGFloat(h) * 0.5),
+                end: CGPoint(x: spineX + span, y: CGFloat(h) * 0.5),
+                options: []
+            )
+        }
+        return ctx.makeImage() ?? spread
     }
 
     private static func makePrebakedCardShadow(
@@ -1357,20 +1649,30 @@ public enum FolioRevealVideoExporter {
     private static func hasMissingOrUndecodablePhoto(
         in nodes: [ArtboardNode],
         assetStore: LocalAssetStore,
-        imageProvider: ((String) -> CGImage?)?
+        imageProvider: ((String) -> CGImage?)?,
+        verifiedTokens: inout Set<String>
     ) -> Bool {
         for node in nodes {
             switch node {
             case .photo(let photoNode):
+                if verifiedTokens.contains(photoNode.asset) {
+                    continue
+                }
                 if let customProvider = imageProvider {
                     if customProvider(photoNode.asset) == nil {
                         return true
                     }
-                } else if assetStore.loadDownsampledCGImage(for: photoNode.asset, tier: .export) == nil {
+                } else if !assetStore.canDecodeAsset(for: photoNode.asset) {
                     return true
                 }
+                verifiedTokens.insert(photoNode.asset)
             case .group(let groupNode):
-                if hasMissingOrUndecodablePhoto(in: groupNode.children, assetStore: assetStore, imageProvider: imageProvider) {
+                if hasMissingOrUndecodablePhoto(
+                    in: groupNode.children,
+                    assetStore: assetStore,
+                    imageProvider: imageProvider,
+                    verifiedTokens: &verifiedTokens
+                ) {
                     return true
                 }
             default:
@@ -1378,6 +1680,437 @@ public enum FolioRevealVideoExporter {
             }
         }
         return false
+    }
+
+    // MARK: - Zero-Copy Metal GPU CIImage Frame Compositor (1:1 Visual Parity with drawFrame)
+
+    private static func applyCIAlpha(_ image: CIImage, alpha: CGFloat) -> CIImage {
+        if alpha >= 0.999 { return image }
+        guard alpha > 0.001 else { return CIImage.empty() }
+        return image.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: 1, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: 1, w: 0),
+            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: alpha),
+            "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+        ])
+    }
+
+    private static func placeCI(
+        _ image: CIImage,
+        in rect: CGRect,
+        clipTo clipRect: CGRect? = nil,
+        alpha: CGFloat = 1.0,
+        clampEdges: Bool = true
+    ) -> CIImage {
+        guard rect.width > 0.5, rect.height > 0.5, alpha > 0.001 else { return CIImage.empty() }
+        let ext = image.extent
+        guard ext.width > 0, ext.height > 0 else { return CIImage.empty() }
+        let sx = rect.width / ext.width
+        let sy = rect.height / ext.height
+        let tx = rect.minX - ext.minX * sx
+        let ty = rect.minY - ext.minY * sy
+        let src = clampEdges ? image.clampedToExtent() : image
+        let finalCrop = clipRect.map { rect.intersection($0) } ?? rect
+        guard !finalCrop.isNull, finalCrop.width > 0.5, finalCrop.height > 0.5 else { return CIImage.empty() }
+        let placed = src
+            .transformed(by: CGAffineTransform(a: sx, b: 0, c: 0, d: sy, tx: tx, ty: ty))
+            .cropped(to: finalCrop)
+        return applyCIAlpha(placed, alpha: alpha)
+    }
+
+    private static func compositeCardShadowCI(
+        over base: CIImage,
+        rect: CGRect,
+        opacity: CGFloat,
+        isWideSpread: Bool,
+        cache: PreparedRenderCache
+    ) -> CIImage {
+        guard opacity > 0.01,
+              let shadowCI = isWideSpread ? cache.wideSpreadShadowCI : cache.portraitShadowCI
+        else { return base }
+        let padX = rect.width * (isWideSpread ? cache.wideSpreadShadowPadRatioX : cache.portraitShadowPadRatioX)
+        let padY = rect.height * (isWideSpread ? cache.wideSpreadShadowPadRatioY : cache.portraitShadowPadRatioY)
+        let shadowRect = CGRect(
+            x: rect.minX - padX,
+            y: rect.minY - padY,
+            width: rect.width + padX * 2.0,
+            height: rect.height + padY * 2.0
+        )
+        let placed = placeCI(shadowCI, in: shadowRect, alpha: opacity, clampEdges: false)
+        return placed.composited(over: base)
+    }
+
+    private static func compositeLinearShadowCI(
+        over base: CIImage,
+        rect: CGRect,
+        startAlpha: CGFloat,
+        cache: PreparedRenderCache
+    ) -> CIImage {
+        guard rect.width > 1, rect.height > 1, startAlpha > 0.005, let unit = cache.unitLinearShadowCI else {
+            return base
+        }
+        return placeCI(unit, in: rect, alpha: startAlpha, clampEdges: true).composited(over: base)
+    }
+
+    private static func compositeHairlineBorderCI(
+        over base: CIImage,
+        rect: CGRect,
+        alpha: CGFloat,
+        colorSpace: CGColorSpace
+    ) -> CIImage {
+        guard alpha > 0.01, rect.width > 2, rect.height > 2 else { return base }
+        let solid = CIImage(color: makeCIColor(hex: "#F4F2ED", alpha: alpha, in: colorSpace))
+        let t: CGFloat = 1.2
+        let top = solid.cropped(to: CGRect(x: rect.minX, y: rect.maxY - t, width: rect.width, height: t))
+        let bottom = solid.cropped(to: CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: t))
+        let innerH = max(0, rect.height - 2 * t)
+        let left = solid.cropped(to: CGRect(x: rect.minX, y: rect.minY + t, width: t, height: innerH))
+        let right = solid.cropped(to: CGRect(x: rect.maxX - t, y: rect.minY + t, width: t, height: innerH))
+        return top.composited(over: bottom.composited(over: left.composited(over: right.composited(over: base))))
+    }
+
+    private static func composeFrameCI(
+        size: CGSize,
+        time t: Double,
+        duration: Double,
+        storyboard: StoryboardAssets,
+        cache: PreparedRenderCache,
+        includeMicroStamp: Bool,
+        colorSpace: CGColorSpace
+    ) -> CIImage {
+        let w = size.width
+        let h = size.height
+        let s = max(0.01, duration / 5.80)
+        let nt = t / s
+
+        var out = cache.backdropCI
+        let portraitW: CGFloat = 880
+        let portraitH: CGFloat = (portraitW * 4.0 / 3.0).rounded()
+        let portraitTopY: CGFloat = ((h - portraitH) * 0.5).rounded()
+
+        // ACT 1: 0.00s – 0.70s -> Translucent Glassine Vellum Unveil
+        if nt < 0.70 {
+            let openP = easeInOutCubic(nt / 0.70)
+            let scale = 0.985 + 0.015 * easeOutCubic(nt / 0.70)
+            let cardW = (portraitW * scale).rounded()
+            let cardH = (portraitH * scale).rounded()
+            let cardRect = topDownRect(
+                x: ((w - cardW) * 0.5).rounded(),
+                y: portraitTopY + ((portraitH - cardH) * 0.5).rounded(),
+                w: cardW,
+                h: cardH,
+                canvasH: h
+            )
+
+            out = compositeCardShadowCI(over: out, rect: cardRect, opacity: 0.56, isWideSpread: false, cache: cache)
+            out = placeCI(cache.coverCI, in: cardRect).composited(over: out)
+
+            let slideOffset = cardW * CGFloat(openP) * 1.06
+            let veilAlpha = CGFloat(max(0.0, 1.0 - smoothstep(0.76, 1.0, openP)))
+            if veilAlpha > 0.005 {
+                let sheetRect = CGRect(
+                    x: cardRect.minX - slideOffset,
+                    y: cardRect.minY,
+                    width: cardRect.width,
+                    height: cardRect.height
+                )
+                let visibleGlassineRect = sheetRect.intersection(cardRect)
+                if !visibleGlassineRect.isNull && visibleGlassineRect.width > 1.0 {
+                    let edgeShadowW = min(38.0, cardRect.maxX - visibleGlassineRect.maxX)
+                    if edgeShadowW > 1.0 {
+                        let shadowRect = CGRect(
+                            x: visibleGlassineRect.maxX,
+                            y: cardRect.minY,
+                            width: edgeShadowW,
+                            height: cardRect.height
+                        )
+                        out = compositeLinearShadowCI(over: out, rect: shadowRect, startAlpha: 0.18 * veilAlpha, cache: cache)
+                    }
+
+                    // Frosted translucent cover beneath the glassine sheet, clipped cleanly to visibleGlassineRect
+                    out = placeCI(
+                        cache.coverGlassineBlurCI,
+                        in: cardRect,
+                        clipTo: visibleGlassineRect,
+                        alpha: 0.86 * veilAlpha
+                    ).composited(over: out)
+
+                    if let vellumCI = cache.glassineVellumCI {
+                        out = placeCI(
+                            vellumCI,
+                            in: sheetRect,
+                            clipTo: visibleGlassineRect,
+                            alpha: veilAlpha
+                        ).composited(over: out)
+                    }
+
+                    let copperTextAlpha = CGFloat(max(0.0, 1.0 - smoothstep(0.42, 0.88, openP)))
+                    if copperTextAlpha > 0.01, let titleCI = cache.glassineTitleCI {
+                        let textCenterX = sheetRect.midX
+                        let issueTopY = portraitTopY + cardH * 0.42
+                        let titleBoxTopY = issueTopY - 76.0
+                        let titleRect = topDownRect(
+                            x: textCenterX - cache.glassineTitleSize.width * 0.5,
+                            y: titleBoxTopY,
+                            w: cache.glassineTitleSize.width,
+                            h: cache.glassineTitleSize.height,
+                            canvasH: h
+                        )
+                        out = placeCI(
+                            titleCI,
+                            in: titleRect,
+                            clipTo: visibleGlassineRect,
+                            alpha: copperTextAlpha,
+                            clampEdges: false
+                        ).composited(over: out)
+                    }
+                }
+            }
+
+            return compositeHairlineBorderCI(over: out, rect: cardRect, alpha: 0.20, colorSpace: colorSpace)
+        }
+
+        // ACT 2A: 0.70s – 1.45s -> Pure Cover Breathing Showcase
+        if nt < 1.45 {
+            let localP = (nt - 0.70) / 0.75
+            let scale = 1.0 + 0.010 * easeInOutSine(localP)
+            let cardW = (portraitW * scale).rounded()
+            let cardH = (portraitH * scale).rounded()
+            let cardRect = topDownRect(
+                x: ((w - cardW) * 0.5).rounded(),
+                y: portraitTopY + ((portraitH - cardH) * 0.5).rounded(),
+                w: cardW,
+                h: cardH,
+                canvasH: h
+            )
+            out = compositeCardShadowCI(over: out, rect: cardRect, opacity: 0.56, isWideSpread: false, cache: cache)
+            out = placeCI(cache.coverCI, in: cardRect).composited(over: out)
+            return compositeHairlineBorderCI(over: out, rect: cardRect, alpha: 0.20, colorSpace: colorSpace)
+        }
+
+        // ACT 2B: 1.45s – 1.95s -> Tactile Book-Page Turn from Cover to Open Spread
+        if nt < 1.95 {
+            let flipP = smoothstep(1.45, 1.95, nt)
+            let spreadRect = computeSpreadPresentationRect(
+                canvasSize: size,
+                isWide: storyboard.spreadIsWide,
+                panProgress: 0.0
+            )
+            let openEase = easeOutCubic(flipP)
+            let revealedW = portraitW + (spreadRect.frame.width - portraitW) * openEase
+            let revealedFrame = CGRect(
+                x: spreadRect.frame.midX - revealedW * 0.5,
+                y: spreadRect.frame.minY,
+                width: revealedW,
+                height: spreadRect.frame.height
+            )
+
+            out = compositeCardShadowCI(
+                over: out,
+                rect: revealedFrame,
+                opacity: 0.54 * smoothstep(0.08, 0.85, flipP),
+                isWideSpread: storyboard.spreadIsWide,
+                cache: cache
+            )
+            out = placeCI(
+                cache.spreadCI,
+                in: spreadRect.imageRect,
+                clipTo: revealedFrame,
+                alpha: 0.48 + 0.52 * flipP
+            ).composited(over: out)
+
+            let foldProgress = easeInOutCubic(flipP)
+            let visibleWidthFactor = max(0.0, cos(foldProgress * .pi * 0.5))
+            if visibleWidthFactor > 0.01 {
+                let leafW = portraitW * visibleWidthFactor
+                let leafX = (w - portraitW) * 0.5
+                let leafRect = topDownRect(
+                    x: leafX,
+                    y: portraitTopY,
+                    w: leafW,
+                    h: portraitH,
+                    canvasH: h
+                )
+                let castShadowW = min(220, 40 + 180 * sin(foldProgress * .pi))
+                let castRect = CGRect(x: leafRect.maxX, y: leafRect.minY, width: castShadowW, height: leafRect.height)
+                out = compositeLinearShadowCI(
+                    over: out,
+                    rect: castRect,
+                    startAlpha: 0.44 * (1.0 - foldProgress * 0.5),
+                    cache: cache
+                )
+                let leafAlpha = CGFloat(max(0.0, 1.0 - smoothstep(0.80, 1.0, flipP)))
+                if leafAlpha > 0.005 {
+                    out = placeCI(cache.coverCI, in: leafRect, alpha: leafAlpha).composited(over: out)
+                    let foldDim = CIImage(color: makeCIColor(hex: "#0B0B0C", alpha: 0.34 * foldProgress * leafAlpha, in: colorSpace))
+                        .cropped(to: leafRect)
+                    out = foldDim.composited(over: out)
+                    let edgeAlpha = 0.28 * sin(foldProgress * .pi) * leafAlpha
+                    if edgeAlpha > 0.005 {
+                        let edgeRect = CGRect(x: max(leafRect.minX, leafRect.maxX - 3), y: leafRect.minY, width: 3, height: leafRect.height)
+                        out = CIImage(color: makeCIColor(hex: "#F4F2ED", alpha: edgeAlpha, in: colorSpace))
+                            .cropped(to: edgeRect)
+                            .composited(over: out)
+                    }
+                }
+            }
+            return out
+        }
+
+        // ACT 2C: 1.95s – 3.15s -> Open Cross-Spread Showcase
+        if nt < 3.15 {
+            let localP = (nt - 1.95) / 1.20
+            let easedPan = easeInOutSine(localP)
+            let spreadRect = computeSpreadPresentationRect(
+                canvasSize: size,
+                isWide: storyboard.spreadIsWide,
+                panProgress: easedPan
+            )
+            out = compositeCardShadowCI(over: out, rect: spreadRect.frame, opacity: 0.58, isWideSpread: storyboard.spreadIsWide, cache: cache)
+            out = placeCI(cache.spreadCI, in: spreadRect.imageRect, clipTo: spreadRect.frame).composited(over: out)
+            return compositeHairlineBorderCI(over: out, rect: spreadRect.frame, alpha: 0.22, colorSpace: colorSpace)
+        }
+
+        // ACT 2D: 3.15s – 3.60s -> Page Turn from Open Spread to Feature Plate
+        if nt < 3.60 {
+            let turnP = smoothstep(3.15, 3.60, nt)
+            let settleScale = 0.988 + 0.012 * easeOutCubic(turnP)
+            let cardW = (portraitW * settleScale).rounded()
+            let cardH = (portraitH * settleScale).rounded()
+            let cardRect = topDownRect(
+                x: ((w - cardW) * 0.5).rounded(),
+                y: portraitTopY + ((portraitH - cardH) * 0.5).rounded(),
+                w: cardW,
+                h: cardH,
+                canvasH: h
+            )
+
+            out = compositeCardShadowCI(over: out, rect: cardRect, opacity: 0.56 * (0.45 + 0.55 * turnP), isWideSpread: false, cache: cache)
+            out = placeCI(cache.featureCI, in: cardRect, alpha: 0.28 + 0.72 * turnP).composited(over: out)
+            out = compositeHairlineBorderCI(over: out, rect: cardRect, alpha: 0.20 * turnP, colorSpace: colorSpace)
+
+            if turnP < 0.99 {
+                let fold = easeInOutCubic(turnP)
+                let spreadRect = computeSpreadPresentationRect(
+                    canvasSize: size,
+                    isWide: storyboard.spreadIsWide,
+                    panProgress: 1.0
+                )
+                let remainingW = spreadRect.frame.width * max(0.0, cos(fold * .pi * 0.5))
+                if remainingW > 2 {
+                    let foldFrame = CGRect(
+                        x: spreadRect.frame.minX,
+                        y: spreadRect.frame.minY,
+                        width: remainingW,
+                        height: spreadRect.frame.height
+                    )
+                    let remainAlpha = CGFloat(max(0.0, 1.0 - fold))
+                    if remainAlpha > 0.005 {
+                        out = placeCI(cache.spreadCI, in: spreadRect.imageRect, clipTo: foldFrame, alpha: remainAlpha).composited(over: out)
+                        out = CIImage(color: makeCIColor(hex: "#0B0B0C", alpha: 0.34 * fold * remainAlpha, in: colorSpace))
+                            .cropped(to: foldFrame)
+                            .composited(over: out)
+                    }
+                }
+            }
+            return out
+        }
+
+        // ACT 2E: 3.60s – 4.55s -> Pure Feature Plate Hold with Gentle Breathing Push
+        if nt < 4.55 {
+            let localP = (nt - 3.60) / 0.95
+            let scale = 1.0 + 0.010 * easeInOutSine(localP)
+            let cardW = (portraitW * scale).rounded()
+            let cardH = (portraitH * scale).rounded()
+            let cardRect = topDownRect(
+                x: ((w - cardW) * 0.5).rounded(),
+                y: portraitTopY + ((portraitH - cardH) * 0.5).rounded(),
+                w: cardW,
+                h: cardH,
+                canvasH: h
+            )
+            out = compositeCardShadowCI(over: out, rect: cardRect, opacity: 0.56, isWideSpread: false, cache: cache)
+            out = placeCI(cache.featureCI, in: cardRect).composited(over: out)
+            return compositeHairlineBorderCI(over: out, rect: cardRect, alpha: 0.20, colorSpace: colorSpace)
+        }
+
+        // ACT 2F: 4.55s – 4.90s -> Smooth Tactile Leaf Turn into Closing Hero / Finale Plate
+        if nt < 4.90 {
+            let turnP = smoothstep(4.55, 4.90, nt)
+            let cardRect = topDownRect(
+                x: ((w - portraitW) * 0.5).rounded(),
+                y: portraitTopY,
+                w: portraitW,
+                h: portraitH,
+                canvasH: h
+            )
+            out = compositeCardShadowCI(over: out, rect: cardRect, opacity: 0.56, isWideSpread: false, cache: cache)
+            out = placeCI(cache.finaleCI, in: cardRect).composited(over: out)
+            out = compositeHairlineBorderCI(over: out, rect: cardRect, alpha: 0.20, colorSpace: colorSpace)
+
+            let fold = easeInOutCubic(turnP)
+            let leafW = portraitW * max(0.0, cos(fold * .pi * 0.5))
+            if leafW > 2 {
+                let leafRect = topDownRect(
+                    x: ((w - portraitW) * 0.5).rounded(),
+                    y: portraitTopY,
+                    w: leafW,
+                    h: portraitH,
+                    canvasH: h
+                )
+                let castW = min(180, 32 + 148 * sin(fold * .pi))
+                out = compositeLinearShadowCI(
+                    over: out,
+                    rect: CGRect(x: leafRect.maxX, y: leafRect.minY, width: castW, height: leafRect.height),
+                    startAlpha: 0.36 * (1.0 - fold * 0.5),
+                    cache: cache
+                )
+                let leafAlpha = CGFloat(max(0.0, 1.0 - smoothstep(0.78, 1.0, turnP)))
+                if leafAlpha > 0.005 {
+                    out = placeCI(cache.featureCI, in: leafRect, alpha: leafAlpha).composited(over: out)
+                    out = CIImage(color: makeCIColor(hex: "#0B0B0C", alpha: 0.30 * fold * leafAlpha, in: colorSpace))
+                        .cropped(to: leafRect)
+                        .composited(over: out)
+                }
+            }
+            return out
+        }
+
+        // ACT 3: 4.90s – 5.80s -> Clean Finale Hold + Optional Subtle Bottom-Right Micro-Stamp
+        let holdP = min(1.0, max(0.0, (nt - 4.90) / 0.90))
+        let scale = 0.996 + 0.004 * easeOutCubic(holdP)
+        let cardW = (portraitW * scale).rounded()
+        let cardH = (portraitH * scale).rounded()
+        let cardRect = topDownRect(
+            x: ((w - cardW) * 0.5).rounded(),
+            y: portraitTopY + ((portraitH - cardH) * 0.5).rounded(),
+            w: cardW,
+            h: cardH,
+            canvasH: h
+        )
+
+        out = compositeCardShadowCI(over: out, rect: cardRect, opacity: 0.58, isWideSpread: false, cache: cache)
+        out = placeCI(cache.finaleCI, in: cardRect).composited(over: out)
+        out = compositeHairlineBorderCI(over: out, rect: cardRect, alpha: 0.22, colorSpace: colorSpace)
+
+        if includeMicroStamp {
+            let stampAlpha = CGFloat(smoothstep(4.94, 5.26, nt))
+            if stampAlpha > 0.01, let stampCI = cache.microStampCI {
+                out = placeCI(stampCI, in: cache.microStampRect, alpha: stampAlpha, clampEdges: false).composited(over: out)
+            }
+        }
+        return out
+    }
+
+    private static func makeCIColor(hex: String, alpha: CGFloat, in space: CGColorSpace) -> CIColor {
+        let cleaned = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        var val: UInt64 = 0
+        Scanner(string: cleaned).scanHexInt64(&val)
+        let r = CGFloat((val & 0xFF0000) >> 16) / 255.0
+        let g = CGFloat((val & 0x00FF00) >> 8) / 255.0
+        let b = CGFloat(val & 0x0000FF) / 255.0
+        return CIColor(red: r, green: g, blue: b, alpha: alpha, colorSpace: space) ?? CIColor(red: r, green: g, blue: b, alpha: alpha)
     }
 
     // MARK: - 5.8s Pure Paper-Only Frame Renderer (Zero Headers, Zero Footers, Zero Ad Boxes)

@@ -75,7 +75,7 @@ final class ReelLoadingAndAsyncGuardTests: XCTestCase {
         let defaultElapsed = CFAbsoluteTimeGetCurrent() - t0
         defer { try? FileManager.default.removeItem(at: defaultResult.fileURL.deletingLastPathComponent()) }
 
-        XCTAssertLessThan(defaultElapsed, 10.0, "Default 5.8s reveal video export took \(defaultElapsed)s, exceeding 10s regression ceiling")
+        XCTAssertLessThan(defaultElapsed, 6.0, "Default 5.8s reveal video export took \(defaultElapsed)s, exceeding 6s GPU regression ceiling")
         XCTAssertEqual(defaultResult.frameCount, 174)
         XCTAssertTrue(defaultResult.hasAudioTrack)
         XCTAssertGreaterThan(defaultResult.fileSizeBytes, 50_000)
@@ -108,7 +108,7 @@ final class ReelLoadingAndAsyncGuardTests: XCTestCase {
         let silentElapsed = CFAbsoluteTimeGetCurrent() - t1
         defer { try? FileManager.default.removeItem(at: silentResult.fileURL.deletingLastPathComponent()) }
 
-        XCTAssertLessThan(silentElapsed, 10.0, "Silent 5.8s reveal video export took \(silentElapsed)s, exceeding 10s regression ceiling")
+        XCTAssertLessThan(silentElapsed, 6.0, "Silent 5.8s reveal video export took \(silentElapsed)s, exceeding 6s GPU regression ceiling")
         XCTAssertEqual(silentResult.frameCount, 174)
         XCTAssertFalse(silentResult.hasAudioTrack)
         XCTAssertGreaterThan(silentResult.fileSizeBytes, 50_000)
@@ -306,5 +306,109 @@ final class ReelLoadingAndAsyncGuardTests: XCTestCase {
 
         XCTAssertFalse(reachable)
         XCTAssertLessThan(elapsed, 1.5, "checkHealth must return false promptly on wedged endpoints")
+    }
+
+    // MARK: - 8. Lightweight Decode Probe & 2048px Working-Copy Multi-Page Reel Budget
+
+    func testLocalAssetCanDecodeProbeAnd2048pxWorkingCopyMultiPageReelBudget() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZero-Reel2048-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempStore = LocalAssetStore(baseDirectory: tempDir)
+        XCTAssertFalse(tempStore.canDecodeAsset(for: "asset://missing/nonexistent"))
+
+        // Verify built-in asset passes lightweight probe
+        let builtInSamples = LocalAssetStore.shared.builtInCuratedSampleTokens()
+        XCTAssertTrue(LocalAssetStore.shared.canDecodeAsset(for: builtInSamples[0]))
+
+        // Build 7 real 2048px working-copy JPEGs derived strictly from bundled fixtures
+        let rawFrames = Array(BuiltInFixtures.kyotoFrames().filter { !$0.isCulled }.prefix(7))
+        let rawMeta = BuiltInFixtures.kyotoLocalMetadata()
+        var workingFrames: [SemanticFrame] = []
+        var workingMeta: [String: FrameLocalMetadata] = [:]
+
+        for frame in rawFrames {
+            guard let srcCG = LocalAssetStore.shared.loadDownsampledCGImage(for: frame.assetToken, tier: .display) else {
+                XCTFail("Missing built-in sample for \(frame.assetToken)")
+                return
+            }
+            let targetW = srcCG.width >= srcCG.height ? 2048 : Int((2048.0 * Double(srcCG.width) / Double(max(1, srcCG.height))).rounded())
+            let targetH = srcCG.height > srcCG.width ? 2048 : Int((2048.0 * Double(srcCG.height) / Double(max(1, srcCG.width))).rounded())
+            let cs = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+            guard let ctx = CGContext(
+                data: nil,
+                width: targetW,
+                height: targetH,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else {
+                XCTFail("Failed to allocate 2048px working image context")
+                return
+            }
+            ctx.interpolationQuality = .low
+            ctx.draw(srcCG, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
+            let upCG = try XCTUnwrap(ctx.makeImage())
+            let jpeg = try XCTUnwrap(ArtboardNativeRenderer.shared.exportDisplayP3JPEGData(from: upCG, quality: 0.88))
+            let reg = try tempStore.registerStreamingImageData(jpeg, tripId: "reel2048", commitRegistryImmediately: false)
+            var updated = frame
+            updated.assetToken = reg.token
+            workingFrames.append(updated)
+            if let m = rawMeta[frame.assetToken] {
+                workingMeta[reg.token] = m
+            }
+            XCTAssertTrue(tempStore.canDecodeAsset(for: reg.token), "Valid 2048px working copy must pass lightweight decode probe")
+        }
+        try tempStore.commitRegistry()
+
+        // Verify corrupt file fails lightweight decode probe cleanly
+        if let lastTok = workingFrames.last?.assetToken,
+           let lastURL = tempStore.fileURL(for: lastTok)
+        {
+            let corruptStoreDir = tempDir.appendingPathComponent("corrupt", isDirectory: true)
+            let corruptStore = LocalAssetStore(baseDirectory: corruptStoreDir)
+            let validBytes = try Data(contentsOf: lastURL)
+            let reg = try corruptStore.registerStreamingImageData(validBytes, tripId: "corrupt_check", commitRegistryImmediately: true)
+            if let regURL = corruptStore.fileURL(for: reg.token) {
+                try Data("not-a-jpeg".utf8).write(to: regURL, options: [.atomic])
+                XCTAssertFalse(corruptStore.canDecodeAsset(for: reg.token), "Corrupted asset file must be rejected by decode probe")
+            }
+        }
+
+        let snap = FolioSnapshot(
+            tripId: "reel_guard_2048x7",
+            title: "京都初夏",
+            narrativeAnchor: "京都初夏",
+            publishMode: .xiaohongshuCarousel,
+            frames: workingFrames,
+            palette: BuiltInFixtures.showcasePalette(for: .kyotoFullWalk),
+            userLockedCoverToken: workingFrames.first?.assetToken,
+            frameLocalMetadata: workingMeta,
+            projectRevision: 1,
+            artboardDraft: RealPhotoArtboardDraft(
+                layoutKind: FolioStylePack.warmCotton.primaryLayout,
+                customTitle: "京都初夏",
+                toneVariantIndex: FolioStylePack.warmCotton.defaultToneVariant,
+                stylePack: .warmCotton
+            ),
+            issueNumber: 9
+        )
+
+        ArtboardNativeRenderer.shared.clearCaches()
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let res = try await FolioRevealVideoExporter.exportRevealVideo(
+            from: snap,
+            configuration: .standardVertical,
+            assetStore: tempStore
+        )
+        let elapsed = CFAbsoluteTimeGetCurrent() - t0
+        defer { try? FileManager.default.removeItem(at: res.fileURL.deletingLastPathComponent()) }
+
+        XCTAssertLessThan(elapsed, 6.0, "2048px x 7 multi-page 5.8s reveal export took \(elapsed)s, exceeding 6s budget")
+        XCTAssertEqual(res.frameCount, 174)
+        XCTAssertTrue(res.hasAudioTrack)
+        XCTAssertGreaterThan(res.fileSizeBytes, 50_000)
     }
 }
