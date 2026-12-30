@@ -1861,7 +1861,7 @@ public struct FolioDialRail: View {
                                 .accessibilityIdentifier("dial_export_video_save_photos")
                             }
                             if let exportVideo = onTriggerRevealVideoExport {
-                                Button("分享") {
+                                Button("预览 / 分享") {
                                     exportVideo()
                                 }
                                 .font(FolioType.micro)

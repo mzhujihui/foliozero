@@ -215,6 +215,8 @@ public enum ExportActionKind: Sendable, Equatable {
     case revealVideo
     /// Save already-rendered 4-second reveal MP4 to Photos library.
     case saveRevealVideoToPhotos
+    /// Save rendered WeChat merged wide cross-spread plates to Photos library (strictly isolated from split pages & reveal video).
+    case saveSpreadImagesToPhotos
     /// 300dpi A5 + 3mm bleed print-ready PDF export.
     case printPDF
 }
@@ -343,9 +345,33 @@ extension SurfaceStore {
         switch action {
         case .directShare(let deckShareMode):
             return exportBindingKey(for: snapshot.publishMode, deckShareMode: deckShareMode)
-        case .saveToPhotos, .printPDF, .revealVideo, .saveRevealVideoToPhotos:
+        case .saveSpreadImagesToPhotos:
+            return spreadImagesExportBindingKey()
+        case .printPDF:
+            return printPDFExportBindingKey()
+        case .saveToPhotos, .revealVideo, .saveRevealVideoToPhotos:
             return exportBindingKey(for: snapshot.publishMode, deckShareMode: .carouselSplit)
         }
+    }
+
+    /// Single source of truth for WeChat cross-spread merged plates Photos save & preview cache binding.
+    /// Always carries `.spreadMergedPlates` in multi-page carousel mode so it NEVER collides with `.carouselSplitPages` or reveal video.
+    public func spreadImagesExportBindingKey() -> ExportBindingKey {
+        exportBindingKey(for: snapshot.publishMode, deckShareMode: .spreadMerged)
+    }
+
+    /// Single source of truth for A5 Print PDF preview cache binding, isolated from image/video bindings.
+    public func printPDFExportBindingKey() -> ExportBindingKey {
+        let base = currentExportBindingKey
+        return ExportBindingKey(
+            projectId: base.projectId,
+            projectRevision: base.projectRevision,
+            publishMode: base.publishMode,
+            adaptiveArchetype: base.adaptiveArchetype,
+            paperThemeHash: "\(base.paperThemeHash)|print_pdf",
+            outputIdentity: "\(base.outputIdentity)|print_pdf",
+            artifactKind: base.artifactKind
+        )
     }
 
     /// Single source of truth for reveal-video export cache binding, mixing `currentExportBindingKey`
@@ -532,6 +558,7 @@ extension SurfaceStore {
             expectedCount: max(1, expectedCount),
             submittedAt: submittedAt
         )
+        photosCommitLedgerVersion &+= 1
     }
 
     /// Records the genuine PhotoKit completion outcome (even if the user cancelled locally or a 25s timeout fired earlier).
@@ -595,6 +622,7 @@ extension SurfaceStore {
                     lastSavedExport = record
                 }
             }
+            photosCommitLedgerVersion &+= 1
             return clearedStaleFailure
         } else {
             if let requestID, case .submittedInFlight = photosCommitStateByRequestID[requestID] {
@@ -603,6 +631,7 @@ extension SurfaceStore {
             if case .submittedInFlight = photosCommitStateByBinding[binding] {
                 photosCommitStateByBinding.removeValue(forKey: binding)
             }
+            photosCommitLedgerVersion &+= 1
             return false
         }
     }
@@ -654,6 +683,7 @@ extension SurfaceStore {
             expectedCount: 1,
             submittedAt: submittedAt
         )
+        photosCommitLedgerVersion &+= 1
     }
 
     /// Records the genuine PhotoKit outcome for a reveal-video save without overwriting the image-edition `lastSavedExport` receipt.
@@ -694,8 +724,10 @@ extension SurfaceStore {
                 exportFailureMessage = nil
                 exportPermissionDenied = false
                 exportPermissionRestrictedMessage = nil
+                photosCommitLedgerVersion &+= 1
                 return hadBanner
             }
+            photosCommitLedgerVersion &+= 1
             return false
         } else {
             if case .submittedInFlight = photosCommitStateByRequestID[requestID] {
@@ -704,6 +736,115 @@ extension SurfaceStore {
             if case .submittedInFlight = photosCommitStateByBinding[binding] {
                 photosCommitStateByBinding.removeValue(forKey: binding)
             }
+            photosCommitLedgerVersion &+= 1
+            return false
+        }
+    }
+
+    /// Evaluates per-request + per-binding idempotency for saving WeChat merged wide cross-spread plates to Photos.
+    /// Strictly isolated from Xiaohongshu split-page saves (`.carouselSplitPages`) and reveal-video saves.
+    public func spreadImagesSaveDecision(
+        for binding: ExportBindingKey,
+        saveRequestID: UUID? = nil
+    ) -> SaveExportDecision {
+        if let saveRequestID, let reqState = photosCommitStateByRequestID[saveRequestID] {
+            switch reqState {
+            case .submittedInFlight:
+                return .alreadySubmittedPendingConfirmation
+            case .confirmedSaved:
+                return .alreadySavedWithFiles
+            }
+        }
+        if let bindingState = photosCommitStateByBinding[binding] {
+            switch bindingState {
+            case .submittedInFlight:
+                return .alreadySubmittedPendingConfirmation
+            case .confirmedSaved:
+                return .alreadySavedWithFiles
+            }
+        }
+        return .writeToPhotos
+    }
+
+    /// Records that a WeChat cross-spread Photos write was submitted for `binding` and `requestID`.
+    public func recordSpreadImagesCommitStarted(
+        binding: ExportBindingKey,
+        fileURLs: [URL],
+        expectedCount: Int,
+        requestID: UUID,
+        submittedAt: Date = Date()
+    ) {
+        if case .confirmedSaved = photosCommitStateByRequestID[requestID] {
+            // Preserve confirmed status
+        } else {
+            photosCommitStateByRequestID[requestID] = .submittedInFlight(
+                binding: binding,
+                submittedAt: submittedAt
+            )
+        }
+        if case .confirmedSaved = photosCommitStateByBinding[binding] {
+            photosCommitLedgerVersion &+= 1
+            return
+        }
+        photosCommitStateByBinding[binding] = .submittedInFlight(
+            fileURLs: fileURLs,
+            expectedCount: max(1, expectedCount),
+            submittedAt: submittedAt
+        )
+        photosCommitLedgerVersion &+= 1
+    }
+
+    /// Records the genuine PhotoKit outcome for a WeChat cross-spread save without overwriting the split-page `lastSavedExport` receipt.
+    /// Clears any matching stale timeout/failure banner when a late success arrives.
+    @discardableResult
+    public func recordSpreadImagesCommitSettled(
+        binding: ExportBindingKey,
+        fileURLs: [URL],
+        savedCount: Int?,
+        requestID: UUID,
+        succeeded: Bool
+    ) -> Bool {
+        if succeeded {
+            let now = Date()
+            photosCommitStateByRequestID[requestID] = .confirmedSaved(binding: binding, savedAt: now)
+            let record = SavedExportRecord(
+                projectId: binding.projectId,
+                projectRevision: binding.projectRevision,
+                publishMode: binding.publishMode,
+                adaptiveArchetype: binding.adaptiveArchetype,
+                paperThemeHash: binding.paperThemeHash,
+                outputIdentity: binding.outputIdentity,
+                artifactKind: binding.artifactKind,
+                unitLabel: binding.artifactKind.unitLabel,
+                fileURLs: fileURLs,
+                savedCount: max(1, savedCount ?? fileURLs.count),
+                savedAt: now
+            )
+            photosCommitStateByBinding[binding] = .confirmedSaved(record)
+            let matchesFailedSpreadRequest = (lastFailedExportAction == .saveSpreadImagesToPhotos)
+                && (lastFailedSaveRequestID == nil || lastFailedSaveRequestID == requestID)
+            if matchesFailedSpreadRequest {
+                let hadBanner = (exportFailureMessage != nil
+                    || exportPermissionDenied
+                    || exportPermissionRestrictedMessage != nil)
+                lastFailedExportAction = nil
+                lastFailedSaveRequestID = nil
+                exportFailureMessage = nil
+                exportPermissionDenied = false
+                exportPermissionRestrictedMessage = nil
+                photosCommitLedgerVersion &+= 1
+                return hadBanner
+            }
+            photosCommitLedgerVersion &+= 1
+            return false
+        } else {
+            if case .submittedInFlight = photosCommitStateByRequestID[requestID] {
+                photosCommitStateByRequestID.removeValue(forKey: requestID)
+            }
+            if case .submittedInFlight = photosCommitStateByBinding[binding] {
+                photosCommitStateByBinding.removeValue(forKey: binding)
+            }
+            photosCommitLedgerVersion &+= 1
             return false
         }
     }
@@ -880,6 +1021,7 @@ extension SurfaceStore {
         lastSavedExport = nil
         photosCommitStateByBinding.removeAll()
         photosCommitStateByRequestID.removeAll()
+        photosCommitLedgerVersion &+= 1
     }
 
 

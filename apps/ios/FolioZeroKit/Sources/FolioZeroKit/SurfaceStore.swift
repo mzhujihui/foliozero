@@ -116,6 +116,8 @@ public final class SurfaceStore: ObservableObject {
     public internal(set) var photosCommitStateByBinding: [ExportBindingKey: PhotosLibraryCommitState] = [:]
     /// Per-save-request idempotency ledger covering explicit "再存一份" and reveal-video saves across timeout/retry.
     public internal(set) var photosCommitStateByRequestID: [UUID: PhotosSaveRequestCommitState] = [:]
+    /// Monotonic version bumped whenever the PhotoKit commit ledger changes so preview stages reconcile late settlements immediately.
+    @Published public internal(set) var photosCommitLedgerVersion: UInt64 = 0
     // Batch 0 Anti-Cross-Contamination Export Session State (strictly separated from lastSavedExport)
     @Published public internal(set) var isExportBusy: Bool = false
     @Published public internal(set) var activeExportTaskID: UUID?

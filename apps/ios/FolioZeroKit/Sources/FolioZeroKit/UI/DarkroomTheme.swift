@@ -37,8 +37,9 @@ public struct DarkroomPalette: Sendable {
     public var filmLatentD: Color { Color(hex: "#394136") }
     public var paperGrainDot: Color { isDark ? Color.white.opacity(0.036) : Color(hex: "#1A1918").opacity(0.032) }
 
-    // Fixed Darkroom / Fullscreen Overlay Tokens (used by DarkroomGradingDeck, busy/import overlays & photo badges)
+    // Fixed Darkroom / Fullscreen Overlay Tokens (used by DarkroomGradingDeck, ExportPreviewStage, busy/import overlays & photo badges)
     public var studioStageBg: Color { Color(hex: "#0B0B0C") }
+    public var previewStageBg: Color { Color(hex: "#121110") }
     public var studioInspectBg: Color { Color(hex: "#0D0D0F") }
     public var studioDeckSurface: Color { Color(hex: "#121214") }
     public var studioOverlaySurface: Color { Color(hex: "#16171B") }

@@ -120,8 +120,12 @@ public struct FolioZeroRootView: View {
     @State var pendingLongFormOverflowProjectId: String? = nil
     @State var pendingLongFormOverflowMessage: String = ""
     @State var sharePayload: SharePayloadItem?
+    @State var activeExportPreview: FolioExportPreviewPayload? = nil
     @State var readyRevealVideoURL: URL? = nil
     @State var readyRevealVideoBinding: ExportBindingKey? = nil
+    @State var readyRevealVideoResult: FolioRevealVideoExporter.ExportResult? = nil
+    @State var readyPrintPDFResult: FolioPrintPDFExporter.ExportResult? = nil
+    @State var readyPrintPDFBinding: ExportBindingKey? = nil
     @State var revealVideoIncludeMicroStamp: Bool = true
     @State var revealVideoIncludePaperAudio: Bool = true
     @State var copyStyleIndex: Int = 0
@@ -325,6 +329,7 @@ public struct FolioZeroRootView: View {
         stageEdgeBackProgress = 0
         contactSheetPullDownY = 0
         showCompletionCard = false
+        activeExportPreview = nil
     }
 
     /// Single exit-to-gallery-wall path invoked by top-bar back button, left-edge swipe commit, and accessibility escape.
@@ -711,8 +716,12 @@ public struct FolioZeroRootView: View {
             cancelOngoingExport(showToast: false)
             showCompletionCard = false
             copiedCaptionRecently = false
+            activeExportPreview = nil
             readyRevealVideoURL = nil
             readyRevealVideoBinding = nil
+            readyRevealVideoResult = nil
+            readyPrintPDFResult = nil
+            readyPrintPDFBinding = nil
             let currentId = FolioOutputIdentity.compute(from: store.snapshot).layoutIdentity
             activeMultiPageTotal = deckStageCache.buffer.verifiedCommittedPageCount(
                 forProjectId: store.snapshot.tripId,
@@ -744,8 +753,12 @@ public struct FolioZeroRootView: View {
             }
             flipPreviewRequestToken = nil
             showCompletionCard = false
+            activeExportPreview = nil
             readyRevealVideoURL = nil
             readyRevealVideoBinding = nil
+            readyRevealVideoResult = nil
+            readyPrintPDFResult = nil
+            readyPrintPDFBinding = nil
             store.invalidateTransientExportState()
         }
         .onChange(of: store.snapshot.tripId) { _, newTripId in
@@ -758,8 +771,12 @@ public struct FolioZeroRootView: View {
             deckFlipEntryState = .hidden
             cachedPackThumbnails = [:]
             copiedCaptionRecently = false
+            activeExportPreview = nil
             readyRevealVideoURL = nil
             readyRevealVideoBinding = nil
+            readyRevealVideoResult = nil
+            readyPrintPDFResult = nil
+            readyPrintPDFBinding = nil
             store.invalidateTransientExportState()
         }
         .onChange(of: activeDialTab) { _, newTab in
@@ -1023,6 +1040,29 @@ public struct FolioZeroRootView: View {
             }
         } message: {
             Text(pendingLongFormOverflowMessage.isEmpty ? "当前照片数量超出单张长图清晰度上限，可改用多页刊导出更清晰。" : pendingLongFormOverflowMessage)
+        }
+        .fullScreenCover(item: $activeExportPreview) { payload in
+            FolioExportPreviewStageView(
+                initialPayload: payload,
+                store: store,
+                preparedCaption: currentPreparedCaption,
+                activeCopyStyle: activeCopyStyle,
+                revealVideoIncludePaperAudio: $revealVideoIncludePaperAudio,
+                revealVideoIncludeMicroStamp: $revealVideoIncludeMicroStamp,
+                onSyncReadyRevealVideo: { url, binding, result in
+                    readyRevealVideoURL = url
+                    readyRevealVideoBinding = binding
+                    readyRevealVideoResult = result
+                },
+                onOpenSystemSettings: {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        openURL(url)
+                    }
+                },
+                onClose: {
+                    activeExportPreview = nil
+                }
+            )
         }
         .sheet(item: $sharePayload) { payload in
             SystemShareSheetView(

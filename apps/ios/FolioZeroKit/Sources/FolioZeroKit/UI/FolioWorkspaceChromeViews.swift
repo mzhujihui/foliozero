@@ -728,6 +728,8 @@ extension FolioZeroRootView {
             triggerRevealVideoExport()
         case .saveRevealVideoToPhotos:
             triggerSaveReadyRevealVideoToPhotos(retryRequestID: dispatch.requestID)
+        case .saveSpreadImagesToPhotos:
+            handleDialDirectShareTap(deckShareMode: .spreadMerged)
         case .printPDF:
             triggerPrintPDFExport()
         }
@@ -783,7 +785,19 @@ extension FolioZeroRootView {
         if let verified = store.validatedShareableFileURLs(deckShareMode: deckShareMode),
            !verified.isEmpty
         {
-            sharePayload = SharePayloadItem(fileURLs: verified)
+            let route = FolioExportPreviewRouter.resolveRoute(
+                for: .directShare(deckShareMode: deckShareMode),
+                publishMode: store.snapshot.publishMode
+            )
+            if case .previewStage(.wechatSpreadImages) = route {
+                activeExportPreview = FolioExportPreviewPayload.wechatSpreadImages(
+                    fileURLs: verified,
+                    binding: store.spreadImagesExportBindingKey(),
+                    snapshot: store.snapshot
+                )
+            } else {
+                sharePayload = SharePayloadItem(fileURLs: verified)
+            }
             return
         }
         triggerDirectShareForCurrentMode(deckShareMode: deckShareMode)

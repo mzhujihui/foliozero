@@ -227,7 +227,20 @@ extension FolioZeroRootView {
                           let verified = self.store.validatedShareableFileURLs(deckShareMode: deckShareMode),
                           !verified.isEmpty
                     else { return }
-                    self.sharePayload = SharePayloadItem(fileURLs: verified)
+                    let route = FolioExportPreviewRouter.resolveRoute(
+                        for: .directShare(deckShareMode: deckShareMode),
+                        publishMode: self.store.snapshot.publishMode
+                    )
+                    if case .previewStage(.wechatSpreadImages) = route {
+                        FolioHaptics.trigger(.detent)
+                        self.activeExportPreview = FolioExportPreviewPayload.wechatSpreadImages(
+                            fileURLs: verified,
+                            binding: binding,
+                            snapshot: self.store.snapshot
+                        )
+                    } else {
+                        self.sharePayload = SharePayloadItem(fileURLs: verified)
+                    }
                 }
             } catch is CancellationError {
                 await MainActor.run {
@@ -265,7 +278,23 @@ extension FolioZeroRootView {
            let cachedURL = readyRevealVideoURL,
            FileManager.default.fileExists(atPath: cachedURL.path)
         {
-            sharePayload = SharePayloadItem(fileURLs: [cachedURL])
+            let cachedResult = readyRevealVideoResult ?? FolioRevealVideoExporter.ExportResult(
+                fileURL: cachedURL,
+                width: config.width,
+                height: config.height,
+                fps: config.fps,
+                durationSeconds: config.durationSeconds,
+                frameCount: config.totalFrames,
+                fileSizeBytes: (try? FileManager.default.attributesOfItem(atPath: cachedURL.path)[.size] as? Int64) ?? 0,
+                hasAudioTrack: config.includePaperAudio,
+                includeMicroStamp: config.includeMicroStamp,
+                includePaperAudio: config.includePaperAudio
+            )
+            activeExportPreview = FolioExportPreviewPayload.revealVideo(
+                result: cachedResult,
+                binding: expectedVideoBinding,
+                snapshot: store.snapshot
+            )
             return
         }
 
@@ -311,8 +340,13 @@ extension FolioZeroRootView {
                     else { return }
                     self.readyRevealVideoURL = result.fileURL
                     self.readyRevealVideoBinding = expectedVideoBinding
+                    self.readyRevealVideoResult = result
                     FolioHaptics.trigger(.shutter)
-                    self.sharePayload = SharePayloadItem(fileURLs: [result.fileURL])
+                    self.activeExportPreview = FolioExportPreviewPayload.revealVideo(
+                        result: result,
+                        binding: expectedVideoBinding,
+                        snapshot: self.store.snapshot
+                    )
                 }
             } catch is CancellationError {
                 await MainActor.run {
@@ -419,12 +453,25 @@ extension FolioZeroRootView {
         )
     }
 
-    /// Exports an offline print-ready A5 PDF (148×210mm TrimBox + 3mm bleed -> 154×216mm MediaBox, 300dpi) and opens system share.
+    /// Exports an offline print-ready A5 PDF (148×210mm TrimBox + 3mm bleed -> 154×216mm MediaBox, 300dpi) and opens native PDFKit darkroom preview.
     func triggerPrintPDFExport() {
         guard !isSavingExport, !isImportInProgress, !store.snapshot.eligibleFrames.isEmpty else { return }
         if Date() < importReturnGuardUntil { return }
         if store.isReadOnlyDemoSession {
             openPhotoPicker(createNewProject: true)
+            return
+        }
+
+        let expectedPDFBinding = store.printPDFExportBindingKey()
+        if readyPrintPDFBinding == expectedPDFBinding,
+           let cached = readyPrintPDFResult,
+           FileManager.default.fileExists(atPath: cached.fileURL.path)
+        {
+            activeExportPreview = FolioExportPreviewPayload.printPDF(
+                result: cached,
+                binding: expectedPDFBinding,
+                snapshot: store.snapshot
+            )
             return
         }
 
@@ -445,10 +492,16 @@ extension FolioZeroRootView {
                 await MainActor.run {
                     self.finishExportUIStateIfActive(taskID: taskID)
                     guard self.store.activeExportTaskID == taskID,
-                          binding == self.store.currentExportBindingKey
+                          binding == self.store.printPDFExportBindingKey()
                     else { return }
+                    self.readyPrintPDFResult = result
+                    self.readyPrintPDFBinding = binding
                     FolioHaptics.trigger(.shutter)
-                    self.sharePayload = SharePayloadItem(fileURLs: [result.fileURL])
+                    self.activeExportPreview = FolioExportPreviewPayload.printPDF(
+                        result: result,
+                        binding: binding,
+                        snapshot: self.store.snapshot
+                    )
                 }
             } catch is CancellationError {
                 await MainActor.run {
@@ -2052,6 +2105,47 @@ extension FolioZeroRootView {
                                     try? await Task.sleep(nanoseconds: 1_800_000_000)
                                     beginExportProgress(message: "正在离线合成 5.8 秒翻书短片 64%…", initialProgress: 0.64)
                                     isExportProgressRailVisible = true
+                                }
+                            }
+                            if let previewModeArg = args.first(where: { $0.hasPrefix("--folio-qa-export-preview=") }) {
+                                let previewKind = String(previewModeArg.dropFirst("--folio-qa-export-preview=".count))
+                                let followUpAction = args.first(where: { $0.hasPrefix("--folio-qa-preview-action=") })
+                                    .map { String($0.dropFirst("--folio-qa-preview-action=".count)) }
+                                Task { @MainActor in
+                                    for _ in 0..<80 {
+                                        if deckStageCache.buffer.projectId == store.snapshot.tripId,
+                                           deckStageCache.buffer.hasCommittedDeck,
+                                           !deckStageCache.buffer.isRefreshingInBackground
+                                        {
+                                            break
+                                        }
+                                        try? await Task.sleep(nanoseconds: 150_000_000)
+                                    }
+                                    try? await Task.sleep(nanoseconds: 300_000_000)
+                                    activeDialTab = .export
+                                    try? await Task.sleep(nanoseconds: 300_000_000)
+                                    switch previewKind {
+                                    case "video":
+                                        triggerRevealVideoExport()
+                                    case "spread":
+                                        handleDialDirectShareTap(deckShareMode: .spreadMerged)
+                                    case "pdf":
+                                        triggerPrintPDFExport()
+                                    default:
+                                        break
+                                    }
+                                    if let followUpAction, !followUpAction.isEmpty {
+                                        for _ in 0..<120 {
+                                            if activeExportPreview != nil { break }
+                                            try? await Task.sleep(nanoseconds: 150_000_000)
+                                        }
+                                        try? await Task.sleep(nanoseconds: 900_000_000)
+                                        NotificationCenter.default.post(
+                                            name: FolioExportPreviewStageView.debugActionNotification,
+                                            object: nil,
+                                            userInfo: ["action": followUpAction]
+                                        )
+                                    }
                                 }
                             }
                             if let blendArg = args.first(where: { $0.hasPrefix("--folio-qa-film-blend=") }),
