@@ -182,6 +182,17 @@ public extension ArtboardFilmLUT {
         }
     }
 
+    var dialBaseName: String {
+        switch self {
+        case .fujiClassicNeg, .fujiClean: return "清负"
+        case .daylightPorcelain: return "日光"
+        case .kodakPortra400, .portraWarm: return "暖肤"
+        case .cinema2383TealAmber, .kodakCinema: return "银盐"
+        case .kinfolkAiryMist: return "雾白"
+        case .ilfordHP5Darkroom: return "黑白"
+        }
+    }
+
     var dialShortName: String {
         switch self {
         case .fujiClassicNeg, .fujiClean: return "清负 01"
@@ -492,9 +503,9 @@ public struct FolioDialRail: View {
     private var filmReadoutText: String {
         let pct = displayedFilmStrengthPercent
         if pct <= 0 {
-            return "RAW · 00"
+            return "RAW · 0%"
         }
-        return String(format: "%@ · %02d", activeFilmLUT.dialShortCode, pct)
+        return "\(activeFilmLUT.dialShortCode) \(activeFilmLUT.dialBaseName) · \(pct)%"
     }
 
     private var shouldShowQuartzDateToggle: Bool {
@@ -989,8 +1000,8 @@ public struct FolioDialRail: View {
                     .lineLimit(1)
                     .accessibilityIdentifier("dial_film_readout")
 
-                if !isCompactLayout {
-                    Text(isOriginalFilmSelected ? "数码原片" : activeFilmLUT.dialShortName)
+                if !isCompactLayout && isOriginalFilmSelected {
+                    Text("数码原片")
                         .font(FolioType.micro)
                         .foregroundStyle(palette.secondaryText)
                         .lineLimit(1)
@@ -1886,6 +1897,8 @@ public struct FolioDialRail: View {
                     }
 
                     // 1) Hero Full-Width Card: Generate 5.8s Reveal Unboxing Reel + Quiet Paper Audio / Micro-Stamp Toggles
+                    let heroCardBg = palette.isDark ? palette.surfaceElevated : palette.primaryButtonBg
+                    let heroCardFg = palette.isDark ? palette.primaryText : palette.primaryButtonFg
                     VStack(alignment: .leading, spacing: 0) {
                         Button {
                             onTriggerRevealVideoExport?()
@@ -1895,15 +1908,15 @@ public struct FolioDialRail: View {
                                     HStack(spacing: 6) {
                                         Image(systemName: "film")
                                             .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(palette.primaryButtonFg)
+                                            .foregroundStyle(palette.isDark ? palette.copperAccent : heroCardFg)
                                         Text("生成翻书开箱短片")
                                             .font(FolioType.bodySemibold)
-                                            .foregroundStyle(palette.primaryButtonFg)
+                                            .foregroundStyle(heroCardFg)
                                             .lineLimit(1)
                                     }
-                                    Text("5.8 秒竖屏 · 硫酸纸轻启 · 无软件硬广")
+                                    Text("5.8 秒竖屏 · 硫酸纸轻启")
                                         .font(FolioType.micro)
-                                        .foregroundStyle(palette.primaryButtonFg.opacity(0.76))
+                                        .foregroundStyle(heroCardFg.opacity(0.76))
                                         .lineLimit(1)
                                         .minimumScaleFactor(0.84)
                                 }
@@ -1927,7 +1940,7 @@ public struct FolioDialRail: View {
                         .accessibilityIdentifier("dial_export_reveal_video_button")
 
                         Rectangle()
-                            .fill(palette.primaryButtonFg.opacity(0.14))
+                            .fill(heroCardFg.opacity(0.14))
                             .frame(height: hairline)
                             .padding(.horizontal, 13)
 
@@ -1937,6 +1950,7 @@ public struct FolioDialRail: View {
                                 title: revealVideoIncludePaperAudio ? "纸声 开" : "纸声 静音",
                                 iconName: revealVideoIncludePaperAudio ? "speaker.wave.2.fill" : "speaker.slash",
                                 isOn: revealVideoIncludePaperAudio,
+                                foregroundColor: heroCardFg,
                                 identifier: "dial_export_video_audio_toggle"
                             ) {
                                 revealVideoIncludePaperAudio.toggle()
@@ -1946,6 +1960,7 @@ public struct FolioDialRail: View {
                                 title: revealVideoIncludeMicroStamp ? "微戳 开" : "微戳 隐藏",
                                 iconName: revealVideoIncludeMicroStamp ? "seal.fill" : "seal",
                                 isOn: revealVideoIncludeMicroStamp,
+                                foregroundColor: heroCardFg,
                                 identifier: "dial_export_video_stamp_toggle"
                             ) {
                                 revealVideoIncludeMicroStamp.toggle()
@@ -1956,8 +1971,12 @@ public struct FolioDialRail: View {
                         .padding(.horizontal, 11)
                         .padding(.vertical, 7)
                     }
-                    .background(palette.primaryButtonBg)
+                    .background(heroCardBg)
                     .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control + 2, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: FolioRadius.control + 2, style: .continuous)
+                            .stroke(palette.isDark ? palette.copperStroke : Color.clear, lineWidth: palette.isDark ? 1.0 : 0)
+                    )
 
                     let isCarousel = (store.snapshot.publishMode == .xiaohongshuCarousel)
                     let pageSubtitle: String = {
@@ -2044,76 +2063,106 @@ public struct FolioDialRail: View {
             )
 
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    Text("发帖配文")
-                        .font(FolioType.labelSemibold)
-                        .foregroundStyle(palette.primaryText)
-
-                    HStack(spacing: 4) {
-                        ForEach(MomentsCopyStyle.allCases) { style in
-                            let selected = (activeCopyStyle == style)
-                            Button {
-                                onSelectCopyStyle(style)
-                            } label: {
-                                Text(style.label)
-                                    .font(FolioType.micro)
-                                    .fontWeight(selected ? .semibold : .regular)
-                                    .foregroundStyle(selected ? palette.primaryButtonFg : palette.secondaryText)
-                                    .padding(.horizontal, 9)
-                                    .frame(minHeight: 24)
-                                    .background(selected ? palette.primaryButtonBg : palette.ghostButtonBg.opacity(0.65))
-                                    .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("export_copy_style_\(style.rawValue)")
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                        }
-                    }
-
-                    Spacer(minLength: 4)
-
-                    HStack(spacing: 10) {
+                let styleCapsulesRow = HStack(spacing: 4) {
+                    ForEach(MomentsCopyStyle.allCases) { style in
+                        let selected = (activeCopyStyle == style)
                         Button {
-                            if let onEditPostCaption {
-                                onEditPostCaption()
-                            } else {
-                                inlineTextDraft = draft.customPostCaption ?? captionPresentation.displayText
-                                withAnimation(reduceMotion ? .none : FolioMotion.snap) {
-                                    inlineTextSlot = .postCaption
-                                }
-                            }
+                            onSelectCopyStyle(style)
                         } label: {
-                            HStack(spacing: 3) {
-                                Image(systemName: "pencil")
+                            Text(style.label)
+                                .font(FolioType.micro)
+                                .fontWeight(selected ? .semibold : .regular)
+                                .foregroundStyle(selected ? palette.primaryButtonFg : palette.secondaryText)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 9)
+                                .frame(minHeight: 24)
+                                .background(selected ? palette.primaryButtonBg : palette.ghostButtonBg.opacity(0.65))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("export_copy_style_\(style.rawValue)")
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+
+                let captionActionButtons = HStack(spacing: 10) {
+                    Button {
+                        if let onEditPostCaption {
+                            onEditPostCaption()
+                        } else {
+                            inlineTextDraft = draft.customPostCaption ?? captionPresentation.displayText
+                            withAnimation(reduceMotion ? .none : FolioMotion.snap) {
+                                inlineTextSlot = .postCaption
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 11, weight: .medium))
+                            Text(captionPresentation.preservesUserCustomCaption ? "改配文" : "自写")
+                                .font(FolioType.labelSemibold)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(minHeight: 30)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("export_edit_caption_button")
+
+                    if captionPresentation.showsCopyButton {
+                        Button {
+                            onCopyCaption()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: copiedCaptionRecently ? "checkmark" : "doc.on.doc")
                                     .font(.system(size: 11, weight: .medium))
-                                Text(captionPresentation.preservesUserCustomCaption ? "改配文" : "自写")
+                                Text(copiedCaptionRecently ? "已复制" : "复制")
                                     .font(FolioType.labelSemibold)
                                     .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
-                            .foregroundStyle(palette.secondaryText)
+                            .foregroundStyle(copiedCaptionRecently ? palette.emeraldText : palette.copperAccent)
                             .frame(minHeight: 30)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityIdentifier("export_edit_caption_button")
+                        .accessibilityIdentifier("export_copy_caption_button")
+                    }
+                }
 
-                        if captionPresentation.showsCopyButton {
-                            Button {
-                                onCopyCaption()
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: copiedCaptionRecently ? "checkmark" : "doc.on.doc")
-                                        .font(.system(size: 11, weight: .medium))
-                                    Text(copiedCaptionRecently ? "已复制" : "复制")
-                                        .font(FolioType.labelSemibold)
-                                        .lineLimit(1)
-                                }
-                                .foregroundStyle(copiedCaptionRecently ? palette.emeraldText : palette.copperAccent)
-                                .frame(minHeight: 30)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("export_copy_caption_button")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Text("发帖配文")
+                            .font(FolioType.labelSemibold)
+                            .foregroundStyle(palette.primaryText)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+
+                        styleCapsulesRow
+
+                        Spacer(minLength: 4)
+
+                        captionActionButtons
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Text("发帖配文")
+                                .font(FolioType.labelSemibold)
+                                .foregroundStyle(palette.primaryText)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+
+                            Spacer(minLength: 4)
+
+                            captionActionButtons
+                        }
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            styleCapsulesRow
                         }
                     }
                 }
@@ -2150,6 +2199,7 @@ public struct FolioDialRail: View {
         title: String,
         iconName: String,
         isOn: Bool,
+        foregroundColor: Color,
         identifier: String,
         action: @escaping () -> Void
     ) -> some View {
@@ -2163,13 +2213,13 @@ public struct FolioDialRail: View {
             }
             .foregroundStyle(
                 isOn
-                    ? palette.primaryButtonFg.opacity(0.92)
-                    : palette.primaryButtonFg.opacity(0.54)
+                    ? foregroundColor.opacity(0.92)
+                    : foregroundColor.opacity(0.54)
             )
             .padding(.horizontal, 9)
             .frame(minHeight: 26)
             .background(
-                palette.primaryButtonFg.opacity(isOn ? 0.14 : 0.06)
+                foregroundColor.opacity(isOn ? 0.14 : 0.06)
             )
             .clipShape(Capsule())
         }
@@ -2269,72 +2319,93 @@ public struct FolioDialRail: View {
             if isFramingPhoto && supportsInFrameFraming {
                 framingControlPanel(token: token, framing: framing)
             } else {
+                let useHorizontalScroll = dynamicTypeSize >= .accessibility1
+                let actionButtonsRow = HStack(spacing: 6) {
+                    photoActionButton(
+                        title: isPinned ? "取消钉选" : "钉主角",
+                        icon: isPinned ? "pin.slash.fill" : "pin.fill",
+                        highlighted: isPinned,
+                        minItemWidth: useHorizontalScroll ? 68 : nil
+                    ) {
+                        if isPinned {
+                            FolioHaptics.trigger(.detent)
+                            store.unpinArtboardHero()
+                            onShowToast("已取消钉选，恢复自动选片")
+                        } else {
+                            FolioHaptics.trigger(.detent)
+                            store.pinArtboardHero(assetToken: token)
+                            onShowToast("已钉选为本刊主角")
+                        }
+                    }
+                    .accessibilityIdentifier("photo_context_pin_hero_button")
+
+                    photoActionButton(
+                        title: "换一张",
+                        icon: "arrow.left.arrow.right",
+                        highlighted: isShowingPhotoSwapStrip,
+                        minItemWidth: useHorizontalScroll ? 62 : nil
+                    ) {
+                        if replacementCandidates.isEmpty {
+                            onOpenUnselectedPool()
+                        } else {
+                            withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
+                                isShowingPhotoSwapStrip.toggle()
+                            }
+                        }
+                    }
+
+                    if supportsInFrameFraming {
+                        photoActionButton(
+                            title: framing.mode == .fitWhole ? "全图" : "构图",
+                            icon: "crop",
+                            highlighted: framing.mode != .auto,
+                            minItemWidth: useHorizontalScroll ? 58 : nil
+                        ) {
+                            isShowingPhotoSwapStrip = false
+                            withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
+                                isFramingPhoto = true
+                            }
+                        }
+                        .accessibilityIdentifier("photo_context_framing_button")
+                    }
+
+                    if usesNativeArtboardFilmDial {
+                        photoActionButton(
+                            title: currentNote.isEmpty ? "旁注" : "改旁注",
+                            icon: "text.bubble",
+                            highlighted: !currentNote.isEmpty,
+                            minItemWidth: useHorizontalScroll ? 62 : nil
+                        ) {
+                            inlineTextDraft = currentNote
+                            withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
+                                inlineTextSlot = .photoNote(assetToken: token)
+                            }
+                        }
+                    }
+
+                    photoActionButton(
+                        title: "微调",
+                        icon: "slider.horizontal.3",
+                        highlighted: false,
+                        minItemWidth: useHorizontalScroll ? 58 : nil
+                    ) {
+                        onOpenDarkroom(token)
+                    }
+                }
+
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 6) {
-                        photoActionButton(
-                            title: isPinned ? "取消钉选" : "钉主角",
-                            icon: isPinned ? "pin.slash.fill" : "pin.fill",
-                            highlighted: isPinned
-                        ) {
-                            if isPinned {
-                                FolioHaptics.trigger(.detent)
-                                store.unpinArtboardHero()
-                                onShowToast("已取消钉选，恢复自动选片")
-                            } else {
-                                FolioHaptics.trigger(.detent)
-                                store.pinArtboardHero(assetToken: token)
-                                onShowToast("已钉选为本刊主角")
+                        if useHorizontalScroll {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                actionButtonsRow
                             }
-                        }
-                        .accessibilityIdentifier("photo_context_pin_hero_button")
-
-                        photoActionButton(
-                            title: "换一张",
-                            icon: "arrow.left.arrow.right",
-                            highlighted: isShowingPhotoSwapStrip
-                        ) {
-                            if replacementCandidates.isEmpty {
-                                onOpenUnselectedPool()
-                            } else {
-                                withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
-                                    isShowingPhotoSwapStrip.toggle()
+                        } else {
+                            ViewThatFits(in: .horizontal) {
+                                actionButtonsRow
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    actionButtonsRow
                                 }
                             }
-                        }
-
-                        if supportsInFrameFraming {
-                            photoActionButton(
-                                title: framing.mode == .fitWhole ? "全图" : "构图",
-                                icon: "crop",
-                                highlighted: framing.mode != .auto
-                            ) {
-                                isShowingPhotoSwapStrip = false
-                                withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
-                                    isFramingPhoto = true
-                                }
-                            }
-                            .accessibilityIdentifier("photo_context_framing_button")
-                        }
-
-                        if usesNativeArtboardFilmDial {
-                            photoActionButton(
-                                title: currentNote.isEmpty ? "旁注" : "改旁注",
-                                icon: "text.bubble",
-                                highlighted: !currentNote.isEmpty
-                            ) {
-                                inlineTextDraft = currentNote
-                                withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
-                                    inlineTextSlot = .photoNote(assetToken: token)
-                                }
-                            }
-                        }
-
-                        photoActionButton(
-                            title: "微调",
-                            icon: "slider.horizontal.3",
-                            highlighted: false
-                        ) {
-                            onOpenDarkroom(token)
                         }
 
                         Button {
@@ -2362,18 +2433,18 @@ public struct FolioDialRail: View {
                                         onReplacePhoto(token, candidate.assetToken)
                                         isShowingPhotoSwapStrip = false
                                     } label: {
-                                        if let img = LocalAssetStore.shared.loadDisplayUIImage(for: candidate.assetToken, tier: .analysis) {
-                                            Image(uiImage: img)
-                                                .resizable()
-                                                .scaledToFill()
-                                                .frame(width: 48, height: 48)
-                                                .clipped()
-                                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                                        .stroke(palette.border, lineWidth: hairline)
-                                                )
-                                        }
+                                        FolioAsyncAssetThumbnailView(
+                                            assetToken: candidate.assetToken,
+                                            tier: .analysis,
+                                            placeholderColor: palette.envelopeSurface
+                                        )
+                                        .frame(width: 48, height: 48)
+                                        .clipped()
+                                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                .stroke(palette.border, lineWidth: hairline)
+                                        )
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -2453,6 +2524,7 @@ public struct FolioDialRail: View {
         title: String,
         icon: String,
         highlighted: Bool,
+        minItemWidth: CGFloat? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -2462,8 +2534,10 @@ public struct FolioDialRail: View {
                 Text(title)
                     .font(FolioType.micro)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.80)
             }
-            .frame(maxWidth: .infinity, minHeight: 42)
+            .padding(.horizontal, minItemWidth != nil ? 8 : 3)
+            .frame(minWidth: minItemWidth ?? 48, maxWidth: minItemWidth != nil ? nil : .infinity, minHeight: 42)
             .background(highlighted ? palette.copperFill : palette.surface.opacity(0.65))
             .foregroundStyle(highlighted ? palette.copperAccent : palette.primaryText)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -2922,6 +2996,55 @@ public struct FolioMoreLayoutsSheet: View {
         }
         .background(palette.canvas.ignoresSafeArea())
         .accessibilityIdentifier("more_layouts_sheet")
+    }
+}
+
+/// Flicker-free async asset thumbnail view: returns `LocalAssetStore.shared.cachedDisplayUIImage` synchronously
+/// on in-memory `cgCache` hit (0 flicker), and decodes on a background `.utility` / `.userInitiated` task on miss.
+struct FolioAsyncAssetThumbnailView: View {
+    let assetToken: String
+    let tier: AssetRenderTier
+    let priority: TaskPriority
+    let placeholderColor: Color
+
+    @State private var asyncImage: UIImage?
+
+    init(
+        assetToken: String,
+        tier: AssetRenderTier = .analysis,
+        priority: TaskPriority = .utility,
+        placeholderColor: Color = Color.gray.opacity(0.16)
+    ) {
+        self.assetToken = assetToken
+        self.tier = tier
+        self.priority = priority
+        self.placeholderColor = placeholderColor
+    }
+
+    var body: some View {
+        let resolved = LocalAssetStore.shared.cachedDisplayUIImage(for: assetToken, tier: tier) ?? asyncImage
+        Group {
+            if let resolved {
+                Image(uiImage: resolved)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+            } else {
+                Rectangle().fill(placeholderColor)
+            }
+        }
+        .task(id: "\(assetToken)#\(tier.rawValue)") {
+            if LocalAssetStore.shared.cachedDisplayUIImage(for: assetToken, tier: tier) != nil {
+                return
+            }
+            let token = assetToken
+            let targetTier = tier
+            let decoded: UIImage? = await Task.detached(priority: priority) {
+                LocalAssetStore.shared.loadDisplayUIImage(for: token, tier: targetTier)
+            }.value
+            guard !Task.isCancelled else { return }
+            asyncImage = decoded
+        }
     }
 }
 #endif

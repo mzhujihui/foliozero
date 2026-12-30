@@ -215,6 +215,9 @@ public struct FolioProjectSummary: Codable, Sendable, Equatable, Identifiable {
     public var outputIdentity: String?
     /// Genuine sequential issue number (`1 -> No.001`, `2 -> No.002`); `nil` in legacy indexes until backfilled.
     public var issueNumber: Int?
+    /// Cached referenced asset tokens owned by this project so `deleteProject` performs O(N) in-memory reference counting
+    /// without decoding every surviving project JSON on the main thread (`nil` in legacy indexes).
+    public var assetTokens: [String]?
     public var updatedAt: Date
     public var isBuiltInDemo: Bool
 
@@ -244,6 +247,7 @@ public struct FolioProjectSummary: Codable, Sendable, Equatable, Identifiable {
         resolvedPageCount: Int? = nil,
         outputIdentity: String? = nil,
         issueNumber: Int? = nil,
+        assetTokens: [String]? = nil,
         updatedAt: Date = Date(),
         isBuiltInDemo: Bool = false
     ) {
@@ -257,6 +261,7 @@ public struct FolioProjectSummary: Codable, Sendable, Equatable, Identifiable {
         self.resolvedPageCount = resolvedPageCount
         self.outputIdentity = outputIdentity
         self.issueNumber = issueNumber
+        self.assetTokens = assetTokens
         self.updatedAt = updatedAt
         self.isBuiltInDemo = isBuiltInDemo
     }
@@ -339,7 +344,7 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
         if let issueNumber, issueNumber > 0 {
             return ProjectArchiveStore.formatIssueNumber(issueNumber)
         }
-        return isBuiltInDemo ? "No.000" : "EDITION"
+        return isBuiltInDemo ? "SAMPLE" : "EDITION"
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1163,6 +1168,7 @@ extension SurfaceStore {
             resolvedPageCount: resolvedPages,
             outputIdentity: currentIdentity,
             issueNumber: snapshot.issueNumber,
+            assetTokens: Array(Set(snapshot.frames.map(\.assetToken))).sorted(),
             updatedAt: snapshot.updatedAt,
             isBuiltInDemo: false
         )
@@ -1410,6 +1416,27 @@ extension SurfaceStore {
         return loaded
     }
 
+    private static let legacyOrphanCleanupQueue = DispatchQueue(
+        label: "foliozero.archive.legacy-orphan-cleanup",
+        qos: .utility
+    )
+
+    private struct LegacySnapshotTokenEnvelope: Decodable {
+        struct FrameRef: Decodable {
+            let assetToken: String
+        }
+        let frames: [FrameRef]
+    }
+
+    private nonisolated static func decodeLegacyAssetTokens(from url: URL) -> [String] {
+        guard let data = try? Data(contentsOf: url),
+              let envelope = try? JSONDecoder().decode(LegacySnapshotTokenEnvelope.self, from: data)
+        else {
+            return []
+        }
+        return envelope.frames.map(\.assetToken)
+    }
+
     /// Deletes a user project directory, cleans up orphaned working-copy assets not referenced by other projects,
     /// and updates the index (read-only demo cannot be deleted).
     @discardableResult
@@ -1426,14 +1453,19 @@ extension SurfaceStore {
             busyMessage = nil
         }
 
-        // Collect tokens owned by the deleted project before removing its directory
+        let deletedSummary = projectSummaries.first { $0.projectId == projectId }
+        let deletedSnapURL = snapshotFileURL(forProjectId: projectId)
+        let deletedDirURL = deletedSnapURL?.deletingLastPathComponent()
+
+        // Prefer cached tokens from in-memory snapshot or summary (zero main-thread JSON decode!).
         var candidateTokensToClean: Set<String> = []
+        var needsLegacyDeletedRead = false
         if snapshot.tripId == projectId {
             candidateTokensToClean.formUnion(snapshot.frames.map(\.assetToken))
-        } else if let snapURL = snapshotFileURL(forProjectId: projectId),
-                  let loaded = Self.loadFromDisk(url: snapURL)
-        {
-            candidateTokensToClean.formUnion(loaded.frames.map(\.assetToken))
+        } else if let cached = deletedSummary?.assetTokens {
+            candidateTokensToClean.formUnion(cached)
+        } else if deletedSnapURL != nil {
+            needsLegacyDeletedRead = true
         }
 
         projectSummaries.removeAll { $0.projectId == projectId }
@@ -1451,25 +1483,57 @@ extension SurfaceStore {
         }
         RecommendationLocalPreferenceStore.shared.removeProjectMapping(projectId: projectId)
 
-        if let dir = snapshotFileURL(forProjectId: projectId)?.deletingLastPathComponent() {
-            try? FileManager.default.removeItem(at: dir)
+        var survivingTokens: Set<String> = []
+        var legacySurvivingSnapURLs: [URL] = []
+        for summary in projectSummaries {
+            if let tokens = summary.assetTokens {
+                survivingTokens.formUnion(tokens)
+            } else if let snapURL = snapshotFileURL(forProjectId: summary.projectId) {
+                legacySurvivingSnapURLs.append(snapURL)
+            }
         }
 
-        // Remove only working copies not referenced by any surviving project in one atomic batch commit
-        if !candidateTokensToClean.isEmpty {
-            var survivingTokens: Set<String> = []
-            for summary in projectSummaries {
-                if let snapURL = snapshotFileURL(forProjectId: summary.projectId),
-                   let other = Self.loadFromDisk(url: snapURL)
-                {
-                    survivingTokens.formUnion(other.frames.map(\.assetToken))
+        if !needsLegacyDeletedRead && legacySurvivingSnapURLs.isEmpty {
+            // Fast O(N) pure in-memory reference count path (0 JSON disk reads on main thread).
+            if let dir = deletedDirURL {
+                try? FileManager.default.removeItem(at: dir)
+            }
+            if !candidateTokensToClean.isEmpty {
+                let orphanTokens = candidateTokensToClean.filter {
+                    !survivingTokens.contains($0) && !$0.hasPrefix("asset://\(LocalAssetStore.builtInTripId)/")
+                }
+                if !orphanTokens.isEmpty {
+                    assetStore.removeRegisteredAssets(for: Array(orphanTokens), commitRegistry: true)
                 }
             }
-            let orphanTokens = candidateTokensToClean.filter {
-                !survivingTokens.contains($0) && !$0.hasPrefix("asset://\(LocalAssetStore.builtInTripId)/")
-            }
-            if !orphanTokens.isEmpty {
-                assetStore.removeRegisteredAssets(for: Array(orphanTokens), commitRegistry: true)
+        } else {
+            // Legacy index missing cached `assetTokens`: move disk JSON scan + cleanup off main thread on a serial queue.
+            let capturedCandidates = candidateTokensToClean
+            let capturedSurviving = survivingTokens
+            let capturedLegacySurvivingURLs = legacySurvivingSnapURLs
+            let capturedDeletedSnapURL = deletedSnapURL
+            let capturedDeletedDirURL = deletedDirURL
+            let capturedAssetStore = assetStore
+            let capturedNeedsDeletedRead = needsLegacyDeletedRead
+            Self.legacyOrphanCleanupQueue.async {
+                var candidates = capturedCandidates
+                if capturedNeedsDeletedRead, let snapURL = capturedDeletedSnapURL {
+                    candidates.formUnion(Self.decodeLegacyAssetTokens(from: snapURL))
+                }
+                if let dir = capturedDeletedDirURL {
+                    try? FileManager.default.removeItem(at: dir)
+                }
+                guard !candidates.isEmpty else { return }
+                var surviving = capturedSurviving
+                for url in capturedLegacySurvivingURLs {
+                    surviving.formUnion(Self.decodeLegacyAssetTokens(from: url))
+                }
+                let orphanTokens = candidates.filter {
+                    !surviving.contains($0) && !$0.hasPrefix("asset://\(LocalAssetStore.builtInTripId)/")
+                }
+                if !orphanTokens.isEmpty {
+                    capturedAssetStore.removeRegisteredAssets(for: Array(orphanTokens), commitRegistry: true)
+                }
             }
         }
         let nextActiveId: String? = (snapshot.tripId == projectId) ? projectSummaries.first?.projectId : (isViewingEmptyLanding || isReadOnlyDemoSession ? projectSummaries.first?.projectId : snapshot.tripId)

@@ -302,7 +302,8 @@ extension FolioZeroRootView {
                         .accessibilityIdentifier("folio_darkroom_receipt_toast")
                     } else if let banner = store.statusBanner,
                               !banner.isEmpty,
-                              inlineTextSlot == nil
+                              inlineTextSlot == nil,
+                              activeDialTab == nil
                     {
                         HStack(spacing: 10) {
                             Text(banner)

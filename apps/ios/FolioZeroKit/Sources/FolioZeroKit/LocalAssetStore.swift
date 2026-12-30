@@ -535,39 +535,191 @@ public final class LocalAssetStore: @unchecked Sendable {
         )
     }
 
-    /// Removes temporary export folders/files older than `olderThan` (default 24h) under `tmp/FolioZeroExports`
-    /// while leaving freshly created active exports untouched. Returns the number of removed items.
+    /// Summary of temporary disk cleanup across `FolioZeroExports` and `FolioZeroImportStaging`.
+    public struct TemporaryDiskCleanupReport: Equatable, Sendable {
+        public let removedExportEntries: Int
+        public let removedStagingEntries: Int
+        public let remainingExportBytes: Int64
+
+        public init(
+            removedExportEntries: Int,
+            removedStagingEntries: Int,
+            remainingExportBytes: Int64
+        ) {
+            self.removedExportEntries = removedExportEntries
+            self.removedStagingEntries = removedStagingEntries
+            self.remainingExportBytes = remainingExportBytes
+        }
+    }
+
+    public static let defaultExportTempMaxAge: TimeInterval = 6 * 3600
+    public static let defaultExportTempMaxBytes: Int64 = 180 * 1024 * 1024
+    public static let defaultImportStagingMaxAge: TimeInterval = 30 * 60
+
+    /// Removes temporary export folders/files older than `olderThan` (default 6h) and/or exceeding `maxTotalBytes`
+    /// (mtime LRU eviction) under `tmp/FolioZeroExports` while protecting active `protectedURLs`.
+    /// Returns the number of removed items.
     @discardableResult
     public static func cleanupStaleExportTempDirectories(
-        olderThan age: TimeInterval = 24 * 3600,
+        olderThan age: TimeInterval = defaultExportTempMaxAge,
         baseDirectory: URL? = nil,
+        maxTotalBytes: Int64? = nil,
+        protectedURLs: Set<URL> = [],
         now: Date = Date()
     ) -> Int {
         let root = baseDirectory ?? FileManager.default.temporaryDirectory
             .appendingPathComponent("FolioZeroExports", isDirectory: true)
+        return cleanupTempDirectory(
+            root: root,
+            olderThan: age,
+            maxTotalBytes: maxTotalBytes,
+            protectedURLs: protectedURLs,
+            now: now
+        ).removedCount
+    }
+
+    /// Unified temporary disk guard managing `tmp/FolioZeroExports` (6h TTL + 180MB mtime LRU with active URL protection)
+    /// and `tmp/FolioZeroImportStaging` (>30min orphan cleanup when not actively importing).
+    @discardableResult
+    public static func enforceTemporaryDiskBudget(
+        exportsDirectory: URL? = nil,
+        stagingDirectory: URL? = nil,
+        exportMaxAge: TimeInterval = defaultExportTempMaxAge,
+        exportMaxTotalBytes: Int64 = defaultExportTempMaxBytes,
+        stagingMaxAge: TimeInterval = defaultImportStagingMaxAge,
+        isImportInProgress: Bool = false,
+        protectedURLs: Set<URL> = [],
+        now: Date = Date()
+    ) -> TemporaryDiskCleanupReport {
+        let exportsRoot = exportsDirectory ?? FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZeroExports", isDirectory: true)
+        let stagingRoot = stagingDirectory ?? FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZeroImportStaging", isDirectory: true)
+
+        let exportSweep = cleanupTempDirectory(
+            root: exportsRoot,
+            olderThan: exportMaxAge,
+            maxTotalBytes: max(0, exportMaxTotalBytes),
+            protectedURLs: protectedURLs,
+            now: now
+        )
+
+        let stagingRemoved: Int
+        if isImportInProgress {
+            stagingRemoved = 0
+        } else {
+            stagingRemoved = cleanupTempDirectory(
+                root: stagingRoot,
+                olderThan: stagingMaxAge,
+                maxTotalBytes: nil,
+                protectedURLs: protectedURLs,
+                now: now
+            ).removedCount
+        }
+
+        return TemporaryDiskCleanupReport(
+            removedExportEntries: exportSweep.removedCount,
+            removedStagingEntries: stagingRemoved,
+            remainingExportBytes: exportSweep.remainingBytes
+        )
+    }
+
+    private static func cleanupTempDirectory(
+        root: URL,
+        olderThan age: TimeInterval,
+        maxTotalBytes: Int64?,
+        protectedURLs: Set<URL>,
+        now: Date
+    ) -> (removedCount: Int, remainingBytes: Int64) {
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(
             at: root,
-            includingPropertiesForKeys: [.contentModificationDateKey, .creationDateKey],
+            includingPropertiesForKeys: [.contentModificationDateKey, .creationDateKey, .fileSizeKey, .isDirectoryKey],
             options: [.skipsHiddenFiles]
         ) else {
-            return 0
+            return (0, 0)
         }
+
+        let protectedPaths: [String] = protectedURLs.map { $0.standardizedFileURL.resolvingSymlinksInPath().path }
+        func isProtected(_ itemURL: URL) -> Bool {
+            guard !protectedPaths.isEmpty else { return false }
+            let itemPath = itemURL.standardizedFileURL.resolvingSymlinksInPath().path
+            return protectedPaths.contains { protectedPath in
+                protectedPath == itemPath || protectedPath.hasPrefix(itemPath + "/")
+            }
+        }
+
+        struct TempEntry {
+            let url: URL
+            let stamp: Date
+            let byteSize: Int64
+            let protected: Bool
+        }
+
         let cutoff = now.addingTimeInterval(-max(0, age))
         var removedCount = 0
+        var surviving: [TempEntry] = []
+        var totalSurvivingBytes: Int64 = 0
+
         for itemURL in entries {
             let values = try? itemURL.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey])
             let stamp = values?.contentModificationDate ?? values?.creationDate ?? .distantFuture
-            if stamp < cutoff {
+            let protected = isProtected(itemURL)
+            if !protected && stamp < cutoff {
                 do {
                     try fm.removeItem(at: itemURL)
                     removedCount += 1
+                    continue
+                } catch {
+                    // Best-effort cleanup
+                }
+            }
+            let size = directoryOrFileByteSize(at: itemURL, fileManager: fm)
+            surviving.append(TempEntry(url: itemURL, stamp: stamp, byteSize: size, protected: protected))
+            totalSurvivingBytes += size
+        }
+
+        if let maxTotalBytes, totalSurvivingBytes > maxTotalBytes {
+            let evictable = surviving
+                .filter { !$0.protected }
+                .sorted { $0.stamp < $1.stamp }
+            for entry in evictable {
+                guard totalSurvivingBytes > maxTotalBytes else { break }
+                do {
+                    try fm.removeItem(at: entry.url)
+                    removedCount += 1
+                    totalSurvivingBytes = max(0, totalSurvivingBytes - entry.byteSize)
                 } catch {
                     // Best-effort cleanup
                 }
             }
         }
-        return removedCount
+
+        return (removedCount, totalSurvivingBytes)
+    }
+
+    private static func directoryOrFileByteSize(at url: URL, fileManager: FileManager) -> Int64 {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .isDirectoryKey]
+        guard let values = try? url.resourceValues(forKeys: keys) else { return 0 }
+        if values.isDirectory == true {
+            var sum: Int64 = 0
+            if let enumerator = fileManager.enumerator(
+                at: url,
+                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                options: [.skipsHiddenFiles]
+            ) {
+                for case let childURL as URL in enumerator {
+                    if let childVals = try? childURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                       childVals.isRegularFile == true,
+                       let size = childVals.fileSize
+                    {
+                        sum += Int64(size)
+                    }
+                }
+            }
+            return sum
+        }
+        return Int64(values.fileSize ?? 0)
     }
 
     /// Streams a single imported photo to disk as a <=2048px Display P3 JPEG working copy,
@@ -1175,6 +1327,13 @@ public final class LocalAssetStore: @unchecked Sendable {
     }
 
     #if canImport(UIKit)
+    /// Pure in-memory `cgCache` lookup (zero disk I/O, zero ImageIO decode) for flicker-free synchronous SwiftUI cell rendering.
+    public func cachedDisplayUIImage(for assetToken: String, tier: AssetRenderTier = .display) -> UIImage? {
+        let cacheKey = "\(assetToken)#\(tier.rawValue)" as NSString
+        guard let cached = cgCache.object(forKey: cacheKey) else { return nil }
+        return UIImage(cgImage: cached.image)
+    }
+
     public func loadDisplayUIImage(for assetToken: String, tier: AssetRenderTier = .display) -> UIImage? {
         guard let cg = loadDownsampledCGImage(for: assetToken, tier: tier) else { return nil }
         return UIImage(cgImage: cg)

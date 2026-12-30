@@ -1073,7 +1073,10 @@ public struct EditorialCarouselView: View {
     }
 
     private func refreshPackCoverThumbnailsIfNeeded() {
-        let baseSig = "\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|\(store.snapshot.userLockedCoverToken ?? "")|\(store.snapshot.eligibleFrames.count)"
+        let activeHeroAnchor = store.snapshot.userLockedCoverToken
+            ?? deckStageCache.buffer.committedOutputs.first?.heroToken
+            ?? store.snapshot.coverAssetToken
+        let baseSig = "\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|\(activeHeroAnchor ?? "")|\(store.snapshot.eligibleFrames.count)"
         guard packCoverThumbsSig != baseSig else { return }
         packCoverThumbsSig = baseSig
         strictPackCoverThumbs = []
@@ -1083,11 +1086,14 @@ public struct EditorialCarouselView: View {
             for pack in FolioStylePack.allCases {
                 guard !Task.isCancelled else { return }
                 let isSelected = (pack == currentPack)
-                let candidateSnap = RealPhotoArtboardEngine.applyingStylePackDraftTransform(
+                var candidateSnap = RealPhotoArtboardEngine.applyingStylePackDraftTransform(
                     to: baseSnap,
                     pack: pack,
                     isCurrentSelectedPack: isSelected
                 )
+                if candidateSnap.userLockedCoverToken == nil, let anchor = activeHeroAnchor, !anchor.isEmpty {
+                    candidateSnap.userLockedCoverToken = anchor
+                }
                 let cg: CGImage? = await FolioRenderScheduler.shared.schedule(
                     dedupeKey: "deck_pack_thumb|\(baseSig)|\(pack.rawValue)",
                     priority: isSelected ? .selectedOrVisibleThumb : .adjacentPrefetch,
@@ -1753,16 +1759,11 @@ public struct EditorialCarouselView: View {
                             }
                         } label: {
                             ZStack(alignment: .topTrailing) {
-                                Group {
-                                    if let thumb = LocalAssetStore.shared.loadDisplayUIImage(for: token, tier: .analysis) {
-                                        Image(uiImage: thumb)
-                                            .resizable()
-                                            .interpolation(.high)
-                                            .scaledToFill()
-                                    } else {
-                                        Rectangle().fill(palette.envelopeSurface)
-                                    }
-                                }
+                                FolioAsyncAssetThumbnailView(
+                                    assetToken: token,
+                                    tier: .analysis,
+                                    placeholderColor: palette.envelopeSurface
+                                )
                                 .frame(width: 46, height: 60)
                                 .clipped()
 
@@ -2457,13 +2458,14 @@ public struct EditorialCarouselView: View {
                                 height: rect.height * scaleY
                             )
                             ZStack {
-                                if let origImg = LocalAssetStore.shared.loadDisplayUIImage(for: token, tier: .display) {
-                                    Image(uiImage: origImg)
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(width: viewRect.width, height: viewRect.height)
-                                        .clipped()
-                                }
+                                FolioAsyncAssetThumbnailView(
+                                    assetToken: token,
+                                    tier: .display,
+                                    priority: .userInitiated,
+                                    placeholderColor: Color.clear
+                                )
+                                .frame(width: viewRect.width, height: viewRect.height)
+                                .clipped()
                                 Rectangle()
                                     .stroke(Color.white.opacity(0.80), lineWidth: 1.0)
                                     .frame(width: viewRect.width, height: viewRect.height)
@@ -2595,7 +2597,7 @@ public struct EditorialCarouselView: View {
                 RoundedRectangle(cornerRadius: 2, style: .continuous)
                     .stroke(
                         palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.05),
-                        lineWidth: 1.0 / max(1.0, displayScale)
+                        lineWidth: palette.isDark ? 1.0 : (1.0 / max(1.0, displayScale))
                     )
             )
             .shadow(
@@ -2643,7 +2645,8 @@ public struct EditorialCarouselView: View {
 
     private var minimalUnifiedFooterRow: some View {
         let flipState = currentFlipEntryState
-        let compactWidth = availableSize.width < 385
+        let hidePackName = availableSize.width < 385 || dynamicTypeSize >= .xLarge
+        let sideWidth: CGFloat = hidePackName ? 68 : 78
         let pageLabel: String = {
             if totalPageCount > 0 {
                 return String(format: "%02d/%02d", currentDisplayPage, totalPageCount)
@@ -2651,8 +2654,25 @@ public struct EditorialCarouselView: View {
             return "编排中"
         }()
 
-        return ZStack {
-            // Center layer: Absolutely centered page indicator + contact-sheet button (immune to left/right width changes)
+        return HStack(spacing: 4) {
+            // Left slot: pack name (auto-hidden on compact width or large Dynamic Type to prevent touch-target collision)
+            Group {
+                if !hidePackName {
+                    Text(activePack.displayName)
+                        .font(FolioType.micro)
+                        .tracking(FolioType.microTracking)
+                        .foregroundStyle(palette.secondaryText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                } else {
+                    Color.clear
+                }
+            }
+            .frame(width: hidePackName ? 0 : sideWidth, height: 44, alignment: .leading)
+
+            Spacer(minLength: 2)
+
+            // Center slot: page step + contact-sheet button (guaranteed non-overlapping in HStack!)
             if totalPageCount > 1 {
                 HStack(spacing: 0) {
                     Button {
@@ -2680,12 +2700,14 @@ public struct EditorialCarouselView: View {
                                 .font(FolioType.labelMono)
                                 .monospacedDigit()
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                             Image(systemName: "square.grid.2x2")
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(palette.secondaryText)
                             Text("总览")
                                 .font(FolioType.labelSemibold)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
                         .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(palette.primaryText)
@@ -2714,97 +2736,90 @@ public struct EditorialCarouselView: View {
                 }
             }
 
-            // Sides layer: Left pack name + Right fixed-width 74pt Flip Preview slot (zero horizontal bounce!)
-            HStack(spacing: 0) {
-                if !compactWidth {
-                    Text(activePack.displayName)
-                        .font(FolioType.micro)
-                        .tracking(FolioType.microTracking)
-                        .foregroundStyle(palette.secondaryText)
-                        .lineLimit(1)
-                        .frame(maxWidth: 78, alignment: .leading)
-                }
+            Spacer(minLength: 2)
 
-                Spacer(minLength: 8)
-
-                Group {
-                    switch flipState {
-                    case .hidden, .blockedByFraming:
-                        Color.clear
-                    case .preparing:
+            // Right slot: fixed-width Flip Preview slot (zero horizontal bounce, zero overlap!)
+            Group {
+                switch flipState {
+                case .hidden, .blockedByFraming:
+                    Color.clear
+                case .preparing:
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(palette.copperAccent.opacity(0.72))
+                            .frame(width: 4.5, height: 4.5)
+                        Image(systemName: "book.pages")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("试翻")
+                            .font(FolioType.labelSemibold)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.84)
+                    }
+                    .foregroundStyle(palette.secondaryText.opacity(0.55))
+                    .accessibilityLabel("正在准备试翻页面")
+                    .accessibilityIdentifier("multipage_footer_flip_preparing")
+                case .refreshing:
+                    Button {
+                        onShowToast("正在更新版面，稍候即可试翻")
+                    } label: {
                         HStack(spacing: 4) {
                             Circle()
-                                .fill(palette.copperAccent.opacity(0.72))
+                                .fill(palette.copperAccent)
                                 .frame(width: 4.5, height: 4.5)
                             Image(systemName: "book.pages")
                                 .font(.system(size: 13, weight: .medium))
                             Text("试翻")
                                 .font(FolioType.labelSemibold)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.84)
                         }
-                        .foregroundStyle(palette.secondaryText.opacity(0.55))
-                        .accessibilityLabel("正在准备试翻页面")
-                        .accessibilityIdentifier("multipage_footer_flip_preparing")
-                    case .refreshing:
-                        Button {
-                            onShowToast("正在更新版面，稍候即可试翻")
-                        } label: {
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(palette.copperAccent)
-                                    .frame(width: 4.5, height: 4.5)
-                                Image(systemName: "book.pages")
-                                    .font(.system(size: 13, weight: .medium))
-                                Text("试翻")
-                                    .font(FolioType.labelSemibold)
-                                    .lineLimit(1)
-                            }
-                            .foregroundStyle(palette.copperAccent.opacity(0.48))
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("正在更新版面，稍候即可试翻")
-                        .accessibilityIdentifier("multipage_footer_flip_refreshing")
-                    case .attention(let badIdx):
-                        Button {
-                            activeSlideIndex = badIdx
-                        } label: {
-                            HStack(spacing: 3) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text("第 \(badIdx + 1) 页")
-                                    .font(FolioType.labelSemibold)
-                                    .lineLimit(1)
-                            }
-                            .foregroundStyle(palette.dangerText)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("multipage_footer_flip_attention")
-                    case .ready:
-                        Button {
-                            openSeamlessFlipPreview(focusCrossSpread: false)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "book.pages")
-                                    .font(.system(size: 13, weight: .medium))
-                                Text("试翻")
-                                    .font(FolioType.labelSemibold)
-                                    .lineLimit(1)
-                            }
-                            .foregroundStyle(palette.copperAccent)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("打开整本只读横滑试翻")
-                        .accessibilityIdentifier("multipage_footer_flip_button")
+                        .foregroundStyle(palette.copperAccent.opacity(0.48))
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("正在更新版面，稍候即可试翻")
+                    .accessibilityIdentifier("multipage_footer_flip_refreshing")
+                case .attention(let badIdx):
+                    Button {
+                        activeSlideIndex = badIdx
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("第 \(badIdx + 1) 页")
+                                .font(FolioType.labelSemibold)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.82)
+                        }
+                        .foregroundStyle(palette.dangerText)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("multipage_footer_flip_attention")
+                case .ready:
+                    Button {
+                        openSeamlessFlipPreview(focusCrossSpread: false)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "book.pages")
+                                .font(.system(size: 13, weight: .medium))
+                            Text("试翻")
+                                .font(FolioType.labelSemibold)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.84)
+                        }
+                        .foregroundStyle(palette.copperAccent)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("打开整本只读横滑试翻")
+                    .accessibilityIdentifier("multipage_footer_flip_button")
                 }
-                .frame(width: 74, height: 44, alignment: .trailing)
             }
+            .frame(minWidth: sideWidth, maxWidth: sideWidth, minHeight: 44, maxHeight: 44, alignment: .trailing)
         }
         .padding(.horizontal, FolioChromeLayout.horizontalPadding)
         .frame(height: 44)

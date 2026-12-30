@@ -90,7 +90,15 @@ public enum FolioPreviewAudioSessionPolicy {
         to targetMode: FolioPreviewAudioSessionMode
     ) -> [FolioAudioSessionTransitionStep] {
         guard previousMode != targetMode else {
-            return targetMode == .playbackAudibleThroughMuteSwitch ? [.unmutePlayer] : [.mutePlayer]
+            switch targetMode {
+            case .playbackAudibleThroughMuteSwitch:
+                return [.unmutePlayer]
+            case .ambientMixSilent, .restoreDeactivate:
+                if didActivatePlaybackSession {
+                    return [.mutePlayer, .deactivateAndNotifyOthers, .setAmbientMixWithOthers]
+                }
+                return [.mutePlayer]
+            }
         }
         switch targetMode {
         case .playbackAudibleThroughMuteSwitch:
@@ -257,6 +265,12 @@ public struct FolioRevealVideoRerenderCoordinator: Sendable {
     public private(set) var isRerendering: Bool = false
     public private(set) var cachedURLByBinding: [ExportBindingKey: URL]
     public private(set) var cachedOptionsByBinding: [ExportBindingKey: FolioRevealVideoOptionFlags]
+
+    /// Single source of truth for playback audio: audible ONLY when the currently loaded MP4 has paper audio
+    /// AND the latest requested (in-flight pending) toggle still allows paper audio.
+    public var effectivePlaybackIncludePaperAudio: Bool {
+        activeOptions.includePaperAudio && (pendingOptions?.includePaperAudio ?? true)
+    }
 
     public init(
         initialBinding: ExportBindingKey,
@@ -527,7 +541,7 @@ public struct FolioExportPreviewPayload: Identifiable, Equatable, Sendable {
     public func headerSpecText(currentIndex: Int = 0) -> String {
         switch kind {
         case .revealVideo:
-            return String(format: "%.1fs · %d×%d", durationSeconds, pixelWidth, pixelHeight)
+            return String(format: "翻书开箱短片 · %.1fs", durationSeconds)
         case .wechatSpreadImages:
             let total = max(1, fileURLs.count)
             let clamped = min(max(0, currentIndex), total - 1)
@@ -789,6 +803,7 @@ private final class FolioRevealVideoPlayerController: ObservableObject {
     private var canPlayNow: Bool = false
     private var didActivatePlaybackSession: Bool = false
     private var appliedAudioMode: FolioPreviewAudioSessionMode?
+    private(set) var loadedURL: URL?
 
     deinit {
         cleanupBox.cleanup()
@@ -803,6 +818,7 @@ private final class FolioRevealVideoPlayerController: ObservableObject {
     ) {
         isStageOpen = true
         self.canPlayNow = canPlayNow
+        self.loadedURL = url
         self.durationSeconds = max(0.1, durationSeconds)
         if !preservePauseState {
             isPausedByUser = false
@@ -862,6 +878,17 @@ private final class FolioRevealVideoPlayerController: ObservableObject {
         }
     }
 
+    func setAudioEnabled(_ enabled: Bool) {
+        guard isStageOpen else { return }
+        if !enabled {
+            applyAudioMode(.ambientMixSilent)
+        } else if canPlayNow {
+            applyAudioMode(.playbackAudibleThroughMuteSwitch)
+        } else {
+            applyAudioMode(.restoreDeactivate)
+        }
+    }
+
     func suspendForTemporaryInterruption() {
         canPlayNow = false
         player.pause()
@@ -915,6 +942,7 @@ private final class FolioRevealVideoPlayerController: ObservableObject {
     func stopAndRelease() {
         isStageOpen = false
         canPlayNow = false
+        loadedURL = nil
         cleanupBox.cleanup()
         applyAudioMode(.restoreDeactivate)
         isReadyForDisplay = false
@@ -1042,10 +1070,16 @@ private struct FolioZoomableSpreadPlateView: UIViewRepresentable {
         let onZoomScaleChanged: (CGFloat) -> Void
         weak var imageView: UIImageView?
         weak var scrollView: UIScrollView?
+        weak var loadingIndicator: UIActivityIndicatorView?
         var loadedURL: URL?
+        var decodeTask: Task<Void, Never>?
 
         init(onZoomScaleChanged: @escaping (CGFloat) -> Void) {
             self.onZoomScaleChanged = onZoomScaleChanged
+        }
+
+        deinit {
+            decodeTask?.cancel()
         }
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? {
@@ -1141,12 +1175,23 @@ private struct FolioZoomableSpreadPlateView: UIViewRepresentable {
         scroll.addSubview(imageView)
         scroll.hostedImageView = imageView
 
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.color = UIColor(DarkroomPalette(isDark: true).studioCopperInk)
+        spinner.hidesWhenStopped = true
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(spinner)
+        NSLayoutConstraint.activate([
+            spinner.centerXAnchor.constraint(equalTo: scroll.frameLayoutGuide.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: scroll.frameLayoutGuide.centerYAnchor),
+        ])
+
         let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
         scroll.addGestureRecognizer(doubleTap)
 
         context.coordinator.scrollView = scroll
         context.coordinator.imageView = imageView
+        context.coordinator.loadingIndicator = spinner
         loadImageIfNeeded(into: imageView, scroll: scroll, coordinator: context.coordinator)
         return scroll
     }
@@ -1157,13 +1202,34 @@ private struct FolioZoomableSpreadPlateView: UIViewRepresentable {
         }
     }
 
+    static func dismantleUIView(_ uiView: ZoomHostScrollView, coordinator: Coordinator) {
+        coordinator.decodeTask?.cancel()
+        coordinator.decodeTask = nil
+    }
+
     private func loadImageIfNeeded(into imageView: UIImageView, scroll: ZoomHostScrollView, coordinator: Coordinator) {
         guard coordinator.loadedURL != imageURL else { return }
         coordinator.loadedURL = imageURL
-        if let image = UIImage(contentsOfFile: imageURL.path) {
-            imageView.image = image
-            scroll.setNeedsLayout()
-            scroll.layoutIfNeeded()
+        coordinator.decodeTask?.cancel()
+        imageView.image = nil
+        coordinator.loadingIndicator?.startAnimating()
+
+        let targetURL = imageURL
+        coordinator.decodeTask = Task.detached(priority: .userInitiated) {
+            let decoded: UIImage? = autoreleasepool {
+                guard let raw = UIImage(contentsOfFile: targetURL.path) else { return nil }
+                return raw.preparingForDisplay() ?? raw
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard coordinator.loadedURL == targetURL else { return }
+                coordinator.loadingIndicator?.stopAnimating()
+                if let decoded {
+                    imageView.image = decoded
+                    scroll.setNeedsLayout()
+                    scroll.layoutIfNeeded()
+                }
+            }
         }
     }
 }
@@ -1192,12 +1258,16 @@ private struct FolioNativePDFPreviewView: UIViewRepresentable {
         let onPageChanged: (Int, Int) -> Void
         var pageObserver: NSObjectProtocol?
         weak var pdfView: PDFView?
+        weak var loadingIndicator: UIActivityIndicatorView?
+        var loadedURL: URL?
+        var loadTask: Task<Void, Never>?
 
         init(onPageChanged: @escaping (Int, Int) -> Void) {
             self.onPageChanged = onPageChanged
         }
 
         deinit {
+            loadTask?.cancel()
             if let obs = pageObserver {
                 NotificationCenter.default.removeObserver(obs)
             }
@@ -1238,18 +1308,18 @@ private struct FolioNativePDFPreviewView: UIViewRepresentable {
             pdfView.displaysAsBook = true
         }
 
-        if let doc = PDFDocument(url: pdfURL) {
-            pdfView.document = doc
-            let clamped = min(max(0, initialPageIndex), max(0, doc.pageCount - 1))
-            if let targetPage = doc.page(at: clamped) {
-                pdfView.go(to: targetPage)
-            }
-            DispatchQueue.main.async {
-                onPageChanged(clamped, doc.pageCount)
-            }
-        }
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.color = UIColor(DarkroomPalette(isDark: true).studioCopperInk)
+        spinner.hidesWhenStopped = true
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        pdfView.addSubview(spinner)
+        NSLayoutConstraint.activate([
+            spinner.centerXAnchor.constraint(equalTo: pdfView.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: pdfView.centerYAnchor),
+        ])
 
         context.coordinator.pdfView = pdfView
+        context.coordinator.loadingIndicator = spinner
         context.coordinator.pageObserver = NotificationCenter.default.addObserver(
             forName: .PDFViewPageChanged,
             object: pdfView,
@@ -1257,20 +1327,45 @@ private struct FolioNativePDFPreviewView: UIViewRepresentable {
         ) { _ in
             context.coordinator.reportCurrentPage()
         }
+        loadDocumentIfNeeded(into: pdfView, targetPageIndex: initialPageIndex, coordinator: context.coordinator)
         return pdfView
     }
 
     func updateUIView(_ uiView: PDFView, context: Context) {
-        if uiView.document?.documentURL != pdfURL, let doc = PDFDocument(url: pdfURL) {
-            uiView.document = doc
-            if let first = doc.page(at: 0) {
-                uiView.go(to: first)
+        if context.coordinator.loadedURL != pdfURL {
+            loadDocumentIfNeeded(into: uiView, targetPageIndex: 0, coordinator: context.coordinator)
+        }
+    }
+
+    private func loadDocumentIfNeeded(into pdfView: PDFView, targetPageIndex: Int, coordinator: Coordinator) {
+        guard coordinator.loadedURL != pdfURL else { return }
+        coordinator.loadedURL = pdfURL
+        coordinator.loadTask?.cancel()
+        coordinator.loadingIndicator?.startAnimating()
+
+        let targetURL = pdfURL
+        let pageChanged = onPageChanged
+        coordinator.loadTask = Task.detached(priority: .userInitiated) {
+            let doc = PDFDocument(url: targetURL)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard coordinator.loadedURL == targetURL else { return }
+                coordinator.loadingIndicator?.stopAnimating()
+                if let doc {
+                    pdfView.document = doc
+                    let clamped = min(max(0, targetPageIndex), max(0, doc.pageCount - 1))
+                    if let targetPage = doc.page(at: clamped) {
+                        pdfView.go(to: targetPage)
+                    }
+                    pageChanged(clamped, doc.pageCount)
+                }
             }
-            context.coordinator.reportCurrentPage()
         }
     }
 
     static func dismantleUIView(_ uiView: PDFView, coordinator: Coordinator) {
+        coordinator.loadTask?.cancel()
+        coordinator.loadTask = nil
         if let obs = coordinator.pageObserver {
             NotificationCenter.default.removeObserver(obs)
             coordinator.pageObserver = nil
@@ -1379,6 +1474,23 @@ public struct FolioExportPreviewStageView: View {
                 includeMicroStamp: initialPayload.includeMicroStamp
             )
         ))
+        if initialPayload.kind == .revealVideo {
+            let initialResult = FolioRevealVideoExporter.ExportResult(
+                fileURL: initialURL,
+                width: initialPayload.pixelWidth,
+                height: initialPayload.pixelHeight,
+                fps: 30,
+                durationSeconds: initialPayload.durationSeconds,
+                frameCount: max(1, Int((initialPayload.durationSeconds * 30.0).rounded())),
+                fileSizeBytes: (try? FileManager.default.attributesOfItem(atPath: initialURL.path)[.size] as? Int64) ?? 0,
+                hasAudioTrack: initialPayload.hasAudioTrack,
+                includeMicroStamp: initialPayload.includeMicroStamp,
+                includePaperAudio: initialPayload.includePaperAudio
+            )
+            _cachedVideoResultByBinding = State(initialValue: [initialPayload.binding: initialResult])
+        } else {
+            _cachedVideoResultByBinding = State(initialValue: [:])
+        }
         _activePDFTotalPages = State(initialValue: max(1, initialPayload.pdfPageCount))
     }
 
@@ -1386,10 +1498,14 @@ public struct FolioExportPreviewStageView: View {
         1.0 / max(1.0, displayScale)
     }
 
+    private var isToggleInteractionLocked: Bool {
+        isSavingPhotosLocally || stageLifecycle.isSystemModalPresented
+    }
+
     private var currentHeaderSpecText: String {
         switch initialPayload.kind {
         case .revealVideo:
-            return String(format: "%.1fs · %d×%d", activeVideoDuration, activeVideoWidth, activeVideoHeight)
+            return String(format: "翻书开箱短片 · %.1fs", activeVideoDuration)
         case .wechatSpreadImages:
             let total = max(1, initialPayload.fileURLs.count)
             let idx = min(max(0, activeSpreadIndex), total - 1)
@@ -1402,7 +1518,7 @@ public struct FolioExportPreviewStageView: View {
     private var currentHeaderSubSpecText: String? {
         switch initialPayload.kind {
         case .revealVideo:
-            return nil
+            return "\(activeVideoWidth)×\(activeVideoHeight) · 30fps"
         case .wechatSpreadImages:
             if let sz = spreadPixelSizesByIndex[activeSpreadIndex], sz.width > 0, sz.height > 0 {
                 let kindTag = sz.width > sz.height ? "双页连幅" : "高清整图"
@@ -1548,7 +1664,7 @@ public struct FolioExportPreviewStageView: View {
                 } else {
                     playerController.syncPlaybackReadiness(
                         canPlayNow: stageLifecycle.canPlayMediaNow,
-                        includePaperAudio: rerenderCoordinator.activeOptions.includePaperAudio
+                        includePaperAudio: rerenderCoordinator.effectivePlaybackIncludePaperAudio
                     )
                 }
             } else if initialPayload.kind == .wechatSpreadImages, spreadPixelSizesByIndex.isEmpty {
@@ -1568,7 +1684,7 @@ public struct FolioExportPreviewStageView: View {
             if initialPayload.kind == .revealVideo {
                 playerController.syncPlaybackReadiness(
                     canPlayNow: stageLifecycle.canPlayMediaNow,
-                    includePaperAudio: rerenderCoordinator.activeOptions.includePaperAudio
+                    includePaperAudio: rerenderCoordinator.effectivePlaybackIncludePaperAudio
                 )
             }
         }
@@ -1741,7 +1857,7 @@ public struct FolioExportPreviewStageView: View {
                         withAnimation(reduceMotion ? .none : .easeOut(duration: 0.14)) {
                             playerController.togglePlayPause(
                                 canPlayNow: stageLifecycle.canPlayMediaNow,
-                                includePaperAudio: rerenderCoordinator.activeOptions.includePaperAudio
+                                includePaperAudio: rerenderCoordinator.effectivePlaybackIncludePaperAudio
                             )
                         }
                     }
@@ -1959,6 +2075,8 @@ public struct FolioExportPreviewStageView: View {
             )
         }
         .buttonStyle(.plain)
+        .disabled(isToggleInteractionLocked)
+        .opacity(isToggleInteractionLocked ? 0.48 : 1.0)
         .accessibilityIdentifier(identifier)
         .accessibilityValue(isOn ? "开启" : "关闭")
     }
@@ -2170,14 +2288,12 @@ public struct FolioExportPreviewStageView: View {
     }
 
     private func toggleRevealVideoOption(toggleAudio: Bool) {
+        guard !isSavingPhotosLocally, !stageLifecycle.isSystemModalPresented else { return }
         if toggleAudio {
             revealVideoIncludePaperAudio.toggle()
             // Immediately mute & release exclusive `.playback` focus when turned off so background music resumes right away
             if !revealVideoIncludePaperAudio {
-                playerController.syncPlaybackReadiness(
-                    canPlayNow: stageLifecycle.canPlayMediaNow,
-                    includePaperAudio: false
-                )
+                playerController.setAudioEnabled(false)
             }
         } else {
             revealVideoIncludeMicroStamp.toggle()
@@ -2236,13 +2352,20 @@ public struct FolioExportPreviewStageView: View {
                 )
                 onSyncReadyRevealVideo(cachedURL, targetBinding, fallbackResult)
             }
-            playerController.loadItem(
-                url: cachedURL,
-                durationSeconds: activeVideoDuration,
-                includePaperAudio: targetOptions.includePaperAudio,
-                canPlayNow: stageLifecycle.canPlayMediaNow,
-                preservePauseState: false
-            )
+            if playerController.loadedURL == cachedURL {
+                playerController.syncPlaybackReadiness(
+                    canPlayNow: stageLifecycle.canPlayMediaNow,
+                    includePaperAudio: rerenderCoordinator.effectivePlaybackIncludePaperAudio
+                )
+            } else {
+                playerController.loadItem(
+                    url: cachedURL,
+                    durationSeconds: activeVideoDuration,
+                    includePaperAudio: rerenderCoordinator.effectivePlaybackIncludePaperAudio,
+                    canPlayNow: stageLifecycle.canPlayMediaNow,
+                    preservePauseState: false
+                )
+            }
             FolioHaptics.trigger(.detent)
             return
 
@@ -2361,12 +2484,14 @@ public struct FolioExportPreviewStageView: View {
             fileURL: videoURL,
             onDenied: {
                 isSavingPhotosLocally = false
+                guard binding == activeVideoBinding else { return }
                 localSavePermissionDenied = true
                 localSaveErrorMessage = "未开启相册写入权限，可直接分享或去设置开启。"
                 FolioHaptics.notifyError()
             },
             onRestricted: { msg in
                 isSavingPhotosLocally = false
+                guard binding == activeVideoBinding else { return }
                 localSavePermissionDenied = false
                 localSaveErrorMessage = msg
                 FolioHaptics.notifyError()
@@ -2534,7 +2659,7 @@ public struct FolioExportPreviewStageView: View {
             if initialPayload.kind == .revealVideo {
                 playerController.syncPlaybackReadiness(
                     canPlayNow: stageLifecycle.canPlayMediaNow,
-                    includePaperAudio: rerenderCoordinator.activeOptions.includePaperAudio
+                    includePaperAudio: rerenderCoordinator.effectivePlaybackIncludePaperAudio
                 )
             }
             guard completed else { return }
@@ -2625,17 +2750,21 @@ public struct FolioExportPreviewStageView: View {
 
     private func loadSpreadImageDimensions() {
         let urls = initialPayload.fileURLs
-        var resolved: [Int: (width: Int, height: Int)] = [:]
-        for (idx, url) in urls.enumerated() {
-            if let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-               let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
-               let w = props[kCGImagePropertyPixelWidth] as? Int,
-               let h = props[kCGImagePropertyPixelHeight] as? Int
-            {
-                resolved[idx] = (w, h)
+        Task.detached(priority: .utility) {
+            var resolved: [Int: (width: Int, height: Int)] = [:]
+            for (idx, url) in urls.enumerated() {
+                if let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+                   let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+                   let w = props[kCGImagePropertyPixelWidth] as? Int,
+                   let h = props[kCGImagePropertyPixelHeight] as? Int
+                {
+                    resolved[idx] = (w, h)
+                }
+            }
+            await MainActor.run {
+                self.spreadPixelSizesByIndex = resolved
             }
         }
-        spreadPixelSizesByIndex = resolved
     }
 
     private func showPreviewToast(_ message: String) {
@@ -2686,7 +2815,7 @@ public struct FolioExportPreviewStageView: View {
             if initialPayload.kind == .revealVideo {
                 playerController.togglePlayPause(
                     canPlayNow: stageLifecycle.canPlayMediaNow,
-                    includePaperAudio: rerenderCoordinator.activeOptions.includePaperAudio
+                    includePaperAudio: rerenderCoordinator.effectivePlaybackIncludePaperAudio
                 )
             }
         case "share":

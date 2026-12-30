@@ -655,13 +655,8 @@ public struct FolioZeroRootView: View {
         .preferredColorScheme(preferredScheme)
         .onAppear {
             applyLaunchOverridesIfPresent()
-            // Clean up temporary export directories older than 24 hours in background on launch.
-            Task.detached(priority: .background) {
-                _ = LocalAssetStore.cleanupStaleExportTempDirectories(olderThan: 24 * 3600)
-                let stagingDir = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("FolioZeroImportStaging", isDirectory: true)
-                _ = LocalAssetStore.cleanupStaleExportTempDirectories(olderThan: 24 * 3600, baseDirectory: stagingDir)
-            }
+            // Enforce unified 180MB LRU + TTL temporary disk guard on launch.
+            scheduleTemporaryDiskBudgetSweep()
             // Passive status check ONLY (never triggers authorization alert on cold launch!)
             if scenePhase == .active {
                 recommendationController.handleForegroundActive()
@@ -690,8 +685,11 @@ public struct FolioZeroRootView: View {
                         store.invalidateTransientExportState()
                     }
                 }
-            case .inactive, .background:
+            case .inactive:
                 recommendationController.handleSceneBackgrounded()
+            case .background:
+                recommendationController.handleSceneBackgrounded()
+                scheduleTemporaryDiskBudgetSweep()
             @unknown default:
                 break
             }
@@ -780,6 +778,9 @@ public struct FolioZeroRootView: View {
             store.invalidateTransientExportState()
         }
         .onChange(of: activeDialTab) { _, newTab in
+            if newTab != nil, store.statusBanner != nil {
+                store.setStatusBanner(nil)
+            }
             if newTab != .text {
                 highlightedTextTarget = nil
             }

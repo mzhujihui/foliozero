@@ -1297,24 +1297,27 @@ public final class DarkroomRenderer: @unchecked Sendable {
             throw ExportError.contextAllocationFailed
         }
 
-        let pngData = NSMutableData()
+        let encodedData = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(
-            pngData,
-            UTType.png.identifier as CFString,
+            encodedData,
+            UTType.jpeg.identifier as CFString,
             1,
             nil
         ) else {
             throw ExportError.pngEncodingFailed
         }
-        CGImageDestinationAddImage(dest, outputCG, nil)
+        let jpegProps: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: 0.93,
+        ]
+        CGImageDestinationAddImage(dest, outputCG, jpegProps as CFDictionary)
         guard CGImageDestinationFinalize(dest) else {
             throw ExportError.pngEncodingFailed
         }
 
         let exportDir = FileManager.default.temporaryDirectory.appendingPathComponent("FolioZeroExports", isDirectory: true)
         try? FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
-        let fileURL = exportDir.appendingPathComponent("FolioZero-2048px-\(UUID().uuidString).png")
-        let finalData = pngData as Data
+        let fileURL = exportDir.appendingPathComponent("FolioZero-2048px-\(UUID().uuidString).jpg")
+        let finalData = encodedData as Data
         try finalData.write(to: fileURL, options: [.atomic])
 
         return ExportResult(

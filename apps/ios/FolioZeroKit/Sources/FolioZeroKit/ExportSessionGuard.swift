@@ -1177,8 +1177,42 @@ extension SurfaceStore {
         statusBanner = text
     }
 
+    /// Safely selects up to `PrivacyFirewall.maxFramesCount` (60) frames for outbound structured payloads,
+    /// prioritizing pinned cover/closing/locked and active layout frames first, then highest-aesthetics frames,
+    /// so valid 61–100 photo local rolls never trigger false red-light `INVALID_FRAMES_COUNT` errors.
+    public static func selectOutboundFrames(
+        from frames: [SemanticFrame],
+        snapshot: FolioSnapshot,
+        limit: Int = PrivacyFirewall.maxFramesCount
+    ) -> [SemanticFrame] {
+        guard limit > 0, frames.count > limit else { return frames }
+        var priorityTokens: Set<String> = []
+        if let cover = snapshot.userLockedCoverToken { priorityTokens.insert(cover) }
+        if let closing = snapshot.userLockedClosingToken { priorityTokens.insert(closing) }
+        if let resolvedCover = snapshot.coverAssetToken { priorityTokens.insert(resolvedCover) }
+        for (token, rec) in snapshot.lockedAssets where rec.locked {
+            priorityTokens.insert(token)
+        }
+        for token in snapshot.activeCarouselOrder { priorityTokens.insert(token) }
+        for token in snapshot.activeMomentsOrder { priorityTokens.insert(token) }
+
+        let rankedIndices = frames.indices.sorted { lhs, rhs in
+            let lFrame = frames[lhs]
+            let rFrame = frames[rhs]
+            let lPri = (priorityTokens.contains(lFrame.assetToken) || lFrame.locked) ? 1 : 0
+            let rPri = (priorityTokens.contains(rFrame.assetToken) || rFrame.locked) ? 1 : 0
+            if lPri != rPri { return lPri > rPri }
+            if abs(lFrame.aestheticsScore - rFrame.aestheticsScore) > 0.0001 {
+                return lFrame.aestheticsScore > rFrame.aestheticsScore
+            }
+            return lhs < rhs
+        }
+        let chosenIndices = Set(rankedIndices.prefix(limit))
+        return frames.indices.compactMap { chosenIndices.contains($0) ? frames[$0] : nil }
+    }
+
     /// Builds the outbound zero-raw-image payload.
-    /// Defaults: ONLY active non-culled frames (never exceeding 60 via auto-splitting) and NO OCR ambientKeywords unless explicitly opted in.
+    /// Defaults: ONLY active non-culled frames (safely capped to `PrivacyFirewall.maxFramesCount` = 60) and NO OCR ambientKeywords unless explicitly opted in.
     public func buildOutboundPrivacyPayload(
         editorialGoal: String? = nil,
         confirmedOverride: Bool? = nil,
@@ -1187,7 +1221,8 @@ extension SurfaceStore {
     ) -> OutboundPrivacyPayload {
         let includeOCR = includeAmbientKeywords ?? includeAmbientKeywordsInRemote
         let baseFrames = eligibleOnly ? snapshot.eligibleFrames : snapshot.frames
-        let sanitizedFrames: [SemanticFrame] = baseFrames.map { frame in
+        let boundedFrames = Self.selectOutboundFrames(from: baseFrames, snapshot: snapshot)
+        let sanitizedFrames: [SemanticFrame] = boundedFrames.map { frame in
             var copy = frame
             if !includeOCR {
                 copy.ambientKeywords = nil
@@ -1219,7 +1254,7 @@ extension SurfaceStore {
     }
 
     static func buildAuditReport(for snap: FolioSnapshot) -> PrivacyAuditReport {
-        let eligible = snap.eligibleFrames
+        let eligible = Self.selectOutboundFrames(from: snap.eligibleFrames, snapshot: snap)
         let payload = OutboundPrivacyPayload(
             tripId: snap.tripId,
             userConfirmedAudit: snap.userConfirmedAudit,

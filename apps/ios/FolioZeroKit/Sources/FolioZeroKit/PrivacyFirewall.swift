@@ -99,6 +99,7 @@ public struct PrivacyAuditReport: Sendable, Equatable {
 
 /// Host-enforced Zero-Raw-Image Privacy Firewall aligned with spec/privacy-payload.schema.json.
 public enum PrivacyFirewall {
+    public static let maxFramesCount: Int = 60
     public static let assetTokenPattern = "^asset://[a-z0-9_-]+/[a-z0-9_-]+$"
     public static let tripIdPattern = "^[a-z0-9_-]{3,40}$"
     public static let clusterIdPattern = "^[a-z0-9_-]{1,32}$"
@@ -415,7 +416,7 @@ public enum PrivacyFirewall {
             }
         }
 
-        guard let frames = root["frames"]?.arrayValue, !frames.isEmpty, frames.count <= 60 else {
+        guard let frames = root["frames"]?.arrayValue, !frames.isEmpty, frames.count <= maxFramesCount else {
             errors.append("INVALID_FRAMES_COUNT")
             return PrivacyAuditReport(
                 isAllowed: false,

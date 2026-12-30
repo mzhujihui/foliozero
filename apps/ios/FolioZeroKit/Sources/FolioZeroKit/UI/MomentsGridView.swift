@@ -83,7 +83,7 @@ public struct MomentsGridView: View {
             return "\(m)月\(d)日"
         }
         let trimmed = store.snapshot.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "这组照片" : trimmed
+        return (trimmed.isEmpty || trimmed == "这组照片") ? "未命名卷" : trimmed
     }
 
     /// Gentle, non-destructive neatness suggestion for uneven WeChat Moments counts (5 / 7 / 8).
@@ -129,8 +129,10 @@ public struct MomentsGridView: View {
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(palette.copperAccent)
                             Text(suggestion.label)
-                                .font(.system(size: 12, weight: .medium))
+                                .font(FolioType.label)
                                 .foregroundStyle(palette.secondaryText)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.84)
                             Spacer(minLength: 0)
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 10, weight: .semibold))
@@ -152,6 +154,7 @@ public struct MomentsGridView: View {
         .padding(.horizontal, metrics.horizontalMargin)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         .onTapGesture {
             if selectedAssetToken != nil {
                 selectedAssetToken = nil
@@ -182,7 +185,7 @@ public struct MomentsGridView: View {
 
             if isComparingOriginal {
                 Text("原图")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(FolioType.micro)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(palette.copperAccent.opacity(0.16))
@@ -252,7 +255,7 @@ public struct MomentsGridView: View {
                         .fill(Color(hex: paper.accentHex))
                         .frame(width: 6, height: 6)
                     Text(dna.archetype.displayName)
-                        .font(.system(size: 11, weight: .semibold, design: style == .polaroidCard || style == .cinemaLetterbox ? .monospaced : .serif))
+                        .font(style == .polaroidCard || style == .cinemaLetterbox ? FolioType.monoSemibold : FolioType.micro)
                         .foregroundStyle(Color(hex: paper.secondaryInkHex))
                     Spacer(minLength: 4)
                     HStack(spacing: 3) {
@@ -420,8 +423,10 @@ public struct MomentsGridView: View {
         } label: {
             HStack(spacing: 4) {
                 Text("本次 \(cells.count) 张 · 另有 \(extraAvailableCount) 张可换")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(FolioType.label)
                     .foregroundStyle(palette.secondaryText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(palette.secondaryText)

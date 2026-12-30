@@ -347,6 +347,7 @@ extension FolioZeroRootView {
                         binding: expectedVideoBinding,
                         snapshot: self.store.snapshot
                     )
+                    self.scheduleTemporaryDiskBudgetSweep()
                 }
             } catch is CancellationError {
                 await MainActor.run {
@@ -502,6 +503,7 @@ extension FolioZeroRootView {
                         binding: binding,
                         snapshot: self.store.snapshot
                     )
+                    self.scheduleTemporaryDiskBudgetSweep()
                 }
             } catch is CancellationError {
                 await MainActor.run {
@@ -836,6 +838,43 @@ extension FolioZeroRootView {
         }
     }
 
+    /// Collects all currently active preview, share, and cached ready export file URLs so temporary disk LRU cleanup
+    /// NEVER evicts an export directory currently open in Preview Stage or system Share Sheet.
+    func currentProtectedTempExportURLs() -> Set<URL> {
+        var protected: Set<URL> = []
+        if let preview = activeExportPreview {
+            protected.formUnion(preview.fileURLs)
+        }
+        if let share = sharePayload {
+            protected.formUnion(share.fileURLs)
+        }
+        if let videoURL = readyRevealVideoURL {
+            protected.insert(videoURL)
+        }
+        if let pdfURL = readyPrintPDFResult?.fileURL {
+            protected.insert(pdfURL)
+        }
+        if let savedShareURLs = store.validatedSavedPhotosShareFileURLs() {
+            protected.formUnion(savedShareURLs)
+        }
+        if let shareableURLs = store.validatedShareableFileURLs() {
+            protected.formUnion(shareableURLs)
+        }
+        return protected
+    }
+
+    /// Asynchronously enforces the 180MB LRU + TTL temporary disk guard across `FolioZeroExports` and `FolioZeroImportStaging`.
+    func scheduleTemporaryDiskBudgetSweep() {
+        let protectedURLs = currentProtectedTempExportURLs()
+        let importing = isImportInProgress
+        Task.detached(priority: .background) {
+            _ = LocalAssetStore.enforceTemporaryDiskBudget(
+                isImportInProgress: importing,
+                protectedURLs: protectedURLs
+            )
+        }
+    }
+
     /// Loads a `PhotosPickerItem` via file-backed streaming (`FileRepresentation`) with a strict timeout
     /// and honest iCloud / network failure classification so 48MP photos never spike heap and offline cloud photos never hang.
     static func loadPickerItemSafely(
@@ -847,6 +886,10 @@ extension FolioZeroRootView {
                 group.addTask {
                     do {
                         if let importedFile = try await item.loadTransferable(type: ImportedPickerPhotoFile.self) {
+                            if Task.isCancelled {
+                                try? FileManager.default.removeItem(at: importedFile.url)
+                                return .failed
+                            }
                             return .file(importedFile.url, removeAfterUse: true)
                         }
                     } catch {
@@ -2085,7 +2128,15 @@ extension FolioZeroRootView {
                                 Task { @MainActor in
                                     try? await Task.sleep(nanoseconds: 1_800_000_000)
                                     let binding = store.currentExportBindingKey
-                                    let count = targetMode == .xiaohongshuCarousel ? max(5, store.snapshot.eligibleFrames.count) : 1
+                                    let count: Int = {
+                                        if targetMode == .xiaohongshuCarousel {
+                                            if let resolved = resolvedCurrentMultiPageTotal, resolved > 0 {
+                                                return resolved
+                                            }
+                                            return max(5, store.snapshot.eligibleFrames.count)
+                                        }
+                                        return 1
+                                    }()
                                     let dummyURL = FileManager.default.temporaryDirectory.appendingPathComponent("fz-qa-saved.jpg")
                                     if !FileManager.default.fileExists(atPath: dummyURL.path) {
                                         FileManager.default.createFile(atPath: dummyURL.path, contents: Data([0xFF, 0xD8, 0xFF, 0xD9]))
