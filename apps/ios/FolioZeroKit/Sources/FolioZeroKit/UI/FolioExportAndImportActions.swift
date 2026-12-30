@@ -863,8 +863,21 @@ extension FolioZeroRootView {
         return protected
     }
 
+    /// Stable signature of all active preview/share/ready export URLs used to keep root leases synchronized.
+    var protectedTempExportLeaseKey: String {
+        let paths = currentProtectedTempExportURLs().map(\.path).sorted()
+        return paths.joined(separator: "|")
+    }
+
+    /// Syncs the root RAII export lease handle with all currently active preview, share, and cached ready export URLs
+    /// so any concurrent background 180MB LRU sweep checks live leases before deleting each directory.
+    func syncRootExportLeases() {
+        rootExportLease.replace(with: Array(currentProtectedTempExportURLs()))
+    }
+
     /// Asynchronously enforces the 180MB LRU + TTL temporary disk guard across `FolioZeroExports` and `FolioZeroImportStaging`.
     func scheduleTemporaryDiskBudgetSweep() {
+        syncRootExportLeases()
         let protectedURLs = currentProtectedTempExportURLs()
         let importing = isImportInProgress
         Task.detached(priority: .background) {

@@ -126,6 +126,7 @@ public struct FolioZeroRootView: View {
     @State var readyRevealVideoResult: FolioRevealVideoExporter.ExportResult? = nil
     @State var readyPrintPDFResult: FolioPrintPDFExporter.ExportResult? = nil
     @State var readyPrintPDFBinding: ExportBindingKey? = nil
+    @State var rootExportLease = LocalAssetStore.FolioExportLeaseHandle()
     @State var revealVideoIncludeMicroStamp: Bool = true
     @State var revealVideoIncludePaperAudio: Bool = true
     @State var copyStyleIndex: Int = 0
@@ -674,6 +675,9 @@ public struct FolioZeroRootView: View {
                 }
             }
             #endif
+        }
+        .onChange(of: protectedTempExportLeaseKey) { _, _ in
+            syncRootExportLeases()
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {

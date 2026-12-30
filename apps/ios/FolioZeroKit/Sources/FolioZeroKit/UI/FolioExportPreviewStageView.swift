@@ -1409,6 +1409,7 @@ public struct FolioExportPreviewStageView: View {
     @State private var activeVideoHeight: Int
     @State private var rerenderCoordinator: FolioRevealVideoRerenderCoordinator
     @State private var cachedVideoResultByBinding: [ExportBindingKey: FolioRevealVideoExporter.ExportResult] = [:]
+    @State private var stageExportLease: LocalAssetStore.FolioExportLeaseHandle
     @State private var activeRerenderTask: Task<Void, Never>?
     @State private var isRerenderingVideo: Bool = false
 
@@ -1491,6 +1492,9 @@ public struct FolioExportPreviewStageView: View {
         } else {
             _cachedVideoResultByBinding = State(initialValue: [:])
         }
+        let leaseHandle = LocalAssetStore.FolioExportLeaseHandle()
+        leaseHandle.retain(initialPayload.fileURLs)
+        _stageExportLease = State(initialValue: leaseHandle)
         _activePDFTotalPages = State(initialValue: max(1, initialPayload.pdfPageCount))
     }
 
@@ -2400,6 +2404,7 @@ public struct FolioExportPreviewStageView: View {
                         self.activeVideoWidth = result.width
                         self.activeVideoHeight = result.height
                         self.cachedVideoResultByBinding[renderBinding] = result
+                        self.stageExportLease.retain([result.fileURL])
                         self.onSyncReadyRevealVideo(result.fileURL, renderBinding, result)
                         self.playerController.loadItem(
                             url: result.fileURL,
@@ -2791,6 +2796,7 @@ public struct FolioExportPreviewStageView: View {
         if initialPayload.kind == .revealVideo {
             playerController.stopAndRelease()
         }
+        stageExportLease.releaseAll()
     }
 
     private func dismissStage() {

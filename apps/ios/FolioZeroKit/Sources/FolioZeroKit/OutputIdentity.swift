@@ -21,7 +21,7 @@ import UIKit
 ///   when any referenced asset is missing or replaced.
 /// - Incorporates `renderVersion` and `ArtboardFontRegistry.fontGeneration` so font loads automatically roll generation.
 public struct FolioOutputIdentity: Equatable, Hashable, Sendable {
-    public static let currentRenderVersion: String = "step1-v1"
+    public static let currentRenderVersion: String = "wave1-v2"
     public static let defaultCoverEncodingVersion: Int = 1
 
     public let projectId: String

@@ -675,4 +675,333 @@ final class Wave1OvernightHardeningTests: XCTestCase {
             XCTAssertFalse(coverTexts.contains(where: { $0.contains("1 帧") }), "Multi-page deck cover must show full deck count, not 1 帧: \(coverTexts)")
         }
     }
+
+    // MARK: - 9. Codex R1 P0: Fail-Safe Delete on Corrupted Surviving Legacy Archive + Generation Fence
+
+    private func makeTinyJPEGData() throws -> Data {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        var pixels: [UInt8] = [180, 140, 100, 255, 120, 90, 60, 255, 80, 60, 40, 255, 220, 190, 160, 255]
+        let ctx = try XCTUnwrap(CGContext(
+            data: &pixels,
+            width: 2,
+            height: 2,
+            bitsPerComponent: 8,
+            bytesPerRow: 8,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let cg = try XCTUnwrap(ctx.makeImage())
+        let data = NSMutableData()
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithData(data as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, cg, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        return data as Data
+    }
+
+    @MainActor
+    func testDeleteProjectFailsSafeOnCorruptedSurvivingLegacyArchiveAndPreservesSharedAssets() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZeroCodexR1FailSafe-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let assetStore = LocalAssetStore(baseDirectory: dir.appendingPathComponent("Assets", isDirectory: true))
+        let reg = try assetStore.registerStreamingImageData(
+            try makeTinyJPEGData(),
+            tripId: "shared_trip",
+            commitRegistryImmediately: true
+        )
+        let sharedToken = reg.token
+        XCTAssertTrue(assetStore.hasAsset(for: sharedToken))
+
+        let store = SurfaceStore(
+            storageURL: dir.appendingPathComponent("folio-snapshot.json"),
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false
+        )
+
+        // Create two legacy summaries (assetTokens == nil) where proj_corrupt has invalid JSON on disk
+        let foliosDir = dir.appendingPathComponent("Folios", isDirectory: true)
+        let delDir = foliosDir.appendingPathComponent("proj_del", isDirectory: true)
+        let corruptDir = foliosDir.appendingPathComponent("proj_corrupt", isDirectory: true)
+        try FileManager.default.createDirectory(at: delDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: corruptDir, withIntermediateDirectories: true)
+
+        let delSnap = FolioSnapshot(
+            tripId: "proj_del",
+            title: "待删卷",
+            publishMode: .xiaohongshuCarousel,
+            frames: [makeFrame(token: sharedToken)]
+        )
+        try JSONEncoder().encode(delSnap).write(to: delDir.appendingPathComponent("snapshot.json"))
+        // Corrupt surviving legacy archive!
+        try Data("{not-valid-json".utf8).write(to: corruptDir.appendingPathComponent("snapshot.json"))
+
+        store.projectSummaries = [
+            FolioProjectSummary(
+                projectId: "proj_del",
+                title: "待删卷",
+                coverAssetToken: sharedToken,
+                totalPhotoCount: 1,
+                selectedPhotoCount: 1,
+                publishMode: .xiaohongshuCarousel,
+                assetTokens: nil
+            ),
+            FolioProjectSummary(
+                projectId: "proj_corrupt",
+                title: "损坏存活卷",
+                coverAssetToken: sharedToken,
+                totalPhotoCount: 1,
+                selectedPhotoCount: 1,
+                publishMode: .xiaohongshuCarousel,
+                assetTokens: nil
+            ),
+        ]
+
+        XCTAssertTrue(store.deleteProject(projectId: "proj_del"))
+        await store.waitForLegacyOrphanCleanupForTesting()
+        await Task.yield()
+
+        XCTAssertTrue(
+            assetStore.hasAsset(for: sharedToken),
+            "Fail-safe P0: corrupted/unreadable surviving legacy archive MUST abort orphan asset GC and preserve shared assets!"
+        )
+    }
+
+    @MainActor
+    func testDeleteProjectAsyncLegacyScanSkipsRemovalWhenArchiveMutationGenerationAdvances() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZeroCodexR1GenFence-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let assetStore = LocalAssetStore(baseDirectory: dir.appendingPathComponent("Assets", isDirectory: true))
+        let reg = try assetStore.registerStreamingImageData(
+            try makeTinyJPEGData(),
+            tripId: "raced_trip",
+            commitRegistryImmediately: true
+        )
+        let token = reg.token
+        XCTAssertTrue(assetStore.hasAsset(for: token))
+
+        let store = SurfaceStore(
+            storageURL: dir.appendingPathComponent("folio-snapshot.json"),
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false
+        )
+
+        let foliosDir = dir.appendingPathComponent("Folios", isDirectory: true)
+        let delDir = foliosDir.appendingPathComponent("proj_del", isDirectory: true)
+        let keepDir = foliosDir.appendingPathComponent("proj_keep", isDirectory: true)
+        try FileManager.default.createDirectory(at: delDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: keepDir, withIntermediateDirectories: true)
+
+        let delSnap = FolioSnapshot(
+            tripId: "proj_del",
+            title: "待删卷",
+            publishMode: .xiaohongshuCarousel,
+            frames: [makeFrame(token: token)]
+        )
+        let keepSnap = FolioSnapshot(
+            tripId: "proj_keep",
+            title: "存活旧卷",
+            publishMode: .xiaohongshuCarousel,
+            frames: []
+        )
+        try JSONEncoder().encode(delSnap).write(to: delDir.appendingPathComponent("snapshot.json"))
+        try JSONEncoder().encode(keepSnap).write(to: keepDir.appendingPathComponent("snapshot.json"))
+
+        store.projectSummaries = [
+            FolioProjectSummary(
+                projectId: "proj_del",
+                title: "待删卷",
+                coverAssetToken: token,
+                totalPhotoCount: 1,
+                selectedPhotoCount: 1,
+                publishMode: .xiaohongshuCarousel,
+                assetTokens: nil
+            ),
+            FolioProjectSummary(
+                projectId: "proj_keep",
+                title: "存活旧卷",
+                coverAssetToken: nil,
+                totalPhotoCount: 0,
+                selectedPhotoCount: 0,
+                publishMode: .xiaohongshuCarousel,
+                assetTokens: nil
+            ),
+        ]
+
+        // Deterministic concurrency barrier: pause background legacy scan while MainActor performs a concurrent archive mutation.
+        let scanStarted = DispatchSemaphore(value: 0)
+        let allowScanContinue = DispatchSemaphore(value: 0)
+        store.onBeforeLegacyOrphanDiskScanForTesting = {
+            scanStarted.signal()
+            _ = allowScanContinue.wait(timeout: .now() + 5)
+        }
+
+        XCTAssertTrue(store.deleteProject(projectId: "proj_del"))
+        XCTAssertEqual(scanStarted.wait(timeout: .now() + 5), .success)
+
+        // Simulate concurrent project save/import advancing archiveMutationGeneration while scan is in flight
+        store.snapshot = FolioSnapshot(
+            tripId: "proj_new_concurrent",
+            title: "并发新建卷",
+            publishMode: .xiaohongshuCarousel,
+            frames: [makeFrame(token: token)]
+        )
+        store.isReadOnlyDemoSession = false
+        store.isViewingEmptyLanding = false
+        store.persistToDisk()
+
+        allowScanContinue.signal()
+        await store.waitForLegacyOrphanCleanupForTesting()
+        await Task.yield()
+
+        XCTAssertTrue(
+            assetStore.hasAsset(for: token),
+            "Generation fence P0: concurrent archiveMutationGeneration bump MUST skip stale background orphan deletion!"
+        )
+    }
+
+    // MARK: - 10. Codex R1 P1: Dynamic Export Leases & 60s Recent-Write Grace Protect Cached Preview Videos
+
+    func testActiveExportLeaseAndRecentWriteGracePreventLRUEvictionOfCachedPreviewVideo() throws {
+        LocalAssetStore.resetExportLeasesForTesting()
+        defer { LocalAssetStore.resetExportLeasesForTesting() }
+
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory
+            .appendingPathComponent("FolioZeroCodexR1LeaseLRU-\(UUID().uuidString)", isDirectory: true)
+        let exportsDir = root.appendingPathComponent("FolioZeroExports", isDirectory: true)
+        try fm.createDirectory(at: exportsDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let now = Date()
+        let chunk1MB = Data(repeating: 0x5A, count: 1024 * 1024)
+
+        func makeVideoFolder(name: String, megabytes: Int, ageSeconds: TimeInterval) throws -> URL {
+            let folder = exportsDir.appendingPathComponent(name, isDirectory: true)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent("reveal.mp4")
+            try Data(repeating: 0x5A, count: megabytes * chunk1MB.count).write(to: file)
+            let mtime = now.addingTimeInterval(-ageSeconds)
+            try fm.setAttributes([.modificationDate: mtime], ofItemAtPath: file.path)
+            try fm.setAttributes([.modificationDate: mtime], ofItemAtPath: folder.path)
+            return file
+        }
+
+        let cachedPreviewVideo = try makeVideoFolder(name: "RevealVideo-CachedRerender", megabytes: 6, ageSeconds: 1800)
+        let freshlyWrittenVideo = try makeVideoFolder(name: "RevealVideo-Fresh20s", megabytes: 6, ageSeconds: 20)
+        let staleUnleasedVideo = try makeVideoFolder(name: "RevealVideo-StaleUnleased", megabytes: 6, ageSeconds: 1200)
+
+        // Acquire dynamic lease (simulating Preview Stage caching a rerendered MP4 after sweep was scheduled)
+        let stageLease = LocalAssetStore.FolioExportLeaseHandle()
+        stageLease.retain([cachedPreviewVideo])
+
+        // Pass EMPTY static protectedURLs — protection MUST come dynamically from active lease + 60s write grace!
+        let report1 = LocalAssetStore.enforceTemporaryDiskBudget(
+            exportsDirectory: exportsDir,
+            exportMaxAge: 6 * 3600,
+            exportMaxTotalBytes: 4 * 1024 * 1024,
+            exportRecentWriteGraceInterval: 60,
+            isImportInProgress: false,
+            protectedURLs: [],
+            now: now
+        )
+        XCTAssertTrue(fm.fileExists(atPath: cachedPreviewVideo.path), "Active export lease MUST protect cached rerendered preview video from 180MB LRU")
+        XCTAssertTrue(fm.fileExists(atPath: freshlyWrittenVideo.path), "Freshly written (<60s) export directory MUST be protected by grace window")
+        XCTAssertFalse(fm.fileExists(atPath: staleUnleasedVideo.path), "Unleased stale export older than 60s MUST be evicted")
+        XCTAssertEqual(report1.removedExportEntries, 1)
+
+        // Once stage closes and releases its lease, the previously cached video becomes evictable
+        stageLease.releaseAll()
+        let report2 = LocalAssetStore.enforceTemporaryDiskBudget(
+            exportsDirectory: exportsDir,
+            exportMaxAge: 6 * 3600,
+            exportMaxTotalBytes: 4 * 1024 * 1024,
+            exportRecentWriteGraceInterval: 60,
+            isImportInProgress: false,
+            protectedURLs: [],
+            now: now
+        )
+        XCTAssertFalse(fm.fileExists(atPath: cachedPreviewVideo.path), "Released export lease MUST allow subsequent LRU reclamation")
+        XCTAssertEqual(report2.removedExportEntries, 1)
+    }
+
+    // MARK: - 11. Codex R1 P1: FolioOutputIdentity Render Version Bump Invalidates Legacy Cache Fingerprints
+
+    func testOutputIdentityRenderVersionBumpInvalidatesLegacyStep1Fingerprint() {
+        XCTAssertNotEqual(
+            FolioOutputIdentity.currentRenderVersion,
+            "step1-v1",
+            "Wave 1 framing & layout updates must bump FolioOutputIdentity.currentRenderVersion"
+        )
+        let snap = makeKyotoDemoSnapshot(publishMode: .xiaohongshuCarousel)
+        let legacyIdentity = FolioOutputIdentity.compute(from: snap, renderVersion: "step1-v1")
+        let currentIdentity = FolioOutputIdentity.compute(from: snap)
+
+        XCTAssertNotEqual(legacyIdentity.layoutIdentity, currentIdentity.layoutIdentity)
+        XCTAssertNotEqual(
+            legacyIdentity.coverIdentity(maxPixelEdge: 600),
+            currentIdentity.coverIdentity(maxPixelEdge: 600),
+            "Upgraded installs must miss stale step1-v1 gallery cover caches and re-render with updated framing"
+        )
+    }
+
+    // MARK: - 12. Codex R1 P2: Lowest-Score Locked Cover Frame Survives 60-Frame Outbound Truncation
+
+    @MainActor
+    func testOutbound60FrameCapUnconditionallyPreservesLowestScoreLockedCoverOverActiveCarousel() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZeroCodexR1LockedCover60-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let assetStore = LocalAssetStore(baseDirectory: dir.appendingPathComponent("Assets", isDirectory: true))
+        let store = SurfaceStore(
+            storageURL: dir.appendingPathComponent("snap.json"),
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false
+        )
+
+        // 75 frames: first 65 are in activeCarouselOrder with high 0.95 aesthetics,
+        // while frame 74 (locked cover) and frame 73 (pinned hero via lockedAssets) have the LOWEST aesthetics (0.05)
+        // and are NOT even in activeCarouselOrder!
+        let frames: [SemanticFrame] = (0..<75).map { idx in
+            let isLowPinned = (idx == 73 || idx == 74)
+            return makeFrame(
+                token: String(format: "asset://pinned_cap/f_%03d", idx),
+                aestheticsScore: isLowPinned ? 0.05 : 0.95
+            )
+        }
+        let lockedCoverToken = frames[74].assetToken
+        let pinnedHeroToken = frames[73].assetToken
+        let activeCarousel65 = frames.prefix(65).map(\.assetToken)
+
+        store.snapshot = FolioSnapshot(
+            tripId: "pinned_cap_75",
+            title: "低分锁定封面测试",
+            publishMode: .xiaohongshuCarousel,
+            frames: frames,
+            lockedAssets: [pinnedHeroToken: LockedAssetRecord(locked: true)],
+            userConfirmedAudit: true,
+            userLockedCoverToken: lockedCoverToken,
+            activeCarouselOrder: activeCarousel65
+        )
+
+        let payload = store.buildOutboundPrivacyPayload(confirmedOverride: true)
+        XCTAssertEqual(payload.frames.count, PrivacyFirewall.maxFramesCount)
+        XCTAssertTrue(
+            payload.frames.contains(where: { $0.assetToken == lockedCoverToken }),
+            "Lowest-score userLockedCoverToken MUST always survive 60-frame outbound truncation!"
+        )
+        XCTAssertTrue(
+            payload.frames.contains(where: { $0.assetToken == pinnedHeroToken }),
+            "Lowest-score pinned/locked hero frame MUST always survive 60-frame outbound truncation!"
+        )
+
+        let (_, report) = PrivacyFirewall.encodeAndInspectOutboundPayload(payload)
+        XCTAssertTrue(report.isAllowed, "Truncated 60-frame payload must pass PrivacyFirewall, violations=\(report.violations)")
+    }
 }

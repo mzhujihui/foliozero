@@ -1117,6 +1117,7 @@ extension SurfaceStore {
         // Keep legacy storageURL updated for backward compatibility with direct file-based tests
         try? Self.writeAtomically(data, to: storageURL)
         syncSnapshotIntoMultiProjectIndex()
+        bumpArchiveMutationGeneration()
     }
 
     func syncSnapshotIntoMultiProjectIndex() {
@@ -1351,6 +1352,7 @@ extension SurfaceStore {
             isViewingGalleryWall = false
             isReadOnlyDemoSession = false
             mutationGeneration += 1
+            bumpArchiveMutationGeneration()
             refreshAuditReport()
             // Update activeProjectId in index
             let index = ProjectsIndex(version: 1, activeProjectId: loaded.tripId, projects: projectSummaries)
@@ -1428,13 +1430,44 @@ extension SurfaceStore {
         let frames: [FrameRef]
     }
 
-    private nonisolated static func decodeLegacyAssetTokens(from url: URL) -> [String] {
+    private nonisolated static func decodeLegacyAssetTokens(from url: URL) -> [String]? {
         guard let data = try? Data(contentsOf: url),
               let envelope = try? JSONDecoder().decode(LegacySnapshotTokenEnvelope.self, from: data)
         else {
-            return []
+            return nil
         }
         return envelope.frames.map(\.assetToken)
+    }
+
+    /// Collects all asset tokens currently referenced in memory (active open project + active streaming imports)
+    /// so project deletion NEVER evicts assets still alive in RAM or mid-import.
+    func collectLiveInMemoryProtectedAssetTokens(excludingProjectId: String? = nil) -> Set<String> {
+        var tokens: Set<String> = []
+        if !isReadOnlyDemoSession && !isViewingEmptyLanding && snapshot.tripId != excludingProjectId {
+            tokens.formUnion(snapshot.frames.map(\.assetToken))
+        }
+        if let preview = streamingImportPreview, preview.targetTripId != excludingProjectId {
+            for slot in preview.slots {
+                if let token = slot.registeredToken {
+                    tokens.insert(token)
+                }
+            }
+        }
+        for epochTokens in activeImportReferencedTokensByEpoch.values {
+            tokens.formUnion(epochTokens)
+        }
+        return tokens
+    }
+
+    /// Test-only helper that drains the legacy orphan cleanup serial queue and awaits the MainActor handoff.
+    internal func waitForLegacyOrphanCleanupForTesting() async {
+        await withCheckedContinuation { continuation in
+            Self.legacyOrphanCleanupQueue.async {
+                continuation.resume()
+            }
+        }
+        // Yield once on MainActor so any Task { @MainActor in ... } enqueued by the cleanup queue finishes.
+        await Task.yield()
     }
 
     /// Deletes a user project directory, cleans up orphaned working-copy assets not referenced by other projects,
@@ -1469,6 +1502,9 @@ extension SurfaceStore {
         }
 
         projectSummaries.removeAll { $0.projectId == projectId }
+        bumpArchiveMutationGeneration()
+        let expectedArchiveGeneration = archiveMutationGeneration
+
         resolvedDeckPageCountByProject.removeValue(forKey: projectId)
         resolvedDeckPageIdentityByProject.removeValue(forKey: projectId)
         #if canImport(UIKit)
@@ -1483,17 +1519,25 @@ extension SurfaceStore {
         }
         RecommendationLocalPreferenceStore.shared.removeProjectMapping(projectId: projectId)
 
-        var survivingTokens: Set<String> = []
-        var legacySurvivingSnapURLs: [URL] = []
+        var survivingTokens = collectLiveInMemoryProtectedAssetTokens(excludingProjectId: projectId)
+        var legacySurvivingTargets: [(projectId: String, url: URL)] = []
+        var hasUnresolvableSurvivingProject = false
         for summary in projectSummaries {
             if let tokens = summary.assetTokens {
                 survivingTokens.formUnion(tokens)
             } else if let snapURL = snapshotFileURL(forProjectId: summary.projectId) {
-                legacySurvivingSnapURLs.append(snapURL)
+                legacySurvivingTargets.append((summary.projectId, snapURL))
+            } else {
+                // Fail-safe: cannot locate surviving project's archive -> abort orphan asset GC.
+                hasUnresolvableSurvivingProject = true
             }
         }
 
-        if !needsLegacyDeletedRead && legacySurvivingSnapURLs.isEmpty {
+        if hasUnresolvableSurvivingProject {
+            if let dir = deletedDirURL {
+                try? FileManager.default.removeItem(at: dir)
+            }
+        } else if !needsLegacyDeletedRead && legacySurvivingTargets.isEmpty {
             // Fast O(N) pure in-memory reference count path (0 JSON disk reads on main thread).
             if let dir = deletedDirURL {
                 try? FileManager.default.removeItem(at: dir)
@@ -1507,32 +1551,66 @@ extension SurfaceStore {
                 }
             }
         } else {
-            // Legacy index missing cached `assetTokens`: move disk JSON scan + cleanup off main thread on a serial queue.
+            // Legacy index missing cached `assetTokens`: move disk JSON scan off main thread on a serial queue,
+            // abort fail-safe on ANY surviving read/decode failure, and re-verify generation + live refs on @MainActor
+            // before physically removing any asset from disk.
             let capturedCandidates = candidateTokensToClean
             let capturedSurviving = survivingTokens
-            let capturedLegacySurvivingURLs = legacySurvivingSnapURLs
+            let capturedLegacyTargets = legacySurvivingTargets
+            let capturedLegacyProjectIds = Set(legacySurvivingTargets.map(\.projectId))
             let capturedDeletedSnapURL = deletedSnapURL
             let capturedDeletedDirURL = deletedDirURL
-            let capturedAssetStore = assetStore
             let capturedNeedsDeletedRead = needsLegacyDeletedRead
-            Self.legacyOrphanCleanupQueue.async {
+            let beforeScanHook = onBeforeLegacyOrphanDiskScanForTesting
+            Self.legacyOrphanCleanupQueue.async { [weak self] in
+                beforeScanHook?()
                 var candidates = capturedCandidates
+                var abortedByReadFailure = false
                 if capturedNeedsDeletedRead, let snapURL = capturedDeletedSnapURL {
-                    candidates.formUnion(Self.decodeLegacyAssetTokens(from: snapURL))
+                    if let decodedDeleted = Self.decodeLegacyAssetTokens(from: snapURL) {
+                        candidates.formUnion(decodedDeleted)
+                    } else {
+                        abortedByReadFailure = true
+                    }
                 }
                 if let dir = capturedDeletedDirURL {
                     try? FileManager.default.removeItem(at: dir)
                 }
-                guard !candidates.isEmpty else { return }
+                guard !abortedByReadFailure, !candidates.isEmpty else { return }
+
                 var surviving = capturedSurviving
-                for url in capturedLegacySurvivingURLs {
-                    surviving.formUnion(Self.decodeLegacyAssetTokens(from: url))
+                for target in capturedLegacyTargets {
+                    // Fail-safe: if ANY surviving archive fails to read or decode, abort orphan asset deletion immediately!
+                    guard let decodedTokens = Self.decodeLegacyAssetTokens(from: target.url) else {
+                        return
+                    }
+                    surviving.formUnion(decodedTokens)
                 }
-                let orphanTokens = candidates.filter {
+
+                let candidateOrphans = candidates.filter {
                     !surviving.contains($0) && !$0.hasPrefix("asset://\(LocalAssetStore.builtInTripId)/")
                 }
-                if !orphanTokens.isEmpty {
-                    capturedAssetStore.removeRegisteredAssets(for: Array(orphanTokens), commitRegistry: true)
+                guard !candidateOrphans.isEmpty else { return }
+
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    guard self.archiveMutationGeneration == expectedArchiveGeneration else {
+                        return
+                    }
+                    var liveProtected = self.collectLiveInMemoryProtectedAssetTokens(excludingProjectId: projectId)
+                    for summary in self.projectSummaries {
+                        if let tokens = summary.assetTokens {
+                            liveProtected.formUnion(tokens)
+                        } else if !capturedLegacyProjectIds.contains(summary.projectId) {
+                            // Unscanned legacy summary appeared -> fail-safe skip deletion.
+                            return
+                        }
+                    }
+                    let finalOrphans = candidateOrphans.filter {
+                        !liveProtected.contains($0) && !$0.hasPrefix("asset://\(LocalAssetStore.builtInTripId)/")
+                    }
+                    guard !finalOrphans.isEmpty else { return }
+                    self.assetStore.removeRegisteredAssets(for: Array(finalOrphans), commitRegistry: true)
                 }
             }
         }

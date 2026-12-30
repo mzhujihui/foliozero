@@ -535,6 +535,7 @@ extension SurfaceStore {
                     } else if let reg = outcome.result {
                         loadedSoFar += 1
                         self.activeImportReferencedTokensByEpoch[myEpoch, default: []].insert(reg.token)
+                        self.bumpArchiveMutationGeneration()
                     }
 
                     self.recordSlotRegistrationProgress(

@@ -555,9 +555,132 @@ public final class LocalAssetStore: @unchecked Sendable {
     public static let defaultExportTempMaxAge: TimeInterval = 6 * 3600
     public static let defaultExportTempMaxBytes: Int64 = 180 * 1024 * 1024
     public static let defaultImportStagingMaxAge: TimeInterval = 30 * 60
+    public static let defaultExportRecentWriteGraceInterval: TimeInterval = 60
+
+    private static let exportLeaseLock = NSLock()
+    private static var activeExportLeaseCounts: [String: Int] = [:]
+
+    /// Canonical filesystem path representation shared by export leases and temporary disk cleanup.
+    public static func normalizedExportLeasePath(for url: URL) -> String {
+        url.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    /// Retains a ref-counted lease protecting the given export file/directory URLs from background TTL/LRU cleanup.
+    public static func retainExportLease(for urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let paths = urls.map { normalizedExportLeasePath(for: $0) }
+        exportLeaseLock.lock()
+        for path in paths {
+            activeExportLeaseCounts[path, default: 0] += 1
+        }
+        exportLeaseLock.unlock()
+    }
+
+    public static func retainExportLease(for url: URL) {
+        retainExportLease(for: [url])
+    }
+
+    /// Releases a previously retained export lease; the path becomes eligible for LRU cleanup once refcount hits 0.
+    public static func releaseExportLease(for urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let paths = urls.map { normalizedExportLeasePath(for: $0) }
+        exportLeaseLock.lock()
+        for path in paths {
+            guard let current = activeExportLeaseCounts[path] else { continue }
+            if current <= 1 {
+                activeExportLeaseCounts.removeValue(forKey: path)
+            } else {
+                activeExportLeaseCounts[path] = current - 1
+            }
+        }
+        exportLeaseLock.unlock()
+    }
+
+    public static func releaseExportLease(for url: URL) {
+        releaseExportLease(for: [url])
+    }
+
+    /// Snapshot of all currently leased export paths (checked dynamically before each eviction).
+    public static func activeLeasedExportPaths() -> Set<String> {
+        exportLeaseLock.lock()
+        let snapshot = Set(activeExportLeaseCounts.keys)
+        exportLeaseLock.unlock()
+        return snapshot
+    }
+
+    /// Test-only helper to guarantee clean lease state between isolated test cases.
+    internal static func resetExportLeasesForTesting() {
+        exportLeaseLock.lock()
+        activeExportLeaseCounts.removeAll()
+        exportLeaseLock.unlock()
+    }
+
+    /// Leak-safe RAII lease holder for UI stages/root containers: automatically releases all retained export URLs on `deinit`.
+    public final class FolioExportLeaseHandle: @unchecked Sendable {
+        private let lock = NSLock()
+        private var leasedURLsByPath: [String: URL] = [:]
+
+        public init() {}
+
+        public func retain(_ urls: [URL]) {
+            guard !urls.isEmpty else { return }
+            var newlyAdded: [URL] = []
+            lock.lock()
+            for url in urls {
+                let path = LocalAssetStore.normalizedExportLeasePath(for: url)
+                if leasedURLsByPath[path] == nil {
+                    leasedURLsByPath[path] = url
+                    newlyAdded.append(url)
+                }
+            }
+            lock.unlock()
+            if !newlyAdded.isEmpty {
+                LocalAssetStore.retainExportLease(for: newlyAdded)
+            }
+        }
+
+        public func replace(with urls: [URL]) {
+            var nextByPath: [String: URL] = [:]
+            for url in urls {
+                nextByPath[LocalAssetStore.normalizedExportLeasePath(for: url)] = url
+            }
+            var toRetain: [URL] = []
+            var toRelease: [URL] = []
+            lock.lock()
+            for (path, url) in nextByPath where leasedURLsByPath[path] == nil {
+                toRetain.append(url)
+            }
+            for (path, url) in leasedURLsByPath where nextByPath[path] == nil {
+                toRelease.append(url)
+            }
+            leasedURLsByPath = nextByPath
+            lock.unlock()
+            if !toRetain.isEmpty {
+                LocalAssetStore.retainExportLease(for: toRetain)
+            }
+            if !toRelease.isEmpty {
+                LocalAssetStore.releaseExportLease(for: toRelease)
+            }
+        }
+
+        public func releaseAll() {
+            lock.lock()
+            let existing = Array(leasedURLsByPath.values)
+            leasedURLsByPath.removeAll()
+            lock.unlock()
+            if !existing.isEmpty {
+                LocalAssetStore.releaseExportLease(for: existing)
+            }
+        }
+
+        deinit {
+            releaseAll()
+        }
+    }
 
     /// Removes temporary export folders/files older than `olderThan` (default 6h) and/or exceeding `maxTotalBytes`
-    /// (mtime LRU eviction) under `tmp/FolioZeroExports` while protecting active `protectedURLs`.
+    /// (mtime LRU eviction) under `tmp/FolioZeroExports` while protecting active `protectedURLs`, live leases,
+    /// and recently written directories within `recentWriteGraceInterval`.
     /// Returns the number of removed items.
     @discardableResult
     public static func cleanupStaleExportTempDirectories(
@@ -565,6 +688,7 @@ public final class LocalAssetStore: @unchecked Sendable {
         baseDirectory: URL? = nil,
         maxTotalBytes: Int64? = nil,
         protectedURLs: Set<URL> = [],
+        recentWriteGraceInterval: TimeInterval = defaultExportRecentWriteGraceInterval,
         now: Date = Date()
     ) -> Int {
         let root = baseDirectory ?? FileManager.default.temporaryDirectory
@@ -574,11 +698,12 @@ public final class LocalAssetStore: @unchecked Sendable {
             olderThan: age,
             maxTotalBytes: maxTotalBytes,
             protectedURLs: protectedURLs,
+            recentWriteGraceInterval: recentWriteGraceInterval,
             now: now
         ).removedCount
     }
 
-    /// Unified temporary disk guard managing `tmp/FolioZeroExports` (6h TTL + 180MB mtime LRU with active URL protection)
+    /// Unified temporary disk guard managing `tmp/FolioZeroExports` (6h TTL + 180MB mtime LRU with live lease & 60s write-grace protection)
     /// and `tmp/FolioZeroImportStaging` (>30min orphan cleanup when not actively importing).
     @discardableResult
     public static func enforceTemporaryDiskBudget(
@@ -587,6 +712,7 @@ public final class LocalAssetStore: @unchecked Sendable {
         exportMaxAge: TimeInterval = defaultExportTempMaxAge,
         exportMaxTotalBytes: Int64 = defaultExportTempMaxBytes,
         stagingMaxAge: TimeInterval = defaultImportStagingMaxAge,
+        exportRecentWriteGraceInterval: TimeInterval = defaultExportRecentWriteGraceInterval,
         isImportInProgress: Bool = false,
         protectedURLs: Set<URL> = [],
         now: Date = Date()
@@ -601,6 +727,7 @@ public final class LocalAssetStore: @unchecked Sendable {
             olderThan: exportMaxAge,
             maxTotalBytes: max(0, exportMaxTotalBytes),
             protectedURLs: protectedURLs,
+            recentWriteGraceInterval: max(0, exportRecentWriteGraceInterval),
             now: now
         )
 
@@ -613,6 +740,7 @@ public final class LocalAssetStore: @unchecked Sendable {
                 olderThan: stagingMaxAge,
                 maxTotalBytes: nil,
                 protectedURLs: protectedURLs,
+                recentWriteGraceInterval: 0,
                 now: now
             ).removedCount
         }
@@ -629,6 +757,7 @@ public final class LocalAssetStore: @unchecked Sendable {
         olderThan age: TimeInterval,
         maxTotalBytes: Int64?,
         protectedURLs: Set<URL>,
+        recentWriteGraceInterval: TimeInterval,
         now: Date
     ) -> (removedCount: Int, remainingBytes: Int64) {
         let fm = FileManager.default
@@ -640,13 +769,26 @@ public final class LocalAssetStore: @unchecked Sendable {
             return (0, 0)
         }
 
-        let protectedPaths: [String] = protectedURLs.map { $0.standardizedFileURL.resolvingSymlinksInPath().path }
-        func isProtected(_ itemURL: URL) -> Bool {
-            guard !protectedPaths.isEmpty else { return false }
-            let itemPath = itemURL.standardizedFileURL.resolvingSymlinksInPath().path
-            return protectedPaths.contains { protectedPath in
-                protectedPath == itemPath || protectedPath.hasPrefix(itemPath + "/")
+        let staticProtectedPaths: [String] = protectedURLs.map { normalizedExportLeasePath(for: $0) }
+        func isProtectedNow(_ itemURL: URL) -> Bool {
+            let itemPath = normalizedExportLeasePath(for: itemURL)
+            if staticProtectedPaths.contains(where: { $0 == itemPath || $0.hasPrefix(itemPath + "/") }) {
+                return true
             }
+            let liveLeased = activeLeasedExportPaths()
+            if !liveLeased.isEmpty,
+               liveLeased.contains(where: { $0 == itemPath || $0.hasPrefix(itemPath + "/") })
+            {
+                return true
+            }
+            return false
+        }
+
+        func isWithinRecentWriteGrace(_ itemURL: URL, fallbackStamp: Date) -> Bool {
+            guard recentWriteGraceInterval > 0 else { return false }
+            let values = try? itemURL.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey])
+            let latestStamp = values?.contentModificationDate ?? values?.creationDate ?? fallbackStamp
+            return now.timeIntervalSince(latestStamp) < recentWriteGraceInterval
         }
 
         struct TempEntry {
@@ -664,8 +806,8 @@ public final class LocalAssetStore: @unchecked Sendable {
         for itemURL in entries {
             let values = try? itemURL.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey])
             let stamp = values?.contentModificationDate ?? values?.creationDate ?? .distantFuture
-            let protected = isProtected(itemURL)
-            if !protected && stamp < cutoff {
+            let protected = isProtectedNow(itemURL)
+            if !protected && stamp < cutoff && !isProtectedNow(itemURL) {
                 do {
                     try fm.removeItem(at: itemURL)
                     removedCount += 1
@@ -685,6 +827,11 @@ public final class LocalAssetStore: @unchecked Sendable {
                 .sorted { $0.stamp < $1.stamp }
             for entry in evictable {
                 guard totalSurvivingBytes > maxTotalBytes else { break }
+                // Re-verify live leases AND recent-write grace window right before each removal
+                // so files opened in Preview Stage / cached rerenders / Share Sheet after sweep start are NEVER deleted.
+                if isProtectedNow(entry.url) || isWithinRecentWriteGrace(entry.url, fallbackStamp: entry.stamp) {
+                    continue
+                }
                 do {
                     try fm.removeItem(at: entry.url)
                     removedCount += 1

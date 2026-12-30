@@ -96,6 +96,14 @@ public final class SurfaceStore: ObservableObject {
     @Published public internal(set) var verifiedRemoteRunId: String?
     @Published public internal(set) var verifiedRemoteHost: String?
     @Published public internal(set) var mutationGeneration: Int = 0
+    /// Monotonic archive/project reference mutation counter used to fence async orphan asset cleanup against races.
+    public internal(set) var archiveMutationGeneration: UInt64 = 0
+    /// Test-only synchronization hook invoked on the legacy orphan cleanup background queue right before scanning disk.
+    internal var onBeforeLegacyOrphanDiskScanForTesting: (@Sendable () -> Void)? = nil
+
+    func bumpArchiveMutationGeneration() {
+        archiveMutationGeneration &+= 1
+    }
 
     // Wave 2: Multi-project, Safe Draft, Read-Only Demo, Style Memory, Anti-Duplicate Save
     @Published public internal(set) var projectSummaries: [FolioProjectSummary] = []

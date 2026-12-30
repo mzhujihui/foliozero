@@ -603,7 +603,7 @@ public struct FolioGalleryWallView: View {
         allProjects: [FolioProjectSummary] = []
     ) -> some View {
         let cardH = (width * (4.0 / 3.0)).rounded()
-        let summarySig = "\(project.outputIdentity ?? "")|\(project.publishMode.rawValue)|\(project.updatedAt.timeIntervalSince1970)"
+        let summarySig = "\(project.outputIdentity ?? "")|\(project.publishMode.rawValue)|\(project.updatedAt.timeIntervalSince1970)|\(FolioOutputIdentity.currentRenderVersion)"
         let liveLayoutId: String = {
             if let live = liveLayoutIdentityByProject[project.projectId], live.summarySig == summarySig {
                 return live.layoutId
@@ -790,7 +790,7 @@ public struct FolioGalleryWallView: View {
         for neighborIdx in start...end {
             let neighbor = allProjects[neighborIdx]
             if visibleProjectIds.contains(neighbor.projectId) { continue }
-            let nSig = "\(neighbor.outputIdentity ?? "")|\(neighbor.publishMode.rawValue)|\(neighbor.updatedAt.timeIntervalSince1970)"
+            let nSig = "\(neighbor.outputIdentity ?? "")|\(neighbor.publishMode.rawValue)|\(neighbor.updatedAt.timeIntervalSince1970)|\(FolioOutputIdentity.currentRenderVersion)"
             if renderedWallThumbnails[neighbor.projectId]?.summarySig == nSig { continue }
             Task {
                 await renderProjectWallThumbnailIfNeeded(

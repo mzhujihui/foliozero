@@ -1178,30 +1178,47 @@ extension SurfaceStore {
     }
 
     /// Safely selects up to `PrivacyFirewall.maxFramesCount` (60) frames for outbound structured payloads,
-    /// prioritizing pinned cover/closing/locked and active layout frames first, then highest-aesthetics frames,
-    /// so valid 61–100 photo local rolls never trigger false red-light `INVALID_FRAMES_COUNT` errors.
+    /// using strict 3-tier priority:
+    /// - Tier 3 (highest, unconditional): user-locked cover, user-locked closing, and pinned/locked frames
+    /// - Tier 2: resolved auto cover and active carousel/moments layout frames
+    /// - Tier 1: remaining frames ordered by aesthetics score then original index
+    /// so valid 61–100 photo local rolls never trigger false red-light `INVALID_FRAMES_COUNT` errors
+    /// AND a low-score locked cover / pinned hero frame can NEVER be truncated out.
     public static func selectOutboundFrames(
         from frames: [SemanticFrame],
         snapshot: FolioSnapshot,
         limit: Int = PrivacyFirewall.maxFramesCount
     ) -> [SemanticFrame] {
         guard limit > 0, frames.count > limit else { return frames }
-        var priorityTokens: Set<String> = []
-        if let cover = snapshot.userLockedCoverToken { priorityTokens.insert(cover) }
-        if let closing = snapshot.userLockedClosingToken { priorityTokens.insert(closing) }
-        if let resolvedCover = snapshot.coverAssetToken { priorityTokens.insert(resolvedCover) }
+
+        var pinnedTokens: Set<String> = []
+        if let cover = snapshot.userLockedCoverToken { pinnedTokens.insert(cover) }
+        if let closing = snapshot.userLockedClosingToken { pinnedTokens.insert(closing) }
         for (token, rec) in snapshot.lockedAssets where rec.locked {
-            priorityTokens.insert(token)
+            pinnedTokens.insert(token)
         }
-        for token in snapshot.activeCarouselOrder { priorityTokens.insert(token) }
-        for token in snapshot.activeMomentsOrder { priorityTokens.insert(token) }
+
+        var activeLayoutTokens: Set<String> = []
+        if let resolvedCover = snapshot.coverAssetToken { activeLayoutTokens.insert(resolvedCover) }
+        for token in snapshot.activeCarouselOrder { activeLayoutTokens.insert(token) }
+        for token in snapshot.activeMomentsOrder { activeLayoutTokens.insert(token) }
+
+        func priorityTier(for frame: SemanticFrame) -> Int {
+            if pinnedTokens.contains(frame.assetToken) || frame.locked {
+                return 3
+            }
+            if activeLayoutTokens.contains(frame.assetToken) {
+                return 2
+            }
+            return 1
+        }
 
         let rankedIndices = frames.indices.sorted { lhs, rhs in
             let lFrame = frames[lhs]
             let rFrame = frames[rhs]
-            let lPri = (priorityTokens.contains(lFrame.assetToken) || lFrame.locked) ? 1 : 0
-            let rPri = (priorityTokens.contains(rFrame.assetToken) || rFrame.locked) ? 1 : 0
-            if lPri != rPri { return lPri > rPri }
+            let lTier = priorityTier(for: lFrame)
+            let rTier = priorityTier(for: rFrame)
+            if lTier != rTier { return lTier > rTier }
             if abs(lFrame.aestheticsScore - rFrame.aestheticsScore) > 0.0001 {
                 return lFrame.aestheticsScore > rFrame.aestheticsScore
             }
