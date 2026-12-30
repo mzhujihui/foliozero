@@ -644,7 +644,7 @@ final class V1Wave2HomeAndExportTests: XCTestCase {
         // 5. Remote unconfirmed timeout: MUST honestly report unconfirmed delivery, NEVER claim offline or disconnected!
         let timeoutSeal = FolioPrivacySealPresentation.resolve(
             report: normalReport,
-            outboundState: .unconfirmedTimeout(host: "192.168.1.8:8787", reason: "The request timed out."),
+            outboundState: .unconfirmedTimeout(host: "example.invalid", reason: "The request timed out."),
             hasPendingRemotePrompt: false,
             isRemoteServerConfigured: true,
             eligibleFrameCount: normalFrames.count,
@@ -662,7 +662,7 @@ final class V1Wave2HomeAndExportTests: XCTestCase {
         // 6. Remote server confirmed: header, pillar caption, and footer all honestly reflect sent sanitized summary
         let sentSeal = FolioPrivacySealPresentation.resolve(
             report: normalReport,
-            outboundState: .serverConfirmed(host: "192.168.1.8:8787", sentBytes: 1840, frameCount: 6, at: Date()),
+            outboundState: .serverConfirmed(host: "example.invalid", sentBytes: 1840, frameCount: 6, at: Date()),
             hasPendingRemotePrompt: false,
             isRemoteServerConfigured: true,
             eligibleFrameCount: normalFrames.count,
@@ -694,6 +694,76 @@ final class V1Wave2HomeAndExportTests: XCTestCase {
         )
         let granted = try XCTUnwrap(store.grantSessionConsent(editorialGoal: prompt, actionId: "curate_stream"))
         XCTAssertEqual(granted.wireDigest, previewDigest, "Sheet preview digest must match granted ConsentGrant digest byte-for-byte")
+    }
+
+    @MainActor
+    func testHealthCheckFailureNeverClaimsSummarySentAndLocalGradingPreservesSessionDispatchHistory() {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fz-privacy-history-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        let store = SurfaceStore(
+            storageURL: tempURL,
+            autoLoadBuiltInIfEmpty: true,
+            startWithEmptyLandingWhenNoUserProject: false
+        )
+
+        // Case A: Health check failure BEFORE dispatching any summary must NOT record transmission history
+        //         and must NOT misreport as "请求未确认 / 无法确认送达".
+        store.setOutboundState(.healthCheckUnreachable(host: "example.invalid", reason: "远端服务未连通，未发送任何摘要"))
+        XCTAssertNil(store.sessionRemoteTransmissionHistory, "Health check failure never dispatched any payload")
+        let (_, preflightReport) = PrivacyFirewall.encodeAndInspectOutboundPayload(
+            store.buildOutboundPrivacyPayload(confirmedOverride: false)
+        )
+        let healthFailSeal = FolioPrivacySealPresentation.resolve(
+            report: preflightReport,
+            outboundState: store.outboundState,
+            hasPendingRemotePrompt: false,
+            isRemoteServerConfigured: true,
+            eligibleFrameCount: store.snapshot.eligibleFrames.count,
+            totalFrameCount: store.snapshot.frames.count,
+            sessionTransmissionHistory: store.sessionRemoteTransmissionHistory
+        )
+        XCTAssertEqual(healthFailSeal.signalTone, .verifiedOffline)
+        XCTAssertFalse(healthFailSeal.signalLabel.contains("请求未确认"))
+        XCTAssertFalse(healthFailSeal.liveStatusNote?.contains("无法确认送达") == true)
+        XCTAssertTrue(healthFailSeal.liveStatusNote?.contains("尚未发送任何摘要") == true)
+        XCTAssertEqual(healthFailSeal.pillars.first?.caption, "断网也能做")
+
+        // Case B: After a real summary is sent (.serverConfirmed), local grading resets outboundState to .localPreflight
+        //         via invalidateSessionConsent(), but MUST preserve sessionRemoteTransmissionHistory so Privacy UI
+        //         never falsely re-claims "纯离线 / 从未外发"!
+        store.setOutboundState(.serverConfirmed(
+            host: "example.invalid",
+            sentBytes: 2048,
+            frameCount: store.snapshot.eligibleFrames.count,
+            at: Date()
+        ))
+        XCTAssertNotNil(store.sessionRemoteTransmissionHistory)
+        XCTAssertTrue(store.sessionRemoteTransmissionHistory?.confirmedDelivery == true)
+
+        // Perform local one-tap grading (triggers invalidateSessionConsent() -> resets outboundState to .localPreflight)
+        _ = store.applyOneTapStylePreset(.kyotoGold)
+        XCTAssertEqual(store.outboundState, .localPreflight)
+        XCTAssertNotNil(store.sessionRemoteTransmissionHistory, "Local grading must NOT erase prior session dispatch fact")
+
+        let (_, afterGradeReport) = PrivacyFirewall.encodeAndInspectOutboundPayload(
+            store.buildOutboundPrivacyPayload(confirmedOverride: false)
+        )
+        let postEditSeal = FolioPrivacySealPresentation.resolve(
+            report: afterGradeReport,
+            outboundState: store.outboundState,
+            hasPendingRemotePrompt: false,
+            isRemoteServerConfigured: false,
+            eligibleFrameCount: store.snapshot.eligibleFrames.count,
+            totalFrameCount: store.snapshot.frames.count,
+            sessionTransmissionHistory: store.sessionRemoteTransmissionHistory
+        )
+        XCTAssertFalse(postEditSeal.signalLabel.contains("纯离线"), "Must never revert to pure-offline claim after sending summary in session")
+        XCTAssertFalse(postEditSeal.footerModeLabel.contains("纯离线"))
+        XCTAssertFalse(postEditSeal.networkBoundarySummary.contains("纯离线模式"))
+        XCTAssertTrue(postEditSeal.signalLabel.contains("曾发脱敏摘要"))
+        XCTAssertEqual(postEditSeal.pillars.first?.title, "原图零上传")
+        XCTAssertEqual(postEditSeal.pillars.first?.caption, "仅发脱敏摘要")
     }
 
     func testConsumerSheetsDeJargonedAndPrivacyBackupDisclosurePreserved() throws {

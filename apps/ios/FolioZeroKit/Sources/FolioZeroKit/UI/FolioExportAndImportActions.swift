@@ -838,7 +838,7 @@ extension FolioZeroRootView {
                 store.setServerConnected(reachable)
                 guard !Task.isCancelled else { return }
                 guard reachable else {
-                    store.setOutboundState(.unconfirmedTimeout(host: host, reason: "远端编排暂不可用，已切换本机离线模式"))
+                    store.setOutboundState(.healthCheckUnreachable(host: host, reason: "远端服务未连通，未发送任何摘要"))
                     store.setStatusBanner("远端编排暂不可用，保留当前版面")
                     FolioHaptics.notifyError()
                     return
@@ -905,7 +905,7 @@ extension FolioZeroRootView {
                 store.setServerConnected(reachable)
                 guard !Task.isCancelled else { return }
                 guard reachable else {
-                    store.setOutboundState(.unconfirmedTimeout(host: host, reason: "远端编排暂不可用，已切换本机离线模式"))
+                    store.setOutboundState(.healthCheckUnreachable(host: host, reason: "远端服务未连通，未发送任何摘要"))
                     store.setStatusBanner("远端编排暂不可用，保留当前多页刊")
                     FolioHaptics.notifyError()
                     return

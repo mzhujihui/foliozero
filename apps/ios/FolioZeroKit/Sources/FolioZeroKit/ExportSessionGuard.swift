@@ -150,9 +150,34 @@ public struct GalleryQuickShareRequest: Sendable, Equatable {
     }
 }
 
+/// Session-scoped immutable audit trail proving whether any sanitized text summary left this device
+/// during the current app session (survives local grading/editing consent resets so Privacy UI stays 100% honest).
+public struct SessionRemoteTransmissionRecord: Sendable, Equatable {
+    public let host: String
+    public let sentBytes: Int?
+    public let frameCount: Int?
+    public let confirmedDelivery: Bool
+    public let recordedAt: Date
+
+    public init(
+        host: String,
+        sentBytes: Int?,
+        frameCount: Int?,
+        confirmedDelivery: Bool,
+        recordedAt: Date = Date()
+    ) {
+        self.host = host
+        self.sentBytes = sentBytes
+        self.frameCount = frameCount
+        self.confirmedDelivery = confirmedDelivery
+        self.recordedAt = recordedAt
+    }
+}
+
 public enum OutboundTransmissionState: Sendable, Equatable {
     case localPreflight
     case blocked(reasons: [String])
+    case healthCheckUnreachable(host: String, reason: String)
     case sending(host: String)
     case unconfirmedTimeout(host: String, reason: String)
     case serverConfirmed(host: String, sentBytes: Int, frameCount: Int, at: Date)
@@ -161,6 +186,7 @@ public enum OutboundTransmissionState: Sendable, Equatable {
         switch self {
         case .localPreflight: return "本机运行 · 尚未联网"
         case .blocked: return "已拦下发送"
+        case .healthCheckUnreachable: return "未连通服务（尚未发送摘要）"
         case .sending: return "正在发送文字信息…"
         case .unconfirmedTimeout: return "未收到响应"
         case .serverConfirmed: return "服务已响应"

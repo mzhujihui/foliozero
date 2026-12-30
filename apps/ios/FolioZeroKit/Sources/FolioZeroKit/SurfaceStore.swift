@@ -65,7 +65,34 @@ public final class SurfaceStore: ObservableObject {
     @Published public internal(set) var latestImportedPreviewSeed: CGImage?
     @Published public internal(set) var statusBanner: String?
     @Published public internal(set) var serverConnected: Bool = false
-    @Published public internal(set) var outboundState: OutboundTransmissionState = .localPreflight
+    /// Session-scoped record of actual remote sanitized-summary transmission (never cleared by local edits/grading).
+    @Published public internal(set) var sessionRemoteTransmissionHistory: SessionRemoteTransmissionRecord? = nil
+    @Published public internal(set) var outboundState: OutboundTransmissionState = .localPreflight {
+        didSet {
+            switch outboundState {
+            case .serverConfirmed(let host, let sentBytes, let frameCount, let at):
+                sessionRemoteTransmissionHistory = SessionRemoteTransmissionRecord(
+                    host: host,
+                    sentBytes: sentBytes,
+                    frameCount: frameCount,
+                    confirmedDelivery: true,
+                    recordedAt: at
+                )
+            case .unconfirmedTimeout(let host, _):
+                if sessionRemoteTransmissionHistory == nil {
+                    sessionRemoteTransmissionHistory = SessionRemoteTransmissionRecord(
+                        host: host,
+                        sentBytes: nil,
+                        frameCount: nil,
+                        confirmedDelivery: false,
+                        recordedAt: Date()
+                    )
+                }
+            case .localPreflight, .blocked, .healthCheckUnreachable, .sending:
+                break
+            }
+        }
+    }
     @Published public internal(set) var verifiedRemoteRunId: String?
     @Published public internal(set) var verifiedRemoteHost: String?
     @Published public internal(set) var mutationGeneration: Int = 0

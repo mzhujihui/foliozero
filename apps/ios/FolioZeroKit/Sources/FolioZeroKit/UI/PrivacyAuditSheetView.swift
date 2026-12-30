@@ -68,13 +68,15 @@ public struct FolioPrivacySealPresentation: Equatable, Sendable {
         hasPendingRemotePrompt: Bool,
         isRemoteServerConfigured: Bool,
         eligibleFrameCount: Int,
-        totalFrameCount: Int
+        totalFrameCount: Int,
+        sessionTransmissionHistory: SessionRemoteTransmissionRecord? = nil
     ) -> FolioPrivacySealPresentation {
         let hasActiveRemoteActivity: Bool = {
+            if sessionTransmissionHistory != nil { return true }
             switch outboundState {
             case .sending, .unconfirmedTimeout, .serverConfirmed:
                 return true
-            case .localPreflight, .blocked:
+            case .localPreflight, .blocked, .healthCheckUnreachable:
                 return false
             }
         }()
@@ -105,8 +107,42 @@ public struct FolioPrivacySealPresentation: Equatable, Sendable {
                 signalTone: .blocked,
                 liveStatusNote: reasons.first ?? "未通过安全检查，已中止发送",
                 footerModeLabel: "已拦截发送 · 原图 0 B",
-                showsRemoteDisclosureInDetails: isRemoteServerConfigured || hasPendingRemotePrompt,
+                showsRemoteDisclosureInDetails: isRemoteServerConfigured || hasPendingRemotePrompt || hasActiveRemoteActivity,
                 networkBoundarySummary: "安全检查未通过，已自动拦截本次外发请求；原图字节始终 0 出站。",
+                pillars: pillars
+            )
+        case .healthCheckUnreachable(let host, _):
+            if let history = sessionTransmissionHistory {
+                let histBytes: String = {
+                    guard let b = history.sentBytes else { return "" }
+                    return b < 1024 ? "（\(b) B）" : String(format: "（%.1f KB）", Double(b) / 1024.0)
+                }()
+                let signal = history.confirmedDelivery
+                    ? "本会话曾发脱敏摘要 · 原图 0 B 离机"
+                    : "本会话曾尝试外发 · 原图 0 B 离机"
+                return FolioPrivacySealPresentation(
+                    heroCounter: "0 B",
+                    heroHeadline: "原图不出手机",
+                    signalLabel: signal,
+                    signalIcon: "checkmark.shield.fill",
+                    signalTone: history.confirmedDelivery ? .verifiedOffline : .pendingRemote,
+                    liveStatusNote: "本次探活未连通 \(host)，未发送新摘要；此前曾发过脱敏摘要\(histBytes)",
+                    footerModeLabel: history.confirmedDelivery ? "曾发脱敏摘要 · 原图 0 B" : "曾尝试外发 · 原图 0 B",
+                    showsRemoteDisclosureInDetails: true,
+                    networkBoundarySummary: "本次连接检测未连通 \(host)，未发出新摘要；本会话此前曾向 \(history.host) 发起过不含原图的脱敏摘要请求，照片原图始终 0 字节离机。",
+                    pillars: pillars
+                )
+            }
+            return FolioPrivacySealPresentation(
+                heroCounter: "0 B",
+                heroHeadline: "原图不出手机",
+                signalLabel: "纯离线暗房 · 断网可用",
+                signalIcon: "checkmark.shield.fill",
+                signalTone: .verifiedOffline,
+                liveStatusNote: "未连通 \(host)，尚未发送任何摘要",
+                footerModeLabel: "纯离线暗房",
+                showsRemoteDisclosureInDetails: true,
+                networkBoundarySummary: "仅执行了服务连通性检测且未连通 \(host)，未发送任何照片摘要；当前继续在手机本机离线运行，原图字节零出站。",
                 pillars: pillars
             )
         case .sending(let host):
@@ -152,16 +188,56 @@ public struct FolioPrivacySealPresentation: Equatable, Sendable {
         case .localPreflight:
             if hasPendingRemotePrompt {
                 let overCap = eligibleFrameCount > 60
+                let hasHistory = sessionTransmissionHistory != nil
+                let fallbackFooter: String = {
+                    if let history = sessionTransmissionHistory {
+                        return history.confirmedDelivery ? "曾发脱敏摘要 · 原图 0 B" : "曾尝试外发 · 原图 0 B"
+                    }
+                    return overCap ? "纯离线暗房" : "待确认发送 · 原图 0 B"
+                }()
                 return FolioPrivacySealPresentation(
                     heroCounter: "0 B",
                     heroHeadline: "原图不出手机",
                     signalLabel: overCap ? "仅本机排版 · 原图 0 B 离机" : "待确认 · 尚未发送",
                     signalIcon: "checkmark.shield",
-                    signalTone: overCap ? .verifiedOffline : .pendingRemote,
+                    signalTone: overCap && !hasHistory ? .verifiedOffline : .pendingRemote,
                     liveStatusNote: overCap ? "当前 \(eligibleFrameCount) 张，超出远端 60 张上限，仅在本机离线排版" : nil,
-                    footerModeLabel: overCap ? "纯离线暗房" : "待确认发送 · 原图 0 B",
+                    footerModeLabel: fallbackFooter,
                     showsRemoteDisclosureInDetails: true,
                     networkBoundarySummary: "排版、调色与导出均在手机离线完成；仅当你点击确认后，才会发送不含原图的文字摘要。",
+                    pillars: pillars
+                )
+            }
+
+            if let history = sessionTransmissionHistory {
+                let sizeLabel: String = {
+                    guard let b = history.sentBytes else { return "" }
+                    return b < 1024 ? "（\(b) B）" : String(format: "（%.1f KB）", Double(b) / 1024.0)
+                }()
+                if history.confirmedDelivery {
+                    return FolioPrivacySealPresentation(
+                        heroCounter: "0 B",
+                        heroHeadline: "原图不出手机",
+                        signalLabel: "本会话曾发脱敏摘要 · 原图 0 B 离机",
+                        signalIcon: "checkmark.shield.fill",
+                        signalTone: .verifiedOffline,
+                        liveStatusNote: "曾向 \(history.host) 发送脱敏摘要\(sizeLabel)，当前仅本机编辑",
+                        footerModeLabel: "曾发脱敏摘要 · 原图 0 B",
+                        showsRemoteDisclosureInDetails: true,
+                        networkBoundarySummary: "本会话此前向 \(history.host) 发送过不含原图的脱敏文字摘要\(sizeLabel)；后续本地调色与排版均未重新联网，照片原图始终 0 字节离机。",
+                        pillars: pillars
+                    )
+                }
+                return FolioPrivacySealPresentation(
+                    heroCounter: "0 B",
+                    heroHeadline: "原图不出手机",
+                    signalLabel: "本会话曾尝试外发 · 原图 0 B 离机",
+                    signalIcon: "clock.badge.exclamationmark",
+                    signalTone: .pendingRemote,
+                    liveStatusNote: "曾向 \(history.host) 发起摘要请求未确认送达，当前仅本机编辑",
+                    footerModeLabel: "曾尝试外发 · 原图 0 B",
+                    showsRemoteDisclosureInDetails: true,
+                    networkBoundarySummary: "本会话此前向 \(history.host) 发起过不含原图的脱敏摘要请求但未收到响应；后续本地操作均未联网，照片原图始终 0 字节离机。",
                     pillars: pillars
                 )
             }
@@ -379,7 +455,8 @@ public struct PrivacyAuditSheetView: View {
             hasPendingRemotePrompt: hasPendingRequest,
             isRemoteServerConfigured: isRemoteServerConfigured,
             eligibleFrameCount: store.snapshot.eligibleFrames.count,
-            totalFrameCount: store.snapshot.frames.count
+            totalFrameCount: store.snapshot.frames.count,
+            sessionTransmissionHistory: store.sessionRemoteTransmissionHistory
         )
 
         return VStack(alignment: .leading, spacing: 14) {
