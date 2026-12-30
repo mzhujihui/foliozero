@@ -390,7 +390,7 @@ public struct PrivacyAuditSheetView: View {
             let configuredURL = store.snapshot.serverBaseURL
             let usesLoopback = FolioSnapshot.isLoopbackServerURL(configuredURL)
             if !usesLoopback && !store.serverConnected {
-                Task {
+                Task { @MainActor in
                     let ok = await onTestServerConnection(configuredURL)
                     store.setServerConnected(ok)
                 }
@@ -1495,6 +1495,7 @@ public struct PrivacyAuditSheetView: View {
         chaosResults = []
 
         Task { @MainActor in
+            defer { isRunningChaos = false }
             if !reduceMotion {
                 withAnimation(.easeIn(duration: 0.14)) {
                     chaosPulseProgress = 1.0
@@ -1512,7 +1513,6 @@ public struct PrivacyAuditSheetView: View {
 
             let results = store.runIsolatedChaosSuite()
             chaosResults = results
-            isRunningChaos = false
 
             if results.allSatisfy(\.passed) {
                 FolioHaptics.notifySuccess()

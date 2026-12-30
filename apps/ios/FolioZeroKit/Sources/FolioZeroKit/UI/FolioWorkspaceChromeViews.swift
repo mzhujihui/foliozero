@@ -1581,7 +1581,16 @@ extension FolioZeroRootView {
                 .foregroundStyle(palette.studioPrimaryInk)
                 .multilineTextAlignment(.center)
 
-                if store.isBusy && !isSavingExport {
+                if isSavingExport {
+                    Button("取消") {
+                        cancelOngoingExport(showToast: true)
+                    }
+                    .font(FolioType.labelSemibold)
+                    .foregroundStyle(palette.studioCopperInk)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 34)
+                    .accessibilityIdentifier("busy_overlay_cancel_export_button")
+                } else if store.isBusy {
                     Button("取消") {
                         cancelAllOngoingImports()
                     }

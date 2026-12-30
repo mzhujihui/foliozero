@@ -71,6 +71,7 @@ public struct RealPhotoArtboardStageView: View {
     @State private var singleReport: ArtboardSolverResult?
     @State private var singleRenderedKey: String?
     @State private var isRenderingSingle: Bool = false
+    @State private var singleRenderGeneration: UInt64 = 0
     @State private var renderFailedMessage: String?
     @State private var singleRenderTask: Task<Void, Never>?
 
@@ -1198,13 +1199,24 @@ public struct RealPhotoArtboardStageView: View {
         let needsFirstFrameDeveloping = (previousSingleImage == nil && lowResSingleImage == nil)
 
         singleRenderTask?.cancel()
+        singleRenderGeneration &+= 1
+        let myGen = singleRenderGeneration
         isRenderingSingle = true
         renderFailedMessage = nil
 
         singleRenderTask = Task.detached(priority: .userInitiated) {
+            defer {
+                Task { @MainActor in
+                    if self.singleRenderGeneration == myGen {
+                        self.isRenderingSingle = false
+                    }
+                }
+            }
+            guard !Task.isCancelled else { return }
             guard let output = RealPhotoArtboardEngine.buildArtboard(from: snap) else {
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
+                    guard self.singleRenderGeneration == myGen else { return }
                     self.isRenderingSingle = false
                     self.renderFailedMessage = "暂时无法生成画报预览，点下方重试"
                 }
@@ -1221,6 +1233,7 @@ public struct RealPhotoArtboardStageView: View {
                 if let fastCG, !Task.isCancelled {
                     let fastUI = UIImage(cgImage: fastCG)
                     await MainActor.run {
+                        guard self.singleRenderGeneration == myGen else { return }
                         self.lowResSingleImage = fastUI
                         self.singleOutput = output
                         self.singleReport = fastReport
@@ -1240,6 +1253,7 @@ public struct RealPhotoArtboardStageView: View {
             let uiImg = cgOpt.map { UIImage(cgImage: $0) }
             guard !Task.isCancelled else { return }
             await MainActor.run {
+                guard self.singleRenderGeneration == myGen else { return }
                 self.isRenderingSingle = false
                 self.singleOutput = output
                 self.singleReport = report

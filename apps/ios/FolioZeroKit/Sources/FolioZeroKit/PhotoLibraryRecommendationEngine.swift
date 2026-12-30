@@ -2413,6 +2413,7 @@ public final class SystemPhotoLibraryRecommendationProvider: NSObject, PhotoLibr
 
         let state = RequestState()
         let imageManagerRef = self.imageManager
+        let timeoutSeconds: TimeInterval = allowNetwork ? 30.0 : 12.0
 
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -2432,7 +2433,37 @@ public final class SystemPhotoLibraryRecommendationProvider: NSObject, PhotoLibr
                 state.continuation = continuation
                 state.lock.unlock()
 
+                let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+                timer.schedule(deadline: .now() + timeoutSeconds)
+                timer.setEventHandler {
+                    timer.cancel()
+                    state.lock.lock()
+                    guard !state.resumed else {
+                        state.lock.unlock()
+                        return
+                    }
+                    state.resumed = true
+                    let reqID = state.requestID
+                    let cont = state.continuation
+                    state.continuation = nil
+                    state.lock.unlock()
+                    if reqID != PHInvalidImageRequestID {
+                        imageManagerRef.cancelImageRequest(reqID)
+                    }
+                    cont?.resume(
+                        returning: PhotoOriginalFetchResult(
+                            localIdentifier: localIdentifier,
+                            imageData: nil,
+                            isInCloudOnly: allowNetwork,
+                            cancelled: false,
+                            hasError: true
+                        )
+                    )
+                }
+                timer.resume()
+
                 let reqID = imageManagerRef.requestImageDataAndOrientation(for: asset, options: options) { data, dataUTI, _, info in
+                    timer.cancel()
                     state.lock.lock()
                     guard !state.resumed else {
                         state.lock.unlock()
@@ -2479,6 +2510,7 @@ public final class SystemPhotoLibraryRecommendationProvider: NSObject, PhotoLibr
                 let shouldCancelNow = state.resumed
                 state.lock.unlock()
                 if shouldCancelNow && reqID != PHInvalidImageRequestID {
+                    timer.cancel()
                     imageManagerRef.cancelImageRequest(reqID)
                 }
             }

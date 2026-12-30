@@ -15,6 +15,8 @@ public struct HonestFlagshipSampleDetailView: View {
 
     @State private var renderedImage: UIImage?
     @State private var isLoading: Bool = false
+    @State private var loadFailed: Bool = false
+    @State private var retryNonce: Int = 0
     @State private var pullDownOffsetY: CGFloat = 0
 
     public init(
@@ -84,6 +86,30 @@ public struct HonestFlagshipSampleDetailView: View {
                                     radius: 22,
                                     x: 0,
                                     y: 12
+                                )
+                        } else if loadFailed {
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(palette.surface)
+                                .frame(width: fitW, height: fitH)
+                                .overlay(
+                                    VStack(spacing: 12) {
+                                        Image(systemName: "photo.badge.exclamationmark")
+                                            .font(.system(size: 24, weight: .light))
+                                            .foregroundStyle(palette.secondaryText)
+                                        Text("样片暂时未能加载")
+                                            .font(FolioType.label)
+                                            .foregroundStyle(palette.secondaryText)
+                                        Button("重新生成") {
+                                            loadFailed = false
+                                            retryNonce &+= 1
+                                        }
+                                        .font(FolioType.labelSemibold)
+                                        .foregroundStyle(palette.copperAccent)
+                                        .padding(.horizontal, 16)
+                                        .frame(minHeight: 36)
+                                        .background(palette.copperFill)
+                                        .clipShape(Capsule())
+                                    }
                                 )
                         } else {
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
@@ -172,17 +198,21 @@ public struct HonestFlagshipSampleDetailView: View {
             dismiss()
         }
         .preferredColorScheme(palette.isDark ? .dark : .light)
-        .task(id: sample.id) {
+        .task(id: "\(sample.id)_\(retryNonce)") {
             guard renderedImage == nil, !isLoading else { return }
             isLoading = true
+            loadFailed = false
+            defer { isLoading = false }
             let snap = sample.makeSnapshot()
             let img: UIImage? = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                guard !Task.isCancelled else { return nil }
                 guard let output = RealPhotoArtboardEngine.buildArtboard(from: snap) else { return nil }
                 let (cg, _) = RealPhotoArtboardEngine.render(output: output, scale: 0.85, strict: false)
                 return cg.map { UIImage(cgImage: $0) }
             }.value
+            guard !Task.isCancelled else { return }
             renderedImage = img
-            isLoading = false
+            loadFailed = (img == nil)
         }
     }
 }

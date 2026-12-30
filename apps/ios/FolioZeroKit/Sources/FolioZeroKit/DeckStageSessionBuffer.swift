@@ -233,6 +233,22 @@ public struct DeckStageDoubleBuffer<PageImage> {
         inFlightTotalPages = nil
     }
 
+    /// Cancels in-flight background render ONLY if it still belongs to `(projectId, generation)`.
+    /// Used in task `defer` blocks so cancelled/aborted background renders can never strand `isRefreshingInBackground == true`.
+    @discardableResult
+    public mutating func cancelInFlightIfMatchingGeneration(projectId: String, generation: UInt64) -> Bool {
+        guard self.projectId == projectId,
+              activeGeneration == generation,
+              inFlightSignature != nil
+        else {
+            return false
+        }
+        inFlightSignature = nil
+        inFlightCompletedPages = 0
+        inFlightTotalPages = nil
+        return true
+    }
+
     /// Invalidates committed signature & identity (e.g. font download completed) while keeping the front buffer intact
     /// until the refreshed back buffer commits atomically.
     public mutating func invalidateSignatureKeepingFrontBuffer() {

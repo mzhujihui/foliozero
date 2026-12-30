@@ -103,10 +103,12 @@ public struct FolioZeroRootView: View {
     @State var draftError: String?
     @State var isRelayoutRunning: Bool = false
     @State var activeRelayoutTask: Task<Void, Never>?
+    @State var relayoutGeneration: UInt64 = 0
     @State var relayoutStatusMessage: String = "正在重新编排版面…"
 
     // Direct Save / Completion UI state (authoritative binding lives on SurfaceStore!)
     @State var isSavingExport: Bool = false
+    @State var activeExportTask: Task<Void, Never>?
     @State var exportProgressMessage: String = "正在帮你整理图片…"
     @State var showCompletionCard: Bool = false
     @State var showLongFormOverflowAlert: Bool = false
@@ -596,10 +598,7 @@ public struct FolioZeroRootView: View {
                             .lineLimit(1)
                         Spacer(minLength: 4)
                         Button("取消") {
-                            activeRelayoutTask?.cancel()
-                            activeRelayoutTask = nil
-                            isRelayoutRunning = false
-                            store.setStatusBanner("已取消重排")
+                            cancelOngoingRelayout(showBanner: true)
                         }
                         .font(FolioType.labelSemibold)
                         .foregroundStyle(palette.studioCopperInk)
@@ -672,6 +671,7 @@ public struct FolioZeroRootView: View {
             deckFlipEntryState = .hidden
         }
         .onChange(of: store.currentProjectRevision) { _, _ in
+            cancelOngoingExport(showToast: false)
             showCompletionCard = false
             copiedCaptionRecently = false
             readyRevealVideoURL = nil
@@ -685,6 +685,8 @@ public struct FolioZeroRootView: View {
             store.invalidateTransientExportState()
         }
         .onChange(of: store.snapshot.publishMode) { _, newMode in
+            cancelOngoingExport(showToast: false)
+            cancelOngoingRelayout(showBanner: false)
             selectedAssetToken = nil
             isFramingSelectedPhoto = false
             isShowingPhotoSwapStrip = false
@@ -710,6 +712,8 @@ public struct FolioZeroRootView: View {
             store.invalidateTransientExportState()
         }
         .onChange(of: store.snapshot.tripId) { _, newTripId in
+            cancelOngoingExport(showToast: false)
+            cancelOngoingRelayout(showBanner: false)
             resetStageTransientState()
             deckStageCache.resetForProjectSwitch(projectId: newTripId)
             activeMultiPageIndex = 1

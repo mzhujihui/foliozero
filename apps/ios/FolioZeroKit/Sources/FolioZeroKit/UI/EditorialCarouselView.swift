@@ -515,6 +515,14 @@ public struct EditorialCarouselView: View {
 
         let snap = store.snapshot
         legacyVerifyTask = Task {
+            defer {
+                Task { @MainActor in
+                    if self.legacyVerifyGeneration == gen {
+                        self.isLegacyVerifying = false
+                        self.publishFlipEntryState()
+                    }
+                }
+            }
             let result: DarkroomRenderer.LegacyCarouselStrictResult? = await FolioRenderScheduler.shared.schedule(
                 dedupeKey: "legacy_flip|\(sig)",
                 priority: .selectedOrVisibleThumb,
@@ -708,6 +716,16 @@ public struct EditorialCarouselView: View {
         let diskWriteToken = isDemoSnap ? nil : FolioDiskCoverCache.shared.captureWriteToken(forProjectId: targetTripId)
 
         deckStageCache.activeRenderTask = Task.detached(priority: .userInitiated) {
+            defer {
+                Task { @MainActor in
+                    if self.deckStageCache.buffer.cancelInFlightIfMatchingGeneration(
+                        projectId: targetTripId,
+                        generation: generation
+                    ) {
+                        self.publishFlipEntryState()
+                    }
+                }
+            }
             guard !Task.isCancelled else { return }
             guard let outputs = RealPhotoArtboardEngine.buildDeckOutputs(from: snap), !outputs.isEmpty else {
                 await MainActor.run {

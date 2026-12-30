@@ -44,6 +44,40 @@ extension FolioZeroRootView {
         showInlinePickerSheet = true
     }
 
+    /// Cancels any active export (reveal video, print PDF, direct share, save to Photos, or gallery quick-share)
+    /// and cleanly resets the loading overlay so users can never be trapped on an unresponsive export.
+    func cancelOngoingExport(showToast: Bool = false) {
+        let hadActive = isSavingExport || activeExportTask != nil || store.activeExportTaskID != nil || store.activeGalleryQuickShareRequest != nil
+        activeExportTask?.cancel()
+        activeExportTask = nil
+        isSavingExport = false
+        shouldAutoShareAfterSave = false
+        store.invalidateTransientExportState()
+        store.cancelGalleryQuickShare()
+        if showToast && hadActive {
+            presentToast("已取消导出")
+        }
+    }
+
+    /// Resets export loading UI state ONLY if the given `taskID` is still the active export task
+    /// (prevents a late-finishing cancelled export from clobbering a newer export's loading state).
+    func finishExportUIStateIfActive(taskID: UUID) {
+        if store.activeExportTaskID == taskID {
+            isSavingExport = false
+            activeExportTask = nil
+        }
+    }
+
+    func cancelOngoingRelayout(showBanner: Bool = false) {
+        relayoutGeneration &+= 1
+        activeRelayoutTask?.cancel()
+        activeRelayoutTask = nil
+        isRelayoutRunning = false
+        if showBanner {
+            store.setStatusBanner("已取消重排")
+        }
+    }
+
     /// Gallery Wall direct share -> uses independent request ID, output identity verification,
     /// still-on-gallery & project-exists checks, and NEVER switches the active project.
     func sharePersistedProjectFromWall(projectId: String) {
@@ -71,17 +105,26 @@ extension FolioZeroRootView {
 
         isSavingExport = true
         exportProgressMessage = "正在准备分享成片…"
-        Task.detached(priority: .userInitiated) {
+        activeExportTask?.cancel()
+        activeExportTask = Task.detached(priority: .userInitiated) {
             await FolioRenderScheduler.shared.pausePrefetch(reason: .exporting)
             defer {
                 Task { await FolioRenderScheduler.shared.resumePrefetch(reason: .exporting) }
             }
-            let urls: [URL]? = try? RealPhotoArtboardEngine.exportArtifactForCurrentPublishMode(
-                from: snap,
-                deckShareMode: .spreadMerged
-            ).fileURLs
+            let urls: [URL]? = Task.isCancelled
+                ? nil
+                : (try? RealPhotoArtboardEngine.exportArtifactForCurrentPublishMode(
+                    from: snap,
+                    deckShareMode: .spreadMerged
+                ).fileURLs)
             await MainActor.run {
+                guard self.store.activeGalleryQuickShareRequest == request else { return }
                 self.isSavingExport = false
+                self.activeExportTask = nil
+                guard !Task.isCancelled else {
+                    self.store.cancelGalleryQuickShare()
+                    return
+                }
                 guard let urls, !urls.isEmpty else {
                     self.store.cancelGalleryQuickShare()
                     self.presentToast("暂时无法导出这期刊物，请点进版面后重试")
@@ -125,16 +168,19 @@ extension FolioZeroRootView {
         exportProgressMessage = deckShareMode == .spreadMerged ? "正在合成整本分享成片…" : "正在准备轮播成片…"
         let snap = store.snapshot
 
-        Task.detached(priority: .userInitiated) {
+        activeExportTask?.cancel()
+        activeExportTask = Task.detached(priority: .userInitiated) {
             await FolioRenderScheduler.shared.pausePrefetch(reason: .exporting)
             defer {
                 Task { await FolioRenderScheduler.shared.resumePrefetch(reason: .exporting) }
             }
             do {
+                try Task.checkCancellation()
                 let artifact = try RealPhotoArtboardEngine.exportArtifactForCurrentPublishMode(
                     from: snap,
                     deckShareMode: deckShareMode
                 )
+                try Task.checkCancellation()
                 let bundle = RenderedExportBundle(
                     id: taskID,
                     binding: binding,
@@ -144,16 +190,20 @@ extension FolioZeroRootView {
                     unitLabel: artifact.unitLabel
                 )
                 await MainActor.run {
-                    self.isSavingExport = false
+                    self.finishExportUIStateIfActive(taskID: taskID)
                     guard self.store.acceptRenderedExportBundle(bundle, forTaskID: taskID),
                           let verified = self.store.validatedShareableFileURLs(),
                           !verified.isEmpty
                     else { return }
                     self.sharePayload = SharePayloadItem(fileURLs: verified)
                 }
+            } catch is CancellationError {
+                await MainActor.run {
+                    self.finishExportUIStateIfActive(taskID: taskID)
+                }
             } catch {
                 await MainActor.run {
-                    self.isSavingExport = false
+                    self.finishExportUIStateIfActive(taskID: taskID)
                     self.store.recordExportFailure(
                         forTaskID: taskID,
                         message: error.localizedDescription,
@@ -192,18 +242,37 @@ extension FolioZeroRootView {
         exportProgressMessage = "正在离线合成 5.8 秒翻书短片…"
         let snap = store.snapshot
 
-        Task.detached(priority: .userInitiated) {
+        let bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "FolioZeroRevealVideoExport") {
+            Task { @MainActor in
+                self.cancelOngoingExport(showToast: false)
+            }
+        }
+
+        activeExportTask?.cancel()
+        activeExportTask = Task.detached(priority: .userInitiated) {
             await FolioRenderScheduler.shared.pausePrefetch(reason: .exporting)
             defer {
                 Task { await FolioRenderScheduler.shared.resumePrefetch(reason: .exporting) }
+                if bgTaskID != .invalid {
+                    Task { @MainActor in
+                        UIApplication.shared.endBackgroundTask(bgTaskID)
+                    }
+                }
             }
             do {
                 let result = try await FolioRevealVideoExporter.exportRevealVideo(
                     from: snap,
-                    configuration: config
+                    configuration: config,
+                    onProgress: { progress in
+                        let pct = min(99, max(1, Int((progress * 100.0).rounded())))
+                        Task { @MainActor in
+                            guard self.store.activeExportTaskID == taskID, self.isSavingExport else { return }
+                            self.exportProgressMessage = "正在离线合成 5.8 秒翻书短片 \(pct)%…"
+                        }
+                    }
                 )
                 await MainActor.run {
-                    self.isSavingExport = false
+                    self.finishExportUIStateIfActive(taskID: taskID)
                     guard self.store.activeExportTaskID == taskID,
                           expectedVideoBinding == self.currentRevealVideoBinding
                     else { return }
@@ -212,9 +281,13 @@ extension FolioZeroRootView {
                     FolioHaptics.trigger(.shutter)
                     self.sharePayload = SharePayloadItem(fileURLs: [result.fileURL])
                 }
+            } catch is CancellationError {
+                await MainActor.run {
+                    self.finishExportUIStateIfActive(taskID: taskID)
+                }
             } catch {
                 await MainActor.run {
-                    self.isSavingExport = false
+                    self.finishExportUIStateIfActive(taskID: taskID)
                     self.store.recordExportFailure(
                         forTaskID: taskID,
                         message: error.localizedDescription,
@@ -245,17 +318,17 @@ extension FolioZeroRootView {
         BatchPhotoKitSaver.saveVideo(
             fileURL: videoURL,
             onDenied: {
-                isSavingExport = false
+                finishExportUIStateIfActive(taskID: taskID)
                 store.recordExportPermissionOutcome(forTaskID: taskID, denied: true, restrictedMessage: nil)
                 FolioHaptics.notifyError()
             },
             onRestricted: { msg in
-                isSavingExport = false
+                finishExportUIStateIfActive(taskID: taskID)
                 store.recordExportPermissionOutcome(forTaskID: taskID, denied: false, restrictedMessage: msg)
                 FolioHaptics.notifyError()
             },
             onComplete: { res in
-                isSavingExport = false
+                finishExportUIStateIfActive(taskID: taskID)
                 guard store.activeExportTaskID == taskID,
                       expectedVideoBinding == currentRevealVideoBinding
                 else { return }
@@ -285,24 +358,31 @@ extension FolioZeroRootView {
         exportProgressMessage = "正在排版 A5 印刷 PDF（300dpi）…"
         let snap = store.snapshot
 
-        Task.detached(priority: .userInitiated) {
+        activeExportTask?.cancel()
+        activeExportTask = Task.detached(priority: .userInitiated) {
             await FolioRenderScheduler.shared.pausePrefetch(reason: .exporting)
             defer {
                 Task { await FolioRenderScheduler.shared.resumePrefetch(reason: .exporting) }
             }
             do {
+                try Task.checkCancellation()
                 let result = try FolioPrintPDFExporter.exportA5PrintPDF(from: snap)
+                try Task.checkCancellation()
                 await MainActor.run {
-                    self.isSavingExport = false
+                    self.finishExportUIStateIfActive(taskID: taskID)
                     guard self.store.activeExportTaskID == taskID,
                           binding == self.store.currentExportBindingKey
                     else { return }
                     FolioHaptics.trigger(.shutter)
                     self.sharePayload = SharePayloadItem(fileURLs: [result.fileURL])
                 }
+            } catch is CancellationError {
+                await MainActor.run {
+                    self.finishExportUIStateIfActive(taskID: taskID)
+                }
             } catch {
                 await MainActor.run {
-                    self.isSavingExport = false
+                    self.finishExportUIStateIfActive(taskID: taskID)
                     self.store.recordExportFailure(
                         forTaskID: taskID,
                         message: error.localizedDescription,
@@ -327,9 +407,16 @@ extension FolioZeroRootView {
             isSavingExport = true
             exportProgressMessage = "已存相册，正在重建分享文件…"
             let snap = store.snapshot
-            Task.detached(priority: .userInitiated) {
+            activeExportTask?.cancel()
+            activeExportTask = Task.detached(priority: .userInitiated) {
+                await FolioRenderScheduler.shared.pausePrefetch(reason: .exporting)
+                defer {
+                    Task { await FolioRenderScheduler.shared.resumePrefetch(reason: .exporting) }
+                }
                 do {
+                    try Task.checkCancellation()
                     let artifact = try RealPhotoArtboardEngine.exportArtifactForCurrentPublishMode(from: snap)
+                    try Task.checkCancellation()
                     let bundle = RenderedExportBundle(
                         id: taskID,
                         binding: binding,
@@ -339,16 +426,20 @@ extension FolioZeroRootView {
                         unitLabel: artifact.unitLabel
                     )
                     await MainActor.run {
-                        self.isSavingExport = false
+                        self.finishExportUIStateIfActive(taskID: taskID)
                         guard self.store.acceptRenderedExportBundle(bundle, forTaskID: taskID) else { return }
                         self.store.refreshSavedExportTemporaryFiles(artifact.fileURLs, expectedBinding: binding)
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                             self.showCompletionCard = true
                         }
                     }
+                } catch is CancellationError {
+                    await MainActor.run {
+                        self.finishExportUIStateIfActive(taskID: taskID)
+                    }
                 } catch {
                     await MainActor.run {
-                        self.isSavingExport = false
+                        self.finishExportUIStateIfActive(taskID: taskID)
                         self.store.recordExportFailure(
                             forTaskID: taskID,
                             message: error.localizedDescription,
@@ -380,13 +471,16 @@ extension FolioZeroRootView {
             exportProgressMessage = "正在生成成品长图…"
         }
 
-        Task.detached(priority: .userInitiated) {
+        activeExportTask?.cancel()
+        activeExportTask = Task.detached(priority: .userInitiated) {
             await FolioRenderScheduler.shared.pausePrefetch(reason: .exporting)
             defer {
                 Task { await FolioRenderScheduler.shared.resumePrefetch(reason: .exporting) }
             }
             do {
+                try Task.checkCancellation()
                 let artifact = try RealPhotoArtboardEngine.exportArtifactForCurrentPublishMode(from: snap)
+                try Task.checkCancellation()
                 let bundle = RenderedExportBundle(
                     id: taskID,
                     binding: binding,
@@ -398,9 +492,13 @@ extension FolioZeroRootView {
                 await MainActor.run {
                     self.handleRenderedBundle(bundle, taskID: taskID)
                 }
+            } catch is CancellationError {
+                await MainActor.run {
+                    self.finishExportUIStateIfActive(taskID: taskID)
+                }
             } catch {
                 await MainActor.run {
-                    self.isSavingExport = false
+                    self.finishExportUIStateIfActive(taskID: taskID)
                     self.store.recordExportFailure(
                         forTaskID: taskID,
                         message: error.localizedDescription,
@@ -416,7 +514,7 @@ extension FolioZeroRootView {
     func handleRenderedBundle(_ bundle: RenderedExportBundle, taskID: UUID) {
         guard store.acceptRenderedExportBundle(bundle, forTaskID: taskID) else {
             // User switched project / mode / revision while rendering: discard silently
-            isSavingExport = false
+            finishExportUIStateIfActive(taskID: taskID)
             return
         }
         exportProgressMessage = "正在存入系统相册…"
@@ -424,19 +522,19 @@ extension FolioZeroRootView {
         BatchPhotoKitSaver.save(
             fileURLs: bundle.fileURLs,
             onDenied: {
-                isSavingExport = false
+                finishExportUIStateIfActive(taskID: taskID)
                 store.recordExportPermissionOutcome(forTaskID: taskID, denied: true, restrictedMessage: nil)
                 showCompletionCard = false
                 FolioHaptics.notifyError()
             },
             onRestricted: { msg in
-                isSavingExport = false
+                finishExportUIStateIfActive(taskID: taskID)
                 store.recordExportPermissionOutcome(forTaskID: taskID, denied: false, restrictedMessage: msg)
                 showCompletionCard = false
                 FolioHaptics.notifyError()
             },
             onComplete: { res in
-                isSavingExport = false
+                finishExportUIStateIfActive(taskID: taskID)
                 guard store.activeExportTaskID == taskID,
                       bundle.binding == store.currentExportBindingKey
                 else {
@@ -724,20 +822,33 @@ extension FolioZeroRootView {
 
     func runLocalArtboardDirectorFallback(prompt: String?) {
         guard !isRelayoutRunning else { return }
+        relayoutGeneration &+= 1
+        let myGen = relayoutGeneration
         isRelayoutRunning = true
-        Task {
-            defer { isRelayoutRunning = false }
+        relayoutStatusMessage = "正在本机离线编排版面…"
+        activeRelayoutTask?.cancel()
+        activeRelayoutTask = Task {
+            defer {
+                if relayoutGeneration == myGen {
+                    isRelayoutRunning = false
+                    activeRelayoutTask = nil
+                }
+            }
             let router = ArtboardDirectorRouter()
             let director = router.selectDirector(preferRemoteBYOK: false)
             do {
                 let res = try await store.runArtboardDirector(director, prompt: prompt)
+                guard !Task.isCancelled, relayoutGeneration == myGen else { return }
                 if res.committed {
                     FolioHaptics.notifySuccess()
                     presentToast("已在本机离线排好版面")
                 } else {
                     FolioHaptics.notifyError()
                 }
+            } catch is CancellationError {
+                return
             } catch {
+                guard relayoutGeneration == myGen else { return }
                 store.setStatusBanner(error.localizedDescription)
                 FolioHaptics.notifyError()
             }
@@ -774,13 +885,23 @@ extension FolioZeroRootView {
 
     func runLocalArtboardDeckDirectorFallback(prompt: String?) {
         guard !isRelayoutRunning else { return }
+        relayoutGeneration &+= 1
+        let myGen = relayoutGeneration
         isRelayoutRunning = true
-        Task {
-            defer { isRelayoutRunning = false }
+        relayoutStatusMessage = "正在本机离线编排多页刊…"
+        activeRelayoutTask?.cancel()
+        activeRelayoutTask = Task {
+            defer {
+                if relayoutGeneration == myGen {
+                    isRelayoutRunning = false
+                    activeRelayoutTask = nil
+                }
+            }
             let router = ArtboardDirectorRouter()
             let director = router.selectDeckDirector(preferRemoteBYOK: false)
             do {
                 let res = try await store.runArtboardDeckDirector(director, prompt: prompt)
+                guard !Task.isCancelled, relayoutGeneration == myGen else { return }
                 if res.committed {
                     let pageCount = store.snapshot.curatedArtboardDeck?.pages.count ?? 1
                     FolioHaptics.notifySuccess()
@@ -788,7 +909,10 @@ extension FolioZeroRootView {
                 } else {
                     FolioHaptics.notifyError()
                 }
+            } catch is CancellationError {
+                return
             } catch {
+                guard relayoutGeneration == myGen else { return }
                 store.setStatusBanner(error.localizedDescription)
                 FolioHaptics.notifyError()
             }
@@ -823,6 +947,8 @@ extension FolioZeroRootView {
                 return
             }
 
+            relayoutGeneration &+= 1
+            let myGen = relayoutGeneration
             isRelayoutRunning = true
             relayoutStatusMessage = "正在重新编排版面…"
             let host = store.normalizedServerHost
@@ -831,12 +957,14 @@ extension FolioZeroRootView {
             activeRelayoutTask?.cancel()
             activeRelayoutTask = Task {
                 defer {
-                    isRelayoutRunning = false
-                    activeRelayoutTask = nil
+                    if relayoutGeneration == myGen {
+                        isRelayoutRunning = false
+                        activeRelayoutTask = nil
+                    }
                 }
                 let reachable = await agUiClient.checkHealth(baseURLString: baseURL)
+                guard !Task.isCancelled, relayoutGeneration == myGen else { return }
                 store.setServerConnected(reachable)
-                guard !Task.isCancelled else { return }
                 guard reachable else {
                     store.setOutboundState(.healthCheckUnreachable(host: host, reason: "远端服务未连通，未发送任何摘要"))
                     store.setStatusBanner("远端编排暂不可用，保留当前版面")
@@ -851,7 +979,7 @@ extension FolioZeroRootView {
                         consentGrant: grant,
                         requireConsentGrant: true
                     )
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, relayoutGeneration == myGen else { return }
                     if res.committed {
                         let concept = store.snapshot.curatedArtboardDocument?.direction.concept ?? "自由画报"
                         presentToast("已现画「\(concept)」· 原片零外发")
@@ -863,6 +991,7 @@ extension FolioZeroRootView {
                 } catch is CancellationError {
                     return
                 } catch let error as AgUiClient.ClientError {
+                    guard relayoutGeneration == myGen else { return }
                     switch error {
                     case .privacyFirewallBlocked(let errs):
                         store.setOutboundState(.blocked(reasons: errs))
@@ -872,6 +1001,7 @@ extension FolioZeroRootView {
                     store.setStatusBanner("远端大模型未响应，原画报保持不变")
                     FolioHaptics.notifyError()
                 } catch {
+                    guard relayoutGeneration == myGen else { return }
                     store.setOutboundState(.unconfirmedTimeout(host: host, reason: error.localizedDescription))
                     store.setStatusBanner("远端现画未完成，原画报保持不变")
                     FolioHaptics.notifyError()
@@ -890,6 +1020,8 @@ extension FolioZeroRootView {
                 return
             }
 
+            relayoutGeneration &+= 1
+            let myGen = relayoutGeneration
             isRelayoutRunning = true
             relayoutStatusMessage = "正在重新编排多页刊…"
             let host = store.normalizedServerHost
@@ -898,12 +1030,14 @@ extension FolioZeroRootView {
             activeRelayoutTask?.cancel()
             activeRelayoutTask = Task {
                 defer {
-                    isRelayoutRunning = false
-                    activeRelayoutTask = nil
+                    if relayoutGeneration == myGen {
+                        isRelayoutRunning = false
+                        activeRelayoutTask = nil
+                    }
                 }
                 let reachable = await agUiClient.checkHealth(baseURLString: baseURL)
+                guard !Task.isCancelled, relayoutGeneration == myGen else { return }
                 store.setServerConnected(reachable)
-                guard !Task.isCancelled else { return }
                 guard reachable else {
                     store.setOutboundState(.healthCheckUnreachable(host: host, reason: "远端服务未连通，未发送任何摘要"))
                     store.setStatusBanner("远端编排暂不可用，保留当前多页刊")
@@ -918,7 +1052,7 @@ extension FolioZeroRootView {
                         consentGrant: grant,
                         requireConsentGrant: true
                     )
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, relayoutGeneration == myGen else { return }
                     if res.committed {
                         let pageCount = store.snapshot.curatedArtboardDeck?.pages.count ?? 1
                         presentToast("已现画 \(pageCount) 页自由画刊 · 原片零外发")
@@ -930,6 +1064,7 @@ extension FolioZeroRootView {
                 } catch is CancellationError {
                     return
                 } catch let error as AgUiClient.ClientError {
+                    guard relayoutGeneration == myGen else { return }
                     switch error {
                     case .privacyFirewallBlocked(let errs):
                         store.setOutboundState(.blocked(reasons: errs))
@@ -939,6 +1074,7 @@ extension FolioZeroRootView {
                     store.setStatusBanner("远端大模型未响应，原多页刊保持不变")
                     FolioHaptics.notifyError()
                 } catch {
+                    guard relayoutGeneration == myGen else { return }
                     store.setOutboundState(.unconfirmedTimeout(host: host, reason: error.localizedDescription))
                     store.setStatusBanner("远端多页刊现画未完成，原样保留")
                     FolioHaptics.notifyError()
@@ -957,13 +1093,22 @@ extension FolioZeroRootView {
             return
         }
 
+        relayoutGeneration &+= 1
+        let myGen = relayoutGeneration
         isRelayoutRunning = true
+        relayoutStatusMessage = "正在重新编排版面…"
         let baseURL = store.snapshot.serverBaseURL
         let host = store.normalizedServerHost
         store.setOutboundState(.sending(host: host))
 
-        Task {
-            defer { isRelayoutRunning = false }
+        activeRelayoutTask?.cancel()
+        activeRelayoutTask = Task {
+            defer {
+                if relayoutGeneration == myGen {
+                    isRelayoutRunning = false
+                    activeRelayoutTask = nil
+                }
+            }
             do {
                 var runId = store.hasActiveVerifiedRemoteSessionForCurrentHost ? store.verifiedRemoteRunId : nil
                 var totalSentBytes = 0
@@ -976,6 +1121,7 @@ extension FolioZeroRootView {
                         consentGrant: grant,
                         requireConsentGrant: true
                     )
+                    guard !Task.isCancelled, relayoutGeneration == myGen else { return }
                     totalSentBytes += streamRes.audit.structuredPayloadBytes
                     let applied = store.applyEventBatchAtomically(
                         streamRes.events,
@@ -1003,6 +1149,7 @@ extension FolioZeroRootView {
                         prompt: prompt,
                         userConfirmed: true
                     )
+                    guard !Task.isCancelled, relayoutGeneration == myGen else { return }
                     totalSentBytes += actionResult.sentBytes
                     let res = store.applyEventBatchAtomically(
                         actionResult.events,
@@ -1026,7 +1173,10 @@ extension FolioZeroRootView {
                         return
                     }
                 }
+            } catch is CancellationError {
+                return
             } catch let error as AgUiClient.ClientError {
+                guard relayoutGeneration == myGen else { return }
                 switch error {
                 case .privacyFirewallBlocked(let errs):
                     store.setOutboundState(.blocked(reasons: errs))
@@ -1036,6 +1186,7 @@ extension FolioZeroRootView {
                 store.setStatusBanner("远端服务未响应，原作品保持不变")
                 FolioHaptics.notifyError()
             } catch {
+                guard relayoutGeneration == myGen else { return }
                 store.setOutboundState(.unconfirmedTimeout(host: host, reason: error.localizedDescription))
                 store.setStatusBanner("远端请求未完成，原作品保持不变")
                 FolioHaptics.notifyError()
@@ -1974,6 +2125,21 @@ extension FolioZeroRootView {
 
 @MainActor
 enum BatchPhotoKitSaver {
+    private static let writeTimeoutSeconds: TimeInterval = 25.0
+
+    private final class OneShotGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var fired = false
+
+        func claim() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !fired else { return false }
+            fired = true
+            return true
+        }
+    }
+
     static func save(
         fileURLs: [URL],
         onDenied: @escaping () -> Void,
@@ -2010,6 +2176,20 @@ enum BatchPhotoKitSaver {
     static func writeBatch(fileURLs: [URL], onComplete: @escaping (Result<Int, Error>) -> Void) {
         let baseDate = Date()
         var createdLocalIds: [String] = []
+        let gate = OneShotGate()
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + writeTimeoutSeconds)
+        timer.setEventHandler {
+            timer.cancel()
+            guard gate.claim() else { return }
+            Task { @MainActor in
+                onComplete(.failure(NSError(domain: "FolioZero", code: 30, userInfo: [
+                    NSLocalizedDescriptionKey: "写入系统相册响应超时，请原地重试或改用直接分享。",
+                ])))
+            }
+        }
+        timer.resume()
+
         PHPhotoLibrary.shared().performChanges({
             for (idx, url) in fileURLs.enumerated() {
                 let req = PHAssetCreationRequest.forAsset()
@@ -2021,10 +2201,13 @@ enum BatchPhotoKitSaver {
                 }
             }
         }) { success, error in
+            timer.cancel()
+            guard gate.claim() else { return }
+            let capturedIds = createdLocalIds
             Task { @MainActor in
                 if success {
                     // Record self-exported localIdentifiers so exported grids/posters are NEVER re-recommended back!
-                    SelfExportLedger.shared.recordExportedAssetIdentifiers(createdLocalIds)
+                    SelfExportLedger.shared.recordExportedAssetIdentifiers(capturedIds)
                     onComplete(.success(fileURLs.count))
                 } else {
                     onComplete(.failure(error ?? NSError(domain: "FolioZero", code: 3, userInfo: [
@@ -2069,11 +2252,27 @@ enum BatchPhotoKitSaver {
     }
 
     private static func writeVideo(fileURL: URL, onComplete: @escaping (Result<Void, Error>) -> Void) {
+        let gate = OneShotGate()
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + writeTimeoutSeconds)
+        timer.setEventHandler {
+            timer.cancel()
+            guard gate.claim() else { return }
+            Task { @MainActor in
+                onComplete(.failure(NSError(domain: "FolioZero", code: 31, userInfo: [
+                    NSLocalizedDescriptionKey: "存入短视频到系统相册响应超时，请重试或改用直接分享。",
+                ])))
+            }
+        }
+        timer.resume()
+
         PHPhotoLibrary.shared().performChanges({
             let req = PHAssetCreationRequest.forAsset()
             req.creationDate = Date()
             req.addResource(with: .video, fileURL: fileURL, options: nil)
         }) { success, error in
+            timer.cancel()
+            guard gate.claim() else { return }
             Task { @MainActor in
                 if success {
                     onComplete(.success(()))

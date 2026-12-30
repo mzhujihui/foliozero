@@ -25,21 +25,35 @@ public final class AgUiClient: Sendable {
         self.session = session
     }
 
-    public func checkHealth(baseURLString: String) async -> Bool {
+    public func checkHealth(baseURLString: String, timeoutSeconds: TimeInterval = 3.5) async -> Bool {
         guard let url = URL(string: "\(normalizedBase(baseURLString))/health") else { return false }
+        let clampedTimeout = max(0.3, timeoutSeconds)
         var req = URLRequest(url: url)
-        req.timeoutInterval = 2.0
-        do {
-            let (data, resp) = try await session.data(for: req)
-            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+        req.timeoutInterval = min(2.5, clampedTimeout)
+        let sessionRef = self.session
+
+        return await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                do {
+                    let (data, resp) = try await sessionRef.data(for: req)
+                    guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                        return false
+                    }
+                    if let json = try? JSONDecoder().decode(JSONValue.self, from: data) {
+                        return json["ok"]?.boolValue == true
+                    }
+                    return true
+                } catch {
+                    return false
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(clampedTimeout * 1_000_000_000))
                 return false
             }
-            if let json = try? JSONDecoder().decode(JSONValue.self, from: data) {
-                return json["ok"]?.boolValue == true
-            }
-            return true
-        } catch {
-            return false
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
         }
     }
 

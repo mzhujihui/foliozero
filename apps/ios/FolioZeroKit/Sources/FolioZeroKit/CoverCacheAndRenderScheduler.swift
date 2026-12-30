@@ -506,9 +506,9 @@ public actor FolioRenderScheduler {
     private var activeLightCount: Int = 0
     private var pendingHeavy: [QueuedJob] = []
     private var pendingLight: [QueuedJob] = []
-    private var waitersByKey: [String: [CheckedContinuation<Any?, Never>]] = [:]
+    private var waitersByKey: [String: [(id: UUID, continuation: CheckedContinuation<Any?, Never>)]] = [:]
     private var inFlightKeys: Set<String> = []
-    private var pausedPrefetchReasons: Set<FolioPrefetchPauseReason> = []
+    private var pausedPrefetchCounts: [FolioPrefetchPauseReason: Int] = [:]
     private var sequenceCounter: UInt64 = 0
 
     // Instrumentation for regression testing
@@ -519,16 +519,21 @@ public actor FolioRenderScheduler {
     public init() {}
 
     public func pausePrefetch(reason: FolioPrefetchPauseReason) {
-        pausedPrefetchReasons.insert(reason)
+        pausedPrefetchCounts[reason, default: 0] += 1
     }
 
     public func resumePrefetch(reason: FolioPrefetchPauseReason) {
-        pausedPrefetchReasons.remove(reason)
+        guard let current = pausedPrefetchCounts[reason] else { return }
+        if current <= 1 {
+            pausedPrefetchCounts.removeValue(forKey: reason)
+        } else {
+            pausedPrefetchCounts[reason] = current - 1
+        }
         pumpQueues()
     }
 
     public var isPrefetchPaused: Bool {
-        !pausedPrefetchReasons.isEmpty
+        !pausedPrefetchCounts.isEmpty
     }
 
     public func resetMetricsForTesting() {
@@ -542,7 +547,7 @@ public actor FolioRenderScheduler {
     }
 
     /// Schedules a typed render operation with priority, lane budget, and same-input coalescing.
-    /// Returns `nil` if cancelled before execution starts.
+    /// Returns `nil` immediately if cancelled while waiting so cancelled tasks never hang behind paused queues.
     public func schedule<T: Sendable>(
         dedupeKey: String,
         priority: FolioRenderPriority,
@@ -551,37 +556,67 @@ public actor FolioRenderScheduler {
     ) async -> T? {
         if Task.isCancelled { return nil }
 
-        // If the same dedupeKey is already queued or running, coalesce and elevate priority if needed!
-        if inFlightKeys.contains(dedupeKey) {
-            elevateQueuedPriorityIfNeeded(dedupeKey: dedupeKey, newPriority: priority)
-            let raw = await withCheckedContinuation { (cont: CheckedContinuation<Any?, Never>) in
-                waitersByKey[dedupeKey, default: []].append(cont)
-            }
-            return raw as? T
-        }
+        let waiterId = UUID()
+        let raw: Any? = await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<Any?, Never>) in
+                if Task.isCancelled {
+                    cont.resume(returning: nil)
+                    return
+                }
+                if inFlightKeys.contains(dedupeKey) {
+                    elevateQueuedPriorityIfNeeded(dedupeKey: dedupeKey, newPriority: priority)
+                    waitersByKey[dedupeKey, default: []].append((waiterId, cont))
+                    return
+                }
 
-        inFlightKeys.insert(dedupeKey)
-        sequenceCounter &+= 1
-        let job = QueuedJob(
-            id: UUID(),
-            priority: priority,
-            lane: lane,
-            dedupeKey: dedupeKey,
-            sequence: sequenceCounter,
-            work: { work() }
-        )
-
-        let raw = await withCheckedContinuation { (cont: CheckedContinuation<Any?, Never>) in
-            waitersByKey[dedupeKey, default: []].append(cont)
-            switch lane {
-            case .heavy:
-                pendingHeavy.append(job)
-            case .light:
-                pendingLight.append(job)
+                inFlightKeys.insert(dedupeKey)
+                sequenceCounter &+= 1
+                let job = QueuedJob(
+                    id: UUID(),
+                    priority: priority,
+                    lane: lane,
+                    dedupeKey: dedupeKey,
+                    sequence: sequenceCounter,
+                    work: { work() }
+                )
+                waitersByKey[dedupeKey, default: []].append((waiterId, cont))
+                switch lane {
+                case .heavy:
+                    pendingHeavy.append(job)
+                case .light:
+                    pendingLight.append(job)
+                }
+                pumpQueues()
             }
-            pumpQueues()
+        } onCancel: {
+            Task { [weak self] in
+                await self?.cancelWaiter(dedupeKey: dedupeKey, waiterId: waiterId)
+            }
         }
         return raw as? T
+    }
+
+    private func cancelWaiter(dedupeKey: String, waiterId: UUID) {
+        guard var list = waitersByKey[dedupeKey],
+              let idx = list.firstIndex(where: { $0.id == waiterId })
+        else {
+            return
+        }
+        let removed = list.remove(at: idx)
+        if list.isEmpty {
+            waitersByKey.removeValue(forKey: dedupeKey)
+            // If the job is still queued (not yet running), drop it too so it never leaks inFlightKeys
+            if let hIdx = pendingHeavy.firstIndex(where: { $0.dedupeKey == dedupeKey }) {
+                pendingHeavy.remove(at: hIdx)
+                inFlightKeys.remove(dedupeKey)
+            } else if let lIdx = pendingLight.firstIndex(where: { $0.dedupeKey == dedupeKey }) {
+                pendingLight.remove(at: lIdx)
+                inFlightKeys.remove(dedupeKey)
+            }
+        } else {
+            waitersByKey[dedupeKey] = list
+        }
+        removed.continuation.resume(returning: nil)
     }
 
     private func elevateQueuedPriorityIfNeeded(dedupeKey: String, newPriority: FolioRenderPriority) {
@@ -630,7 +665,7 @@ public actor FolioRenderScheduler {
 
     private func popBestEligibleJob(from list: inout [QueuedJob]) -> QueuedJob? {
         guard !list.isEmpty else { return nil }
-        let prefetchPaused = !pausedPrefetchReasons.isEmpty
+        let prefetchPaused = !pausedPrefetchCounts.isEmpty
         var bestIdx: Int?
         for (idx, job) in list.enumerated() {
             if prefetchPaused && job.priority == .adjacentPrefetch {
@@ -668,9 +703,9 @@ public actor FolioRenderScheduler {
             activeLightCount = max(0, activeLightCount - 1)
         }
         inFlightKeys.remove(job.dedupeKey)
-        let continuations = waitersByKey.removeValue(forKey: job.dedupeKey) ?? []
-        for cont in continuations {
-            cont.resume(returning: result)
+        let waiters = waitersByKey.removeValue(forKey: job.dedupeKey) ?? []
+        for waiter in waiters {
+            waiter.continuation.resume(returning: result)
         }
         pumpQueues()
     }
