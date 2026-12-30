@@ -77,6 +77,21 @@ public struct PrivacyAuditReport: Sendable, Equatable {
         !nonConsentViolations.isEmpty
     }
 
+    /// True when the only frame-list issue is local photo count being 0 (empty home) or > 60 (local-only batch cap).
+    public var isFrameCountOutOfRangeViolation: Bool {
+        violations.contains("INVALID_FRAMES_COUNT")
+    }
+
+    /// Genuine privacy/schema violations excluding missing user consent and local frame-count bounds (0 or > 60).
+    public var contentPrivacyViolations: [String] {
+        nonConsentViolations.filter { $0 != "INVALID_FRAMES_COUNT" }
+    }
+
+    /// True only when real sensitive/forbidden fields or invalid schema payloads are detected.
+    public var hasContentPrivacyViolation: Bool {
+        !contentPrivacyViolations.isEmpty
+    }
+
     public var isMissingConsentOnly: Bool {
         !isAllowed && nonConsentViolations.isEmpty && violations.contains("AUDIT_NOT_CONFIRMED")
     }

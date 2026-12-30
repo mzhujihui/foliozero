@@ -31,38 +31,56 @@ public struct FolioPrivacySealPresentation: Equatable, Sendable {
     public let signalIcon: String
     public let signalTone: SignalTone
     public let liveStatusNote: String?
+    public let footerModeLabel: String
     public let showsRemoteDisclosureInDetails: Bool
+    public let networkBoundarySummary: String
     public let pillars: [FolioPrivacyPillar]
 
-    public static let corePillars: [FolioPrivacyPillar] = [
-        FolioPrivacyPillar(
-            id: "zero_upload",
-            iconName: "wifi.slash",
-            title: "零上传",
-            caption: "断网也能做"
-        ),
-        FolioPrivacyPillar(
-            id: "zero_account",
-            iconName: "person.slash",
-            title: "零账号",
-            caption: "免登录即用"
-        ),
-        FolioPrivacyPillar(
-            id: "untouched_originals",
-            iconName: "photo.badge.checkmark",
-            title: "不改原片",
-            caption: "不入云备份"
-        ),
-    ]
+    public static func makePillars(hasRemoteTransmissionActivity: Bool) -> [FolioPrivacyPillar] {
+        [
+            FolioPrivacyPillar(
+                id: "zero_raw_upload",
+                iconName: "wifi.slash",
+                title: "原图零上传",
+                caption: hasRemoteTransmissionActivity ? "仅发脱敏摘要" : "断网也能做"
+            ),
+            FolioPrivacyPillar(
+                id: "zero_account",
+                iconName: "person.slash",
+                title: "零账号",
+                caption: "免登录即用"
+            ),
+            FolioPrivacyPillar(
+                id: "untouched_originals",
+                iconName: "photo.badge.checkmark",
+                title: "不改原片",
+                caption: "工作图不备份"
+            ),
+        ]
+    }
 
+    /// Resolves the privacy seal strictly from a real `PrivacyAuditReport` and live `OutboundTransmissionState`.
+    /// Distinguishes genuine content/PII violations from local frame-count bounds (0 empty home or > 60 local-only cap),
+    /// and keeps hero badges, live status, and footer 100% honest when remote summaries are pending, sent, or timed out.
     public static func resolve(
+        report: PrivacyAuditReport,
         outboundState: OutboundTransmissionState,
-        hasPrivacyViolation: Bool,
         hasPendingRemotePrompt: Bool,
         isRemoteServerConfigured: Bool,
-        frameCount: Int
+        eligibleFrameCount: Int,
+        totalFrameCount: Int
     ) -> FolioPrivacySealPresentation {
-        if hasPrivacyViolation {
+        let hasActiveRemoteActivity: Bool = {
+            switch outboundState {
+            case .sending, .unconfirmedTimeout, .serverConfirmed:
+                return true
+            case .localPreflight, .blocked:
+                return false
+            }
+        }()
+        let pillars = makePillars(hasRemoteTransmissionActivity: hasActiveRemoteActivity)
+
+        if report.hasContentPrivacyViolation {
             return FolioPrivacySealPresentation(
                 heroCounter: "0 B",
                 heroHeadline: "原图不出手机",
@@ -70,8 +88,10 @@ public struct FolioPrivacySealPresentation: Equatable, Sendable {
                 signalIcon: "exclamationmark.shield.fill",
                 signalTone: .blocked,
                 liveStatusNote: "检测到敏感字段，已自动中止发送",
-                showsRemoteDisclosureInDetails: isRemoteServerConfigured || hasPendingRemotePrompt,
-                pillars: corePillars
+                footerModeLabel: "已拦截发送 · 原图 0 B",
+                showsRemoteDisclosureInDetails: isRemoteServerConfigured || hasPendingRemotePrompt || hasActiveRemoteActivity,
+                networkBoundarySummary: "安全防火墙检测到敏感或非法字段，已阻止本次外发；所有照片原图均留在手机本地，0 字节出站。",
+                pillars: pillars
             )
         }
 
@@ -83,58 +103,77 @@ public struct FolioPrivacySealPresentation: Equatable, Sendable {
                 signalLabel: "已拦截不合规内容",
                 signalIcon: "xmark.shield.fill",
                 signalTone: .blocked,
-                liveStatusNote: reasons.first ?? "未通过安全检查",
+                liveStatusNote: reasons.first ?? "未通过安全检查，已中止发送",
+                footerModeLabel: "已拦截发送 · 原图 0 B",
                 showsRemoteDisclosureInDetails: isRemoteServerConfigured || hasPendingRemotePrompt,
-                pillars: corePillars
+                networkBoundarySummary: "安全检查未通过，已自动拦截本次外发请求；原图字节始终 0 出站。",
+                pillars: pillars
             )
         case .sending(let host):
             return FolioPrivacySealPresentation(
                 heroCounter: "0 B",
                 heroHeadline: "原图不出手机",
-                signalLabel: "仅发文字摘要",
+                signalLabel: "发送脱敏摘要 · 原图 0 B 离机",
                 signalIcon: "arrow.up.circle",
                 signalTone: .pendingRemote,
-                liveStatusNote: "目标：\(host)",
+                liveStatusNote: "正在向 \(host) 发送不含原图的文字摘要",
+                footerModeLabel: "发送脱敏摘要 · 原图 0 B",
                 showsRemoteDisclosureInDetails: true,
-                pillars: corePillars
+                networkBoundarySummary: "正在向已配置的外部排版服务发送不含原图的文字摘要；照片原图与像素始终 0 字节离机。",
+                pillars: pillars
             )
         case .unconfirmedTimeout(let host, _):
             return FolioPrivacySealPresentation(
                 heroCounter: "0 B",
                 heroHeadline: "原图不出手机",
-                signalLabel: "纯离线暗房 · 断网可用",
-                signalIcon: "checkmark.shield",
-                signalTone: .verifiedOffline,
-                liveStatusNote: "未连通 \(host)，继续离线运行",
+                signalLabel: "请求未确认 · 原图 0 B 离机",
+                signalIcon: "clock.badge.exclamationmark",
+                signalTone: .pendingRemote,
+                liveStatusNote: "\(host) · 未收到响应，无法确认送达",
+                footerModeLabel: "请求未确认 · 原图 0 B",
                 showsRemoteDisclosureInDetails: true,
-                pillars: corePillars
+                networkBoundarySummary: "最近一次发往 \(host) 的脱敏文字摘要未收到响应，无法确认服务端是否已收到；原图字节始终 0 出站。",
+                pillars: pillars
             )
         case .serverConfirmed(let host, let sentBytes, let count, _):
             let kb = sentBytes < 1024 ? "\(sentBytes) B" : String(format: "%.1f KB", Double(sentBytes) / 1024.0)
             return FolioPrivacySealPresentation(
                 heroCounter: "0 B",
                 heroHeadline: "原图不出手机",
-                signalLabel: "仅发文字摘要 · 原图零上传",
+                signalLabel: "已发脱敏摘要 · 原图 0 B 离机",
                 signalIcon: "checkmark.shield.fill",
                 signalTone: .verifiedOffline,
-                liveStatusNote: "\(host) · 仅发 \(count) 条描述（\(kb)）",
+                liveStatusNote: "\(host) · 已发 \(count) 条脱敏摘要（\(kb)）",
+                footerModeLabel: "已发脱敏摘要 · 原图 0 B",
                 showsRemoteDisclosureInDetails: true,
-                pillars: corePillars
+                networkBoundarySummary: "本次会话仅向 \(host) 发送过不含原图的脱敏文字摘要（\(kb)）；所有原图像素始终留在手机本地，0 字节离机。",
+                pillars: pillars
             )
         case .localPreflight:
             if hasPendingRemotePrompt {
+                let overCap = eligibleFrameCount > 60
                 return FolioPrivacySealPresentation(
                     heroCounter: "0 B",
                     heroHeadline: "原图不出手机",
-                    signalLabel: "待确认 · 尚未发送",
+                    signalLabel: overCap ? "仅本机排版 · 原图 0 B 离机" : "待确认 · 尚未发送",
                     signalIcon: "checkmark.shield",
-                    signalTone: .pendingRemote,
-                    liveStatusNote: nil,
+                    signalTone: overCap ? .verifiedOffline : .pendingRemote,
+                    liveStatusNote: overCap ? "当前 \(eligibleFrameCount) 张，超出远端 60 张上限，仅在本机离线排版" : nil,
+                    footerModeLabel: overCap ? "纯离线暗房" : "待确认发送 · 原图 0 B",
                     showsRemoteDisclosureInDetails: true,
-                    pillars: corePillars
+                    networkBoundarySummary: "排版、调色与导出均在手机离线完成；仅当你点击确认后，才会发送不含原图的文字摘要。",
+                    pillars: pillars
                 )
             }
-            let statusNote: String? = frameCount > 60 ? "当前 \(frameCount) 张 · 纯本机离线排版" : nil
+
+            let overCapCount = max(eligibleFrameCount, totalFrameCount)
+            let statusNote: String? = (eligibleFrameCount > 60 || totalFrameCount > 60)
+                ? "当前 \(overCapCount) 张 · 仅在本机离线排版"
+                : nil
+            let detailSummary = isRemoteServerConfigured
+                ? "当前尚未发起任何外发请求；仅当你主动发起外部重排并逐次确认时，才会发送不含原图的文字摘要。"
+                : "当前处于纯离线模式，未连接任何外部服务器；选片、调色、成片与翻书短片均在手机本地完成，原图字节零出站。"
+
             return FolioPrivacySealPresentation(
                 heroCounter: "0 B",
                 heroHeadline: "原图不出手机",
@@ -142,8 +181,10 @@ public struct FolioPrivacySealPresentation: Equatable, Sendable {
                 signalIcon: "checkmark.shield.fill",
                 signalTone: .verifiedOffline,
                 liveStatusNote: statusNote,
+                footerModeLabel: "纯离线暗房",
                 showsRemoteDisclosureInDetails: isRemoteServerConfigured,
-                pillars: corePillars
+                networkBoundarySummary: detailSummary,
+                pillars: pillars
             )
         }
     }
@@ -333,11 +374,12 @@ public struct PrivacyAuditSheetView: View {
         let report = inspection.report
         let hasPendingRequest = pendingRemotePrompt != nil
         let seal = FolioPrivacySealPresentation.resolve(
+            report: report,
             outboundState: store.outboundState,
-            hasPrivacyViolation: report.hasPrivacyViolation,
             hasPendingRemotePrompt: hasPendingRequest,
             isRemoteServerConfigured: isRemoteServerConfigured,
-            frameCount: store.snapshot.frames.count
+            eligibleFrameCount: store.snapshot.eligibleFrames.count,
+            totalFrameCount: store.snapshot.frames.count
         )
 
         return VStack(alignment: .leading, spacing: 14) {
@@ -368,9 +410,10 @@ public struct PrivacyAuditSheetView: View {
             // Quiet footer version caption — tap 5 times in Release builds to unlock developer LAN debugging.
             HStack {
                 Spacer()
-                Text(appVersionFooterLabel)
+                Text(appVersionFooterLabel(modeLabel: seal.footerModeLabel))
                     .font(FolioType.mono)
                     .foregroundStyle(palette.secondaryText.opacity(0.68))
+                    .multilineTextAlignment(.center)
                     .padding(.vertical, 6)
                     .contentShape(Rectangle())
                     .onTapGesture {
@@ -398,10 +441,10 @@ public struct PrivacyAuditSheetView: View {
         #endif
     }
 
-    private var appVersionFooterLabel: String {
+    private func appVersionFooterLabel(modeLabel: String) -> String {
         let shortVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
         let buildVersion = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
-        return "零印 v\(shortVersion) (\(buildVersion)) · 纯离线暗房"
+        return "零印 v\(shortVersion) (\(buildVersion)) · \(modeLabel)"
     }
 
     // MARK: - 0 B Darkroom Copper Seal Hero Card (Zero Dense Paragraphs, Visual-First)
@@ -410,7 +453,7 @@ public struct PrivacyAuditSheetView: View {
         let signalColors = resolveSignalColors(for: seal.signalTone)
 
         return VStack(alignment: .leading, spacing: 18) {
-            // Top signal row: single crisp offline darkroom signal pill
+            // Top signal row: single crisp status signal pill (dynamic-type safe height)
             HStack(spacing: 8) {
                 HStack(spacing: 6) {
                     Circle()
@@ -420,10 +463,10 @@ public struct PrivacyAuditSheetView: View {
                         .font(FolioType.monoSemibold)
                         .tracking(0.4)
                         .foregroundStyle(signalColors.text)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, 10)
-                .frame(height: 26)
+                .padding(.vertical, 5)
                 .background(signalColors.fill)
                 .clipShape(Capsule())
                 .overlay(
@@ -454,18 +497,24 @@ public struct PrivacyAuditSheetView: View {
                 Text(seal.heroHeadline)
                     .font(FolioType.editorialTitle)
                     .foregroundStyle(palette.primaryText)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 if let note = seal.liveStatusNote, !note.isEmpty {
                     Text(note)
                         .font(FolioType.label)
                         .foregroundStyle(palette.secondaryText)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 2)
                 }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(seal.heroCounter)，\(seal.heroHeadline)，\(seal.signalLabel)")
+            .accessibilityLabel({
+                var parts = [seal.heroCounter, seal.heroHeadline, seal.signalLabel]
+                if let note = seal.liveStatusNote, !note.isEmpty {
+                    parts.append(note)
+                }
+                return parts.joined(separator: "，")
+            }())
 
             // 3 high-breathing-room core promise tiles (Icon + 3-4 char title + 5-6 char note)
             HStack(spacing: 8) {
@@ -480,12 +529,15 @@ public struct PrivacyAuditSheetView: View {
                             Text(pillar.title)
                                 .font(FolioType.labelSemibold)
                                 .foregroundStyle(palette.primaryText)
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.84)
+                                .fixedSize(horizontal: false, vertical: true)
                             Text(pillar.caption)
                                 .font(FolioType.micro)
                                 .foregroundStyle(palette.secondaryText)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.86)
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.84)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -539,7 +591,8 @@ public struct PrivacyAuditSheetView: View {
         report: PrivacyAuditReport,
         encodedData: Data?
     ) -> some View {
-        let countSuffix = store.snapshot.frames.isEmpty ? nil : "\(report.totalFrameCount) 张"
+        let totalCount = store.snapshot.frames.count
+        let countSuffix = totalCount == 0 ? nil : "\(totalCount) 张"
 
         return VStack(alignment: .leading, spacing: 0) {
             Button {
@@ -597,11 +650,7 @@ public struct PrivacyAuditSheetView: View {
                         Text("离线运行与网络边界")
                             .font(FolioType.labelSemibold)
                             .foregroundStyle(palette.primaryText)
-                        Text(
-                            seal.showsRemoteDisclosureInDetails
-                                ? "排版、调色与导出均在手机离线完成；仅当你主动连接外部排版服务并逐次确认时，才会发送不含原图的文字摘要。"
-                                : "当前处于纯离线模式，未连接任何外部服务器；选片、调色、成片与翻书短片均在手机本地完成，原图字节零出站。"
-                        )
+                        Text(seal.networkBoundarySummary)
                         .font(FolioType.label)
                         .foregroundStyle(palette.secondaryText)
                         .lineSpacing(3)
@@ -736,16 +785,22 @@ public struct PrivacyAuditSheetView: View {
             actionId: relayoutValidationActionId,
             userConfirmed: true
         )
-        let inspection = preflightInspection
-        let actualBytes = isRelayoutAction ? (actionValidation.data?.count ?? 0) : report.structuredPayloadBytes
+        let confirmedPayload = store.buildOutboundPrivacyPayload(
+            editorialGoal: prompt,
+            confirmedOverride: true
+        )
+        let confirmedInspection = PrivacyFirewall.encodeAndInspectOutboundPayload(confirmedPayload)
+        let actualBytes = isRelayoutAction
+            ? (actionValidation.data?.count ?? 0)
+            : confirmedInspection.report.structuredPayloadBytes
         let byteDesc = actualBytes < 1024 ? "\(actualBytes) 字节" : String(format: "%.2f KB", Double(actualBytes) / 1024.0)
         let eligibleCount = store.snapshot.eligibleFrames.count
         let blocked = isRelayoutAction
             ? !actionValidation.violations.isEmpty
-            : (report.hasPrivacyViolation || eligibleCount == 0 || eligibleCount > 60)
+            : (!confirmedInspection.report.isAllowed || eligibleCount == 0 || eligibleCount > 60)
 
         let digestPreview: String? = {
-            let wireData = isRelayoutAction ? actionValidation.data : inspection.data
+            let wireData = isRelayoutAction ? actionValidation.data : confirmedInspection.data
             guard let wireData else { return nil }
             return String(PrivacyFirewall.computeConsentDigest(
                 host: store.normalizedServerHost,

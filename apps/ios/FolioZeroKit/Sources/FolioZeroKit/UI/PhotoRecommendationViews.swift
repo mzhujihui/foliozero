@@ -1053,10 +1053,18 @@ struct RecommendationPrivacyStatusCardView: View {
     let onOpenSettings: () -> Void
 
     private var statusBadgeText: String {
-        if controller.accessStatus.canReadLibrary && !controller.isFeatureEnabled {
-            return "已暂停"
+        switch controller.accessStatus {
+        case .notDetermined:
+            return "未开启"
+        case .denied:
+            return "未授权"
+        case .restricted:
+            return "系统受限"
+        case .limited:
+            return controller.isFeatureEnabled ? "部分可见" : "部分可见 · 已暂停"
+        case .authorized:
+            return controller.isFeatureEnabled ? "已开启" : "已暂停"
         }
-        return controller.accessStatus.shortBadgeText
     }
 
     private var statusDetailText: String {
@@ -1072,7 +1080,7 @@ struct RecommendationPrivacyStatusCardView: View {
                 ? "仅在本机整理近期照片，原图零上传"
                 : "已暂停自动找卷，已有作品不受影响"
         case .denied:
-            return "未开启权限，随时可直接手动挑图"
+            return "系统未授权相册，随时可直接手动挑图"
         case .restricted:
             return "系统受限，随时可直接手动挑图"
         }
@@ -1082,19 +1090,20 @@ struct RecommendationPrivacyStatusCardView: View {
         let isActive = controller.isFeatureEnabled && controller.accessStatus.canReadLibrary
 
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
                 Image(systemName: "film.stack")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(palette.copperAccent)
                 Text("本机相册扫描")
                     .font(FolioType.bodySemibold)
                     .foregroundStyle(palette.primaryText)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
                 Text(statusBadgeText)
                     .font(FolioType.monoSemibold)
                     .foregroundStyle(isActive ? palette.emeraldText : palette.secondaryText)
-                    .padding(.horizontal, 8)
-                    .frame(height: 22)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
                     .background(isActive ? palette.emeraldFill : palette.ghostButtonBg)
                     .clipShape(Capsule())
             }
@@ -1102,8 +1111,7 @@ struct RecommendationPrivacyStatusCardView: View {
             Text(statusDetailText)
                 .font(FolioType.label)
                 .foregroundStyle(palette.secondaryText)
-                .lineLimit(1)
-                .minimumScaleFactor(0.88)
+                .fixedSize(horizontal: false, vertical: true)
 
             if let actionBanner {
                 Text(actionBanner)

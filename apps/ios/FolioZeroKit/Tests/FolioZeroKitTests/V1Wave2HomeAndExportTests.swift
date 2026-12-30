@@ -519,54 +519,181 @@ final class V1Wave2HomeAndExportTests: XCTestCase {
 
     // MARK: - 9. Privacy Seal Hero Redesign & Cross-Sheet De-Jargon Regression Guards
 
-    func testPrivacySealPresentationOfflineDefaultAndBoundaryStates() {
-        // Default 0-Key offline mode (empty or normal photo set): pure offline darkroom signal, zero remote-server confusion
+    @MainActor
+    func testPrivacySealPresentationUsesRealPreflightAndHonestTransmissionStates() throws {
+        let baseFrames = BuiltInFixtures.kyotoFrames().filter { !$0.isCulled }
+
+        // 1. Empty home (0 frames): real PrivacyFirewall produces INVALID_FRAMES_COUNT,
+        //    must NEVER false-positive as a sensitive field violation!
+        let emptyPayload = OutboundPrivacyPayload(
+            tripId: "empty_home_check",
+            userConfirmedAudit: false,
+            editorialGoal: nil,
+            narrativeAnchor: nil,
+            narrativeStyle: .editorialClassic,
+            frames: []
+        )
+        let (_, emptyReport) = PrivacyFirewall.encodeAndInspectOutboundPayload(emptyPayload)
+        XCTAssertTrue(emptyReport.isFrameCountOutOfRangeViolation)
+        XCTAssertFalse(emptyReport.hasContentPrivacyViolation, "0 frames alone is a count bound, never a sensitive-field violation")
+
         let offlineEmpty = FolioPrivacySealPresentation.resolve(
+            report: emptyReport,
             outboundState: .localPreflight,
-            hasPrivacyViolation: false,
             hasPendingRemotePrompt: false,
             isRemoteServerConfigured: false,
-            frameCount: 0
+            eligibleFrameCount: 0,
+            totalFrameCount: 0
         )
         XCTAssertEqual(offlineEmpty.heroCounter, "0 B")
         XCTAssertEqual(offlineEmpty.heroHeadline, "原图不出手机")
         XCTAssertEqual(offlineEmpty.signalLabel, "纯离线暗房 · 断网可用")
         XCTAssertEqual(offlineEmpty.signalTone, .verifiedOffline)
+        XCTAssertEqual(offlineEmpty.footerModeLabel, "纯离线暗房")
         XCTAssertNil(offlineEmpty.liveStatusNote)
         XCTAssertFalse(offlineEmpty.showsRemoteDisclosureInDetails)
 
-        // Core 3 promise badges must stay crisp, scannable, and never bind mismatched permission labels like "未开启"
+        // Core 3 promise badges must keep precise wording: "原图零上传" & "工作图不备份"
         XCTAssertEqual(offlineEmpty.pillars.count, 3)
-        XCTAssertEqual(offlineEmpty.pillars.map(\.title), ["零上传", "零账号", "不改原片"])
+        XCTAssertEqual(offlineEmpty.pillars.map(\.title), ["原图零上传", "零账号", "不改原片"])
+        XCTAssertEqual(offlineEmpty.pillars.map(\.caption), ["断网也能做", "免登录即用", "工作图不备份"])
         for pillar in offlineEmpty.pillars {
             XCTAssertLessThanOrEqual(pillar.title.count, 6)
             XCTAssertLessThanOrEqual(pillar.caption.count, 8)
             XCTAssertFalse(pillar.caption.contains("未开启"))
-            XCTAssertFalse(pillar.caption.contains("摘要"))
-            XCTAssertFalse(pillar.title.contains("外部"))
         }
 
-        // Pending remote confirmation explicitly surfaces pending signal and enables remote disclosure in details
-        let pendingRemote = FolioPrivacySealPresentation.resolve(
-            outboundState: .localPreflight,
-            hasPrivacyViolation: false,
-            hasPendingRemotePrompt: true,
-            isRemoteServerConfigured: true,
-            frameCount: 9
+        // 2. Normal photo set (6 frames): real preflight passes cleanly in offline mode
+        let normalFrames = Array(baseFrames.prefix(6))
+        let normalPayload = OutboundPrivacyPayload(
+            tripId: "normal_set_check",
+            userConfirmedAudit: false,
+            editorialGoal: nil,
+            narrativeAnchor: "京都午后",
+            narrativeStyle: .editorialClassic,
+            frames: normalFrames
         )
-        XCTAssertEqual(pendingRemote.signalTone, .pendingRemote)
-        XCTAssertTrue(pendingRemote.showsRemoteDisclosureInDetails)
-
-        // Privacy firewall violation must switch hero signal immediately to blocked state
-        let blocked = FolioPrivacySealPresentation.resolve(
+        let (_, normalReport) = PrivacyFirewall.encodeAndInspectOutboundPayload(normalPayload)
+        XCTAssertFalse(normalReport.hasContentPrivacyViolation)
+        let normalSeal = FolioPrivacySealPresentation.resolve(
+            report: normalReport,
             outboundState: .localPreflight,
-            hasPrivacyViolation: true,
             hasPendingRemotePrompt: false,
             isRemoteServerConfigured: false,
-            frameCount: 6
+            eligibleFrameCount: normalFrames.count,
+            totalFrameCount: normalFrames.count
         )
-        XCTAssertEqual(blocked.signalTone, .blocked)
-        XCTAssertNotNil(blocked.liveStatusNote)
+        XCTAssertEqual(normalSeal.signalTone, .verifiedOffline)
+        XCTAssertEqual(normalSeal.footerModeLabel, "纯离线暗房")
+        XCTAssertNil(normalSeal.liveStatusNote)
+
+        // 3. Over-60 photo set (65 frames): real PrivacyFirewall produces INVALID_FRAMES_COUNT,
+        //    must stay verifiedOffline with local-only count hint (never red sensitive-field alarm!)
+        let over60Frames: [SemanticFrame] = (0..<65).map { idx in
+            var f = normalFrames[idx % normalFrames.count]
+            f.assetToken = "asset://over_sixty/frame_\(idx)"
+            return f
+        }
+        let over60Payload = OutboundPrivacyPayload(
+            tripId: "over_sixty_check",
+            userConfirmedAudit: false,
+            editorialGoal: nil,
+            narrativeAnchor: nil,
+            narrativeStyle: .editorialClassic,
+            frames: over60Frames
+        )
+        let (_, over60Report) = PrivacyFirewall.encodeAndInspectOutboundPayload(over60Payload)
+        XCTAssertTrue(over60Report.isFrameCountOutOfRangeViolation)
+        XCTAssertFalse(over60Report.hasContentPrivacyViolation)
+
+        let over60Seal = FolioPrivacySealPresentation.resolve(
+            report: over60Report,
+            outboundState: .localPreflight,
+            hasPendingRemotePrompt: false,
+            isRemoteServerConfigured: false,
+            eligibleFrameCount: 65,
+            totalFrameCount: 65
+        )
+        XCTAssertEqual(over60Seal.signalTone, .verifiedOffline)
+        XCTAssertEqual(over60Seal.footerModeLabel, "纯离线暗房")
+        XCTAssertTrue(over60Seal.liveStatusNote?.contains("65") == true)
+        XCTAssertFalse(over60Seal.liveStatusNote?.contains("敏感") == true)
+
+        // 4. Real sensitive-field violation (phone number in narrativeAnchor): real preflight MUST block!
+        let piiPayload = OutboundPrivacyPayload(
+            tripId: "pii_block_check",
+            userConfirmedAudit: false,
+            editorialGoal: nil,
+            narrativeAnchor: "联系 13800138000",
+            narrativeStyle: .editorialClassic,
+            frames: normalFrames
+        )
+        let (_, piiReport) = PrivacyFirewall.encodeAndInspectOutboundPayload(piiPayload)
+        XCTAssertTrue(piiReport.hasContentPrivacyViolation, "Real PII in narrativeAnchor must trigger contentPrivacyViolations")
+        let blockedSeal = FolioPrivacySealPresentation.resolve(
+            report: piiReport,
+            outboundState: .localPreflight,
+            hasPendingRemotePrompt: false,
+            isRemoteServerConfigured: false,
+            eligibleFrameCount: normalFrames.count,
+            totalFrameCount: normalFrames.count
+        )
+        XCTAssertEqual(blockedSeal.signalTone, .blocked)
+        XCTAssertTrue(blockedSeal.liveStatusNote?.contains("敏感") == true)
+
+        // 5. Remote unconfirmed timeout: MUST honestly report unconfirmed delivery, NEVER claim offline or disconnected!
+        let timeoutSeal = FolioPrivacySealPresentation.resolve(
+            report: normalReport,
+            outboundState: .unconfirmedTimeout(host: "192.168.1.8:8787", reason: "The request timed out."),
+            hasPendingRemotePrompt: false,
+            isRemoteServerConfigured: true,
+            eligibleFrameCount: normalFrames.count,
+            totalFrameCount: normalFrames.count
+        )
+        XCTAssertEqual(timeoutSeal.signalTone, .pendingRemote)
+        XCTAssertTrue(timeoutSeal.signalLabel.contains("请求未确认"))
+        XCTAssertTrue(timeoutSeal.liveStatusNote?.contains("未收到响应，无法确认送达") == true)
+        XCTAssertFalse(timeoutSeal.signalLabel.contains("纯离线"))
+        XCTAssertFalse(timeoutSeal.liveStatusNote?.contains("未连通") == true)
+        XCTAssertFalse(timeoutSeal.footerModeLabel.contains("纯离线"))
+        XCTAssertEqual(timeoutSeal.pillars.first?.title, "原图零上传")
+        XCTAssertEqual(timeoutSeal.pillars.first?.caption, "仅发脱敏摘要")
+
+        // 6. Remote server confirmed: header, pillar caption, and footer all honestly reflect sent sanitized summary
+        let sentSeal = FolioPrivacySealPresentation.resolve(
+            report: normalReport,
+            outboundState: .serverConfirmed(host: "192.168.1.8:8787", sentBytes: 1840, frameCount: 6, at: Date()),
+            hasPendingRemotePrompt: false,
+            isRemoteServerConfigured: true,
+            eligibleFrameCount: normalFrames.count,
+            totalFrameCount: normalFrames.count
+        )
+        XCTAssertTrue(sentSeal.signalLabel.contains("已发脱敏摘要"))
+        XCTAssertFalse(sentSeal.signalLabel.contains("纯离线"))
+        XCTAssertFalse(sentSeal.footerModeLabel.contains("纯离线"))
+        XCTAssertTrue(sentSeal.footerModeLabel.contains("已发脱敏摘要"))
+        XCTAssertEqual(sentSeal.pillars.first?.caption, "仅发脱敏摘要")
+
+        // 7. Consent digest preview parity: confirmedOverride: true matches SurfaceStore.grantSessionConsent wireDigest
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fz-privacy-consent-parity-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        let store = SurfaceStore(
+            storageURL: tempURL,
+            autoLoadBuiltInIfEmpty: true,
+            startWithEmptyLandingWhenNoUserProject: false
+        )
+        let prompt = "留白更舒展"
+        let confirmedPayload = store.buildOutboundPrivacyPayload(editorialGoal: prompt, confirmedOverride: true)
+        let (previewWireData, previewReport) = PrivacyFirewall.encodeAndInspectOutboundPayload(confirmedPayload)
+        XCTAssertTrue(previewReport.isAllowed)
+        let previewDigest = PrivacyFirewall.computeConsentDigest(
+            host: store.normalizedServerHost,
+            actionId: "curate_stream",
+            wireData: try XCTUnwrap(previewWireData)
+        )
+        let granted = try XCTUnwrap(store.grantSessionConsent(editorialGoal: prompt, actionId: "curate_stream"))
+        XCTAssertEqual(granted.wireDigest, previewDigest, "Sheet preview digest must match granted ConsentGrant digest byte-for-byte")
     }
 
     func testConsumerSheetsDeJargonedAndPrivacyBackupDisclosurePreserved() throws {
