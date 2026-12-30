@@ -458,7 +458,7 @@ public struct DarkroomGradingDeckView: View {
                     .position(x: imageRect.midX, y: imageRect.midY)
                     .clipped()
                     .contentShape(Rectangle())
-                    .gesture(isDraggingDial ? nil : longPressCompare)
+                    .gesture((isDraggingDial || showSplit) ? nil : longPressCompare)
 
                     // Labels pinned to imageRect top corners
                     if isShowingOriginal {
@@ -515,49 +515,51 @@ public struct DarkroomGradingDeckView: View {
                         .position(x: lineX, y: imageRect.midY)
                         .allowsHitTesting(false)
 
-                        ZStack {
-                            Color.clear
-                                .frame(width: 48, height: imageRect.height)
+                        Circle()
+                            .fill(Color.black.opacity(0.72))
+                            .frame(width: 30, height: 30)
+                            .overlay(Circle().stroke(Color.white, lineWidth: 1.25))
+                            .overlay {
+                                Image(systemName: "arrow.left.and.arrow.right")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(Color.white)
+                            }
+                            .position(x: clampedHandleX, y: imageRect.midY)
+                            .allowsHitTesting(false)
 
-                            Circle()
-                                .fill(Color.black.opacity(0.72))
-                                .frame(width: 30, height: 30)
-                                .overlay(Circle().stroke(Color.white, lineWidth: 1.25))
-                                .overlay {
-                                    Image(systemName: "arrow.left.and.right")
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundStyle(Color.white)
+                        // P0-3: Full-canvas horizontal drag surface for split curtain (vertical drags yield to pull-down dismiss)
+                        FolioHorizontalSplitPanView(
+                            isEnabled: showSplit && !isDraggingDial,
+                            canvasWidth: max(1, imageRect.width),
+                            onBeginDrag: {
+                                splitDragStartFraction = splitFraction
+                                crossedSplitCenter = abs(splitFraction - 0.5) < 0.015
+                            },
+                            onDeltaXChanged: { dx in
+                                guard imageRect.width > 1 else { return }
+                                let base = splitDragStartFraction ?? splitFraction
+                                let next = max(0.0, min(1.0, base + dx / imageRect.width))
+                                var transaction = Transaction()
+                                transaction.disablesAnimations = true
+                                withTransaction(transaction) {
+                                    splitFraction = next
                                 }
-                        }
-                        .position(x: clampedHandleX, y: imageRect.midY)
-                        .contentShape(Rectangle())
-                        .highPriorityGesture(
-                            DragGesture(minimumDistance: 0, coordinateSpace: .named("darkroom_viewport"))
-                                .onChanged { value in
-                                    guard imageRect.width > 1 else { return }
-                                    if splitDragStartFraction == nil {
-                                        splitDragStartFraction = splitFraction
-                                        crossedSplitCenter = abs(splitFraction - 0.5) < 0.015
-                                    }
-                                    let base = splitDragStartFraction ?? splitFraction
-                                    let next = max(0.0, min(1.0, base + value.translation.width / imageRect.width))
-                                    var transaction = Transaction()
-                                    transaction.disablesAnimations = true
-                                    withTransaction(transaction) {
-                                        splitFraction = next
-                                    }
-                                    let nowNearCenter = abs(next - 0.5) < 0.015
-                                    if nowNearCenter && !crossedSplitCenter {
-                                        FolioHaptics.trigger(.detent)
-                                        crossedSplitCenter = true
-                                    } else if !nowNearCenter {
-                                        crossedSplitCenter = false
-                                    }
+                                let nowNearCenter = abs(next - 0.5) < 0.015
+                                if nowNearCenter && !crossedSplitCenter {
+                                    FolioHaptics.trigger(.detent)
+                                    crossedSplitCenter = true
+                                } else if !nowNearCenter {
+                                    crossedSplitCenter = false
                                 }
-                                .onEnded { _ in
-                                    splitDragStartFraction = nil
-                                }
+                            },
+                            onEndDrag: {
+                                splitDragStartFraction = nil
+                            }
                         )
+                        .frame(width: imageRect.width, height: imageRect.height)
+                        .position(x: imageRect.midX, y: imageRect.midY)
+                        .accessibilityElement()
+                        .accessibilityIdentifier("darkroom_full_canvas_split_pan")
                         .accessibilityLabel("前后对比分屏滑块")
                         .accessibilityValue("\(Int((splitFraction * 100).rounded()))% 原图")
                         .accessibilityAdjustableAction { direction in
@@ -898,6 +900,9 @@ public struct DarkroomGradingDeckView: View {
                 isDraggingDial = false
                 schedulePreviewRender(tier: .display)
                 recomputeDebouncedPlan(immediate: false)
+            },
+            onDoubleTapReset: {
+                resetCurrentChannel()
             }
         )
     }

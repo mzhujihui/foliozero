@@ -1,10 +1,26 @@
 import SwiftUI
 
+/// Pure step & double-tap reset / boundary haptic policy for `VernierRuler` (platform-independent for unit testing).
+public enum VernierRulerPolicy {
+    /// Computes the double-tap reset target for the film concentration ruler (`defaultPct <-> 0`).
+    public static func filmDoubleTapTargetPercent(currentPercent: Int, defaultPercent: Int) -> Int {
+        let clampedDefault = min(100, max(1, defaultPercent))
+        return currentPercent == clampedDefault ? 0 : clampedDefault
+    }
+
+    /// Evaluates whether a raw continuous ruler position hits either bound and returns `-1` (min), `+1` (max), or `nil`.
+    public static func boundaryEdge(rawStep: Double, minStep: Int, maxStep: Int) -> Int? {
+        if rawStep <= Double(minStep) + 0.001 { return -1 }
+        if rawStep >= Double(maxStep) - 0.001 { return 1 }
+        return nil
+    }
+}
+
 #if canImport(UIKit)
 import UIKit
 
 /// Shared precision physical-step Vernier Ruler with fixed center Developing Copper needle,
-/// faded edges, CoreHaptics ratchet feedback, and VoiceOver adjustable support.
+/// faded edges, CoreHaptics ratchet feedback, double-tap reset, boundary light detent, and VoiceOver adjustable support.
 /// Reused by both the main-screen Film Concentration dial (`0–100`) and full-screen Darkroom fine-tuning.
 public struct VernierRuler: View {
     public let minStep: Int
@@ -23,6 +39,7 @@ public struct VernierRuler: View {
     public let onDragStart: (() -> Void)?
     public let onStepChange: (Int) -> Void
     public let onDragEnd: (Int) -> Void
+    public let onDoubleTapReset: (() -> Void)?
 
     public enum TintMode: Equatable, Sendable {
         case monochrome
@@ -34,6 +51,7 @@ public struct VernierRuler: View {
     @State private var liveVisualStepFloat: Double?
     @State private var isZeroSnapped: Bool = false
     @State private var lastEmittedStep: Int?
+    @State private var latchedBoundaryEdge: Int?
 
     public init(
         minStep: Int,
@@ -51,7 +69,8 @@ public struct VernierRuler: View {
         haptics: FolioRatchetHapticsEngine = .shared,
         onDragStart: (() -> Void)? = nil,
         onStepChange: @escaping (Int) -> Void,
-        onDragEnd: @escaping (Int) -> Void
+        onDragEnd: @escaping (Int) -> Void,
+        onDoubleTapReset: (() -> Void)? = nil
     ) {
         self.minStep = minStep
         self.maxStep = maxStep
@@ -69,6 +88,7 @@ public struct VernierRuler: View {
         self.onDragStart = onDragStart
         self.onStepChange = onStepChange
         self.onDragEnd = onDragEnd
+        self.onDoubleTapReset = onDoubleTapReset
     }
 
     public var body: some View {
@@ -140,6 +160,13 @@ public struct VernierRuler: View {
                     .frame(width: 2, height: 30)
             }
             .contentShape(Rectangle())
+            .onTapGesture(count: 2) {
+                guard let onDoubleTapReset, dragStartStepFloat == nil else { return }
+                haptics.fireImmediate(isZero: true, isMajor: false)
+                liveVisualStepFloat = nil
+                latchedBoundaryEdge = nil
+                onDoubleTapReset()
+            }
             .gesture(
                 DragGesture(minimumDistance: 2)
                     .onChanged { value in
@@ -152,6 +179,11 @@ public struct VernierRuler: View {
                             isZeroSnapped = isBipolar && abs(startFloat) < 0.001
                             let initialDiscrete = Int(startFloat.rounded())
                             lastEmittedStep = initialDiscrete
+                            latchedBoundaryEdge = VernierRulerPolicy.boundaryEdge(
+                                rawStep: startFloat,
+                                minStep: minStep,
+                                maxStep: maxStep
+                            )
                             haptics.beginDrag(atStep: initialDiscrete)
                             onDragStart?()
                         }
@@ -162,6 +194,16 @@ public struct VernierRuler: View {
 
                         if rawQ < minS || rawQ > maxS {
                             dragStartStepFloat = clampedQ + Double(value.translation.width / pitch)
+                        }
+
+                        // Subtle boundary detent when reaching either physical end stop (fires once per contact)
+                        if let edge = VernierRulerPolicy.boundaryEdge(rawStep: rawQ, minStep: minStep, maxStep: maxStep) {
+                            if latchedBoundaryEdge != edge {
+                                latchedBoundaryEdge = edge
+                                FolioHaptics.trigger(.detent)
+                            }
+                        } else if rawQ > minS + 0.5 && rawQ < maxS - 0.5 {
+                            latchedBoundaryEdge = nil
                         }
 
                         let effectiveQ: Double
@@ -199,6 +241,7 @@ public struct VernierRuler: View {
                         let finalStep = lastEmittedStep ?? min(maxStep, max(minStep, Int(currentStep.rounded())))
                         dragStartStepFloat = nil
                         lastEmittedStep = nil
+                        latchedBoundaryEdge = nil
                         haptics.endDrag()
                         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.11)) {
                             liveVisualStepFloat = nil

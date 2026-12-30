@@ -108,6 +108,8 @@ extension FolioZeroRootView {
                                 isFramingPhoto: $isFramingSelectedPhoto,
                                 highlightedTextTarget: highlightedTextTarget,
                                 isComparingOriginal: isComparingOriginal,
+                                isFilmDialActive: activeDialTab == .film,
+                                liveFilmBlendIntensity: liveFilmBlendIntensity,
                                 suppressAmbientGlow: activeDialTab == .film,
                                 isDialExpanded: activeDialTab != nil || selectedAssetToken != nil || inlineTextSlot != nil,
                                 shutterBounce: exportShutterBounce,
@@ -154,6 +156,8 @@ extension FolioZeroRootView {
                                 flipPreviewRequestToken: $flipPreviewRequestToken,
                                 jumpToPageRequest: $jumpToDeckPageRequest,
                                 isComparingOriginal: isComparingOriginal,
+                                isFilmDialActive: activeDialTab == .film,
+                                liveFilmBlendIntensity: liveFilmBlendIntensity,
                                 suppressAmbientGlow: activeDialTab == .film,
                                 leftEdgeExclusionWidth: leftEdgeStripWidth,
                                 isInlineTextActive: inlineTextSlot != nil,
@@ -468,6 +472,12 @@ extension FolioZeroRootView {
                             },
                             onShowToast: { msg in
                                 presentToast(msg)
+                            },
+                            onLiveFilmIntensityChange: { intensity in
+                                liveFilmBlendIntensity = intensity
+                            },
+                            onOriginalComparePressingChanged: { pressing in
+                                isComparingOriginal = pressing
                             }
                         )
                     }
@@ -1565,50 +1575,87 @@ extension FolioZeroRootView {
         .background(palette.canvas.ignoresSafeArea())
     }
 
-    // MARK: - Busy Overlay
+    // MARK: - P0-2 Non-Blocking Bottom Developing Progress Micro-Rail (Eliminates 38% Fullscreen Black Blocker)
 
-    var busyOverlay: some View {
-        ZStack {
-            Color.black.opacity(0.38).ignoresSafeArea()
-            VStack(spacing: 12) {
-                FolioDarkroomDevelopingIndicator(color: palette.studioCopperInk, style: .standard)
-                Text(
-                    isSavingExport
-                        ? exportProgressMessage
-                        : (store.busyMessage ?? "正在挑出最清楚的几张…")
-                )
-                .font(FolioType.label)
-                .foregroundStyle(palette.studioPrimaryInk)
-                .multilineTextAlignment(.center)
+    func nonBlockingExportProgressRail(metrics: FolioMetrics) -> some View {
+        let studio = DarkroomPalette(isDark: true)
+        let message = isSavingExport
+            ? exportProgressMessage
+            : (store.busyMessage ?? "正在挑出最清楚的几张…")
+        let progressFrac = isSavingExport ? exportProgressFraction : nil
 
-                if isSavingExport {
-                    Button("取消") {
-                        cancelOngoingExport(showToast: true)
+        return VStack {
+            Spacer(minLength: 0)
+
+            VStack(spacing: 0) {
+                // Top 2pt real-time copper linear progress hairline
+                GeometryReader { barGeo in
+                    ZStack(alignment: .leading) {
+                        Rectangle()
+                            .fill(studio.studioCopperInk.opacity(0.20))
+                        let fillFrac: CGFloat = {
+                            if let p = progressFrac {
+                                return CGFloat(min(1.0, max(0.06, p)))
+                            }
+                            return 0.36
+                        }()
+                        Rectangle()
+                            .fill(studio.studioCopperInk)
+                            .frame(width: max(18, barGeo.size.width * fillFrac))
+                            .animation(reduceMotion ? .none : .easeOut(duration: 0.16), value: progressFrac)
                     }
-                    .font(FolioType.labelSemibold)
-                    .foregroundStyle(palette.studioCopperInk)
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 34)
-                    .accessibilityIdentifier("busy_overlay_cancel_export_button")
-                } else if store.isBusy {
-                    Button("取消") {
-                        cancelAllOngoingImports()
-                    }
-                    .font(FolioType.labelSemibold)
-                    .foregroundStyle(palette.studioCopperInk)
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 34)
                 }
+                .frame(height: 2)
+
+                HStack(spacing: 10) {
+                    FolioDarkroomDevelopingIndicator(color: studio.studioCopperInk, style: .compact)
+
+                    Text(message)
+                        .font(FolioType.mono)
+                        .monospacedDigit()
+                        .foregroundStyle(studio.studioPrimaryInk)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 6)
+
+                    if isSavingExport {
+                        Button("取消") {
+                            cancelOngoingExport(showToast: true)
+                        }
+                        .font(FolioType.labelSemibold)
+                        .foregroundStyle(studio.studioCopperInk)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 32)
+                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("busy_overlay_cancel_export_button")
+                    } else if store.isBusy {
+                        Button("取消") {
+                            cancelAllOngoingImports()
+                        }
+                        .font(FolioType.labelSemibold)
+                        .foregroundStyle(studio.studioCopperInk)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 32)
+                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 18)
-            .background(palette.studioOverlaySurface)
+            .background(studio.studioOverlaySurface.opacity(0.96))
             .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
                     .stroke(Color.white.opacity(0.14), lineWidth: 0.75)
             )
+            .shadow(color: Color.black.opacity(0.32), radius: 12, x: 0, y: 4)
+            .padding(.horizontal, metrics.horizontalMargin)
+            .padding(.bottom, activeDialTab != nil ? 86 : 74)
         }
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .accessibilityIdentifier("non_blocking_export_progress_rail")
     }
 }
 #endif

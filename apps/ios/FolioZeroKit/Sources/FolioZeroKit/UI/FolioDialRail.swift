@@ -64,6 +64,55 @@ public struct FolioExportCaptionPresentation: Equatable, Sendable {
     }
 }
 
+/// Pure presentation contract for P0-2 Export HUD & Permanent 4-Endpoint Export Panel (platform-independent for unit tests).
+public struct FolioExportPanelPresentation: Equatable, Sendable {
+    /// Minimum delay before showing the bottom non-blocking copper progress rail so <=200ms quick saves never flash.
+    public static let fastSaveSuppressionDelayNanoseconds: UInt64 = 200_000_000
+
+    public let showsFailureFallback: Bool
+    public let showsReadOnlyDemoCTA: Bool
+    public let showsInlineSavedReceipt: Bool
+    /// Always true for normal user sessions (even after saving to Photos!), ensuring Reveal Video / Spread / Per-Page / A5 PDF never vanish.
+    public let showsAllExportEndpoints: Bool
+
+    public static func resolve(
+        hasFailure: Bool,
+        showExportFeedback: Bool,
+        hasSavedCurrentExport: Bool,
+        isReadOnlyDemo: Bool
+    ) -> FolioExportPanelPresentation {
+        if hasFailure {
+            return FolioExportPanelPresentation(
+                showsFailureFallback: true,
+                showsReadOnlyDemoCTA: false,
+                showsInlineSavedReceipt: false,
+                showsAllExportEndpoints: false
+            )
+        }
+        if isReadOnlyDemo {
+            return FolioExportPanelPresentation(
+                showsFailureFallback: false,
+                showsReadOnlyDemoCTA: true,
+                showsInlineSavedReceipt: false,
+                showsAllExportEndpoints: false
+            )
+        }
+        return FolioExportPanelPresentation(
+            showsFailureFallback: false,
+            showsReadOnlyDemoCTA: false,
+            showsInlineSavedReceipt: showExportFeedback && hasSavedCurrentExport,
+            showsAllExportEndpoints: true
+        )
+    }
+
+    public static func shouldShowNonBlockingExportRail(
+        isSavingExport: Bool,
+        delayElapsed: Bool
+    ) -> Bool {
+        isSavingExport && delayElapsed
+    }
+}
+
 #if canImport(UIKit)
 import UIKit
 
@@ -192,6 +241,8 @@ public struct FolioDialRail: View {
     public let onOpenSystemSettings: () -> Void
     public let onOpenUnselectedPool: () -> Void
     public let onShowToast: (String) -> Void
+    public let onLiveFilmIntensityChange: ((Double?) -> Void)?
+    public let onOriginalComparePressingChanged: ((Bool) -> Void)?
     public let resolvedMultiPageTotal: Int?
     public let containerWidth: CGFloat
     @Binding public var isShowingPhotoSwapStrip: Bool
@@ -213,6 +264,7 @@ public struct FolioDialRail: View {
     @State private var isCaptionExpanded: Bool = false
     @State private var cachedQuartzDateAvailable: Bool = false
     @State private var cachedQuartzDateKey: String?
+    @State private var isPressingOriginalEye: Bool = false
 
     public init(
         store: SurfaceStore,
@@ -261,7 +313,9 @@ public struct FolioDialRail: View {
         onOpenPrivacy: @escaping () -> Void,
         onOpenSystemSettings: @escaping () -> Void,
         onOpenUnselectedPool: @escaping () -> Void,
-        onShowToast: @escaping (String) -> Void
+        onShowToast: @escaping (String) -> Void,
+        onLiveFilmIntensityChange: ((Double?) -> Void)? = nil,
+        onOriginalComparePressingChanged: ((Bool) -> Void)? = nil
     ) {
         self.store = store
         self.palette = palette
@@ -310,6 +364,8 @@ public struct FolioDialRail: View {
         self.onOpenSystemSettings = onOpenSystemSettings
         self.onOpenUnselectedPool = onOpenUnselectedPool
         self.onShowToast = onShowToast
+        self.onLiveFilmIntensityChange = onLiveFilmIntensityChange
+        self.onOriginalComparePressingChanged = onOriginalComparePressingChanged
     }
 
     private var hairline: CGFloat {
@@ -1023,6 +1079,39 @@ public struct FolioDialRail: View {
                     .accessibilityValue(isDateOn ? "已开启" : "已关闭")
                 }
 
+                if onOriginalComparePressingChanged != nil {
+                    Image(systemName: isPressingOriginalEye ? "eye.fill" : "eye")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(isPressingOriginalEye ? palette.copperAccent : palette.secondaryText)
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onChanged { _ in
+                                    if !isPressingOriginalEye {
+                                        isPressingOriginalEye = true
+                                        onOriginalComparePressingChanged?(true)
+                                    }
+                                }
+                                .onEnded { _ in
+                                    if isPressingOriginalEye {
+                                        isPressingOriginalEye = false
+                                        onOriginalComparePressingChanged?(false)
+                                    }
+                                }
+                        )
+                        .onDisappear {
+                            if isPressingOriginalEye {
+                                isPressingOriginalEye = false
+                                onOriginalComparePressingChanged?(false)
+                            }
+                        }
+                        .accessibilityElement()
+                        .accessibilityLabel("按住对比原图")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityIdentifier("dial_film_compare_original_eye")
+                }
+
                 Button {
                     flushPendingFilmIntensityIfNeeded()
                     if let target = heroReferenceToken {
@@ -1114,6 +1203,7 @@ public struct FolioDialRail: View {
             }
 
             // Row 3: Shared Physical VernierRuler for Film Concentration (0–100)
+            // P0-3: Zero-latency GPU alpha blend during drag + single precise commit on release + double-tap reset
             VernierRuler(
                 minStep: 0,
                 maxStep: 100,
@@ -1125,15 +1215,27 @@ public struct FolioDialRail: View {
                 needleColor: palette.copperAccent,
                 accessibilityLabelText: "胶片浓度刻度尺",
                 accessibilityValueText: "\(displayedFilmStrengthPercent)%",
+                onDragStart: {
+                    let targetTrip = store.snapshot.tripId
+                    let currentPct = displayedFilmStrengthPercent
+                    liveFilmStrengthPercent = currentPct
+                    liveFilmTargetTripId = targetTrip
+                    filmCommitDebounceTask?.cancel()
+                    onLiveFilmIntensityChange?(Double(currentPct) / 100.0)
+                },
                 onStepChange: { step in
                     let targetTrip = store.snapshot.tripId
                     liveFilmStrengthPercent = step
                     liveFilmTargetTripId = targetTrip
                     filmCommitDebounceTask?.cancel()
-                    filmCommitDebounceTask = Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 110_000_000)
-                        guard !Task.isCancelled, self.store.snapshot.tripId == targetTrip else { return }
-                        store.setFilmIntensityScale(Double(step) / 100.0)
+                    if let onLiveFilmIntensityChange {
+                        onLiveFilmIntensityChange(Double(step) / 100.0)
+                    } else {
+                        filmCommitDebounceTask = Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 110_000_000)
+                            guard !Task.isCancelled, self.store.snapshot.tripId == targetTrip else { return }
+                            store.setFilmIntensityScale(Double(step) / 100.0)
+                        }
                     }
                 },
                 onDragEnd: { finalStep in
@@ -1144,6 +1246,19 @@ public struct FolioDialRail: View {
                     if store.snapshot.tripId == targetTrip {
                         store.setFilmIntensityScale(Double(finalStep) / 100.0)
                     }
+                    onLiveFilmIntensityChange?(nil)
+                },
+                onDoubleTapReset: {
+                    let defaultPct = Int((activeStylePack.defaultLutIntensity * 100.0).rounded())
+                    let targetPct = VernierRulerPolicy.filmDoubleTapTargetPercent(
+                        currentPercent: displayedFilmStrengthPercent,
+                        defaultPercent: defaultPct
+                    )
+                    filmCommitDebounceTask?.cancel()
+                    liveFilmStrengthPercent = nil
+                    liveFilmTargetTripId = nil
+                    onLiveFilmIntensityChange?(nil)
+                    store.setFilmIntensityScale(Double(targetPct) / 100.0)
                 }
             )
             .frame(height: 38)
@@ -1531,10 +1646,16 @@ public struct FolioDialRail: View {
             || store.exportFailureMessage != nil
         let bundle = (store.pendingShareBundle?.binding == store.currentExportBindingKey) ? store.pendingShareBundle : nil
         let savedRecord = hasSavedCurrentExport ? store.lastSavedExport : nil
+        let exportPresentation = FolioExportPanelPresentation.resolve(
+            hasFailure: hasFailure,
+            showExportFeedback: showExportFeedback,
+            hasSavedCurrentExport: hasSavedCurrentExport,
+            isReadOnlyDemo: store.isReadOnlyDemoSession
+        )
 
         return VStack(alignment: .leading, spacing: 10) {
-            // Row 1: Failure fallback OR Verified Saved state OR Clear Save (actual count & unit) + Direct Share
-            if hasFailure {
+            // Row 1: Failure fallback OR Demo CTA OR Permanent 4-Endpoint Export Panel (with inline emerald receipt banner on save!)
+            if exportPresentation.showsFailureFallback {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .top, spacing: 7) {
                         Image(systemName: "exclamationmark.triangle.fill")
@@ -1606,45 +1727,7 @@ public struct FolioDialRail: View {
                         }
                     }
                 }
-            } else if showExportFeedback && hasSavedCurrentExport, let savedCount = bundle?.itemCount ?? savedRecord?.savedCount {
-                let unit = bundle?.unitLabel ?? exportUnitLabel
-                HStack(spacing: 8) {
-                    Button {
-                        onOpenShareSheet()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 14, weight: .semibold))
-                            Text("已存 \(savedCount) \(unit) · 分享")
-                                .font(FolioType.bodySemibold)
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                        .background(palette.emeraldFill)
-                        .foregroundStyle(palette.emeraldText)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(palette.emeraldStroke, lineWidth: 1.0)
-                        )
-                    }
-                    .buttonStyle(.plain)
-
-                    Button("再存一份") {
-                        onTriggerRepeatSave()
-                    }
-                    .font(FolioType.labelSemibold)
-                    .foregroundStyle(palette.secondaryText)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 48)
-                    .background(palette.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(palette.border, lineWidth: hairline)
-                    )
-                }
-            } else if store.isReadOnlyDemoSession {
+            } else if exportPresentation.showsReadOnlyDemoCTA {
                 Button {
                     onTriggerSaveAndShare()
                 } label: {
@@ -1664,11 +1747,58 @@ public struct FolioDialRail: View {
                 .disabled(isSavingExport)
                 .accessibilityIdentifier("dial_export_save_share_button")
             } else {
-                // V1 Wave 2 Visual Hierarchy Reorder:
-                // 1) Full-width Hero Card: 5.8s Reveal Unboxing Reel (+ quiet paper audio & micro-stamp toggles)
-                // 2) Twin High-Frequency Cards: WeChat Spread + Xiaohongshu Per-Page Save
-                // 3) Subtle Single-Line Folded Row: More Export -> A5 Print PDF (300dpi Bleed)
+                // P0-2: Permanent 4-endpoint export layout — saving to Photos slides an inline emerald receipt
+                // above the endpoints and NEVER collapses or hides the 5.8s Reveal Video / Spread / Per-Page / A5 PDF buttons!
                 VStack(alignment: .leading, spacing: 8) {
+                    if exportPresentation.showsInlineSavedReceipt,
+                       let savedCount = bundle?.itemCount ?? savedRecord?.savedCount
+                    {
+                        let unit = bundle?.unitLabel ?? exportUnitLabel
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(palette.emeraldText)
+                            Text("已存 \(savedCount) \(unit)到相册")
+                                .font(FolioType.labelSemibold)
+                                .monospacedDigit()
+                                .foregroundStyle(palette.emeraldText)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Button("分享") {
+                                onOpenShareSheet()
+                            }
+                            .font(FolioType.micro)
+                            .foregroundStyle(palette.emeraldText)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 28)
+                            .background(palette.surface.opacity(palette.isDark ? 0.45 : 0.85))
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(palette.emeraldStroke, lineWidth: hairline))
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("dial_export_receipt_share_button")
+
+                            Button("再存一份") {
+                                onTriggerRepeatSave()
+                            }
+                            .font(FolioType.micro)
+                            .foregroundStyle(palette.secondaryText)
+                            .padding(.horizontal, 8)
+                            .frame(minHeight: 28)
+                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("dial_export_receipt_repeat_save_button")
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(palette.emeraldFill)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(palette.emeraldStroke, lineWidth: 1.0)
+                        )
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .accessibilityIdentifier("dial_export_saved_receipt_bar")
+                    }
                     if let videoURL = readyRevealVideoURL,
                        FileManager.default.fileExists(atPath: videoURL.path)
                     {
@@ -2222,53 +2352,38 @@ public struct FolioDialRail: View {
     }
 
     private func framingControlPanel(token: String, framing: ArtboardPhotoFramingOverride) -> some View {
-        let statusHint: String = {
-            switch framing.mode {
-            case .auto: return "自动护脸裁切 · 铜框内单指拖动可改焦点"
-            case .fitWhole: return "已保全图不裁切 · 拖动画面可切回自定焦点"
-            case .customFocus: return "已自定焦点 · 点「自动」一键归位"
+        // P1-3: Zero redundant instructional prose — restrained 3-pill darkroom framing console only.
+        HStack(spacing: 10) {
+            framingModeCapsule(
+                title: "自动",
+                isSelected: framing.mode == .auto,
+                identifier: "framing_pill_auto"
+            ) {
+                store.setPhotoFraming(.auto, forAssetToken: token)
             }
-        }()
 
-        return VStack(alignment: .leading, spacing: 10) {
-            Text(statusHint)
-                .font(FolioType.micro)
-                .foregroundStyle(palette.secondaryText)
-                .lineLimit(1)
-                .padding(.horizontal, 2)
-
-            HStack(spacing: 10) {
-                framingModeCapsule(
-                    title: "自动",
-                    isSelected: framing.mode == .auto,
-                    identifier: "framing_pill_auto"
-                ) {
-                    store.setPhotoFraming(.auto, forAssetToken: token)
-                }
-
-                framingModeCapsule(
-                    title: "保全图",
-                    isSelected: framing.mode == .fitWhole,
-                    identifier: "framing_pill_fit_whole"
-                ) {
-                    store.setPhotoFraming(.fitWhole, forAssetToken: token)
-                }
-
-                Button {
-                    withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
-                        isFramingPhoto = false
-                    }
-                } label: {
-                    Text("完成")
-                        .font(FolioType.labelSemibold)
-                        .foregroundStyle(palette.primaryButtonFg)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(palette.primaryButtonBg)
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("framing_pill_done")
+            framingModeCapsule(
+                title: "保全图",
+                isSelected: framing.mode == .fitWhole,
+                identifier: "framing_pill_fit_whole"
+            ) {
+                store.setPhotoFraming(.fitWhole, forAssetToken: token)
             }
+
+            Button {
+                withAnimation(reduceMotion ? .none : .easeOut(duration: 0.16)) {
+                    isFramingPhoto = false
+                }
+            } label: {
+                Text("完成")
+                    .font(FolioType.labelSemibold)
+                    .foregroundStyle(palette.primaryButtonFg)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(palette.primaryButtonBg)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("framing_pill_done")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

@@ -236,6 +236,8 @@ public struct EditorialCarouselView: View {
     @Binding public var flipPreviewRequestToken: UUID?
     @Binding public var jumpToPageRequest: Int?
     public let isComparingOriginal: Bool
+    public let isFilmDialActive: Bool
+    public let liveFilmBlendIntensity: Double?
     public let suppressAmbientGlow: Bool
     public let leftEdgeExclusionWidth: CGFloat
     public let isInlineTextActive: Bool
@@ -275,6 +277,16 @@ public struct EditorialCarouselView: View {
     @State private var packCoverThumbs: [FolioStylePack: UIImage] = [:]
     @State private var strictPackCoverThumbs: Set<FolioStylePack> = []
     @State private var packCoverThumbsSig: String?
+    // P0-3: Zero-latency GPU alpha-blend pair for active multi-page deck slide while dragging film VernierRuler
+    @State private var deckFilmBlendKey: String? = nil
+    @State private var deckFilmBlendZeroImage: UIImage? = nil
+    @State private var deckFilmBlendFullImage: UIImage? = nil
+    @State private var deckFilmBlendTask: Task<Void, Never>? = nil
+    @State private var deckFilmBlendHoldIntensity: Double? = nil
+    // P1-3: Immediate breathing copper border feedback on Contact Sheet cover when pinning hero
+    @State private var isHeroPinReorderingFeedback: Bool = false
+    @State private var heroPinBreathingHigh: Bool = false
+    @State private var heroPinFallbackResetTask: Task<Void, Never>? = nil
 
     public init(
         store: SurfaceStore,
@@ -288,6 +300,8 @@ public struct EditorialCarouselView: View {
         flipPreviewRequestToken: Binding<UUID?> = .constant(nil),
         jumpToPageRequest: Binding<Int?> = .constant(nil),
         isComparingOriginal: Bool = false,
+        isFilmDialActive: Bool = false,
+        liveFilmBlendIntensity: Double? = nil,
         suppressAmbientGlow: Bool = false,
         leftEdgeExclusionWidth: CGFloat = 28,
         isInlineTextActive: Bool = false,
@@ -315,6 +329,8 @@ public struct EditorialCarouselView: View {
         _flipPreviewRequestToken = flipPreviewRequestToken
         _jumpToPageRequest = jumpToPageRequest
         self.isComparingOriginal = isComparingOriginal
+        self.isFilmDialActive = isFilmDialActive
+        self.liveFilmBlendIntensity = liveFilmBlendIntensity
         self.suppressAmbientGlow = suppressAmbientGlow
         self.leftEdgeExclusionWidth = leftEdgeExclusionWidth
         self.isInlineTextActive = isInlineTextActive
@@ -608,6 +624,86 @@ public struct EditorialCarouselView: View {
         onFlipEntryStateChanged?(currentFlipEntryState)
     }
 
+    // MARK: - P0-3 Multi-Page Active Slide 0ms GPU Film Blend & P1-3 Hero Pin Immediate Feedback
+
+    private func triggerHeroPinImmediateFeedback() {
+        heroPinFallbackResetTask?.cancel()
+        isHeroPinReorderingFeedback = true
+        if !reduceMotion {
+            heroPinBreathingHigh = false
+            withAnimation(.easeInOut(duration: 0.45).repeatForever(autoreverses: true)) {
+                heroPinBreathingHigh = true
+            }
+        }
+        // Safety fallback so breathing always converges even if store mutation yields identical layout with no background refresh.
+        heroPinFallbackResetTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard !Task.isCancelled else { return }
+            if !self.deckStageCache.buffer.isRefreshingInBackground {
+                withAnimation(self.reduceMotion ? .none : FolioMotion.snap) {
+                    self.isHeroPinReorderingFeedback = false
+                    self.heroPinBreathingHigh = false
+                }
+            }
+        }
+    }
+
+    private func deckFilmBlendAnchorKey(forPageIndex pageIndex: Int) -> String {
+        let draft = store.snapshot.resolvedArtboardDraft()
+        let lutPart = draft.filmLUTOverride?.rawValue ?? ""
+        let packPart = draft.stylePack?.rawValue ?? ""
+        return "\(store.snapshot.tripId)|r\(store.snapshot.projectRevision)|p\(pageIndex)|\(packPart)|\(lutPart)"
+    }
+
+    private func effectiveDeckLiveFilmBlendAlpha(forPageIndex pageIndex: Int) -> Double? {
+        guard deckFilmBlendKey == deckFilmBlendAnchorKey(forPageIndex: pageIndex),
+              deckFilmBlendZeroImage != nil,
+              deckFilmBlendFullImage != nil
+        else { return nil }
+        return liveFilmBlendIntensity ?? deckFilmBlendHoldIntensity
+    }
+
+    private func prepareActiveDeckPageFilmBlendIfNeeded() {
+        guard usesArtboardDeckStage else { return }
+        let pageIdx = min(max(0, activeSlideIndex ?? 0), max(0, curatedDeckOutputs.count - 1))
+        guard curatedDeckOutputs.indices.contains(pageIdx) else { return }
+        let anchorKey = deckFilmBlendAnchorKey(forPageIndex: pageIdx)
+        guard deckFilmBlendKey != anchorKey || deckFilmBlendZeroImage == nil || deckFilmBlendFullImage == nil else {
+            return
+        }
+
+        let baseOutput = curatedDeckOutputs[pageIdx]
+        let baseSnap = store.snapshot
+        let resolvedLUT = store.resolvedEffectiveFilmSetting().filmLUT
+
+        deckFilmBlendTask?.cancel()
+        deckFilmBlendTask = Task.detached(priority: .userInitiated) {
+            func renderWithIntensity(_ intensity: Double) -> CGImage? {
+                var snap = baseSnap
+                var d = snap.resolvedArtboardDraft()
+                d.filmLUTOverride = resolvedLUT
+                d.filmIntensityScale = intensity
+                snap.artboardDraft = d
+                let outputs = RealPhotoArtboardEngine.buildDeckOutputs(from: snap) ?? []
+                let targetOut = outputs.indices.contains(pageIdx) ? outputs[pageIdx] : baseOutput
+                return RealPhotoArtboardEngine.render(output: targetOut, scale: 0.72, strict: false).image
+            }
+
+            guard !Task.isCancelled else { return }
+            guard let zeroCG = renderWithIntensity(0.0), !Task.isCancelled else { return }
+            guard let fullCG = renderWithIntensity(1.0), !Task.isCancelled else { return }
+
+            let zImg = UIImage(cgImage: zeroCG)
+            let fImg = UIImage(cgImage: fullCG)
+            await MainActor.run {
+                guard self.deckFilmBlendAnchorKey(forPageIndex: pageIdx) == anchorKey else { return }
+                self.deckFilmBlendKey = anchorKey
+                self.deckFilmBlendZeroImage = zImg
+                self.deckFilmBlendFullImage = fImg
+            }
+        }
+    }
+
     private func openSeamlessFlipPreview(focusCrossSpread: Bool = false) {
         guard !isInlineTextActive, !isFramingPhoto else { return }
         let identity = FolioOutputIdentity.compute(from: store.snapshot).layoutIdentity
@@ -634,7 +730,11 @@ public struct EditorialCarouselView: View {
             ) else {
                 return
             }
-            activeFlipSnapshot = snap
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                activeFlipSnapshot = snap
+            }
             return
         }
 
@@ -655,7 +755,11 @@ public struct EditorialCarouselView: View {
                   isReadOnlyDemo: isDemo
               )
         else { return }
-        activeFlipSnapshot = legacySnap
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            activeFlipSnapshot = legacySnap
+        }
     }
 
     private func refreshCuratedDeckIfNeeded() {
@@ -1067,13 +1171,61 @@ public struct EditorialCarouselView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if totalPageCount == 0 {
-                VStack(spacing: 10) {
-                    FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
-                    Text("编排中…")
-                        .font(FolioType.mono)
-                        .foregroundStyle(palette.secondaryText)
+                // Seamless handoff from streaming/unseal first-frame into multi-page stage:
+                // Never flash a blank white screen while initial deck pages compose!
+                let seedCG: CGImage? = store.latestImportedPreviewSeed ?? {
+                    guard let firstTok = store.snapshot.userLockedCoverToken
+                        ?? store.snapshot.coverAssetToken
+                        ?? store.snapshot.eligibleFrames.first?.assetToken
+                    else { return nil }
+                    return LocalAssetStore.shared.loadDownsampledCGImage(for: firstTok, tier: .analysis)
+                }()
+                if let seedCG {
+                    let maxW = max(160, availableSize.width - 32)
+                    let maxH = max(160, availableSize.height - (hideFooterIndicator ? 24 : 58))
+                    let cardW = min(maxW, (maxH * 0.75).rounded(.down))
+                    let cardH = (cardW * (4.0 / 3.0)).rounded(.down)
+                    VStack(spacing: 10) {
+                        Spacer(minLength: 0)
+                        ZStack(alignment: .bottom) {
+                            Image(uiImage: UIImage(cgImage: seedCG))
+                                .resizable()
+                                .interpolation(.high)
+                                .aspectRatio(contentMode: .fill)
+                                .frame(width: cardW, height: cardH)
+                                .clipped()
+
+                            HStack(spacing: 8) {
+                                FolioDarkroomDevelopingIndicator(color: palette.studioCopperInk, style: .compact)
+                                Text("正在编排画刊…")
+                                    .font(FolioType.mono)
+                                    .foregroundStyle(palette.studioPrimaryInk)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(palette.studioOverlaySurface.opacity(0.84))
+                            .clipShape(Capsule())
+                            .padding(.bottom, 14)
+                        }
+                        .frame(width: cardW, height: cardH)
+                        .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                .stroke(palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.05), lineWidth: hairline)
+                        )
+                        .shadow(color: Color.black.opacity(palette.isDark ? 0.46 : 0.14), radius: 14, x: 0, y: 8)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    VStack(spacing: 10) {
+                        FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
+                        Text("编排中…")
+                            .font(FolioType.mono)
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if showContactSheet {
                 contactSheetGridView
                     .transition(.opacity)
@@ -1155,6 +1307,45 @@ public struct EditorialCarouselView: View {
             deckStageCache.buffer.cancelInFlightKeepingCommitted()
             artboardCoverTask?.cancel()
             legacyVerifyTask?.cancel()
+            deckFilmBlendTask?.cancel()
+            heroPinFallbackResetTask?.cancel()
+        }
+        .onChange(of: isFilmDialActive) { _, active in
+            if active {
+                prepareActiveDeckPageFilmBlendIfNeeded()
+            } else {
+                deckFilmBlendTask?.cancel()
+                deckFilmBlendHoldIntensity = nil
+            }
+        }
+        .onChange(of: liveFilmBlendIntensity) { oldVal, newVal in
+            if let newVal {
+                deckFilmBlendHoldIntensity = newVal
+                prepareActiveDeckPageFilmBlendIfNeeded()
+            } else if let oldVal {
+                deckFilmBlendHoldIntensity = oldVal
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 480_000_000)
+                    if self.liveFilmBlendIntensity == nil {
+                        self.deckFilmBlendHoldIntensity = nil
+                    }
+                }
+            }
+        }
+        .onChange(of: deckStageCache.buffer.isRefreshingInBackground) { wasRefreshing, isRefreshing in
+            if wasRefreshing && !isRefreshing {
+                if liveFilmBlendIntensity == nil {
+                    deckFilmBlendHoldIntensity = nil
+                }
+                if isHeroPinReorderingFeedback {
+                    FolioHaptics.trigger(.detent)
+                    withAnimation(reduceMotion ? .none : FolioMotion.snap) {
+                        isHeroPinReorderingFeedback = false
+                        heroPinBreathingHigh = false
+                    }
+                    heroPinFallbackResetTask?.cancel()
+                }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .folioZeroArtboardFontsDidUpdate)) { _ in
             ArtboardNativeRenderer.shared.clearCaches()
@@ -1244,13 +1435,18 @@ public struct EditorialCarouselView: View {
                 snapshot: flipSnap,
                 palette: palette,
                 onClose: {
-                    activeFlipSnapshot = nil
+                    var tx = Transaction()
+                    tx.disablesAnimations = true
+                    withTransaction(tx) {
+                        activeFlipSnapshot = nil
+                    }
                 },
                 onRequestShareWholeBook: { req in
                     pendingWholeBookShareRequest = req
                 }
             )
             .preferredColorScheme(.dark)
+            .presentationBackground(.clear)
         }
         .onChange(of: totalPageCount) { _, newCount in
             if let idx = activeSlideIndex, newCount > 0, idx >= newCount {
@@ -1264,6 +1460,9 @@ public struct EditorialCarouselView: View {
             }
             if oldVal != nil, newVal != nil, oldVal != newVal {
                 FolioHaptics.trigger(.detent)
+                if isFilmDialActive || liveFilmBlendIntensity != nil {
+                    prepareActiveDeckPageFilmBlendIfNeeded()
+                }
             }
             onPageCounterChanged?(currentDisplayPage, verifiedPublishedPageCount)
         }
@@ -1484,6 +1683,7 @@ public struct EditorialCarouselView: View {
                 if pinnedToken != nil {
                     Button {
                         FolioHaptics.trigger(.detent)
+                        triggerHeroPinImmediateFeedback()
                         store.unpinArtboardHero()
                         onShowToast("已取消钉选，恢复自动选片")
                     } label: {
@@ -1513,6 +1713,7 @@ public struct EditorialCarouselView: View {
 
                         Button {
                             FolioHaptics.trigger(.detent)
+                            triggerHeroPinImmediateFeedback()
                             if isPinned {
                                 store.unpinArtboardHero()
                                 onShowToast("已取消钉选，恢复自动选片")
@@ -1666,6 +1867,20 @@ public struct EditorialCarouselView: View {
                             .frame(width: cellW, height: cellH)
                             .clipped()
 
+                        let isCoverBreathing = isCover && (
+                            isHeroPinReorderingFeedback
+                                || (deckBufferMatchesCurrentProject && deckStageCache.buffer.isRefreshingInBackground)
+                        )
+                        if isCoverBreathing && attentionBadge == nil {
+                            Circle()
+                                .fill(palette.copperAccent)
+                                .frame(width: 7, height: 7)
+                                .overlay(Circle().stroke(palette.surface.opacity(0.9), lineWidth: 1.0))
+                                .scaleEffect(reduceMotion ? 1.0 : (heroPinBreathingHigh ? 1.25 : 0.85))
+                                .padding(7)
+                                .accessibilityIdentifier("contact_sheet_cover_pin_feedback_badge")
+                        }
+
                         if let attentionBadge {
                             HStack(spacing: 3) {
                                 Image(systemName: "exclamationmark.triangle.fill")
@@ -1690,8 +1905,10 @@ public struct EditorialCarouselView: View {
                             .stroke(
                                 isAttention
                                     ? palette.dangerStroke
-                                    : (isCurrent ? palette.copperAccent : palette.border),
-                                lineWidth: (isCurrent || isAttention) ? 1.8 : hairline
+                                    : ((isCover && (isHeroPinReorderingFeedback || (deckBufferMatchesCurrentProject && deckStageCache.buffer.isRefreshingInBackground)))
+                                        ? palette.copperAccent.opacity(reduceMotion ? 0.92 : (heroPinBreathingHigh ? 0.96 : 0.42))
+                                        : (isCurrent ? palette.copperAccent : palette.border)),
+                                lineWidth: (isCurrent || isAttention || (isCover && (isHeroPinReorderingFeedback || (deckBufferMatchesCurrentProject && deckStageCache.buffer.isRefreshingInBackground)))) ? 1.9 : hairline
                             )
                     )
                     .folioPrintShadow(isDark: palette.isDark)
@@ -1728,6 +1945,7 @@ public struct EditorialCarouselView: View {
                             if isCoverLocked {
                                 Button {
                                     FolioHaptics.trigger(.detent)
+                                    triggerHeroPinImmediateFeedback()
                                     store.unpinArtboardHero()
                                     onShowToast("已取消钉选，恢复自动选片")
                                 } label: {
@@ -1736,6 +1954,7 @@ public struct EditorialCarouselView: View {
                             } else {
                                 Button {
                                     FolioHaptics.trigger(.detent)
+                                    triggerHeroPinImmediateFeedback()
                                     store.pinArtboardHero(assetToken: token)
                                     activeSlideIndex = 0
                                     onShowToast("已钉选为本刊主角")
@@ -2165,23 +2384,82 @@ public struct EditorialCarouselView: View {
             let isCrossSpreadPage = (output?.crossSpreadRole != nil)
 
             ZStack(alignment: .topLeading) {
-                Image(uiImage: pageUI)
-                    .resizable()
-                    .interpolation(.high)
-                    .scaledToFill()
-                    .frame(width: cardWidth, height: cardH)
-                    .clipped()
-                    .opacity(effectiveCompareOriginal ? 0.14 : 1.0)
-
-                if effectiveCompareOriginal,
-                   let output,
-                   let origImg = LocalAssetStore.shared.loadDisplayUIImage(for: output.heroToken, tier: .display)
+                if !effectiveCompareOriginal,
+                   idx == (activeSlideIndex ?? 0),
+                   let blendAlpha = effectiveDeckLiveFilmBlendAlpha(forPageIndex: idx),
+                   let zeroImg = deckFilmBlendZeroImage,
+                   let fullImg = deckFilmBlendFullImage
                 {
-                    Image(uiImage: origImg)
+                    ZStack {
+                        Image(uiImage: zeroImg)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFill()
+                            .frame(width: cardWidth, height: cardH)
+                            .clipped()
+                        Image(uiImage: fullImg)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFill()
+                            .frame(width: cardWidth, height: cardH)
+                            .clipped()
+                            .opacity(min(1.0, max(0.0, blendAlpha)))
+                    }
+                    .accessibilityIdentifier("deck_live_film_gpu_blend")
+                } else {
+                    Image(uiImage: pageUI)
                         .resizable()
-                        .scaledToFit()
-                        .frame(width: cardWidth * 0.92, height: cardH * 0.92)
-                        .position(x: cardWidth * 0.5, y: cardH * 0.5)
+                        .interpolation(.high)
+                        .scaledToFill()
+                        .frame(width: cardWidth, height: cardH)
+                        .clipped()
+                        .opacity(effectiveCompareOriginal ? 0.14 : 1.0)
+                        .animation(reduceMotion ? .none : .easeOut(duration: 0.16), value: effectiveCompareOriginal)
+                }
+
+                // P1-3: Multi-page per-slot original X-Ray compare (matches single-page stage; keeps every photo in place!)
+                if effectiveCompareOriginal, let output {
+                    ForEach(output.includedTokens, id: \.self) { token in
+                        if let rect = photoRects[token] {
+                            let viewRect = CGRect(
+                                x: rect.minX * scaleX,
+                                y: rect.minY * scaleY,
+                                width: rect.width * scaleX,
+                                height: rect.height * scaleY
+                            )
+                            ZStack {
+                                if let origImg = LocalAssetStore.shared.loadDisplayUIImage(for: token, tier: .display) {
+                                    Image(uiImage: origImg)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: viewRect.width, height: viewRect.height)
+                                        .clipped()
+                                }
+                                Rectangle()
+                                    .stroke(Color.white.opacity(0.80), lineWidth: 1.0)
+                                    .frame(width: viewRect.width, height: viewRect.height)
+                            }
+                            .position(x: viewRect.midX, y: viewRect.midY)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+
+                    VStack {
+                        Text("原片对照 · 松手恢复")
+                            .font(FolioType.micro)
+                            .tracking(FolioType.microTracking)
+                            .foregroundStyle(palette.studioPrimaryInk)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Color.black.opacity(0.74))
+                            .clipShape(Capsule())
+                            .padding(.top, 12)
+                        Spacer()
+                    }
+                    .frame(width: cardWidth, height: cardH)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
                 }
 
                 // Selected photo copper highlight frame (non-framing state)

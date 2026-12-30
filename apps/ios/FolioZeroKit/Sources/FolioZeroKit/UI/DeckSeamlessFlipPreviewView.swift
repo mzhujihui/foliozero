@@ -1,5 +1,31 @@
 import SwiftUI
 
+/// Pure pinch-zoom relay & scrubber tooltip math for `DeckSeamlessFlipPreviewView` (platform-independent for unit testing).
+public enum DeckPinchRelayPolicy {
+    public static let minLiveScale: CGFloat = 0.96
+    public static let maxLiveScale: CGFloat = 3.0
+    public static let handoffCommitThreshold: CGFloat = 1.08
+
+    /// Clamps continuous live pinch scale during relay zoom without ever resetting the active pinch recognizer.
+    public static func clampedLiveScale(_ rawScale: CGFloat) -> CGFloat {
+        guard rawScale.isFinite else { return 1.0 }
+        return min(maxLiveScale, max(minLiveScale, rawScale))
+    }
+
+    /// Commits to the dedicated zoom inspection scroll view ONLY when the user finishes a pinch above 1.08x.
+    public static func shouldCommitToZoomInspection(finalScale: CGFloat) -> Bool {
+        finalScale > handoffCommitThreshold
+    }
+
+    /// Compact floating scrubber thumb label (`04–05 跨页` or `03 / 07`) with zero instructional fluff.
+    public static func scrubberTooltipText(for anchor: DeckSeamlessFlipAnchor, totalPages: Int) -> String {
+        if let rightIdx = anchor.pairedRightPageIndex {
+            return String(format: "%02d–%02d 跨页", anchor.pageIndex + 1, rightIdx + 1)
+        }
+        return String(format: "%02d / %02d", anchor.pageIndex + 1, max(1, totalPages))
+    }
+}
+
 #if canImport(UIKit)
 import UIKit
 
@@ -152,13 +178,17 @@ public struct DeckSeamlessFlipPreviewView: View {
     @State private var scrubberPreviewAnchorIndex: Int? = nil
 
     @State private var isPanoramicMode: Bool = false
+    @State private var panoramicLivePinchScale: CGFloat = 1.0
     @State private var didAutoEnableWidePanorama: Bool = false
     @State private var zoomTarget: DeckZoomInspectionTarget? = nil
+    @State private var liveZoomScaleReadout: CGFloat = 1.0
+    @State private var isLivePinchingOuter: Bool = false
     @State private var upgradedHDImagesByPage: [Int: UIImage] = [:]
     @State private var hdUpgradeTask: Task<Void, Never>? = nil
 
     @State private var pullDownOffsetY: CGFloat = 0
     @State private var pullDownBackdropAlpha: Double = 1.0
+    @State private var presentationRevealProgress: CGFloat = 0.0
     @State private var navCommand: FlipNavigationCommand? = nil
     @State private var didCommitClose: Bool = false
     @State private var isSubmittingShare: Bool = false
@@ -188,7 +218,7 @@ public struct DeckSeamlessFlipPreviewView: View {
     private var hudBorder: Color { Color.white.opacity(0.14) }
 
     private var effectiveHUDVisible: Bool {
-        voiceOverEnabled || isHUDVisible || isScrubbingTrack || isPanoramicMode || isSubmittingShare
+        !isLivePinchingOuter && (voiceOverEnabled || isHUDVisible || isScrubbingTrack || isPanoramicMode || isSubmittingShare)
     }
 
     private var canShareWholeBook: Bool {
@@ -217,12 +247,21 @@ public struct DeckSeamlessFlipPreviewView: View {
         activeSpreadPair != nil
     }
 
-    private func triggerSingleClose() {
+    private func triggerSingleClose(immediate: Bool = false) {
         guard !didCommitClose else { return }
         didCommitClose = true
         hudAutoFadeTask?.cancel()
         hdUpgradeTask?.cancel()
-        onClose()
+        if immediate || reduceMotion {
+            onClose()
+            return
+        }
+        withAnimation(.easeIn(duration: 0.16)) {
+            presentationRevealProgress = 0.0
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+            onClose()
+        }
     }
 
     private func triggerShareWholeBook() {
@@ -278,11 +317,14 @@ public struct DeckSeamlessFlipPreviewView: View {
 
     private func enterZoomInspection(initialScale: CGFloat = 1.0) {
         guard let anchor = activeAnchor ?? currentLayout?.anchors.first else { return }
+        let clamped = max(1.0, min(3.0, initialScale))
         hudAutoFadeTask?.cancel()
+        isLivePinchingOuter = false
+        liveZoomScaleReadout = clamped
         zoomTarget = DeckZoomInspectionTarget(
             anchor: anchor,
             isFromPanoramic: isPanoramicMode,
-            initialScale: max(1.0, min(3.0, initialScale))
+            initialScale: clamped
         )
     }
 
@@ -290,6 +332,7 @@ public struct DeckSeamlessFlipPreviewView: View {
         hdUpgradeTask?.cancel()
         hdUpgradeTask = nil
         zoomTarget = nil
+        liveZoomScaleReadout = 1.0
         scheduleHUDAutoFade()
     }
 
@@ -349,11 +392,13 @@ public struct DeckSeamlessFlipPreviewView: View {
         GeometryReader { rootGeo in
             let safeSize = rootGeo.size
             let pullScale = max(0.86, 1.0 - (pullDownOffsetY / max(620, safeSize.height)) * 0.14)
+            let revealScale: CGFloat = reduceMotion ? 1.0 : (0.96 + 0.04 * presentationRevealProgress)
+            let revealAlpha: Double = Double(presentationRevealProgress)
 
             ZStack {
-                // Unified neutral darkroom backdrop (localized .dark scheme)
+                // Unified neutral darkroom backdrop (symmetrical in-place dim-in <-> pull-down dismiss)
                 studioBg
-                    .opacity(pullDownBackdropAlpha)
+                    .opacity(pullDownBackdropAlpha * revealAlpha)
                     .ignoresSafeArea()
 
                 // 1. Primary UIKit single-engine horizontal scroll view (frozen when panoramic or zoomed)
@@ -404,22 +449,31 @@ public struct DeckSeamlessFlipPreviewView: View {
                             hudAutoFadeTask?.cancel()
                         }
                     },
-                    onPinchBegan: { initialScale in
+                    onLivePinchChanged: { pinching, liveScale in
+                        isLivePinchingOuter = pinching
+                        if pinching {
+                            hudAutoFadeTask?.cancel()
+                            liveZoomScaleReadout = liveScale
+                        } else {
+                            scheduleHUDAutoFade()
+                        }
+                    },
+                    onPinchCommitted: { finalScale in
                         guard zoomTarget == nil else { return }
-                        enterZoomInspection(initialScale: initialScale)
+                        enterZoomInspection(initialScale: finalScale)
                     },
                     onPullDownProgress: { offsetY, alpha in
                         pullDownOffsetY = offsetY
                         pullDownBackdropAlpha = alpha
                     },
                     onPullDownCommit: {
-                        triggerSingleClose()
+                        triggerSingleClose(immediate: true)
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .opacity((isPanoramicMode || zoomTarget != nil) ? 0.0 : coverFadeInOpacity)
+                .opacity((isPanoramicMode || zoomTarget != nil) ? 0.0 : (coverFadeInOpacity * revealAlpha))
                 .offset(y: pullDownOffsetY)
-                .scaleEffect(pullScale)
+                .scaleEffect(pullScale * revealScale)
 
                 // 2. Explicit Whole-Spread Panoramic Mode (reuses the exact same two UIImage references at 0pt seam, zero stitched bitmap)
                 if isPanoramicMode, zoomTarget == nil, let pair = activeSpreadPair,
@@ -491,12 +545,11 @@ public struct DeckSeamlessFlipPreviewView: View {
                 }
             }
             .onAppear {
-                // Gentle brief fade-in ONLY when entering from cover page (never forces auto-flip!)
-                if snapshot.initialPageIndex == 0 && !reduceMotion {
-                    coverFadeInOpacity = 0.0
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        coverFadeInOpacity = 1.0
-                    }
+                // Symmetrical in-place darkroom expand (220ms scale 0.96 -> 1.0 + backdrop dim-in)
+                presentationRevealProgress = 0.0
+                coverFadeInOpacity = 1.0
+                withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeOut(duration: 0.22)) {
+                    presentationRevealProgress = 1.0
                 }
                 scheduleHUDAutoFade()
             }
@@ -542,7 +595,23 @@ public struct DeckSeamlessFlipPreviewView: View {
                     case "reading":
                         zoomTarget = nil
                         isPanoramicMode = false
+                        isScrubbingTrack = false
+                        scrubberPreviewAnchorIndex = nil
                         isHUDVisible = true
+                        return
+                    case "scrub":
+                        zoomTarget = nil
+                        isPanoramicMode = false
+                        isHUDVisible = true
+                        hudAutoFadeTask?.cancel()
+                        let target = anchors.first(where: { $0.position == .spreadSeam })
+                            ?? anchors[min(1, anchors.count - 1)]
+                        currentLayout = layout
+                        isScrubbingTrack = true
+                        scrubberPreviewAnchorIndex = target.index
+                        activeAnchor = target
+                        activeAnchorIndex = target.index
+                        navCommand = FlipNavigationCommand(id: UUID(), targetAnchorIndex: target.index, animated: false, isScrubberDrag: true)
                         return
                     default:
                         break
@@ -711,8 +780,9 @@ public struct DeckSeamlessFlipPreviewView: View {
     @ViewBuilder
     private func bottomHUDDeck(viewportSize: CGSize) -> some View {
         VStack(spacing: 8) {
-            // Minimal frameless spread reticle thumbnail (zero heavy double black boxes!)
-            if let pair = activeSpreadPair,
+            // Minimal frameless spread reticle thumbnail (yields cleanly while scrubbing so the floating page tooltip never collides!)
+            if !isScrubbingTrack,
+               let pair = activeSpreadPair,
                pair.left < snapshot.orderedImages.count,
                pair.right < snapshot.orderedImages.count,
                !isPanoramicMode
@@ -724,6 +794,7 @@ public struct DeckSeamlessFlipPreviewView: View {
                     rightIndex: pair.right,
                     viewportWidth: viewportSize.width
                 )
+                .transition(.opacity)
             }
 
             // Slender frameless physical anchor scrubber track
@@ -839,12 +910,40 @@ public struct DeckSeamlessFlipPreviewView: View {
                 .frame(maxHeight: .infinity)
 
                 // Active position thumb knob
+                let thumbX = max(0, min(trackW - 12, indicatorProgress * trackW - 6))
                 Circle()
                     .fill(hudCopper)
                     .frame(width: isScrubbingTrack ? 12 : 8, height: isScrubbingTrack ? 12 : 8)
                     .shadow(color: Color.black.opacity(0.65), radius: 3, y: 1)
-                    .offset(x: max(0, min(trackW - 12, indicatorProgress * trackW - 6)))
+                    .offset(x: thumbX)
                     .animation(.easeOut(duration: 0.12), value: isScrubbingTrack)
+
+                // P1-1: Floating page/spread tooltip 28pt above thumb while actively scrubbing (fades out in 150ms on release)
+                if let tooltipAnchor = layout.anchors.indices.contains(displayedAnchorIdx) ? layout.anchors[displayedAnchorIdx] : nil {
+                    let tooltipText = DeckPinchRelayPolicy.scrubberTooltipText(for: tooltipAnchor, totalPages: snapshot.totalPages)
+                    let bubbleW: CGFloat = 92
+                    let clampedBubbleX = max(0, min(trackW - bubbleW, indicatorProgress * trackW - bubbleW * 0.5))
+                    Text(tooltipText)
+                        .font(FolioType.monoSemibold)
+                        .monospacedDigit()
+                        .foregroundStyle(hudPrimaryInk)
+                        .lineLimit(1)
+                        .frame(width: bubbleW, height: 26)
+                        .background(palette.studioOverlaySurface.opacity(0.96))
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(hudCopper.opacity(0.65), lineWidth: 0.9)
+                        )
+                        .shadow(color: Color.black.opacity(0.50), radius: 6, y: 2)
+                        .offset(x: clampedBubbleX, y: -34)
+                        .opacity(isScrubbingTrack ? 1.0 : 0.0)
+                        .scaleEffect(isScrubbingTrack ? 1.0 : 0.94)
+                        .animation(reduceMotion ? .none : .easeOut(duration: 0.15), value: isScrubbingTrack)
+                        .zIndex(5)
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("seamless_flip_scrubber_tooltip")
+                }
             }
             .frame(height: 36)
             .contentShape(Rectangle())
@@ -941,11 +1040,21 @@ public struct DeckSeamlessFlipPreviewView: View {
                 Rectangle()
                     .stroke(Color.white.opacity(0.14), lineWidth: 1.0 / scale)
             )
+            .scaleEffect(panoramicLivePinchScale)
             .simultaneousGesture(
                 MagnificationGesture()
                     .onChanged { val in
-                        if val > 1.06 && zoomTarget == nil {
-                            enterZoomInspection(initialScale: min(3.0, val))
+                        panoramicLivePinchScale = DeckPinchRelayPolicy.clampedLiveScale(val)
+                    }
+                    .onEnded { val in
+                        let finalScale = DeckPinchRelayPolicy.clampedLiveScale(val)
+                        if DeckPinchRelayPolicy.shouldCommitToZoomInspection(finalScale: finalScale), zoomTarget == nil {
+                            panoramicLivePinchScale = 1.0
+                            enterZoomInspection(initialScale: finalScale)
+                        } else {
+                            withAnimation(reduceMotion ? .none : FolioMotion.snap) {
+                                panoramicLivePinchScale = 1.0
+                            }
                         }
                     }
             )
@@ -977,6 +1086,7 @@ public struct DeckSeamlessFlipPreviewView: View {
                 initialScale: target.initialScale,
                 displayScale: displayScale,
                 onZoomScaleChanged: { currentScale in
+                    liveZoomScaleReadout = max(1.0, min(3.0, currentScale))
                     requestOnDemandHDUpgradeIfNeeded(for: target.anchor, zoomScale: currentScale)
                 },
                 onSingleTap: {
@@ -988,29 +1098,34 @@ public struct DeckSeamlessFlipPreviewView: View {
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onAppear {
+                liveZoomScaleReadout = max(1.0, min(3.0, target.initialScale))
                 if target.initialScale >= 1.35 {
                     requestOnDemandHDUpgradeIfNeeded(for: target.anchor, zoomScale: target.initialScale)
                 }
             }
 
             HStack(spacing: 10) {
+                // P1-1: Strip instructional prose ("双击还原"); display crisp live zoom magnification only.
                 HStack(spacing: 6) {
                     Circle()
                         .fill(hudCopper)
                         .frame(width: 4.5, height: 4.5)
-                    Text("放大检视 · 双击还原")
-                        .font(FolioType.mono)
+                    Text(String(format: "%.1f×", liveZoomScaleReadout))
+                        .font(FolioType.monoSemibold)
+                        .monospacedDigit()
                         .tracking(0.4)
                         .foregroundStyle(hudPrimaryInk)
                 }
                 .shadow(color: Color.black.opacity(0.65), radius: 4, y: 1)
+                .accessibilityLabel("当前缩放 \(String(format: "%.1f", liveZoomScaleReadout)) 倍")
+                .accessibilityIdentifier("seamless_flip_zoom_scale_readout")
 
                 Spacer()
 
                 Button {
                     exitZoomInspection()
                 } label: {
-                    Text(target.isFromPanoramic ? "返回整幅" : "退出放大")
+                    Text(target.isFromPanoramic ? "整幅" : "退出")
                         .font(FolioType.labelSemibold)
                         .foregroundStyle(hudCopper)
                         .shadow(color: Color.black.opacity(0.65), radius: 4, y: 1)
@@ -1268,7 +1383,8 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
     let onScrollOffsetChanged: (CGFloat) -> Void
     let onAnchorChanged: (DeckSeamlessFlipAnchor, Int, Bool) -> Void
     let onToggleHUD: () -> Void
-    let onPinchBegan: (CGFloat) -> Void
+    let onLivePinchChanged: (Bool, CGFloat) -> Void
+    let onPinchCommitted: (CGFloat) -> Void
     let onPullDownProgress: (CGFloat, Double) -> Void
     let onPullDownCommit: () -> Void
 
@@ -1404,6 +1520,10 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
         private var frozenHorizontalOffsetX: CGFloat = 0
         private var isUserActivelyDraggingOrDecelerating: Bool = false
         private var pageViewsContainer: UIView?
+        private var segmentViewsByPageIndex: [Int: UIView] = [:]
+        private var isLivePinching: Bool = false
+        private weak var activePinchTargetView: UIView?
+        private var pinchStartCentroid: CGPoint = .zero
         private var pendingAnchorIndex: Int?
         var lastHandledCommandId: UUID?
 
@@ -1449,6 +1569,7 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
             let topY = floor(((viewportSize.height - pageH) * 0.5) * scale) / scale
 
             pageViewsContainer?.removeFromSuperview()
+            segmentViewsByPageIndex.removeAll()
             let container = UIView(frame: CGRect(x: 0, y: 0, width: actualContentW, height: viewportSize.height))
             container.backgroundColor = .clear
 
@@ -1467,6 +1588,7 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
                     imgView.layer.borderWidth = 1.0 / scale
                     imgView.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
                     container.addSubview(imgView)
+                    segmentViewsByPageIndex[pageIdx] = imgView
                     cursorX += pageW
 
                 case .crossSpread(let leftIdx, let rightIdx, _):
@@ -1499,6 +1621,8 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
                     spreadContainer.addSubview(leftView)
                     spreadContainer.addSubview(rightView)
                     container.addSubview(spreadContainer)
+                    segmentViewsByPageIndex[leftIdx] = spreadContainer
+                    segmentViewsByPageIndex[rightIdx] = spreadContainer
                     cursorX += spreadW
                 }
             }
@@ -1700,12 +1824,77 @@ private struct DeckSeamlessFlipScrollViewRepresentable: UIViewRepresentable {
         }
 
         @objc func handlePinch(_ pinch: UIPinchGestureRecognizer) {
-            guard !parent.isOuterScrollFrozen else { return }
-            if pinch.state == .began || (pinch.state == .changed && pinch.scale > 1.04) {
-                let s = max(1.0, min(3.0, pinch.scale))
-                pinch.isEnabled = false
-                pinch.isEnabled = true
-                parent.onPinchBegan(s)
+            guard !parent.isOuterScrollFrozen, let hostView, let scrollView else { return }
+
+            switch pinch.state {
+            case .began:
+                let activePageIdx: Int = {
+                    if let semantic = currentAnchorSemantic {
+                        return semantic.pageIndex
+                    }
+                    if let anchors = layout?.anchors, anchors.indices.contains(currentAnchorIndex) {
+                        return anchors[currentAnchorIndex].pageIndex
+                    }
+                    return 0
+                }()
+                guard let targetView = segmentViewsByPageIndex[activePageIdx] else { return }
+                isLivePinching = true
+                activePinchTargetView = targetView
+                pinchStartCentroid = pinch.location(in: hostView)
+                pageViewsContainer?.bringSubviewToFront(targetView)
+                scrollView.isScrollEnabled = false
+                parent.onLivePinchChanged(true, 1.0)
+
+            case .changed:
+                guard isLivePinching, let targetView = activePinchTargetView else { return }
+                let clampedScale = DeckPinchRelayPolicy.clampedLiveScale(pinch.scale)
+                let curPt = pinch.location(in: hostView)
+                let dx = curPt.x - pinchStartCentroid.x
+                let dy = curPt.y - pinchStartCentroid.y
+                targetView.transform = CGAffineTransform(translationX: dx, y: dy)
+                    .scaledBy(x: clampedScale, y: clampedScale)
+                parent.onLivePinchChanged(true, clampedScale)
+
+            case .ended:
+                guard isLivePinching else { return }
+                let targetView = activePinchTargetView
+                let finalScale = DeckPinchRelayPolicy.clampedLiveScale(pinch.scale)
+                isLivePinching = false
+                activePinchTargetView = nil
+
+                if DeckPinchRelayPolicy.shouldCommitToZoomInspection(finalScale: finalScale) {
+                    // Seamless relay handoff into dedicated 1x-3x zoom scroll view at matching scale
+                    targetView?.transform = .identity
+                    scrollView.isScrollEnabled = !parent.isOuterScrollFrozen
+                    parent.onPinchCommitted(finalScale)
+                } else {
+                    // Elastic spring-back when user pinches back near 1.0x
+                    UIView.animate(
+                        withDuration: parent.reduceMotion ? 0.12 : 0.22,
+                        delay: 0,
+                        usingSpringWithDamping: 0.86,
+                        initialSpringVelocity: 0,
+                        options: [.allowUserInteraction, .beginFromCurrentState]
+                    ) {
+                        targetView?.transform = .identity
+                    }
+                    scrollView.isScrollEnabled = !parent.isOuterScrollFrozen
+                    parent.onLivePinchChanged(false, 1.0)
+                }
+
+            case .cancelled, .failed:
+                guard isLivePinching else { return }
+                let targetView = activePinchTargetView
+                isLivePinching = false
+                activePinchTargetView = nil
+                UIView.animate(withDuration: 0.18) {
+                    targetView?.transform = .identity
+                }
+                scrollView.isScrollEnabled = !parent.isOuterScrollFrozen
+                parent.onLivePinchChanged(false, 1.0)
+
+            default:
+                break
             }
         }
 

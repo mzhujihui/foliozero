@@ -44,6 +44,29 @@ extension FolioZeroRootView {
         showInlinePickerSheet = true
     }
 
+    /// Starts export progress tracking with a 200ms fast-save suppression window so <=200ms saves never flash a loading bar.
+    func beginExportProgress(message: String, initialProgress: Double? = nil) {
+        exportRailDelayTask?.cancel()
+        isSavingExport = true
+        exportProgressMessage = message
+        exportProgressFraction = initialProgress
+        isExportProgressRailVisible = false
+        exportRailDelayTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: FolioExportPanelPresentation.fastSaveSuppressionDelayNanoseconds)
+            guard !Task.isCancelled, self.isSavingExport else { return }
+            withAnimation(self.reduceMotion ? .none : .easeOut(duration: 0.18)) {
+                self.isExportProgressRailVisible = true
+            }
+        }
+    }
+
+    func resetExportProgressRailState() {
+        exportRailDelayTask?.cancel()
+        exportRailDelayTask = nil
+        isExportProgressRailVisible = false
+        exportProgressFraction = nil
+    }
+
     /// Cancels any active export (reveal video, print PDF, direct share, save to Photos, or gallery quick-share)
     /// and cleanly resets the loading overlay so users can never be trapped on an unresponsive export.
     func cancelOngoingExport(showToast: Bool = false) {
@@ -51,6 +74,7 @@ extension FolioZeroRootView {
         activeExportTask?.cancel()
         activeExportTask = nil
         isSavingExport = false
+        resetExportProgressRailState()
         shouldAutoShareAfterSave = false
         store.invalidateTransientExportState()
         store.cancelGalleryQuickShare()
@@ -65,6 +89,7 @@ extension FolioZeroRootView {
         if store.activeExportTaskID == taskID {
             isSavingExport = false
             activeExportTask = nil
+            resetExportProgressRailState()
         }
     }
 
@@ -103,8 +128,7 @@ extension FolioZeroRootView {
             }
         }
 
-        isSavingExport = true
-        exportProgressMessage = "正在准备分享成片…"
+        beginExportProgress(message: "正在准备分享成片…", initialProgress: 0.25)
         activeExportTask?.cancel()
         activeExportTask = Task.detached(priority: .userInitiated) {
             await FolioRenderScheduler.shared.pausePrefetch(reason: .exporting)
@@ -121,6 +145,7 @@ extension FolioZeroRootView {
                 guard self.store.activeGalleryQuickShareRequest == request else { return }
                 self.isSavingExport = false
                 self.activeExportTask = nil
+                self.resetExportProgressRailState()
                 guard !Task.isCancelled else {
                     self.store.cancelGalleryQuickShare()
                     return
@@ -164,8 +189,10 @@ extension FolioZeroRootView {
     func triggerDirectShareForCurrentMode(deckShareMode: DeckShareLayoutMode = .spreadMerged) {
         guard !isSavingExport, !isImportInProgress, !store.snapshot.eligibleFrames.isEmpty else { return }
         let (taskID, binding) = store.beginExportTask(action: .directShare(deckShareMode: deckShareMode))
-        isSavingExport = true
-        exportProgressMessage = deckShareMode == .spreadMerged ? "正在合成整本分享成片…" : "正在准备轮播成片…"
+        beginExportProgress(
+            message: deckShareMode == .spreadMerged ? "正在合成整本分享成片…" : "正在准备轮播成片…",
+            initialProgress: 0.28
+        )
         let snap = store.snapshot
 
         activeExportTask?.cancel()
@@ -238,8 +265,7 @@ extension FolioZeroRootView {
         }
 
         let (taskID, _) = store.beginExportTask(action: .revealVideo)
-        isSavingExport = true
-        exportProgressMessage = "正在离线合成 5.8 秒翻书短片…"
+        beginExportProgress(message: "正在离线合成 5.8 秒翻书短片…", initialProgress: 0.04)
         let snap = store.snapshot
 
         let bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "FolioZeroRevealVideoExport") {
@@ -264,9 +290,11 @@ extension FolioZeroRootView {
                     from: snap,
                     configuration: config,
                     onProgress: { progress in
-                        let pct = min(99, max(1, Int((progress * 100.0).rounded())))
+                        let clamped = min(0.99, max(0.01, progress))
+                        let pct = min(99, max(1, Int((clamped * 100.0).rounded())))
                         Task { @MainActor in
                             guard self.store.activeExportTaskID == taskID, self.isSavingExport else { return }
+                            self.exportProgressFraction = clamped
                             self.exportProgressMessage = "正在离线合成 5.8 秒翻书短片 \(pct)%…"
                         }
                     }
@@ -312,8 +340,7 @@ extension FolioZeroRootView {
         }
 
         let (taskID, _) = store.beginExportTask(action: .saveRevealVideoToPhotos)
-        isSavingExport = true
-        exportProgressMessage = "正在存入 5.8 秒短片到相册…"
+        beginExportProgress(message: "正在存入 5.8 秒短片到相册…", initialProgress: 0.65)
 
         BatchPhotoKitSaver.saveVideo(
             fileURL: videoURL,
@@ -354,8 +381,7 @@ extension FolioZeroRootView {
         }
 
         let (taskID, binding) = store.beginExportTask(action: .printPDF)
-        isSavingExport = true
-        exportProgressMessage = "正在排版 A5 印刷 PDF（300dpi）…"
+        beginExportProgress(message: "正在排版 A5 印刷 PDF（300dpi）…", initialProgress: 0.25)
         let snap = store.snapshot
 
         activeExportTask?.cancel()
@@ -404,8 +430,7 @@ extension FolioZeroRootView {
         case .alreadySavedRegenerateShareFilesOnly:
             // Already saved to Photos, but temp files were purged -> regenerate share files ONLY (0 extra Photos write!)
             let (taskID, binding) = store.beginExportTask(action: .saveToPhotos(forceRepeatWrite: forceRepeatWrite))
-            isSavingExport = true
-            exportProgressMessage = "已存相册，正在重建分享文件…"
+            beginExportProgress(message: "已存相册，正在重建分享文件…", initialProgress: 0.40)
             let snap = store.snapshot
             activeExportTask?.cancel()
             activeExportTask = Task.detached(priority: .userInitiated) {
@@ -456,20 +481,22 @@ extension FolioZeroRootView {
 
         // Immediately clear any prior project's pending share bundle & errors!
         let (taskID, binding) = store.beginExportTask(action: .saveToPhotos(forceRepeatWrite: forceRepeatWrite))
-        isSavingExport = true
         showCompletionCard = false
 
         let snap = store.snapshot
-        switch snap.publishMode {
-        case .artboardPoster:
-            exportProgressMessage = "正在核验并生成高清画报…"
-        case .xiaohongshuCarousel:
-            exportProgressMessage = "正在核验并生成多页画刊…"
-        case .momentsGrid:
-            exportProgressMessage = "正在生成 \(snap.plannedMomentsCells().count) 张九宫格成片…"
-        case .longFormZine:
-            exportProgressMessage = "正在生成成品长图…"
-        }
+        let saveMessage: String = {
+            switch snap.publishMode {
+            case .artboardPoster:
+                return "正在核验并生成高清画报…"
+            case .xiaohongshuCarousel:
+                return "正在核验并生成多页画刊…"
+            case .momentsGrid:
+                return "正在生成 \(snap.plannedMomentsCells().count) 张九宫格成片…"
+            case .longFormZine:
+                return "正在生成成品长图…"
+            }
+        }()
+        beginExportProgress(message: saveMessage, initialProgress: 0.30)
 
         activeExportTask?.cancel()
         activeExportTask = Task.detached(priority: .userInitiated) {
@@ -518,6 +545,7 @@ extension FolioZeroRootView {
             return
         }
         exportProgressMessage = "正在存入系统相册…"
+        exportProgressFraction = 0.78
 
         BatchPhotoKitSaver.save(
             fileURLs: bundle.fileURLs,
@@ -1872,6 +1900,67 @@ extension FolioZeroRootView {
                             if let dial = explicitDialArg {
                                 activeDialTab = dial
                             }
+                            if args.contains("--folio-qa-saved-export=1") {
+                                Task { @MainActor in
+                                    try? await Task.sleep(nanoseconds: 1_800_000_000)
+                                    let binding = store.currentExportBindingKey
+                                    let count = targetMode == .xiaohongshuCarousel ? max(5, store.snapshot.eligibleFrames.count) : 1
+                                    let dummyURL = FileManager.default.temporaryDirectory.appendingPathComponent("fz-qa-saved.jpg")
+                                    if !FileManager.default.fileExists(atPath: dummyURL.path) {
+                                        FileManager.default.createFile(atPath: dummyURL.path, contents: Data([0xFF, 0xD8, 0xFF, 0xD9]))
+                                    }
+                                    store.markExportSavedToPhotos(
+                                        mode: targetMode,
+                                        fileURLs: [dummyURL],
+                                        count: count,
+                                        expectedBinding: binding
+                                    )
+                                    activeDialTab = .export
+                                    showCompletionCard = true
+                                }
+                            }
+                            if args.contains("--folio-qa-export-progress=1") {
+                                Task { @MainActor in
+                                    try? await Task.sleep(nanoseconds: 1_800_000_000)
+                                    beginExportProgress(message: "正在离线合成 5.8 秒翻书短片 64%…", initialProgress: 0.64)
+                                    isExportProgressRailVisible = true
+                                }
+                            }
+                            if let blendArg = args.first(where: { $0.hasPrefix("--folio-qa-film-blend=") }),
+                               let val = Double(blendArg.dropFirst("--folio-qa-film-blend=".count))
+                            {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                                    liveFilmBlendIntensity = min(1.0, max(0.0, val))
+                                }
+                            }
+                            if args.contains("--folio-qa-flip-scrub=1") || args.contains("--folio-qa-flip-zoom=1") {
+                                let wantsZoom = args.contains("--folio-qa-flip-zoom=1")
+                                Task { @MainActor in
+                                    for _ in 0..<80 {
+                                        if deckStageCache.buffer.projectId == store.snapshot.tripId,
+                                           deckStageCache.buffer.hasCommittedDeck,
+                                           !deckStageCache.buffer.isRefreshingInBackground
+                                        {
+                                            break
+                                        }
+                                        try? await Task.sleep(nanoseconds: 150_000_000)
+                                    }
+                                    try? await Task.sleep(nanoseconds: 350_000_000)
+                                    NotificationCenter.default.post(
+                                        name: Notification.Name("FolioZeroDebugToggleSeamlessFlip"),
+                                        object: nil,
+                                        userInfo: ["open": true, "focusSpread": true]
+                                    )
+                                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                                    NotificationCenter.default.post(
+                                        name: Notification.Name("FolioZeroDebugSeamlessFlipScrollToTarget"),
+                                        object: nil,
+                                        userInfo: wantsZoom
+                                            ? ["mode": "zoom", "scale": CGFloat(2.1)]
+                                            : ["mode": "scrub"]
+                                    )
+                                }
+                            }
                             if wantsPrivacySheet {
                                 showPrivacySheet = true
                             } else if wantsMoreLayoutsSheet {
@@ -2005,8 +2094,59 @@ extension FolioZeroRootView {
                         fineTuneTarget = FineTuneTargetItem(id: token, applyToGroupByDefault: true)
                     }
                 }
+            } else if arg.hasPrefix("--folio-qa-unseal-progress=") {
+                if let val = Double(arg.dropFirst("--folio-qa-unseal-progress=".count)) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                        NotificationCenter.default.post(
+                            name: Notification.Name("FolioZeroDebugDriveUnsealTear"),
+                            object: nil,
+                            userInfo: ["progress": CGFloat(val)]
+                        )
+                    }
+                }
+            } else if arg == "--folio-qa-unseal-hold=1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                    NotificationCenter.default.post(
+                        name: Notification.Name("FolioZeroDebugDriveUnsealTear"),
+                        object: nil,
+                        userInfo: ["holdUnsealing": true]
+                    )
+                }
             } else if arg.hasPrefix("--folio-motion-script=") {
                 let scriptName = String(arg.dropFirst("--folio-motion-script=".count))
+                if scriptName == "ux_unseal_live" {
+                    store.openGalleryWall()
+                    Task { @MainActor in
+                        for _ in 0..<40 {
+                            if !recommendationController.cards.isEmpty { break }
+                            try? await Task.sleep(nanoseconds: 150_000_000)
+                        }
+                        try? await Task.sleep(nanoseconds: 900_000_000)
+                        for step in [CGFloat(0.22), CGFloat(0.48), CGFloat(0.66), CGFloat(0.88)] {
+                            NotificationCenter.default.post(
+                                name: Notification.Name("FolioZeroDebugDriveUnsealTear"),
+                                object: nil,
+                                userInfo: ["progress": step]
+                            )
+                            try? await Task.sleep(nanoseconds: 280_000_000)
+                        }
+                        NotificationCenter.default.post(
+                            name: Notification.Name("FolioZeroDebugDriveUnsealTear"),
+                            object: nil,
+                            userInfo: ["commit": true]
+                        )
+                        try? await Task.sleep(nanoseconds: 2_200_000_000)
+                        activeDialTab = .film
+                        try? await Task.sleep(nanoseconds: 500_000_000)
+                        for val in [0.0, 0.35, 0.70, 1.0] {
+                            liveFilmBlendIntensity = val
+                            try? await Task.sleep(nanoseconds: 220_000_000)
+                        }
+                        liveFilmBlendIntensity = nil
+                        store.setFilmIntensityScale(0.85)
+                    }
+                    continue
+                }
                 if store.isViewingEmptyLanding || store.isViewingGalleryWall {
                     store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk)
                 }

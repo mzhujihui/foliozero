@@ -35,6 +35,8 @@ public struct RealPhotoArtboardStageView: View {
     @Binding public var isFramingPhoto: Bool
     public let highlightedTextTarget: ArtboardEditableTextTarget?
     public let isComparingOriginal: Bool
+    public let isFilmDialActive: Bool
+    public let liveFilmBlendIntensity: Double?
     public let suppressAmbientGlow: Bool
     public let isDialExpanded: Bool
     public let shutterBounce: Bool
@@ -79,6 +81,13 @@ public struct RealPhotoArtboardStageView: View {
     @State private var developingFirstFrameRevealed: Bool = true
     @State private var lastDevelopedStageSeedKey: String?
 
+    // P0-3: Zero-latency GPU alpha-blend pair (0% raw plate + 100% film plate) while scrubbing film concentration
+    @State private var filmBlendPairKey: String?
+    @State private var filmBlendZeroImage: UIImage?
+    @State private var filmBlendFullImage: UIImage?
+    @State private var filmBlendTask: Task<Void, Never>?
+    @State private var filmBlendHoldIntensity: Double?
+
     // Micro-interactions: Long-press original X-Ray, face-avoidance halo, hero pin pulse
     @State private var isPeekingOriginal: Bool = false
     @State private var faceHaloOpacity: Double = 0
@@ -98,6 +107,8 @@ public struct RealPhotoArtboardStageView: View {
         isFramingPhoto: Binding<Bool> = .constant(false),
         highlightedTextTarget: ArtboardEditableTextTarget? = nil,
         isComparingOriginal: Bool = false,
+        isFilmDialActive: Bool = false,
+        liveFilmBlendIntensity: Double? = nil,
         suppressAmbientGlow: Bool = false,
         isDialExpanded: Bool = false,
         shutterBounce: Bool = false,
@@ -118,6 +129,8 @@ public struct RealPhotoArtboardStageView: View {
         _isFramingPhoto = isFramingPhoto
         self.highlightedTextTarget = highlightedTextTarget
         self.isComparingOriginal = isComparingOriginal
+        self.isFilmDialActive = isFilmDialActive
+        self.liveFilmBlendIntensity = liveFilmBlendIntensity
         self.suppressAmbientGlow = suppressAmbientGlow
         self.isDialExpanded = isDialExpanded
         self.shutterBounce = shutterBounce
@@ -187,6 +200,49 @@ public struct RealPhotoArtboardStageView: View {
             "\($0.id):\($0.direction.title):\($0.designSystem.palette["paper"] ?? ""):\($0.nodes.count)"
         } ?? "offline"
         return "\(sharedPackInputSignature)|\(draft.layoutKind.rawValue)|\(draft.stylePack?.rawValue ?? "")|\(curatedPart)"
+    }
+
+    /// Signature excluding `filmIntensityScale` so 0% / 100% GPU blend plates stay valid across ruler scrubbing.
+    private var filmBlendAnchorSignature: String {
+        let framesPart = store.snapshot.eligibleFrames.map { f in
+            let g = f.manualGrade ?? .neutral
+            let mono = store.snapshot.monochromeAssets.contains(f.assetToken) ? 1 : 0
+            return "\(f.assetToken):\(mono):\(g.tempDeltaK):\(Int((g.contrast * 100).rounded())):\(Int((g.fade * 100).rounded())):\(Int((g.grain * 100).rounded())):\(Int(((g.exposureEv ?? 0) * 100).rounded()))"
+        }.joined(separator: ",")
+        let notesPart = draft.notesByAssetToken.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ";")
+        let framingPart = draft.photoFramingByToken
+            .filter { $0.value.mode != .auto }
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key)=\($0.value.signature)" }
+            .joined(separator: ";")
+        let lutPart = draft.filmLUTOverride?.rawValue ?? ""
+        let quartzPart = draft.isQuartzDateImprintEnabled ? "Q1" : "Q0"
+        let currentPack = scrolledPack ?? activeStylePack
+        return [
+            store.snapshot.tripId,
+            currentPack.rawValue,
+            draft.layoutKind.rawValue,
+            store.snapshot.userLockedCoverToken ?? "",
+            draft.selectedTokens.joined(separator: ","),
+            notesPart,
+            framingPart,
+            draft.customTitle ?? "",
+            draft.hideAutoTitle ? "H1" : "H0",
+            draft.customFootNote ?? "",
+            "\(draft.toneVariantIndex)",
+            lutPart,
+            quartzPart,
+            framesPart,
+        ].joined(separator: "|")
+    }
+
+    private var effectiveLiveFilmBlendAlpha: Double? {
+        guard !isXRayActive else { return nil }
+        guard filmBlendPairKey == filmBlendAnchorSignature,
+              filmBlendZeroImage != nil,
+              filmBlendFullImage != nil
+        else { return nil }
+        return liveFilmBlendIntensity ?? filmBlendHoldIntensity
     }
 
     private var heroDominantColor: Color {
@@ -302,7 +358,8 @@ public struct RealPhotoArtboardStageView: View {
                                 ?? store.latestImportedPreviewSeed.map(UIImage.init(cgImage:)),
                             output: singleOutput,
                             report: singleReport,
-                            cardSize: stageCardSize
+                            cardSize: stageCardSize,
+                            applyLiveFilmBlend: true
                         )
                         .offset(y: shutterBounce ? 8 : 0)
                         .animation(
@@ -339,6 +396,39 @@ public struct RealPhotoArtboardStageView: View {
             pendingPackSettleTask?.cancel()
             packRenderTask?.cancel()
             singleRenderTask?.cancel()
+            filmBlendTask?.cancel()
+        }
+        .onChange(of: isFilmDialActive) { _, active in
+            if active {
+                prepareFilmBlendPairIfNeeded()
+            } else {
+                filmBlendTask?.cancel()
+                filmBlendHoldIntensity = nil
+            }
+        }
+        .onChange(of: liveFilmBlendIntensity) { oldVal, newVal in
+            if let newVal {
+                filmBlendHoldIntensity = newVal
+                prepareFilmBlendPairIfNeeded()
+            } else if let oldVal {
+                // Hold the last GPU blend ratio briefly until exact re-render lands so release has 0 flicker.
+                filmBlendHoldIntensity = oldVal
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 420_000_000)
+                    if self.liveFilmBlendIntensity == nil {
+                        self.filmBlendHoldIntensity = nil
+                    }
+                }
+            }
+        }
+        .onChange(of: filmBlendAnchorSignature) { _, _ in
+            if isFilmDialActive || liveFilmBlendIntensity != nil {
+                prepareFilmBlendPairIfNeeded()
+            } else {
+                filmBlendPairKey = nil
+                filmBlendZeroImage = nil
+                filmBlendFullImage = nil
+            }
         }
         .onChange(of: sharedPackInputSignature) { _, _ in
             scheduleStageRender(triggerHeroGuardFeedback: false)
@@ -412,7 +502,8 @@ public struct RealPhotoArtboardStageView: View {
                         output: outputByPack[pack],
                         report: reportByPack[pack],
                         cardSize: cardSize,
-                        showDropShadow: isCurrentPack
+                        showDropShadow: isCurrentPack,
+                        applyLiveFilmBlend: isCurrentPack
                     )
                     .frame(width: viewportW, height: cardSize.height + shadowHeadroom, alignment: .center)
                     .opacity((isDialExpanded && !isCurrentPack) ? 0.0 : 1.0)
@@ -452,25 +543,58 @@ public struct RealPhotoArtboardStageView: View {
         }
     }
 
-    // MARK: - Minimal Single-Line Label Below Canvas (Style Name & Index, or Genuine Layout Title)
+    // MARK: - Minimal Single-Line Label Below Canvas (Restrained Style Ticks & Tappable Chevrons)
 
     private var minimalStageIndicatorRow: some View {
+        let allPacks = FolioStylePack.allCases
         let currentPack = scrolledPack ?? activeStylePack
-        let packIdx = (FolioStylePack.allCases.firstIndex(of: currentPack) ?? 0) + 1
+        let packIdx = allPacks.firstIndex(of: currentPack) ?? 0
 
-        return HStack(spacing: 6) {
+        return HStack(spacing: 10) {
             if isFlagshipPackMode {
-                Text(currentPack.displayName)
-                    .font(FolioType.micro)
-                    .tracking(FolioType.microTracking)
-                    .foregroundStyle(palette.secondaryText)
-                Text("·")
-                    .font(FolioType.micro)
-                    .foregroundStyle(palette.secondaryText.opacity(0.6))
-                Text("\(packIdx) / \(FolioStylePack.allCases.count)")
-                    .font(FolioType.mono)
-                    .monospacedDigit()
-                    .foregroundStyle(palette.secondaryText)
+                Button {
+                    let prevIdx = (packIdx - 1 + allPacks.count) % allPacks.count
+                    FolioHaptics.trigger(.detent)
+                    store.setStylePack(allPacks[prevIdx])
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.secondaryText.opacity(0.75))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("上一套版式风格")
+
+                HStack(spacing: 6) {
+                    Text(currentPack.displayName)
+                        .font(FolioType.micro)
+                        .tracking(FolioType.microTracking)
+                        .foregroundStyle(palette.secondaryText)
+
+                    HStack(spacing: 3.5) {
+                        ForEach(Array(allPacks.enumerated()), id: \.element.id) { idx, _ in
+                            Capsule()
+                                .fill(idx == packIdx ? palette.copperAccent : palette.secondaryText.opacity(0.30))
+                                .frame(width: idx == packIdx ? 14 : 4.5, height: 2.5)
+                        }
+                    }
+                    .animation(reduceMotion ? .none : FolioMotion.snap, value: packIdx)
+                }
+
+                Button {
+                    let nextIdx = (packIdx + 1) % allPacks.count
+                    FolioHaptics.trigger(.detent)
+                    store.setStylePack(allPacks[nextIdx])
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.secondaryText.opacity(0.75))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("下一套版式风格")
             } else {
                 Text(store.snapshot.curatedArtboardDocument?.direction.concept ?? draft.layoutKind.displayTitle)
                     .font(FolioType.micro)
@@ -478,9 +602,8 @@ public struct RealPhotoArtboardStageView: View {
                     .foregroundStyle(palette.secondaryText)
             }
         }
-        .frame(height: 20)
-        .allowsHitTesting(false)
-        .accessibilityElement(children: .combine)
+        .frame(height: 24)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("stage_style_indicator")
     }
 
@@ -581,7 +704,8 @@ public struct RealPhotoArtboardStageView: View {
         output: RealPhotoArtboardOutput?,
         report: ArtboardSolverResult?,
         cardSize: CGSize,
-        showDropShadow: Bool = true
+        showDropShadow: Bool = true,
+        applyLiveFilmBlend: Bool = false
     ) -> some View {
         let cardW = cardSize.width
         let cardH = cardSize.height
@@ -597,11 +721,31 @@ public struct RealPhotoArtboardStageView: View {
         let basePreviewImage = lowResImage ?? fallbackPreviousImage
 
         return ZStack(alignment: .topLeading) {
-            // 1. Atomic flicker-free print layer:
-            //    Displays crisp HD image immediately when available, keeping base/low-res/previous backdrop solid
-            //    until the exact frame HD replaces it (eliminates the 1-frame white flash from opacity fade-in!).
+            // 1. Atomic flicker-free print layer (+ P0-3 0ms GPU alpha-blend pair while scrubbing film VernierRuler):
             ZStack {
-                if let uiImg = image {
+                if applyLiveFilmBlend,
+                   let blendAlpha = effectiveLiveFilmBlendAlpha,
+                   let zeroImg = filmBlendZeroImage,
+                   let fullImg = filmBlendFullImage
+                {
+                    ZStack {
+                        Image(uiImage: zeroImg)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fill)
+                            .frame(width: cardW, height: cardH)
+                            .clipped()
+
+                        Image(uiImage: fullImg)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fill)
+                            .frame(width: cardW, height: cardH)
+                            .clipped()
+                            .opacity(min(1.0, max(0.0, blendAlpha)))
+                    }
+                    .accessibilityIdentifier("stage_live_film_gpu_blend")
+                } else if let uiImg = image {
                     Image(uiImage: uiImg)
                         .resizable()
                         .interpolation(.high)
@@ -1147,6 +1291,9 @@ public struct RealPhotoArtboardStageView: View {
                     self.onUpdatePackThumbnails(self.dialThumbByPack)
 
                     if pack == (self.scrolledPack ?? self.activeStylePack) {
+                        if self.liveFilmBlendIntensity == nil {
+                            self.filmBlendHoldIntensity = nil
+                        }
                         self.store.clearImportedPreviewSeed()
                         self.syncCallbacks(for: pack)
                         // Hand off bounded 600px cover to root memory cache + serial 64MiB disk cache
@@ -1262,6 +1409,9 @@ public struct RealPhotoArtboardStageView: View {
                 self.onUpdateIncludedTokens(output.includedTokens)
                 if let uiImg {
                     self.singleRenderedImage = uiImg
+                    if self.liveFilmBlendIntensity == nil {
+                        self.filmBlendHoldIntensity = nil
+                    }
                     self.deckStageCache?.storePosterImage(
                         uiImg,
                         forPack: self.activeStylePack,
@@ -1312,6 +1462,56 @@ public struct RealPhotoArtboardStageView: View {
                 if triggerHeroGuardFeedback {
                     self.triggerHeroGuardPulse()
                 }
+            }
+        }
+    }
+
+    private func prepareFilmBlendPairIfNeeded() {
+        let anchorKey = filmBlendAnchorSignature
+        guard filmBlendPairKey != anchorKey || filmBlendZeroImage == nil || filmBlendFullImage == nil else {
+            return
+        }
+        let baseSnap = store.snapshot
+        let targetPack = scrolledPack ?? activeStylePack
+        let isFlagship = isFlagshipPackMode
+
+        filmBlendTask?.cancel()
+        filmBlendTask = Task.detached(priority: .userInitiated) {
+            func makeSnapshot(intensity: Double) -> FolioSnapshot {
+                var snap = baseSnap
+                var d = snap.resolvedArtboardDraft()
+                d.filmIntensityScale = intensity
+                snap.artboardDraft = d
+                if isFlagship {
+                    return RealPhotoArtboardEngine.applyingStylePackDraftTransform(
+                        to: snap,
+                        pack: targetPack,
+                        isCurrentSelectedPack: true
+                    )
+                }
+                return snap
+            }
+
+            guard !Task.isCancelled else { return }
+            let zeroSnap = makeSnapshot(intensity: 0.0)
+            let fullSnap = makeSnapshot(intensity: 1.0)
+            guard let zeroOut = RealPhotoArtboardEngine.buildArtboard(from: zeroSnap),
+                  let fullOut = RealPhotoArtboardEngine.buildArtboard(from: fullSnap)
+            else { return }
+
+            guard !Task.isCancelled else { return }
+            let zeroCG = RealPhotoArtboardEngine.render(output: zeroOut, scale: 0.72, strict: false).image
+            guard !Task.isCancelled else { return }
+            let fullCG = RealPhotoArtboardEngine.render(output: fullOut, scale: 0.72, strict: false).image
+            guard !Task.isCancelled, let zeroCG, let fullCG else { return }
+
+            let zImg = UIImage(cgImage: zeroCG)
+            let fImg = UIImage(cgImage: fullCG)
+            await MainActor.run {
+                guard self.filmBlendAnchorSignature == anchorKey else { return }
+                self.filmBlendPairKey = anchorKey
+                self.filmBlendZeroImage = zImg
+                self.filmBlendFullImage = fImg
             }
         }
     }
@@ -1426,11 +1626,14 @@ struct ArtboardInFrameFocusOverlay: View {
     let onCommitFocus: (Double, Double) -> Void
 
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dragStartFocus: CGPoint?
     @State private var liveFocus: CGPoint?
     @State private var gradedProxyImage: UIImage?
     @State private var isSnappedToAuto: Bool = false
     @State private var didTriggerSnapHaptic: Bool = false
+    @State private var didTriggerSplitWarningHaptic: Bool = false
+    @State private var cornerBreathScale: CGFloat = 1.04
 
     private var baseFocus: CGPoint {
         switch framingOverride.mode {
@@ -1450,6 +1653,7 @@ struct ArtboardInFrameFocusOverlay: View {
         liveFocus = nil
         isSnappedToAuto = false
         didTriggerSnapHaptic = false
+        didTriggerSplitWarningHaptic = false
     }
 
     var body: some View {
@@ -1465,9 +1669,20 @@ struct ArtboardInFrameFocusOverlay: View {
         let maxPanY = max(0, coverH - viewRect.height)
 
         let focus = displayedFocus
+        let isExceedingCrossSpreadSplit = isCrossSpreadHalf
+            && liveFocus != nil
+            && abs(focus.x - 0.5) > RealPhotoArtboardEngine.crossSpreadHorizontalFocusTolerance
+        // P1-3: Cross-spread halves track vertical focus live while locking x=0.5 (with soft rubber-band horizontal resistance if splitting)
+        let effectiveRenderFocusX: CGFloat = {
+            if isCrossSpreadHalf {
+                let dx = focus.x - 0.5
+                return 0.5 + dx * 0.35
+            }
+            return focus.x
+        }()
         let cropW = (imgAR > slotAR) ? (imgH * slotAR) : imgW
         let cropH = (imgAR > slotAR) ? imgH : (imgW / max(0.05, slotAR))
-        let cx = min(max(focus.x * imgW - cropW * 0.5, 0), max(0, imgW - cropW))
+        let cx = min(max(effectiveRenderFocusX * imgW - cropW * 0.5, 0), max(0, imgW - cropW))
         let cy = min(max(focus.y * imgH - cropH * 0.5, 0), max(0, imgH - cropH))
         let fracX = (imgW - cropW) > 0.5 ? (cx / (imgW - cropW)) : 0.5
         let fracY = (imgH - cropH) > 0.5 ? (cy / (imgH - cropH)) : 0.5
@@ -1475,8 +1690,8 @@ struct ArtboardInFrameFocusOverlay: View {
         let offsetY = (0.5 - fracY) * maxPanY
 
         ZStack {
-            // Live direct-manipulation preview using graded proxy (never raw ungraded flash; for cross-spread halves, show framing indicator cleanly and update on release)
-            if liveFocus != nil, !isCrossSpreadHalf, let liveImg = gradedProxyImage {
+            // Live direct-manipulation preview using graded proxy (enabled for BOTH single frames & cross-spread vertical tracking!)
+            if liveFocus != nil, let liveImg = gradedProxyImage {
                 Image(uiImage: liveImg)
                     .resizable()
                     .interpolation(.medium)
@@ -1486,7 +1701,7 @@ struct ArtboardInFrameFocusOverlay: View {
                     .clipped()
             }
 
-            // Subtle darkroom rule-of-thirds guides
+            // Subtle darkroom rule-of-thirds guides + 8pt L-shaped viewfinder corner brackets
             Canvas { context, size in
                 var grid = Path()
                 for i in 1...2 {
@@ -1499,7 +1714,7 @@ struct ArtboardInFrameFocusOverlay: View {
                 }
                 context.stroke(
                     grid,
-                    with: .color(Color.white.opacity(liveFocus != nil ? 0.42 : 0.24)),
+                    with: .color(Color.white.opacity(liveFocus != nil ? 0.42 : 0.22)),
                     lineWidth: 0.75
                 )
 
@@ -1518,37 +1733,65 @@ struct ArtboardInFrameFocusOverlay: View {
             .frame(width: viewRect.width, height: viewRect.height)
             .allowsHitTesting(false)
 
-            // Crisp copper darkroom viewfinder frame
-            RoundedRectangle(cornerRadius: 2, style: .continuous)
-                .stroke(palette.copperAccent, lineWidth: 2.2)
-                .frame(width: viewRect.width, height: viewRect.height)
-                .allowsHitTesting(false)
+            // Crisp copper darkroom viewfinder frame + 8pt L-shaped corner reticles (zero permanent instructional pills!)
+            ZStack {
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .stroke(palette.copperAccent.opacity(0.82), lineWidth: 1.5)
 
-            // Quiet mode micro-pill tucked at top of copper frame
-            VStack {
-                HStack(spacing: 4) {
-                    Image(systemName: framingOverride.mode == .fitWhole && liveFocus == nil ? "aspectratio" : "hand.draw")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(palette.studioCopperInk)
-                    Text(
-                        liveFocus != nil
-                            ? (isCrossSpreadHalf && abs((liveFocus?.x ?? 0.5) - 0.5) > RealPhotoArtboardEngine.crossSpreadHorizontalFocusTolerance
-                                ? "横向移动将退出跨页并重排"
-                                : (isSnappedToAuto ? "已吸附自动中心" : "松手定格焦点"))
-                            : (framingOverride.mode == .fitWhole ? "保全图 · 拖动可改焦点" : (isCrossSpreadHalf ? "上下拖动保跨页 · 左右移将重排" : "单指拖动调整焦点"))
-                    )
-                    .font(FolioType.micro)
-                    .foregroundStyle(palette.studioPrimaryInk)
+                Canvas { ctx, sz in
+                    let arm: CGFloat = min(10.0, min(sz.width, sz.height) * 0.16)
+                    let inset: CGFloat = 1.5
+                    var corners = Path()
+                    // Top-Left
+                    corners.move(to: CGPoint(x: inset, y: inset + arm))
+                    corners.addLine(to: CGPoint(x: inset, y: inset))
+                    corners.addLine(to: CGPoint(x: inset + arm, y: inset))
+                    // Top-Right
+                    corners.move(to: CGPoint(x: sz.width - inset - arm, y: inset))
+                    corners.addLine(to: CGPoint(x: sz.width - inset, y: inset))
+                    corners.addLine(to: CGPoint(x: sz.width - inset, y: inset + arm))
+                    // Bottom-Left
+                    corners.move(to: CGPoint(x: inset, y: sz.height - inset - arm))
+                    corners.addLine(to: CGPoint(x: inset, y: sz.height - inset))
+                    corners.addLine(to: CGPoint(x: inset + arm, y: sz.height - inset))
+                    // Bottom-Right
+                    corners.move(to: CGPoint(x: sz.width - inset - arm, y: sz.height - inset))
+                    corners.addLine(to: CGPoint(x: sz.width - inset, y: sz.height - inset))
+                    corners.addLine(to: CGPoint(x: sz.width - inset, y: sz.height - inset - arm))
+                    ctx.stroke(corners, with: .color(palette.copperAccent), lineWidth: 2.5)
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(Color.black.opacity(0.72))
-                .clipShape(Capsule())
-                .padding(.top, 8)
-                Spacer()
+                .scaleEffect(reduceMotion ? 1.0 : cornerBreathScale)
             }
             .frame(width: viewRect.width, height: viewRect.height)
             .allowsHitTesting(false)
+            .onAppear {
+                guard !reduceMotion else {
+                    cornerBreathScale = 1.0
+                    return
+                }
+                cornerBreathScale = 1.04
+                withAnimation(.easeOut(duration: 0.18)) {
+                    cornerBreathScale = 1.0
+                }
+            }
+
+            // Ephemeral single-line micro-cue ONLY on active exception (splitting cross-spread) or snap detent
+            if isExceedingCrossSpreadSplit || (liveFocus != nil && isSnappedToAuto) {
+                VStack {
+                    Text(isExceedingCrossSpreadSplit ? "松手将拆开跨页" : "已对齐中心")
+                        .font(FolioType.micro)
+                        .foregroundStyle(palette.studioPrimaryInk)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Color.black.opacity(0.74))
+                        .clipShape(Capsule())
+                        .padding(.top, 8)
+                    Spacer()
+                }
+                .frame(width: viewRect.width, height: viewRect.height)
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
         }
         .frame(width: viewRect.width, height: viewRect.height)
         .contentShape(Rectangle())
@@ -1572,6 +1815,16 @@ struct ArtboardInFrameFocusOverlay: View {
                         return min(1.0, max(0.0, Double(start.x) - deltaXNorm))
                     }()
                     let rawY = min(1.0, max(0.0, Double(start.y) - deltaYNorm))
+
+                    if isCrossSpreadHalf {
+                        let willSplit = abs(rawX - 0.5) > RealPhotoArtboardEngine.crossSpreadHorizontalFocusTolerance
+                        if willSplit && !didTriggerSplitWarningHaptic {
+                            FolioHaptics.trigger(.detent)
+                            didTriggerSplitWarningHaptic = true
+                        } else if !willSplit && didTriggerSplitWarningHaptic {
+                            didTriggerSplitWarningHaptic = false
+                        }
+                    }
 
                     // Tactile snap when crossing the auto / face-safe focal center
                     let snapTarget = isCrossSpreadHalf ? CGPoint(x: 0.5, y: autoFocusCenter.y) : autoFocusCenter

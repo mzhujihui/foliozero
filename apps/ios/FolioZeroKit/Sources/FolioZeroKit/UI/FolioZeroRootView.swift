@@ -46,10 +46,11 @@ public struct FolioZeroRootView: View {
     @State var recommendationImportTask: Task<Void, Never>?
     @State var importReturnGuardUntil: Date = .distantPast
 
-    // In-place selection, compare-original, and Layer 2 fine-tune
+    // In-place selection, compare-original, live 0ms GPU film blend, and Layer 2 fine-tune
     @State var selectedAssetToken: String?
     @State var isFramingSelectedPhoto: Bool = false
     @State var isComparingOriginal: Bool = false
+    @State var liveFilmBlendIntensity: Double? = nil
     @State var fineTuneTarget: FineTuneTargetItem?
 
     // Phase 1B/2B Unified Full-Screen Gallery Stage, Contact Sheet & Darkroom Dial Rail
@@ -110,6 +111,9 @@ public struct FolioZeroRootView: View {
     @State var isSavingExport: Bool = false
     @State var activeExportTask: Task<Void, Never>?
     @State var exportProgressMessage: String = "正在帮你整理图片…"
+    @State var exportProgressFraction: Double? = nil
+    @State var isExportProgressRailVisible: Bool = false
+    @State var exportRailDelayTask: Task<Void, Never>?
     @State var showCompletionCard: Bool = false
     @State var showLongFormOverflowAlert: Bool = false
     @State var pendingLongFormOverflowProjectId: String? = nil
@@ -305,6 +309,8 @@ public struct FolioZeroRootView: View {
     func resetStageTransientState() {
         selectedAssetToken = nil
         isFramingSelectedPhoto = false
+        isComparingOriginal = false
+        liveFilmBlendIntensity = nil
         isShowingPhotoSwapStrip = false
         highlightedTextTarget = nil
         inlineTextSlot = nil
@@ -518,6 +524,9 @@ public struct FolioZeroRootView: View {
                                 galleryOrderSnapshotBeforeOpen = nil
                                 triggerRecommendationImport(card)
                             },
+                            onCancelRecommendationImport: {
+                                cancelAllOngoingImports()
+                            },
                             onRequestEnableRecommendation: {
                                 showRecommendationExplainerSheet = true
                             },
@@ -554,8 +563,13 @@ public struct FolioZeroRootView: View {
                         )
                         .scaleEffect(isOnGalleryWall ? 1.0 : (reduceMotion ? 1.0 : (0.96 + stageEdgeBackProgress * 0.04)))
                         .opacity(isOnGalleryWall ? 1.0 : min(1.0, Double(stageEdgeBackProgress) * 1.15))
-                        .allowsHitTesting(isOnGalleryWall && !isImportInProgress)
-                        .accessibilityHidden(!isOnGalleryWall || isImportInProgress)
+                        .allowsHitTesting(
+                            isOnGalleryWall && (
+                                !isImportInProgress
+                                    || (recommendationController.activeImportProgress != nil && !(recommendationController.activeImportProgress?.isAwaitingCloudChoice ?? false))
+                            )
+                        )
+                        .accessibilityHidden(!isOnGalleryWall)
 
                         if !isOnGalleryWall {
                             mainWorkspaceView(metrics: metrics, viewportHeight: rootGeo.size.height)
@@ -564,8 +578,8 @@ public struct FolioZeroRootView: View {
                                     reduceMotion
                                         ? .opacity
                                         : .asymmetric(
-                                            insertion: .scale(scale: 0.94).combined(with: .opacity),
-                                            removal: .scale(scale: 0.94).combined(with: .opacity)
+                                            insertion: .scale(scale: 0.96).combined(with: .opacity),
+                                            removal: .scale(scale: 0.96).combined(with: .opacity)
                                         )
                                 )
                                 .zIndex(1)
@@ -574,7 +588,9 @@ public struct FolioZeroRootView: View {
                     .animation(reduceMotion ? .easeOut(duration: 0.14) : FolioMotion.page, value: isOnGalleryWall)
                 }
 
-                if let recProgress = recommendationController.activeImportProgress {
+                if let recProgress = recommendationController.activeImportProgress,
+                   (recProgress.isAwaitingCloudChoice || !isOnGalleryWall)
+                {
                     RecommendationImportProgressOverlay(
                         progress: recProgress,
                         onChooseDownloadCloud: {
@@ -587,8 +603,11 @@ public struct FolioZeroRootView: View {
                             cancelAllOngoingImports()
                         }
                     )
-                } else if isSavingExport || (store.isBusy && store.streamingImportPreview == nil) {
-                    busyOverlay
+                } else if FolioExportPanelPresentation.shouldShowNonBlockingExportRail(
+                    isSavingExport: isSavingExport,
+                    delayElapsed: isExportProgressRailVisible
+                ) || (store.isBusy && store.streamingImportPreview == nil) {
+                    nonBlockingExportProgressRail(metrics: metrics)
                 } else if isRelayoutRunning {
                     HStack(spacing: 10) {
                         FolioDarkroomDevelopingIndicator(color: palette.studioCopperInk, style: .compact)
@@ -728,6 +747,10 @@ public struct FolioZeroRootView: View {
         .onChange(of: activeDialTab) { _, newTab in
             if newTab != .text {
                 highlightedTextTarget = nil
+            }
+            if newTab != .film {
+                liveFilmBlendIntensity = nil
+                isComparingOriginal = false
             }
         }
         .onChange(of: inlineTextSlot) { oldSlot, newSlot in

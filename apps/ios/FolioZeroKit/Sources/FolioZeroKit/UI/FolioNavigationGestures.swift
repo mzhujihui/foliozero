@@ -159,6 +159,74 @@ public enum FolioGesturePolicy {
     }
 }
 
+// MARK: - P0-1 Glassine Unseal Tear-Strip Policy (Pure Math, Unit-Testable)
+
+/// Single source of truth for the Home Glassine Private-Issue tear-strip physics, thresholds, and vellum reveal curve.
+public enum FolioUnsealTearStripPolicy {
+    public static let stripHeight: CGFloat = 52.0
+    public static let handleWidth: CGFloat = 44.0
+    public static let handleHeight: CGFloat = 36.0
+    public static let axisRatio: CGFloat = 1.4
+    public static let commitProgressThreshold: CGFloat = 0.58
+    public static let commitVelocityThreshold: CGFloat = 680.0
+    public static let ratchetStepInterval: CGFloat = 0.18
+    public static let tapRevealDuration: Double = 0.22
+
+    /// Strictly claims horizontal rightward tear gestures so vertical gallery scrolling is 100% never intercepted.
+    public static func shouldBeginTearPan(velocityX: CGFloat, velocityY: CGFloat) -> Bool {
+        velocityX > 0 && abs(velocityX) > abs(velocityY) * axisRatio
+    }
+
+    /// Normalizes horizontal drag displacement into `[0, 1]` along the usable tear track width.
+    public static func normalizedProgress(translationX: CGFloat, usableTrackWidth: CGFloat) -> CGFloat {
+        let safeTrack = max(1.0, usableTrackWidth)
+        return min(1.0, max(0.0, translationX / safeTrack))
+    }
+
+    /// Commits unseal when tear progress crosses 58% OR rightward flick velocity reaches 680 pt/s.
+    public static func shouldCommitTear(progress: CGFloat, velocityX: CGFloat) -> Bool {
+        progress >= commitProgressThreshold || (progress >= 0.18 && velocityX >= commitVelocityThreshold)
+    }
+
+    /// Translucent vellum opacity linearly peels back from 0.90 to 0.12 as tear progresses 0 -> 1.
+    public static func vellumOpacity(for progress: CGFloat) -> Double {
+        let p = Double(min(1.0, max(0.0, progress)))
+        return 0.90 - (0.90 - 0.12) * p
+    }
+
+    /// Initial soft glassine blur (2.0pt) clears linearly to crisp 0pt; disabled under Reduce Motion.
+    public static func peekImageBlurRadius(for progress: CGFloat, reduceMotion: Bool) -> CGFloat {
+        guard !reduceMotion else { return 0.0 }
+        let p = min(1.0, max(0.0, progress))
+        return max(0.0, 2.0 * (1.0 - p))
+    }
+
+    /// Subtle latent photo settle from 1.03 -> 1.00 as vellum slides open; static 1.0 under Reduce Motion.
+    public static func peekImageScale(for progress: CGFloat, reduceMotion: Bool) -> CGFloat {
+        guard !reduceMotion else { return 1.0 }
+        let p = min(1.0, max(0.0, progress))
+        return 1.03 - 0.03 * p
+    }
+
+    /// Restrained card micro-lift once threshold is crossed (1.008), signalling release-to-open.
+    public static func cardScale(for progress: CGFloat, reduceMotion: Bool) -> CGFloat {
+        guard !reduceMotion else { return 1.0 }
+        return progress >= commitProgressThreshold ? 1.008 : 1.0
+    }
+
+    /// Micro-label ("滑动拆封") fades out cleanly ahead of the approaching pull tab.
+    public static func trackLabelOpacity(for progress: CGFloat) -> Double {
+        let p = Double(min(1.0, max(0.0, progress)))
+        return max(0.0, 1.0 - p * 2.2)
+    }
+
+    /// Discrete paper-perforation haptic bucket index (one light tick every 18% travel).
+    public static func ratchetBucket(for progress: CGFloat) -> Int {
+        let p = min(1.0, max(0.0, progress))
+        return Int(floor(p / ratchetStepInterval))
+    }
+}
+
 /// Evaluates whether a darkroom editing session has real unsaved semantic changes (normalized values + group-apply intent).
 public enum DarkroomDirtyStateEvaluator {
     public static func normalizeGrade(_ grade: ManualGrade?) -> ManualGrade? {
@@ -672,6 +740,243 @@ public struct FolioIMESafeTextField: UIViewRepresentable {
             parent.text = final
             parent.onCommit(final)
             return true
+        }
+    }
+}
+
+// MARK: - P0-1 Localized UIKit Horizontal Tear-Strip Pan View (Zero Vertical Shelf Conflict)
+
+/// Covers strictly the 52pt bottom tear-strip of the glassine unseal card.
+/// Claims ONLY horizontal rightward pans (`vel.x > 0 && |vel.x| > |vel.y| * 1.4`) so vertical shelf scrolling
+/// and horizontal multi-roll card paging stay 100% conflict-free. Also handles single taps on the strip.
+public struct FolioHorizontalTearStripPanView: UIViewRepresentable {
+    public let isEnabled: Bool
+    public let usableTrackWidth: CGFloat
+    public let onProgressChanged: (CGFloat) -> Void
+    public let onCancelled: () -> Void
+    public let onCommit: () -> Void
+    public let onTap: () -> Void
+
+    public init(
+        isEnabled: Bool,
+        usableTrackWidth: CGFloat,
+        onProgressChanged: @escaping (CGFloat) -> Void,
+        onCancelled: @escaping () -> Void,
+        onCommit: @escaping () -> Void,
+        onTap: @escaping () -> Void
+    ) {
+        self.isEnabled = isEnabled
+        self.usableTrackWidth = usableTrackWidth
+        self.onProgressChanged = onProgressChanged
+        self.onCancelled = onCancelled
+        self.onCommit = onCommit
+        self.onTap = onTap
+    }
+
+    public func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    public func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = isEnabled
+
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.minimumNumberOfTouches = 1
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = true
+        pan.delegate = context.coordinator
+        view.addGestureRecognizer(pan)
+
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
+        tap.numberOfTapsRequired = 1
+        tap.require(toFail: pan)
+        tap.delegate = context.coordinator
+        view.addGestureRecognizer(tap)
+
+        context.coordinator.panRecognizer = pan
+        context.coordinator.tapRecognizer = tap
+        return view
+    }
+
+    public func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.parent = self
+        uiView.isUserInteractionEnabled = isEnabled
+        context.coordinator.panRecognizer?.isEnabled = isEnabled
+        context.coordinator.tapRecognizer?.isEnabled = isEnabled
+        if !isEnabled && context.coordinator.isTracking {
+            context.coordinator.cancelAndReset()
+        }
+    }
+
+    public final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: FolioHorizontalTearStripPanView
+        weak var panRecognizer: UIPanGestureRecognizer?
+        weak var tapRecognizer: UITapGestureRecognizer?
+        var isTracking: Bool = false
+
+        init(parent: FolioHorizontalTearStripPanView) {
+            self.parent = parent
+        }
+
+        func cancelAndReset() {
+            isTracking = false
+            parent.onCancelled()
+        }
+
+        public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard parent.isEnabled else { return false }
+            if let pan = gestureRecognizer as? UIPanGestureRecognizer {
+                guard pan.numberOfTouches <= 1 else { return false }
+                let vel = pan.velocity(in: pan.view)
+                return FolioUnsealTearStripPolicy.shouldBeginTearPan(velocityX: vel.x, velocityY: vel.y)
+            }
+            return true
+        }
+
+        public func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            false
+        }
+
+        @objc func handlePan(_ pan: UIPanGestureRecognizer) {
+            guard parent.isEnabled else {
+                if isTracking { cancelAndReset() }
+                return
+            }
+            if pan.numberOfTouches > 1 {
+                cancelAndReset()
+                return
+            }
+            let t = pan.translation(in: pan.view)
+            let v = pan.velocity(in: pan.view)
+            let progress = FolioUnsealTearStripPolicy.normalizedProgress(
+                translationX: t.x,
+                usableTrackWidth: parent.usableTrackWidth
+            )
+
+            switch pan.state {
+            case .began:
+                isTracking = true
+                parent.onProgressChanged(progress)
+            case .changed:
+                guard isTracking else { return }
+                parent.onProgressChanged(progress)
+            case .ended:
+                defer { isTracking = false }
+                guard isTracking else { return }
+                if FolioUnsealTearStripPolicy.shouldCommitTear(progress: progress, velocityX: v.x) {
+                    parent.onCommit()
+                } else {
+                    parent.onCancelled()
+                }
+            case .cancelled, .failed:
+                isTracking = false
+                parent.onCancelled()
+            default:
+                break
+            }
+        }
+
+        @objc func handleTap(_ tap: UITapGestureRecognizer) {
+            guard parent.isEnabled, tap.state == .ended, !isTracking else { return }
+            parent.onTap()
+        }
+    }
+}
+
+// MARK: - P0-3 Localized UIKit Full-Canvas Horizontal Split-Compare Pan View (Leaves Pull-Down Untouched)
+
+/// Enables dragging the before/after split curtain anywhere across the Darkroom canvas horizontally
+/// while strictly yielding vertical downward gestures (`dy > 1.4*|dx|`) to pull-down dismissal.
+public struct FolioHorizontalSplitPanView: UIViewRepresentable {
+    public let isEnabled: Bool
+    public let canvasWidth: CGFloat
+    public let onBeginDrag: () -> Void
+    public let onDeltaXChanged: (CGFloat) -> Void
+    public let onEndDrag: () -> Void
+
+    public init(
+        isEnabled: Bool,
+        canvasWidth: CGFloat,
+        onBeginDrag: @escaping () -> Void,
+        onDeltaXChanged: @escaping (CGFloat) -> Void,
+        onEndDrag: @escaping () -> Void
+    ) {
+        self.isEnabled = isEnabled
+        self.canvasWidth = canvasWidth
+        self.onBeginDrag = onBeginDrag
+        self.onDeltaXChanged = onDeltaXChanged
+        self.onEndDrag = onEndDrag
+    }
+
+    public func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    public func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = isEnabled
+
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.minimumNumberOfTouches = 1
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = false
+        pan.delegate = context.coordinator
+        view.addGestureRecognizer(pan)
+        context.coordinator.panRecognizer = pan
+        return view
+    }
+
+    public func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.parent = self
+        uiView.isUserInteractionEnabled = isEnabled
+        context.coordinator.panRecognizer?.isEnabled = isEnabled
+    }
+
+    public final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: FolioHorizontalSplitPanView
+        weak var panRecognizer: UIPanGestureRecognizer?
+
+        init(parent: FolioHorizontalSplitPanView) {
+            self.parent = parent
+        }
+
+        public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard parent.isEnabled, let pan = gestureRecognizer as? UIPanGestureRecognizer else {
+                return false
+            }
+            guard pan.numberOfTouches <= 1 else { return false }
+            let vel = pan.velocity(in: pan.view)
+            // Strictly horizontal: yield vertical downward drags to Darkroom pull-down dismiss!
+            return abs(vel.x) > abs(vel.y) * 1.15
+        }
+
+        public func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            false
+        }
+
+        @objc func handlePan(_ pan: UIPanGestureRecognizer) {
+            guard parent.isEnabled, parent.canvasWidth > 1 else { return }
+            let t = pan.translation(in: pan.view)
+            switch pan.state {
+            case .began:
+                parent.onBeginDrag()
+                parent.onDeltaXChanged(t.x)
+            case .changed:
+                parent.onDeltaXChanged(t.x)
+            case .ended, .cancelled, .failed:
+                parent.onEndDrag()
+            default:
+                break
+            }
         }
     }
 }

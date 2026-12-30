@@ -149,6 +149,7 @@ public struct FolioGalleryWallView: View {
     public let onDeleteProject: (String) -> Void
     public let onOpenNewPhotoPicker: () -> Void
     public let onSelectRecommendation: (RecommendedAlbumCard) -> Void
+    public let onCancelRecommendationImport: () -> Void
     public let onRequestEnableRecommendation: () -> Void
     public let onInspectHonestSample: (FolioHonestFirstLaunchSample, Bool) -> Void
     public let onUseHonestSampleStyle: (FolioHonestFirstLaunchSample, FirstLaunchSampleEntry) -> Void
@@ -167,8 +168,12 @@ public struct FolioGalleryWallView: View {
     @State private var renderedSampleThumbnails: [String: UIImage] = [:]
     @State private var renderingSampleIds: Set<String> = []
     @State private var pendingDeleteProject: FolioProjectSummary?
-    @State private var showExtraRecommendedRolls: Bool = false
-    @State private var unsealDragOffsetX: CGFloat = 0
+    @State private var tearProgressByCard: [String: CGFloat] = [:]
+    @State private var lastTearBucketByCard: [String: Int] = [:]
+    @State private var crossedThresholdCardIds: Set<String> = []
+    @State private var committedUnsealCardId: String? = nil
+    @State private var observedActiveImportForUnseal: Bool = false
+    @State private var activeHeroRollId: String? = nil
 
     public init(
         store: SurfaceStore,
@@ -184,6 +189,7 @@ public struct FolioGalleryWallView: View {
         onDeleteProject: @escaping (String) -> Void,
         onOpenNewPhotoPicker: @escaping () -> Void,
         onSelectRecommendation: @escaping (RecommendedAlbumCard) -> Void,
+        onCancelRecommendationImport: @escaping () -> Void = {},
         onRequestEnableRecommendation: @escaping () -> Void,
         onInspectHonestSample: @escaping (FolioHonestFirstLaunchSample, Bool) -> Void = { _, _ in },
         onUseHonestSampleStyle: @escaping (FolioHonestFirstLaunchSample, FirstLaunchSampleEntry) -> Void = { _, _ in },
@@ -203,6 +209,7 @@ public struct FolioGalleryWallView: View {
         self.onDeleteProject = onDeleteProject
         self.onOpenNewPhotoPicker = onOpenNewPhotoPicker
         self.onSelectRecommendation = onSelectRecommendation
+        self.onCancelRecommendationImport = onCancelRecommendationImport
         self.onRequestEnableRecommendation = onRequestEnableRecommendation
         self.onInspectHonestSample = onInspectHonestSample
         self.onUseHonestSampleStyle = onUseHonestSampleStyle
@@ -303,11 +310,8 @@ public struct FolioGalleryWallView: View {
                             }
 
                             switch currentHeroState {
-                            case .unsealRecommendedRoll(let primary, let remainingCount):
-                                glassineUnsealHeroSection(primary: primary, remainingCount: remainingCount)
-                                if showExtraRecommendedRolls && remainingCount > 0 {
-                                    extraRecommendedRollsStrip
-                                }
+                            case .unsealRecommendedRoll(let primary, _):
+                                glassineUnsealHeroDeckSection(primary: primary)
                                 if hasSavedProjects {
                                     savedWorksStaggeredWall
                                 }
@@ -367,12 +371,50 @@ public struct FolioGalleryWallView: View {
             }
         }
         .accessibilityIdentifier("gallery_wall_home")
+        .onChange(of: recommendationController.activeImportProgress?.cardId) { _, activeCardId in
+            if activeCardId != nil {
+                observedActiveImportForUnseal = true
+            } else if observedActiveImportForUnseal,
+                      store.streamingImportPreview == nil,
+                      (store.isViewingGalleryWall || store.isViewingEmptyLanding)
+            {
+                // Import was cancelled or aborted while staying on Gallery Wall -> smoothly fold vellum back.
+                resetCommittedUnsealState(animated: true)
+            }
+        }
+        .onChange(of: store.isViewingGalleryWall) { _, onWall in
+            if onWall && recommendationController.activeImportProgress == nil && store.streamingImportPreview == nil {
+                resetCommittedUnsealState(animated: false)
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .folioZeroArtboardFontsDidUpdate)) { _ in
             let nextGen = ArtboardFontRegistry.fontGeneration
             if nextGen != fontRefreshGeneration {
                 fontRefreshGeneration = nextGen
             }
         }
+        #if DEBUG
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("FolioZeroDebugDriveUnsealTear"))) { note in
+            guard let firstCard = recommendationController.cards.first else { return }
+            if let commit = note.userInfo?["commit"] as? Bool, commit {
+                commitUnsealCard(firstCard, viaTap: false)
+            } else if let holdUnsealing = note.userInfo?["holdUnsealing"] as? Bool, holdUnsealing {
+                withAnimation(reduceMotion ? .none : FolioMotion.snap) {
+                    tearProgressByCard[firstCard.id] = 1.0
+                    committedUnsealCardId = firstCard.id
+                }
+            } else if let p = note.userInfo?["progress"] as? CGFloat {
+                let clamped = min(1.0, max(0.0, p))
+                withAnimation(reduceMotion ? .none : .easeOut(duration: 0.14)) {
+                    if clamped <= 0.001 {
+                        tearProgressByCard.removeValue(forKey: firstCard.id)
+                    } else {
+                        tearProgressByCard[firstCard.id] = clamped
+                    }
+                }
+            }
+        }
+        #endif
         .confirmationDialog(
             "删除这组作品？",
             isPresented: Binding(
@@ -1007,118 +1049,88 @@ public struct FolioGalleryWallView: View {
         .accessibilityIdentifier("gallery_welcome_glassine_card")
     }
 
-    private func glassineUnsealHeroSection(primary: RecommendedAlbumCard, remainingCount: Int) -> some View {
-        let peekCG = recommendationController.cachedThumbnail(for: primary.coverLocalIdentifier)
-        let curatedCount = max(1, primary.assetLocalIdentifiers.count)
-        let periodLabel = Self.unsealHeroBadgePeriod(for: primary)
-        let headline = Self.unsealHeroHeadline(for: primary)
+    // MARK: - P0-1 & P1-2: Tactile Glassine Unseal Deck (Scheme A Tear-Strip + Horizontal Stacked Rolls)
+
+    private func resetCommittedUnsealState(animated: Bool) {
+        let reset = {
+            committedUnsealCardId = nil
+            observedActiveImportForUnseal = false
+            tearProgressByCard.removeAll()
+            lastTearBucketByCard.removeAll()
+            crossedThresholdCardIds.removeAll()
+        }
+        if animated && !reduceMotion {
+            withAnimation(FolioMotion.snap) {
+                reset()
+            }
+        } else {
+            reset()
+        }
+    }
+
+    private func commitUnsealCard(_ card: RecommendedAlbumCard, viaTap: Bool) {
+        guard committedUnsealCardId == nil, recommendationController.activeImportProgress == nil else { return }
+        observedActiveImportForUnseal = false
+        if viaTap {
+            FolioHaptics.trigger(.detent)
+            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeOut(duration: FolioUnsealTearStripPolicy.tapRevealDuration)) {
+                tearProgressByCard[card.id] = 1.0
+                committedUnsealCardId = card.id
+            }
+        } else {
+            if !crossedThresholdCardIds.contains(card.id) {
+                FolioRatchetHapticsEngine.shared.fireImmediate(isZero: true, isMajor: false)
+            }
+            withAnimation(reduceMotion ? .easeOut(duration: 0.12) : FolioMotion.snap) {
+                tearProgressByCard[card.id] = 1.0
+                committedUnsealCardId = card.id
+            }
+        }
+        crossedThresholdCardIds.remove(card.id)
+        lastTearBucketByCard.removeValue(forKey: card.id)
+        onSelectRecommendation(card)
+    }
+
+    private func glassineUnsealHeroDeckSection(primary: RecommendedAlbumCard) -> some View {
+        let rolls = recommendationController.cards.isEmpty ? [primary] : recommendationController.cards
+        let isMultiRoll = rolls.count > 1
+        let singleFullWidth = max(260, metrics.containerWidth - wallHorizontalPadding * 2)
+        // Right edge peek (12pt) reveals the next stacked glassine sleeve without pushing down the shelf below.
+        let cardWidth: CGFloat = isMultiRoll ? max(256, singleFullWidth - 16) : singleFullWidth
 
         return VStack(alignment: .leading, spacing: 10) {
-            // Translucent glassine private-issue unseal card
-            VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(alignment: .center, spacing: 8) {
-                        Text("待拆封 · \(periodLabel)")
-                            .font(FolioType.monoSemibold)
-                            .tracking(0.8)
-                            .foregroundStyle(palette.copperAccent)
-                            .lineLimit(1)
-
-                        Spacer(minLength: 6)
-
-                        Text("\(curatedCount) 张精选")
-                            .font(FolioType.monoSemibold)
-                            .monospacedDigit()
-                            .foregroundStyle(palette.primaryText)
-                            .padding(.horizontal, 8)
-                            .frame(height: 22)
-                            .background(palette.surface.opacity(palette.isDark ? 0.72 : 0.84))
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .stroke(palette.border.opacity(0.75), lineWidth: hairline)
+            if isMultiRoll {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 12) {
+                        ForEach(Array(rolls.enumerated()), id: \.element.id) { idx, card in
+                            glassineUnsealCard(
+                                card: card,
+                                rollIndex: idx,
+                                totalRolls: rolls.count,
+                                cardWidth: cardWidth
                             )
+                            .id(card.id)
+                        }
                     }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(headline)
-                            .font(FolioType.editorialTitle)
-                            .foregroundStyle(palette.primaryText)
-                            .lineSpacing(4)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        Text("已自动滤掉模糊与重复 · 本机离线完成")
-                            .font(FolioType.label)
-                            .foregroundStyle(palette.secondaryText)
-                            .lineLimit(1)
-                    }
-                    .padding(.top, 6)
-                    .padding(.bottom, 4)
+                    .scrollTargetLayout()
+                    .padding(.horizontal, wallHorizontalPadding)
+                    .padding(.vertical, 4)
                 }
-                .padding(.horizontal, 18)
-                .padding(.top, 18)
-                .padding(.bottom, 16)
-
-                Rectangle()
-                    .fill(palette.copperStroke.opacity(0.42))
-                    .frame(height: hairline)
-
-                // Interactive tear-strip footer (tap or swipe right to unseal directly into stage)
-                HStack(spacing: 8) {
-                    Text("轻点或右滑拆开，直接看成片")
-                        .font(FolioType.labelSemibold)
-                        .foregroundStyle(palette.copperAccent)
-                        .lineLimit(1)
-                    Spacer(minLength: 6)
-                    Text("拆开 ›")
-                        .font(FolioType.labelSemibold)
-                        .foregroundStyle(palette.copperAccent)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 18)
-                .frame(minHeight: 46)
-                .background(palette.copperFill.opacity(palette.isDark ? 0.45 : 0.72))
-                .offset(x: min(26, max(0, unsealDragOffsetX * 0.35)))
+                .scrollTargetBehavior(.viewAligned)
+                .scrollPosition(id: $activeHeroRollId)
+                .scrollDisabled(committedUnsealCardId != nil || !tearProgressByCard.isEmpty)
+                .accessibilityIdentifier("gallery_unseal_hero_deck")
+            } else {
+                glassineUnsealCard(
+                    card: primary,
+                    rollIndex: 0,
+                    totalRolls: 1,
+                    cardWidth: cardWidth
+                )
+                .padding(.horizontal, wallHorizontalPadding)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(glassineSleeveBackground(peekImage: peekCG))
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(
-                        palette.isDark ? palette.copperStroke.opacity(0.62) : palette.copperStroke.opacity(0.50),
-                        lineWidth: max(0.75, hairline)
-                    )
-            )
-            .folioPrintShadow(isDark: palette.isDark)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                FolioHaptics.trigger(.detent)
-                onSelectRecommendation(primary)
-            }
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 16)
-                    .onChanged { value in
-                        if value.translation.width > 0 && abs(value.translation.width) > abs(value.translation.height) * 1.1 {
-                            unsealDragOffsetX = min(96, value.translation.width)
-                        }
-                    }
-                    .onEnded { value in
-                        let committed = value.translation.width >= 44 && abs(value.translation.width) > abs(value.translation.height)
-                        withAnimation(reduceMotion ? .none : FolioMotion.snap) {
-                            unsealDragOffsetX = 0
-                        }
-                        if committed {
-                            FolioHaptics.trigger(.detent)
-                            onSelectRecommendation(primary)
-                        }
-                    }
-            )
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("待拆封，\(periodLabel)，\(curatedCount) 张精选，轻点或右滑拆开直接看成片")
-            .accessibilityIdentifier("gallery_unseal_hero_card")
 
-            // Quiet secondary row: manual picker entry + remaining rolls toggle
+            // Quiet secondary row: manual picker entry + limited access management (no folding shelf jump!)
             HStack(spacing: 10) {
                 Button {
                     onOpenNewPhotoPicker()
@@ -1144,20 +1156,18 @@ public struct FolioGalleryWallView: View {
 
                 Spacer(minLength: 6)
 
-                if remainingCount > 0 {
-                    Button {
-                        withAnimation(reduceMotion ? .none : FolioMotion.snap) {
-                            showExtraRecommendedRolls.toggle()
+                if isMultiRoll {
+                    let currentIdx = rolls.firstIndex(where: { $0.id == (activeHeroRollId ?? rolls.first?.id) }) ?? 0
+                    HStack(spacing: 5) {
+                        ForEach(0..<min(rolls.count, 5), id: \.self) { dotIdx in
+                            Capsule()
+                                .fill(dotIdx == currentIdx ? palette.copperAccent : palette.border)
+                                .frame(width: dotIdx == currentIdx ? 14 : 5, height: 3.5)
                         }
-                    } label: {
-                        Text(showExtraRecommendedRolls ? "收起其余 \(remainingCount) 卷" : "还有 \(remainingCount) 卷 ›")
-                            .font(FolioType.labelSemibold)
-                            .foregroundStyle(palette.secondaryText)
-                            .frame(minHeight: 36)
-                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("gallery_unseal_more_rolls_button")
+                    .animation(reduceMotion ? .none : FolioMotion.snap, value: currentIdx)
+                    .accessibilityLabel("第 \(currentIdx + 1) 卷，共 \(rolls.count) 卷")
+                    .accessibilityIdentifier("gallery_unseal_deck_dots")
                 } else if recommendationController.accessStatus == .limited {
                     Button {
                         recommendationController.presentLimitedLibraryPicker()
@@ -1170,8 +1180,278 @@ public struct FolioGalleryWallView: View {
                     .buttonStyle(.plain)
                 }
             }
+            .padding(.horizontal, wallHorizontalPadding)
         }
-        .padding(.horizontal, wallHorizontalPadding)
+    }
+
+    private func glassineUnsealCard(
+        card: RecommendedAlbumCard,
+        rollIndex: Int,
+        totalRolls: Int,
+        cardWidth: CGFloat
+    ) -> some View {
+        let peekCG = recommendationController.cachedThumbnail(for: card.coverLocalIdentifier)
+        let curatedCount = max(1, card.assetLocalIdentifiers.count)
+        let periodLabel = Self.unsealHeroBadgePeriod(for: card)
+        let headline = Self.unsealHeroHeadline(for: card)
+        let activeImport = recommendationController.activeImportProgress
+        let isUnsealingThisCard = (committedUnsealCardId == card.id) || (activeImport?.cardId == card.id)
+        let progress: CGFloat = isUnsealingThisCard ? 1.0 : (tearProgressByCard[card.id] ?? 0.0)
+        let cardScale = FolioUnsealTearStripPolicy.cardScale(for: progress, reduceMotion: reduceMotion)
+
+        return VStack(alignment: .leading, spacing: 0) {
+            // Minimalist 2.5-layer editorial body (eyebrow + count + sincere headline; zero redundant boilerplate)
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .center, spacing: 8) {
+                    Text(totalRolls > 1 ? "待拆封 · \(periodLabel) · \(rollIndex + 1)/\(totalRolls) 卷" : "待拆封 · \(periodLabel)")
+                        .font(FolioType.monoSemibold)
+                        .tracking(0.8)
+                        .monospacedDigit()
+                        .foregroundStyle(palette.copperAccent)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 6)
+
+                    Text("\(curatedCount) 张")
+                        .font(FolioType.monoSemibold)
+                        .monospacedDigit()
+                        .foregroundStyle(palette.primaryText)
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background(palette.surface.opacity(palette.isDark ? 0.74 : 0.86))
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(palette.border.opacity(0.75), lineWidth: hairline)
+                        )
+                }
+
+                Text(headline)
+                    .font(FolioType.editorialTitle)
+                    .foregroundStyle(palette.primaryText)
+                    .lineSpacing(4)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 4)
+                    .padding(.bottom, 6)
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 18)
+            .padding(.bottom, 16)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                commitUnsealCard(card, viaTap: true)
+            }
+
+            // Copper micro-perforation dashed tear rule (1.5pt dashed rhythm)
+            Canvas { ctx, size in
+                var p = Path()
+                p.move(to: CGPoint(x: 0, y: size.height * 0.5))
+                p.addLine(to: CGPoint(x: size.width, y: size.height * 0.5))
+                ctx.stroke(
+                    p,
+                    with: .color(palette.copperStroke.opacity(isUnsealingThisCard ? 0.75 : 0.55)),
+                    style: StrokeStyle(lineWidth: 1.0, dash: [3.0, 2.5])
+                )
+            }
+            .frame(height: 1.5)
+            .allowsHitTesting(false)
+
+            // Independent 52pt tactile tear-strip footer (in-place copper progress rail once unsealed -> zero bounce-back!)
+            glassineTearStripFooter(
+                card: card,
+                curatedCount: curatedCount,
+                progress: progress,
+                isUnsealing: isUnsealingThisCard,
+                activeImport: activeImport?.cardId == card.id ? activeImport : nil
+            )
+            .frame(height: FolioUnsealTearStripPolicy.stripHeight)
+        }
+        .frame(width: cardWidth, alignment: .leading)
+        .background(glassineSleeveBackground(peekImage: peekCG, unsealProgress: progress))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(
+                    palette.isDark ? palette.copperStroke.opacity(0.62) : palette.copperStroke.opacity(0.50),
+                    lineWidth: max(0.75, hairline)
+                )
+        )
+        .scaleEffect(cardScale)
+        .animation(reduceMotion ? .none : FolioMotion.snap, value: progress >= FolioUnsealTearStripPolicy.commitProgressThreshold)
+        .folioPrintShadow(isDark: palette.isDark)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("待拆封，\(periodLabel)，\(curatedCount) 张高光，轻点或滑动拆封")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction {
+            commitUnsealCard(card, viaTap: true)
+        }
+        .accessibilityIdentifier(rollIndex == 0 ? "gallery_unseal_hero_card" : "gallery_unseal_hero_card_\(rollIndex)")
+    }
+
+    private func glassineTearStripFooter(
+        card: RecommendedAlbumCard,
+        curatedCount: Int,
+        progress: CGFloat,
+        isUnsealing: Bool,
+        activeImport: RecommendationImportProgress?
+    ) -> some View {
+        GeometryReader { geo in
+            let insetX: CGFloat = 10
+            let handleW = FolioUnsealTearStripPolicy.handleWidth
+            let handleH = FolioUnsealTearStripPolicy.handleHeight
+            let usableTrackW = max(48, geo.size.width - insetX * 2 - handleW)
+            let clampedP = min(1.0, max(0.0, progress))
+            let handleOffsetX = insetX + usableTrackW * clampedP
+            let labelOpacity = FolioUnsealTearStripPolicy.trackLabelOpacity(for: clampedP)
+
+            ZStack(alignment: .leading) {
+                Rectangle()
+                    .fill(palette.envelopeSurface.opacity(palette.isDark ? 0.88 : 0.90))
+
+                if isUnsealing {
+                    let importRatio: CGFloat = {
+                        guard let imp = activeImport, imp.totalCount > 0 else { return 0.28 }
+                        return min(1.0, max(0.16, CGFloat(imp.currentIndex) / CGFloat(imp.totalCount)))
+                    }()
+                    let statusText: String = {
+                        if let imp = activeImport, !imp.message.isEmpty {
+                            return imp.message
+                        }
+                        return "正在整理 \(curatedCount) 张原片…"
+                    }()
+
+                    VStack(spacing: 0) {
+                        // In-place 2pt copper developing progress hairline
+                        ZStack(alignment: .leading) {
+                            Rectangle()
+                                .fill(palette.copperFill)
+                                .frame(height: 2)
+                            Rectangle()
+                                .fill(palette.copperAccent)
+                                .frame(width: max(24, geo.size.width * importRatio), height: 2)
+                                .animation(reduceMotion ? .none : .easeOut(duration: 0.20), value: importRatio)
+                        }
+
+                        HStack(spacing: 8) {
+                            FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .compact)
+                            Text(statusText)
+                                .font(FolioType.mono)
+                                .monospacedDigit()
+                                .foregroundStyle(palette.primaryText)
+                                .lineLimit(1)
+                            Spacer(minLength: 6)
+                            Button("取消") {
+                                onCancelRecommendationImport()
+                                resetCommittedUnsealState(animated: true)
+                            }
+                            .font(FolioType.labelSemibold)
+                            .foregroundStyle(palette.copperAccent)
+                            .frame(minWidth: 40, minHeight: 36, alignment: .trailing)
+                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("gallery_unseal_cancel_button")
+                        }
+                        .padding(.horizontal, 16)
+                        .frame(maxHeight: .infinity)
+                    }
+                    .transition(.opacity)
+                    .accessibilityIdentifier("gallery_unseal_inline_progress")
+                } else {
+                    // Left torn-open copper slit rail following the pull tab 1:1
+                    if clampedP > 0.01 {
+                        Rectangle()
+                            .fill(palette.copperAccent.opacity(0.24))
+                            .frame(width: max(0, handleOffsetX + handleW * 0.5), height: geo.size.height)
+                            .allowsHitTesting(false)
+
+                        Rectangle()
+                            .fill(palette.copperAccent.opacity(0.75))
+                            .frame(width: max(0, handleOffsetX), height: 1.5)
+                            .offset(y: 0)
+                            .allowsHitTesting(false)
+                    }
+
+                    // Restrained 4-char cue ("滑动拆封") fading out cleanly as pull tab glides over it
+                    HStack {
+                        Spacer(minLength: insetX + handleW + 10)
+                        Text("滑动拆封")
+                            .font(FolioType.labelSemibold)
+                            .tracking(1.0)
+                            .foregroundStyle(palette.copperAccent.opacity(0.88))
+                            .opacity(labelOpacity)
+                            .lineLimit(1)
+                        Spacer(minLength: 16)
+                    }
+                    .allowsHitTesting(false)
+
+                    // Tactile copper pull tab (44x36pt) tracking finger 1:1
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(palette.copperAccent)
+                            .shadow(
+                                color: Color.black.opacity(palette.isDark ? 0.35 : 0.14),
+                                radius: 3,
+                                x: 0,
+                                y: 1
+                            )
+                        HStack(spacing: -2) {
+                            Image(systemName: "chevron.right")
+                            Image(systemName: "chevron.right")
+                        }
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(palette.heroPinFg)
+                    }
+                    .frame(width: handleW, height: handleH)
+                    .offset(x: handleOffsetX)
+                    .allowsHitTesting(false)
+
+                    // Localized UIKit single-direction horizontal pan + tap layer (100% conflict-free with vertical shelf ScrollView)
+                    FolioHorizontalTearStripPanView(
+                        isEnabled: committedUnsealCardId == nil && recommendationController.activeImportProgress == nil,
+                        usableTrackWidth: usableTrackW,
+                        onProgressChanged: { nextP in
+                            var tx = Transaction()
+                            tx.disablesAnimations = true
+                            withTransaction(tx) {
+                                tearProgressByCard[card.id] = nextP
+                            }
+
+                            let bucket = FolioUnsealTearStripPolicy.ratchetBucket(for: nextP)
+                            let prevBucket = lastTearBucketByCard[card.id] ?? 0
+                            if bucket != prevBucket {
+                                lastTearBucketByCard[card.id] = bucket
+                                if bucket > 0 && nextP < FolioUnsealTearStripPolicy.commitProgressThreshold {
+                                    FolioRatchetHapticsEngine.shared.fireImmediate(isZero: false, isMajor: false)
+                                }
+                            }
+
+                            let crossed = nextP >= FolioUnsealTearStripPolicy.commitProgressThreshold
+                            if crossed && !crossedThresholdCardIds.contains(card.id) {
+                                crossedThresholdCardIds.insert(card.id)
+                                FolioRatchetHapticsEngine.shared.fireImmediate(isZero: true, isMajor: false)
+                            } else if !crossed && crossedThresholdCardIds.contains(card.id) {
+                                crossedThresholdCardIds.remove(card.id)
+                            }
+                        },
+                        onCancelled: {
+                            crossedThresholdCardIds.remove(card.id)
+                            lastTearBucketByCard.removeValue(forKey: card.id)
+                            withAnimation(reduceMotion ? .none : FolioMotion.snap) {
+                                tearProgressByCard.removeValue(forKey: card.id)
+                            }
+                        },
+                        onCommit: {
+                            commitUnsealCard(card, viaTap: false)
+                        },
+                        onTap: {
+                            commitUnsealCard(card, viaTap: true)
+                        }
+                    )
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .accessibilityIdentifier("gallery_unseal_tear_strip")
+                }
+            }
+        }
     }
 
     private var scanningGlassineHeroSection: some View {
@@ -1201,40 +1481,6 @@ public struct FolioGalleryWallView: View {
         }
         .padding(.horizontal, wallHorizontalPadding)
         .accessibilityIdentifier("gallery_scanning_hero_section")
-    }
-
-    private var extraRecommendedRollsStrip: some View {
-        let extras = Array(recommendationController.cards.dropFirst())
-        let stripWidth: CGFloat = min(max(276, metrics.containerWidth * 0.78), 328)
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 12) {
-                ForEach(Array(extras.enumerated()), id: \.element.id) { idx, card in
-                    let thumbs: [CGImage] = {
-                        var list: [CGImage] = []
-                        var seen = Set<String>()
-                        for id in ([card.coverLocalIdentifier] + card.previewLocalIdentifiers + card.assetLocalIdentifiers) where seen.insert(id).inserted {
-                            if let cg = recommendationController.cachedThumbnail(for: id) {
-                                list.append(cg)
-                                if list.count >= 6 { break }
-                            }
-                        }
-                        return list
-                    }()
-                    Folio35mmRollCardView(
-                        card: card,
-                        rollNumber: idx + 2,
-                        thumbnails: thumbs,
-                        palette: palette,
-                        stripWidth: stripWidth,
-                        onTap: { onSelectRecommendation(card) },
-                        onDismissCard: { recommendationController.dismissRecommendationCard(card) }
-                    )
-                }
-            }
-            .padding(.horizontal, wallHorizontalPadding)
-            .padding(.vertical, 2)
-        }
-        .folioHorizontalEdgeFade(trailing: 14)
     }
 
     private func honestAutoScanCompactEntry(action: FolioGalleryWelcomeSecondaryAction) -> some View {
@@ -1294,8 +1540,14 @@ public struct FolioGalleryWallView: View {
         .accessibilityIdentifier("gallery_wall_rec_opt_in")
     }
 
-    private func glassineSleeveBackground(peekImage: CGImage?) -> some View {
-        ZStack(alignment: .topTrailing) {
+    private func glassineSleeveBackground(peekImage: CGImage?, unsealProgress: CGFloat = 0.0) -> some View {
+        let p = min(1.0, max(0.0, unsealProgress))
+        let vellumAlpha = FolioUnsealTearStripPolicy.vellumOpacity(for: p)
+        let blurRadius = FolioUnsealTearStripPolicy.peekImageBlurRadius(for: p, reduceMotion: reduceMotion)
+        let imgScale = FolioUnsealTearStripPolicy.peekImageScale(for: p, reduceMotion: reduceMotion)
+        let baseImgAlpha: Double = (palette.isDark ? 0.44 : 0.56) + (1.0 - (palette.isDark ? 0.44 : 0.56)) * Double(p)
+
+        return ZStack(alignment: .topTrailing) {
             LinearGradient(
                 colors: [palette.envelopeInnerSurface, palette.envelopeSurface],
                 startPoint: .topLeading,
@@ -1304,27 +1556,44 @@ public struct FolioGalleryWallView: View {
 
             if let peekImage {
                 GeometryReader { geo in
+                    let revealFrac = 0.68 + 0.32 * p
                     Image(uiImage: UIImage(cgImage: peekImage))
                         .resizable()
                         .interpolation(.high)
                         .scaledToFill()
-                        .frame(width: geo.size.width * 0.62, height: geo.size.height)
+                        .scaleEffect(imgScale)
+                        .frame(width: geo.size.width * revealFrac, height: geo.size.height)
                         .clipped()
-                        .blur(radius: 3.5)
-                        .opacity(palette.isDark ? 0.34 : 0.42)
+                        .blur(radius: blurRadius)
+                        .opacity(baseImgAlpha)
                         .frame(maxWidth: .infinity, alignment: .trailing)
-                }
 
-                // Translucent vellum gradient protecting editorial typography on the left while letting photo tones peek through on the right
-                LinearGradient(
-                    stops: [
-                        .init(color: palette.envelopeInnerSurface.opacity(0.96), location: 0.0),
-                        .init(color: palette.envelopeSurface.opacity(0.88), location: 0.44),
-                        .init(color: palette.envelopeSurface.opacity(palette.isDark ? 0.54 : 0.48), location: 1.0),
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
+                    // Real-time peeling glassine vellum mask: slides rightward & thins out 1:1 with finger tear progress
+                    LinearGradient(
+                        stops: [
+                            .init(color: palette.envelopeInnerSurface.opacity(min(0.98, vellumAlpha + 0.06)), location: 0.0),
+                            .init(color: palette.envelopeSurface.opacity(vellumAlpha), location: 0.46),
+                            .init(color: palette.envelopeSurface.opacity(max(0.08, vellumAlpha * (palette.isDark ? 0.56 : 0.48))), location: 1.0),
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .offset(x: reduceMotion ? 0 : geo.size.width * p * 0.62)
+                    .opacity(reduceMotion ? vellumAlpha : 1.0)
+
+                    // Subtle readability scrim behind left editorial title when vellum peels open
+                    if p > 0.12 {
+                        LinearGradient(
+                            stops: [
+                                .init(color: palette.envelopeInnerSurface.opacity(Double(min(1.0, p)) * 0.72), location: 0.0),
+                                .init(color: palette.envelopeInnerSurface.opacity(Double(min(1.0, p)) * 0.36), location: 0.52),
+                                .init(color: Color.clear, location: 0.82),
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    }
+                }
             } else {
                 // Soft translucent diagonal glassine sheen for empty welcome sleeve
                 LinearGradient(
@@ -1339,6 +1608,7 @@ public struct FolioGalleryWallView: View {
             }
 
             FolioPaperGrainOverlay(palette: palette)
+                .opacity(max(0.15, 1.0 - Double(p) * 0.75))
         }
     }
 
