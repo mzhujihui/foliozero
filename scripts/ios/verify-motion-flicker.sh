@@ -311,7 +311,7 @@ def detect_inline_input_height_ratio(path):
             r, g, b = px(x, y)
             if r > g and g > b and (r - b) >= 24 and (r - g) >= 8:
                 hits += 1
-        if hits / max(1, (x1 - x0)) >= 0.70:
+        if hits / max(1, (x1 - x0)) >= 0.88:
             copper_rows.append(y)
     lines = []
     for y in copper_rows:
@@ -319,6 +319,8 @@ def detect_inline_input_height_ratio(path):
             lines.append([y])
         else:
             lines[-1].append(y)
+    # Keep only thin stroked border lines (<= 5px thick), ignoring thick warm-toned photograph regions
+    lines = [g for g in lines if len(g) <= 5]
     centers = [sum(g) / len(g) for g in lines]
     best_h = 0.0
     for i in range(len(centers) - 1):

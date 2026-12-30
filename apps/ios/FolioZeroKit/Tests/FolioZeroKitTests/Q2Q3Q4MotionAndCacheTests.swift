@@ -87,28 +87,37 @@ final class Q2Q3Q4MotionAndCacheTests: XCTestCase {
             [.artboardPoster, .xiaohongshuCarousel, .momentsGrid, .longFormZine]
         )
 
-        // <5 photos tapping 多页刊 must return an honest receipt hint instead of silently degrading
+        // <3 photos tapping 多页刊 must return an honest receipt hint instead of silently degrading
         let multiBlocked = FolioPublishModeSwitchPolicy.evaluateSwitch(
             to: .xiaohongshuCarousel,
             currentMode: .artboardPoster,
-            eligiblePhotoCount: 3,
+            eligiblePhotoCount: 2,
             hasCuratedDeck: false
         )
         if case .blockedWithHint(let hint) = multiBlocked {
-            XCTAssertTrue(hint.contains("5"), "Multi-page hint must state the 5-photo requirement: \(hint)")
-            XCTAssertTrue(hint.contains("3"), "Multi-page hint must state current photo count: \(hint)")
+            XCTAssertTrue(hint.contains("3"), "Multi-page hint must state the 3-photo requirement: \(hint)")
+            XCTAssertTrue(hint.contains("2"), "Multi-page hint must state current photo count: \(hint)")
         } else {
-            XCTFail("Expected <5 photos tapping 多页刊 to return blockedWithHint, got \(multiBlocked)")
+            XCTFail("Expected <3 photos tapping 多页刊 to return blockedWithHint, got \(multiBlocked)")
         }
         XCTAssertTrue(
             FolioPublishModeSwitchPolicy.isModeBelowThreshold(
                 .xiaohongshuCarousel,
                 currentMode: .artboardPoster,
-                eligiblePhotoCount: 4
+                eligiblePhotoCount: 2
             )
         )
 
-        // Curated deck or >=5 photos allows 多页刊
+        // Curated deck or >=3 photos (including 3-4 photo mini-books!) allows 多页刊
+        XCTAssertEqual(
+            FolioPublishModeSwitchPolicy.evaluateSwitch(
+                to: .xiaohongshuCarousel,
+                currentMode: .artboardPoster,
+                eligiblePhotoCount: 3,
+                hasCuratedDeck: false
+            ),
+            .allow
+        )
         XCTAssertEqual(
             FolioPublishModeSwitchPolicy.evaluateSwitch(
                 to: .xiaohongshuCarousel,

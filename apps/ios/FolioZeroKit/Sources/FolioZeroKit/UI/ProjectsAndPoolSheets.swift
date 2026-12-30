@@ -241,6 +241,8 @@ public struct ProjectsLibrarySheetView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
     @State private var pendingDeleteProject: FolioProjectSummary?
+    @State private var pendingRenameProject: FolioProjectSummary?
+    @State private var renameDraftText: String = ""
 
     public init(
         store: SurfaceStore,
@@ -471,6 +473,29 @@ public struct ProjectsLibrarySheetView: View {
         } message: {
             Text("仅移除零印草稿，系统相册原图不受影响。")
         }
+        .alert(
+            "重命名刊名",
+            isPresented: Binding(
+                get: { pendingRenameProject != nil },
+                set: { if !$0 { pendingRenameProject = nil } }
+            )
+        ) {
+            TextField("输入新刊名", text: $renameDraftText)
+            Button("取消", role: .cancel) {
+                pendingRenameProject = nil
+            }
+            Button("保存") {
+                if let target = pendingRenameProject {
+                    let trimmed = renameDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        _ = store.renameProject(projectId: target.projectId, newTitle: trimmed)
+                    }
+                }
+                pendingRenameProject = nil
+            }
+        } message: {
+            Text("刊名会同步更新到书架与封面标题。")
+        }
     }
 
     private func projectRow(_ project: FolioProjectSummary) -> some View {
@@ -534,6 +559,22 @@ public struct ProjectsLibrarySheetView: View {
             .buttonStyle(.plain)
 
             Menu {
+                Button {
+                    renameDraftText = project.title
+                    pendingRenameProject = project
+                } label: {
+                    Label("重命名刊名", systemImage: "pencil")
+                }
+
+                Button {
+                    _ = store.duplicateProject(projectId: project.projectId)
+                    FolioHaptics.trigger(.detent)
+                } label: {
+                    Label("复制为新刊", systemImage: "plus.square.on.square")
+                }
+
+                Divider()
+
                 Button(role: .destructive) {
                     pendingDeleteProject = project
                 } label: {
@@ -547,6 +588,29 @@ public struct ProjectsLibrarySheetView: View {
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("更多操作")
+        }
+        .contextMenu {
+            Button {
+                renameDraftText = project.title
+                pendingRenameProject = project
+            } label: {
+                Label("重命名刊名", systemImage: "pencil")
+            }
+
+            Button {
+                _ = store.duplicateProject(projectId: project.projectId)
+                FolioHaptics.trigger(.detent)
+            } label: {
+                Label("复制为新刊", systemImage: "plus.square.on.square")
+            }
+
+            Divider()
+
+            Button(role: .destructive) {
+                pendingDeleteProject = project
+            } label: {
+                Label("删除这组记录", systemImage: "trash")
+            }
         }
         .padding(.leading, 12)
         .padding(.trailing, 6)

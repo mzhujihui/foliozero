@@ -512,9 +512,51 @@ public struct FolioSnapshot: Codable, Sendable, Equatable {
             notesByAssetToken: [:],
             customTitle: nil,
             customFootNote: nil,
-            useAsCarouselCover: eligibleFrames.count > 4,
+            useAsCarouselCover: eligibleFrames.count >= RealPhotoArtboardEngine.offlineDeckMinPhotoCount,
             toneVariantIndex: 0
         )
+    }
+
+    /// Pure deterministic resolution of the active 33^3 Display-P3 film LUT & intensity percentage (0...100%),
+    /// shared identically across Poster, Multi-Page Deck, Moments 3x3 Grid, and `FolioOutputIdentity`.
+    public func resolvedEffectiveFilmSetting(pendingIntensityPercent: Int? = nil) -> (filmLUT: ArtboardFilmLUT, intensityPercent: Int) {
+        let draft = resolvedArtboardDraft()
+        let eligible = eligibleFrames
+        let heroToken = userLockedCoverToken ?? coverAssetToken
+        let hero = eligible.first(where: { $0.assetToken == heroToken }) ?? eligible.first
+
+        let effectiveStock: RealPhotoArtboardEngine.GroupFilmStock = {
+            if let overrideLUT = draft.filmLUTOverride {
+                let isDarkroom = draft.layoutKind == .cinemaSequence || draft.layoutKind == .contactSheet
+                return RealPhotoArtboardEngine.filmStock(for: overrideLUT, isDarkroom: isDarkroom)
+            }
+            if let pack = draft.stylePack {
+                return RealPhotoArtboardEngine.filmStock(for: pack)
+            }
+            if let hero {
+                return RealPhotoArtboardEngine.recommendedGroupFilmStock(
+                    frames: eligible,
+                    heroFrame: hero,
+                    layoutKind: draft.layoutKind,
+                    stylePack: nil,
+                    lutOverride: nil
+                )
+            }
+            let inferred = FolioStylePack.inferred(from: draft.layoutKind)
+            return RealPhotoArtboardEngine.filmStock(for: inferred)
+        }()
+
+        let effectivePercent: Int = {
+            if let pending = pendingIntensityPercent {
+                return max(0, min(100, pending))
+            }
+            if let explicitScale = draft.filmIntensityScale {
+                return Int((max(0.0, min(1.0, explicitScale)) * 100.0).rounded())
+            }
+            return Int((max(0.0, min(1.0, effectiveStock.intensity)) * 100.0).rounded())
+        }()
+
+        return (effectiveStock.lut.canonicalFlagshipStock, effectivePercent)
     }
 
     public var isBuiltInDemo: Bool {
@@ -1402,6 +1444,173 @@ extension SurfaceStore {
         statusBanner = nil
     }
 
+    /// Renames a persisted user project title on shelf & disk (read-only demo cannot be renamed).
+    @discardableResult
+    public func renameProject(projectId: String, newTitle: String) -> Bool {
+        guard !BuiltInFixtures.isBuiltInDemoTripId(projectId) else { return false }
+        let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let bounded = String(trimmed.prefix(32))
+
+        let isActiveOpen = (!isReadOnlyDemoSession && !isViewingEmptyLanding && snapshot.tripId == projectId)
+        guard var targetSnap = isActiveOpen ? snapshot : loadPersistedSnapshot(projectId: projectId) else {
+            return false
+        }
+        targetSnap.title = bounded
+        var draft = targetSnap.resolvedArtboardDraft()
+        draft.customTitle = bounded
+        draft.hideAutoTitle = false
+        targetSnap.artboardDraft = draft
+        targetSnap.projectRevision &+= 1
+        targetSnap.updatedAt = Date()
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(targetSnap),
+              let snapURL = snapshotFileURL(forProjectId: projectId)
+        else { return false }
+        try? Self.writeAtomically(data, to: snapURL)
+
+        if isActiveOpen {
+            snapshot = targetSnap
+            try? Self.writeAtomically(data, to: storageURL)
+            mutationGeneration += 1
+            invalidateTransientExportState()
+        }
+
+        let newIdentity = FolioOutputIdentity.compute(from: targetSnap, assetStore: assetStore).layoutIdentity
+        if let idx = projectSummaries.firstIndex(where: { $0.projectId == projectId }) {
+            let old = projectSummaries[idx]
+            projectSummaries[idx] = FolioProjectSummary(
+                projectId: old.projectId,
+                title: bounded,
+                coverAssetToken: old.coverAssetToken,
+                totalPhotoCount: old.totalPhotoCount,
+                selectedPhotoCount: old.selectedPhotoCount,
+                includedPhotoCount: old.includedPhotoCount,
+                publishMode: old.publishMode,
+                resolvedPageCount: old.resolvedPageCount,
+                outputIdentity: newIdentity,
+                issueNumber: targetSnap.issueNumber ?? old.issueNumber,
+                assetTokens: Array(Set(targetSnap.frames.map(\.assetToken))).sorted(),
+                updatedAt: targetSnap.updatedAt,
+                isBuiltInDemo: false
+            )
+            projectSummaries.sort { $0.updatedAt > $1.updatedAt }
+        }
+        #if canImport(UIKit)
+        FolioMemoryCoverCache.shared.invalidate(projectId: projectId)
+        #endif
+        FolioDiskCoverCache.shared.invalidate(projectId: projectId)
+        let activeId = (!isReadOnlyDemoSession && !isViewingEmptyLanding) ? snapshot.tripId : projectSummaries.first?.projectId
+        let index = ProjectsIndex(
+            version: 1,
+            activeProjectId: activeId,
+            projects: projectSummaries
+        )
+        if let idxData = try? JSONEncoder().encode(index) {
+            try? Self.writeAtomically(idxData, to: projectsIndexURL)
+        }
+        bumpArchiveMutationGeneration()
+        return true
+    }
+
+    /// Zero-copy duplicates an existing user project into a new shelf edition reusing all existing `asset://` working-copy tokens.
+    /// Strictly bumps `assetReferenceMutationGeneration` BEFORE and AFTER disk write so concurrent orphan GC
+    /// never deletes shared assets; deleting the duplicate later leaves the original project 100% intact.
+    @discardableResult
+    public func duplicateProject(projectId: String) -> String? {
+        guard !BuiltInFixtures.isBuiltInDemoTripId(projectId) else { return nil }
+        guard let sourceSnap = loadPersistedSnapshot(projectId: projectId) else { return nil }
+
+        // Fence concurrent background orphan GC immediately BEFORE adding new references on disk
+        bumpAssetReferenceMutationGeneration()
+
+        let newId = "folio_\(UUID().uuidString.prefix(8).lowercased())"
+        let highestIssue = projectSummaries.compactMap(\.issueNumber).max() ?? 0
+        let nextIssue = (try? allocateNextIssueNumber()) ?? (highestIssue + 1)
+        let baseDisplayTitle = displayTitleForProjectSummary(sourceSnap)
+        let copyTitle = baseDisplayTitle.hasSuffix("副本") ? baseDisplayTitle : String("\(baseDisplayTitle) 副本".prefix(32))
+
+        var copiedSnap = sourceSnap
+        copiedSnap.tripId = newId
+        copiedSnap.threadId = "thread_\(newId)"
+        copiedSnap.surfaceId = "surf_\(newId)"
+        copiedSnap.title = copyTitle
+        copiedSnap.issueNumber = nextIssue
+        copiedSnap.projectRevision = 1
+        copiedSnap.updatedAt = Date()
+        if var copiedDraft = copiedSnap.artboardDraft,
+           let ct = copiedDraft.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !ct.isEmpty
+        {
+            copiedDraft.customTitle = ct
+            copiedSnap.artboardDraft = copiedDraft
+        }
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(copiedSnap),
+              let newURL = snapshotFileURL(forProjectId: newId)
+        else { return nil }
+
+        do {
+            try Self.writeAtomically(data, to: newURL)
+        } catch {
+            return nil
+        }
+
+        let newIdentity = FolioOutputIdentity.compute(from: copiedSnap, assetStore: assetStore).layoutIdentity
+        let resolvedPages: Int? = copiedSnap.publishMode == .xiaohongshuCarousel
+            ? RealPhotoArtboardEngine.resolvedDeckPageCount(for: copiedSnap, renderedPageCount: nil)
+            : nil
+        let includedCount: Int = {
+            switch copiedSnap.publishMode {
+            case .xiaohongshuCarousel:
+                return RealPhotoArtboardEngine.activeCarouselTokens(for: copiedSnap).count
+            case .momentsGrid:
+                return copiedSnap.plannedMomentsCells().count
+            case .artboardPoster:
+                return RealPhotoArtboardEngine.selectPosterFrames(from: copiedSnap, draft: copiedSnap.resolvedArtboardDraft()).frames.count
+            case .longFormZine:
+                return copiedSnap.eligibleFrames.count
+            }
+        }()
+
+        let newSummary = FolioProjectSummary(
+            projectId: newId,
+            title: copyTitle,
+            coverAssetToken: copiedSnap.coverAssetToken ?? copiedSnap.frames.first?.assetToken,
+            totalPhotoCount: copiedSnap.frames.count,
+            selectedPhotoCount: copiedSnap.eligibleFrames.count,
+            includedPhotoCount: includedCount,
+            publishMode: copiedSnap.publishMode,
+            resolvedPageCount: resolvedPages,
+            outputIdentity: newIdentity,
+            issueNumber: nextIssue,
+            assetTokens: Array(Set(copiedSnap.frames.map(\.assetToken))).sorted(),
+            updatedAt: copiedSnap.updatedAt,
+            isBuiltInDemo: false
+        )
+        var updatedList = projectSummaries.filter { $0.projectId != newId }
+        updatedList.insert(newSummary, at: 0)
+        updatedList.sort { $0.updatedAt > $1.updatedAt }
+        projectSummaries = updatedList
+
+        let activeId = (!isReadOnlyDemoSession && !isViewingEmptyLanding) ? snapshot.tripId : projectSummaries.first?.projectId
+        let index = ProjectsIndex(
+            version: 1,
+            activeProjectId: activeId,
+            projects: projectSummaries
+        )
+        if let idxData = try? JSONEncoder().encode(index) {
+            try? Self.writeAtomically(idxData, to: projectsIndexURL)
+        }
+        bumpArchiveMutationGeneration()
+        bumpAssetReferenceMutationGeneration()
+        return newId
+    }
+
     /// Loads a persisted user project snapshot from disk for quick gallery-wall preview or sharing.
     public func loadPersistedSnapshot(projectId: String) -> FolioSnapshot? {
         if !isReadOnlyDemoSession && !isViewingEmptyLanding && snapshot.tripId == projectId {
@@ -1905,45 +2114,9 @@ extension SurfaceStore {
     }
 
     /// Resolves the actual effective built-in film LUT and concentration percentage (0...100%)
-    /// matching the native artboard & offline deck renderer (never falls back when 0% is explicit).
+    /// matching the native artboard, offline deck, and Moments 3x3 grid renderer.
     public func resolvedEffectiveFilmSetting(pendingIntensityPercent: Int? = nil) -> (filmLUT: ArtboardFilmLUT, intensityPercent: Int) {
-        let draft = snapshot.resolvedArtboardDraft()
-        let eligible = snapshot.eligibleFrames
-        let heroToken = snapshot.userLockedCoverToken ?? snapshot.coverAssetToken
-        let hero = eligible.first(where: { $0.assetToken == heroToken }) ?? eligible.first
-
-        let effectiveStock: RealPhotoArtboardEngine.GroupFilmStock = {
-            if let overrideLUT = draft.filmLUTOverride {
-                let isDarkroom = draft.layoutKind == .cinemaSequence || draft.layoutKind == .contactSheet
-                return RealPhotoArtboardEngine.filmStock(for: overrideLUT, isDarkroom: isDarkroom)
-            }
-            if let pack = draft.stylePack {
-                return RealPhotoArtboardEngine.filmStock(for: pack)
-            }
-            if let hero {
-                return RealPhotoArtboardEngine.recommendedGroupFilmStock(
-                    frames: eligible,
-                    heroFrame: hero,
-                    layoutKind: draft.layoutKind,
-                    stylePack: nil,
-                    lutOverride: nil
-                )
-            }
-            let inferred = FolioStylePack.inferred(from: draft.layoutKind)
-            return RealPhotoArtboardEngine.filmStock(for: inferred)
-        }()
-
-        let effectivePercent: Int = {
-            if let pending = pendingIntensityPercent {
-                return max(0, min(100, pending))
-            }
-            if let explicitScale = draft.filmIntensityScale {
-                return Int((max(0.0, min(1.0, explicitScale)) * 100.0).rounded())
-            }
-            return Int((max(0.0, min(1.0, effectiveStock.intensity)) * 100.0).rounded())
-        }()
-
-        return (effectiveStock.lut.canonicalFlagshipStock, effectivePercent)
+        snapshot.resolvedEffectiveFilmSetting(pendingIntensityPercent: pendingIntensityPercent)
     }
 
     @discardableResult

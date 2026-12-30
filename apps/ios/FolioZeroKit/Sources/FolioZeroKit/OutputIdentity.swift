@@ -118,6 +118,9 @@ public struct FolioOutputIdentity: Equatable, Hashable, Sendable {
         } else {
             parts.append("lutS=nil")
         }
+        // Include resolved effective 33^3 LUT for Moments Grid & cross-mode parity
+        let resolvedFilm = snapshot.resolvedEffectiveFilmSetting()
+        parts.append("effLut=\(resolvedFilm.filmLUT.rawValue)|effPct=\(resolvedFilm.intensityPercent)")
         parts.append("qDate=\(draft.isQuartzDateImprintEnabled ? 1 : 0)")
         parts.append("density=\(draft.resolvedLayoutDensity.rawValue)")
         parts.append("vTitle=\(draft.isVerticalTitlePreferred ? 1 : 0)")

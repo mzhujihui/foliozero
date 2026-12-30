@@ -1517,7 +1517,7 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
 
         ctx.restoreGState()
 
-        // 3. Optional stroke around window shape
+        // 3. Optional stroke around window shape, or subtle 0.5pt archival recessed-print deboss edge on non-bleed mounted prints
         if let st = node.stroke, st != "none" {
             strokePath(
                 windowPath,
@@ -1530,6 +1530,30 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
                 state: state,
                 currentColor: nil
             )
+        } else if node.matte == nil || node.matte == ArtboardMatteMode.none {
+            let canvasW = CGFloat(state.doc.canvas.width)
+            let canvasH = CGFloat(state.doc.canvas.height)
+            let isNonBleedMountedPrint = win.minX >= 24.0
+                && win.minY >= 24.0
+                && (canvasW - win.maxX) >= 24.0
+                && (canvasH - win.maxY) >= 24.0
+            if isNonBleedMountedPrint {
+                let paperCol = state.doc.designSystem.resolveSolidColor(
+                    "paper",
+                    currentColor: nil,
+                    fallback: ArtboardColor(space: .displayP3, r: 0.96, g: 0.95, b: 0.92, a: 1.0)
+                )
+                let paperLuma = 0.299 * paperCol.r + 0.587 * paperCol.g + 0.114 * paperCol.b
+                let debossColor = paperLuma < 0.35
+                    ? ArtboardColor(space: .displayP3, r: 1.0, g: 1.0, b: 1.0, a: 0.065)
+                    : ArtboardColor(space: .displayP3, r: 0.0, g: 0.0, b: 0.0, a: 0.055)
+                ctx.saveGState()
+                ctx.addPath(windowPath)
+                ctx.setStrokeColor(debossColor.cgColor)
+                ctx.setLineWidth(0.5)
+                ctx.strokePath()
+                ctx.restoreGState()
+            }
         }
     }
 

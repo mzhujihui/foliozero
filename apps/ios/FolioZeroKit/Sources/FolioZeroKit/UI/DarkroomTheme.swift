@@ -661,6 +661,8 @@ public struct GradedPhotoView: View {
     public let saliencyBox: SaliencyBox?
     public let contentMode: ContentMode
     public let placeholderHex: String?
+    public let filmLUT: ArtboardFilmLUT?
+    public let filmIntensityScale: Double
 
     @State private var renderedImage: UIImage?
     @State private var renderedToken: String?
@@ -675,7 +677,9 @@ public struct GradedPhotoView: View {
         bypassGrade: Bool = false,
         saliencyBox: SaliencyBox? = nil,
         contentMode: ContentMode = .fill,
-        placeholderHex: String? = nil
+        placeholderHex: String? = nil,
+        filmLUT: ArtboardFilmLUT? = nil,
+        filmIntensityScale: Double = 1.0
     ) {
         self.assetToken = assetToken
         self.grade = grade
@@ -685,6 +689,8 @@ public struct GradedPhotoView: View {
         self.saliencyBox = saliencyBox
         self.contentMode = contentMode
         self.placeholderHex = placeholderHex
+        self.filmLUT = filmLUT
+        self.filmIntensityScale = filmIntensityScale
     }
 
     private var placeholderColor: Color {
@@ -697,7 +703,9 @@ public struct GradedPhotoView: View {
     private var renderKey: String {
         let g = bypassGrade ? ManualGrade.neutral : (grade ?? .neutral)
         let mono = bypassGrade ? false : isMonochrome
-        return "\(assetToken)|\(tier.rawValue)|\(mono)|\(g.tempDeltaK)|\(g.contrast)|\(g.fade)|\(g.grain)|\(g.exposureEv ?? 0)"
+        let lutTag = bypassGrade ? "none" : (filmLUT?.rawValue ?? "none")
+        let lutPct = bypassGrade ? 0 : Int((max(0.0, min(1.0, filmIntensityScale)) * 100.0).rounded())
+        return "\(assetToken)|\(tier.rawValue)|\(mono)|\(lutTag)|\(lutPct)|\(g.tempDeltaK)|\(g.contrast)|\(g.fade)|\(g.grain)|\(g.exposureEv ?? 0)"
     }
 
     public var body: some View {
@@ -742,6 +750,8 @@ public struct GradedPhotoView: View {
             let token = assetToken
             let appliedGrade = bypassGrade ? nil : grade
             let appliedMono = bypassGrade ? false : isMonochrome
+            let appliedLUT = bypassGrade ? nil : filmLUT
+            let appliedLUTScale = bypassGrade ? 0.0 : filmIntensityScale
             let targetTier = tier
             requestCounter += 1
             let mySeq = requestCounter
@@ -752,7 +762,9 @@ public struct GradedPhotoView: View {
                         for: token,
                         grade: appliedGrade,
                         isMonochrome: appliedMono,
-                        tier: targetTier
+                        tier: targetTier,
+                        filmLUT: appliedLUT,
+                        filmIntensityScale: appliedLUTScale
                     )
                     continuation.resume(returning: img)
                 }

@@ -636,15 +636,18 @@ public struct RealPhotoArtboardStageView: View {
             Rectangle().fill(palette.surface)
 
             if let cg = firstCG {
+                // S2-07: Keep developing card framed at matching 3:4 editorial print proportion so transitioning
+                // to the finished artboard cover cross-fades cleanly in-place without an abrupt full-bleed shrink jump.
+                let insetPad: CGFloat = min(18, cardW * 0.055)
                 Image(uiImage: UIImage(cgImage: cg))
                     .resizable()
                     .interpolation(.medium)
                     .aspectRatio(contentMode: .fill)
-                    .frame(width: cardW, height: cardH)
+                    .frame(width: max(80, cardW - insetPad * 2), height: max(100, cardH - insetPad * 2))
                     .clipped()
-                    .saturation(reduceMotion ? 1.0 : (developingFirstFrameRevealed ? 1.0 : 0.08))
-                    .brightness(reduceMotion ? 0.0 : (developingFirstFrameRevealed ? 0.0 : -0.08))
-                    .opacity(developingFirstFrameRevealed ? 1.0 : 0.35)
+                    .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                    .frame(width: cardW, height: cardH)
+                    .opacity(developingFirstFrameRevealed ? 1.0 : 0.72)
                     .onAppear {
                         triggerDarkroomDevelopingReveal(seedKey: seedKey)
                     }
@@ -768,23 +771,14 @@ public struct RealPhotoArtboardStageView: View {
                         .opacity(isXRayActive ? 0.12 : 1.0)
                         .animation(reduceMotion ? .none : .easeOut(duration: 0.18), value: isXRayActive)
                 } else if let baseImg = basePreviewImage {
+                    // S2-07: Direct full-color double-buffered cross-fade (zero desaturated gray wash across mode switches!)
                     Image(uiImage: baseImg)
                         .resizable()
                         .interpolation(lowResImage != nil ? .medium : .high)
                         .aspectRatio(contentMode: .fill)
                         .frame(width: cardW, height: cardH)
                         .clipped()
-                        .saturation(
-                            (lowResImage != nil && !reduceMotion)
-                                ? (developingFirstFrameRevealed ? 1.0 : 0.08)
-                                : 1.0
-                        )
-                        .brightness(
-                            (lowResImage != nil && !reduceMotion)
-                                ? (developingFirstFrameRevealed ? 0.0 : -0.07)
-                                : 0.0
-                        )
-                        .opacity(isXRayActive ? 0.12 : ((lowResImage != nil && !developingFirstFrameRevealed) ? 0.38 : 1.0))
+                        .opacity(isXRayActive ? 0.12 : 1.0)
                         .animation(reduceMotion ? .none : .easeOut(duration: 0.18), value: isXRayActive)
                 } else {
                     ZStack {

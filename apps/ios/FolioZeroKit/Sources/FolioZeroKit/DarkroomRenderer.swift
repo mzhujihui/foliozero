@@ -180,14 +180,35 @@ public final class DarkroomRenderer: @unchecked Sendable {
     public func renderGradedCGImage(
         source: CGImage,
         grade: ManualGrade?,
-        isMonochrome: Bool = false
+        isMonochrome: Bool = false,
+        filmLUT: ArtboardFilmLUT? = nil,
+        filmIntensityScale: Double = 1.0,
+        cacheKeyPrefix: String = "darkroom_moments"
     ) -> CGImage {
+        let clampedScale = max(0.0, min(1.0, filmIntensityScale))
+        // W2-3: Apply unified 33^3 Display-P3 film LUT via ArtboardNativeRenderer so Poster, Multi-Page Deck & Moments Grid share identical color science!
+        var base = source
+        if let filmLUT, clampedScale > 0.001, !isMonochrome || filmLUT == .ilfordHP5Darkroom {
+            let stock = RealPhotoArtboardEngine.filmStock(for: filmLUT, isDarkroom: false)
+            let artboardGrade = ArtboardPhotoGrade(
+                lut: filmLUT,
+                lutIntensity: stock.intensity,
+                lutStrengthScale: clampedScale,
+                proMistBloom: stock.proMistBloom * clampedScale,
+                agxRollOff: stock.agxRollOff
+            )
+            base = ArtboardNativeRenderer.shared.applyGrade(
+                artboardGrade,
+                to: source,
+                cacheKeyPrefix: "\(cacheKeyPrefix)|\(filmLUT.rawValue)|\(Int((clampedScale * 100).rounded()))"
+            )
+        }
         let hasGrade = grade.map { !$0.isNeutral } ?? false
         guard hasGrade || isMonochrome else {
-            return source
+            return base
         }
         let clamped = grade.map { GradingEngine.clampGrade($0) } ?? .neutral
-        var current = CIImage(cgImage: source)
+        var current = CIImage(cgImage: base)
         let extent = current.extent
 
         // 1. Exposure adjustment (optional)
@@ -296,12 +317,21 @@ public final class DarkroomRenderer: @unchecked Sendable {
         grade: ManualGrade?,
         isMonochrome: Bool = false,
         tier: AssetRenderTier = .display,
+        filmLUT: ArtboardFilmLUT? = nil,
+        filmIntensityScale: Double = 1.0,
         assetStore: LocalAssetStore = .shared
     ) -> UIImage? {
         guard let source = assetStore.loadDownsampledCGImage(for: assetToken, tier: tier) else {
             return nil
         }
-        let graded = renderGradedCGImage(source: source, grade: grade, isMonochrome: isMonochrome)
+        let graded = renderGradedCGImage(
+            source: source,
+            grade: grade,
+            isMonochrome: isMonochrome,
+            filmLUT: filmLUT,
+            filmIntensityScale: filmIntensityScale,
+            cacheKeyPrefix: "moments_ui|\(assetToken)|\(tier.rawValue)"
+        )
         return UIImage(cgImage: graded)
     }
     #endif
@@ -1415,6 +1445,8 @@ public final class DarkroomRenderer: @unchecked Sendable {
         paperTheme: AmbientPaperTheme? = nil,
         preserveNaturalAspectForSingle: Bool = false,
         tilePixelSize: Int = 1080,
+        filmLUT: ArtboardFilmLUT? = nil,
+        filmIntensityScale: Double = 1.0,
         assetStore: LocalAssetStore = .shared
     ) throws -> MomentsGridExportResult {
         exportLock.lock()
@@ -1456,7 +1488,10 @@ public final class DarkroomRenderer: @unchecked Sendable {
                     let graded = renderGradedCGImage(
                         source: raw,
                         grade: cell.frame.manualGrade,
-                        isMonochrome: monochromeAssets.contains(cell.frame.assetToken)
+                        isMonochrome: monochromeAssets.contains(cell.frame.assetToken),
+                        filmLUT: filmLUT,
+                        filmIntensityScale: filmIntensityScale,
+                        cacheKeyPrefix: "moments_exp|\(cell.frame.assetToken)"
                     )
                     if limitedCells.count == 1 && preserveNaturalAspectForSingle {
                         let naturalRatio = CGFloat(graded.width) / max(1, CGFloat(graded.height))

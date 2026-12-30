@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -499,5 +500,464 @@ final class Wave2FlagshipProductTests: XCTestCase {
         XCTAssertFalse(jsonString.contains(secretAuthor), "Private colophonAuthor MUST have 0 bytes in outbound payload")
         XCTAssertFalse(jsonString.contains(secretDedication), "Private colophonDedication MUST have 0 bytes in outbound payload")
         XCTAssertFalse(jsonString.contains(secretFootNote), "Private customFootNote MUST have 0 bytes in outbound payload")
+    }
+
+    // MARK: - Module 3: 3-4 Photo Multi-Page Deck, Kyoto Interior Hygiene, Grid Alignment, Moments 33^3 LUT, Harmony Pairing & Shelf Rename/Duplicate
+
+    func testThreeAndFourPhotoDecksUnlockOfflineNativeMultiPageWithKeepsakeColophon() throws {
+        XCTAssertEqual(RealPhotoArtboardEngine.offlineDeckMinPhotoCount, 3)
+        let kyotoFrames = BuiltInFixtures.kyotoFrames().filter { !$0.isCulled }
+        let kyotoMeta = BuiltInFixtures.kyotoLocalMetadata()
+
+        for count in [3, 4] {
+            let subset = Array(kyotoFrames.prefix(count))
+            let snap = FolioSnapshot(
+                tripId: "wave2_mini_deck_\(count)",
+                title: "小卷测试 \(count) 张",
+                publishMode: .xiaohongshuCarousel,
+                frames: subset,
+                frameLocalMetadata: kyotoMeta,
+                artboardDraft: RealPhotoArtboardDraft(layoutKind: .magazinePage, stylePack: .warmCotton)
+            )
+            XCTAssertTrue(
+                RealPhotoArtboardEngine.shouldUseOfflineNativeDeck(for: snap),
+                "\(count) photos MUST unlock offline native multi-page deck"
+            )
+            let deckRes = try XCTUnwrap(RealPhotoArtboardEngine.buildOfflineNativeDeck(from: snap))
+            XCTAssertGreaterThanOrEqual(deckRes.pageOutputs.count, 4, "\(count)-photo deck should include cover + interior + finale + colophon")
+            let colophon = try XCTUnwrap(deckRes.pageOutputs.last)
+            XCTAssertTrue(colophon.document.id.contains("colophon"))
+            XCTAssertTrue(colophon.document.nodes.contains { if case .rect(let r) = $0 { return r.id == "colophon::ex_libris_stamp" }; return false })
+
+            for pageOut in deckRes.pageOutputs {
+                let (cg, report) = RealPhotoArtboardEngine.render(output: pageOut, scale: 0.75, strict: true)
+                XCTAssertNotNil(cg)
+                XCTAssertTrue(report.unresolvedViolations.isEmpty, "\(count)-photo deck page \(pageOut.document.id) had violations: \(report.unresolvedViolations)")
+            }
+        }
+    }
+
+    func testKyotoWarmCottonDeckEliminatesCrossChapterMismatchDeadRedBlockDarkJumpAndDuplicateHeaders() throws {
+        let kyotoFrames = BuiltInFixtures.kyotoFrames()
+        let kyotoMeta = BuiltInFixtures.kyotoLocalMetadata()
+        let snap = FolioSnapshot(
+            tripId: BuiltInFixtures.tripId,
+            title: BuiltInFixtures.defaultDemoTitle,
+            publishMode: .xiaohongshuCarousel,
+            frames: kyotoFrames,
+            frameLocalMetadata: kyotoMeta,
+            artboardDraft: RealPhotoArtboardDraft(
+                layoutKind: .magazinePage,
+                customTitle: "京都午后漫游",
+                stylePack: .warmCotton
+            )
+        )
+        let deck = try XCTUnwrap(RealPhotoArtboardEngine.buildOfflineNativeDeck(from: snap))
+        var seenInteriorIssueLabels: Set<String> = []
+
+        for (idx, pageOut) in deck.pageOutputs.enumerated() {
+            let texts: [(id: String, text: String)] = pageOut.document.nodes.compactMap { node in
+                if case .text(let t) = node { return (t.id ?? "", t.text) }
+                return nil
+            }
+            let joined = texts.map(\.text).joined(separator: " ")
+
+            // 1. S1-04: Street page MUST NEVER carry dining headline "慢饮。"
+            if joined.contains("街景") {
+                XCTAssertFalse(joined.contains("慢饮"), "Street interior page \(idx + 1) must NOT carry cross-chapter dining copy '慢饮。'")
+            }
+
+            // 2. S1-04: Color-field page MUST NEVER render a dead 33% color block without a headline
+            let hasColorFieldBlock = pageOut.document.nodes.contains {
+                if case .rect(let r) = $0 { return r.id == "colorfield::block" }
+                return false
+            }
+            if hasColorFieldBlock {
+                let hasHeadline = texts.contains { $0.id == "poster::title" && !$0.text.isEmpty }
+                XCTAssertTrue(hasHeadline, "Page \(idx + 1) with colorfield::block MUST have a non-empty headline")
+            }
+
+            // 3. S1-05: Warm cotton light-paper deck daytime interior pages MUST NOT abruptly switch to pitch-black backdrop
+            if idx > 0 && idx < deck.pageOutputs.count - 1 {
+                let paperHex = pageOut.document.designSystem.palette["paper"] ?? "#F4EFE6"
+                let paperColor = ArtboardColor.parse(paperHex) ?? ArtboardColor(space: .displayP3, r: 0.95, g: 0.93, b: 0.90, a: 1.0)
+                let luma = 0.299 * paperColor.r + 0.587 * paperColor.g + 0.114 * paperColor.b
+                // Non-pure-night pages in warm cotton must keep light paper (> 0.55 luma)
+                let pageFrames = pageOut.includedTokens.compactMap { tok in kyotoFrames.first(where: { $0.assetToken == tok }) }
+                let isAllNight = !pageFrames.isEmpty && pageFrames.allSatisfy { $0.sceneCategory == .nightScene }
+                if !isAllNight {
+                    XCTAssertGreaterThan(luma, 0.55, "WarmCotton daytime interior page \(idx + 1) must preserve light paper base, got \(paperHex)")
+                }
+
+                // 4. S1-05 & S2-03: Unique progressive interior headers & guaranteed page number order
+                let issueNode = texts.first {
+                    $0.id.contains("_lockup::issue") || $0.id.contains("::issue") || $0.id.contains("::folio")
+                }
+                XCTAssertNotNil(issueNode, "Interior page \(idx + 1) must have a running header or quiet folio page number")
+                if let issueText = issueNode?.text {
+                    XCTAssertFalse(
+                        seenInteriorIssueLabels.contains(issueText),
+                        "Duplicate interior header/folio '\(issueText)' detected across pages!"
+                    )
+                    seenInteriorIssueLabels.insert(issueText)
+                }
+            }
+        }
+    }
+
+    func testThreePhotoPostersAlignOuterGridAxisAndDaylightPressUsesBoldSerifMasthead() throws {
+        let kyotoFrames = Array(BuiltInFixtures.kyotoFrames().filter { !$0.isCulled }.prefix(3))
+        let kyotoMeta = BuiltInFixtures.kyotoLocalMetadata()
+
+        // Daylight Press 3-photo poster: headline >= 72pt & hero aligns with lower companion row outer edges
+        let daylightSnap = FolioSnapshot(
+            tripId: "wave2_daylight_3photo",
+            title: "白川日光",
+            publishMode: .artboardPoster,
+            frames: kyotoFrames,
+            frameLocalMetadata: kyotoMeta,
+            artboardDraft: RealPhotoArtboardDraft(
+                layoutKind: .daylightEditorial,
+                selectedTokens: kyotoFrames.map(\.assetToken),
+                customTitle: "白川日光",
+                stylePack: .daylightPress
+            )
+        )
+        let daylightOut = try XCTUnwrap(RealPhotoArtboardEngine.buildArtboard(from: daylightSnap))
+        let titleNode: ArtboardTextNode? = daylightOut.document.nodes.compactMap {
+            if case .text(let t) = $0, t.id == "poster::title" { return t }
+            return nil
+        }.first
+        XCTAssertGreaterThanOrEqual(titleNode?.size ?? 0, 72.0, "Daylight Press 3-photo masthead must be >= 72pt bold modern serif")
+
+        let photoNodes: [ArtboardPhotoNode] = daylightOut.document.nodes.compactMap {
+            if case .photo(let p) = $0 { return p }
+            return nil
+        }
+        XCTAssertEqual(photoNodes.count, 3)
+        let heroNode = photoNodes[0]
+        let lowerMinX = min(photoNodes[1].x, photoNodes[2].x)
+        let lowerMaxX = max(photoNodes[1].x + photoNodes[1].w, photoNodes[2].x + photoNodes[2].w)
+        XCTAssertEqual(heroNode.x, lowerMinX, accuracy: 2.0, "3-photo hero left edge must align cleanly with lower companion row")
+        XCTAssertEqual(heroNode.x + heroNode.w, lowerMaxX, accuracy: 2.0, "3-photo hero right edge must align cleanly with lower companion row")
+    }
+
+    func testMomentsGridAppliesUnified33CubeFilmLUTAndUpdatesOutputIdentity() throws {
+        let img = try makeTestImage(width: 200, height: 200, fill: (190, 145, 110))
+        let rawCG = DarkroomRenderer.shared.renderGradedCGImage(
+            source: img,
+            grade: nil,
+            isMonochrome: false,
+            filmLUT: nil,
+            filmIntensityScale: 0.0
+        )
+        let gradedCG = DarkroomRenderer.shared.renderGradedCGImage(
+            source: img,
+            grade: nil,
+            isMonochrome: false,
+            filmLUT: .ilfordHP5Darkroom,
+            filmIntensityScale: 1.0
+        )
+
+        func avgRGB(_ cg: CGImage) -> (Double, Double, Double) {
+            let srgb = CGColorSpaceCreateDeviceRGB()
+            var buf = [UInt8](repeating: 0, count: 16 * 16 * 4)
+            let ctx = CGContext(
+                data: &buf,
+                width: 16,
+                height: 16,
+                bitsPerComponent: 8,
+                bytesPerRow: 16 * 4,
+                space: srgb,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 16, height: 16))
+            var r = 0.0, g = 0.0, b = 0.0
+            for i in 0..<(16 * 16) {
+                r += Double(buf[i * 4])
+                g += Double(buf[i * 4 + 1])
+                b += Double(buf[i * 4 + 2])
+            }
+            return (r / 256.0, g / 256.0, b / 256.0)
+        }
+        let cRaw = avgRGB(rawCG)
+        let cGraded = avgRGB(gradedCG)
+        let chromaDiff = abs((cRaw.0 - cRaw.2) - (cGraded.0 - cGraded.2))
+        XCTAssertGreaterThan(chromaDiff, 35.0, "Moments Grid 33^3 Ilford B&W LUT must visibly transform warm color pixels (delta=\(chromaDiff))")
+
+        // Verify FolioOutputIdentity in .momentsGrid tracks film LUT & intensity overrides
+        let frames = Array(BuiltInFixtures.kyotoFrames().prefix(4))
+        let snapA = FolioSnapshot(
+            tripId: "moments_lut_id",
+            publishMode: .momentsGrid,
+            frames: frames,
+            artboardDraft: RealPhotoArtboardDraft(filmLUTOverride: .fujiClassicNeg, filmIntensityScale: 0.85)
+        )
+        let snapB = FolioSnapshot(
+            tripId: "moments_lut_id",
+            publishMode: .momentsGrid,
+            frames: frames,
+            artboardDraft: RealPhotoArtboardDraft(filmLUTOverride: .ilfordHP5Darkroom, filmIntensityScale: 0.85)
+        )
+        XCTAssertNotEqual(
+            FolioOutputIdentity.compute(from: snapA).layoutIdentity,
+            FolioOutputIdentity.compute(from: snapB).layoutIdentity,
+            "Moments Grid OutputIdentity must invalidate when 33^3 film LUT changes"
+        )
+    }
+
+    func testIntraChapterHarmonyPairingPairsCompatibleFramesWithoutDropping() {
+        func makeTonedFrame(_ token: String, ar: Double, high: Double, mid: Double, low: Double) -> SemanticFrame {
+            var f = makeFrame(token: token, aspectRatio: ar)
+            f.toneProfile = ToneProfile(highlightRatio: high, midtoneRatio: mid, shadowRatio: low, keyMood: .balanced)
+            return f
+        }
+        let brightPortrait1 = makeTonedFrame("asset://hp/bp1", ar: 0.75, high: 0.55, mid: 0.35, low: 0.10)
+        let darkNightWide = makeTonedFrame("asset://hp/dnw", ar: 1.50, high: 0.05, mid: 0.15, low: 0.80)
+        let brightPortrait2 = makeTonedFrame("asset://hp/bp2", ar: 0.75, high: 0.52, mid: 0.38, low: 0.10)
+        let darkNightWide2 = makeTonedFrame("asset://hp/dnw2", ar: 1.50, high: 0.06, mid: 0.16, low: 0.78)
+
+        let input = [brightPortrait1, darkNightWide, brightPortrait2, darkNightWide2]
+        let paired = RealPhotoArtboardEngine.reorderIntraChapterForHarmony(input)
+        XCTAssertEqual(paired.count, input.count)
+        XCTAssertEqual(Set(paired.map(\.assetToken)), Set(input.map(\.assetToken)))
+        // brightPortrait1 should pair immediately with brightPortrait2 rather than clashing with darkNightWide!
+        XCTAssertEqual(paired[0].assetToken, "asset://hp/bp1")
+        XCTAssertEqual(paired[1].assetToken, "asset://hp/bp2")
+    }
+
+    @MainActor
+    func testShelfRenameAndZeroCopyDuplicatePreserveOriginalAssetsWhenDuplicateDeleted() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory
+            .appendingPathComponent("FolioZeroWave2ShelfDup-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let assetStore = LocalAssetStore(baseDirectory: root.appendingPathComponent("Assets", isDirectory: true))
+        let img1 = try makeTestImage(width: 240, height: 320, fill: (150, 130, 110))
+        let img2 = try makeTestImage(width: 240, height: 320, fill: (92, 128, 156))
+        let jpegData1 = try XCTUnwrap(ArtboardNativeRenderer.shared.exportDisplayP3JPEGData(from: img1, quality: 0.9))
+        let jpegData2 = try XCTUnwrap(ArtboardNativeRenderer.shared.exportDisplayP3JPEGData(from: img2, quality: 0.9))
+        let tok1 = try assetStore.registerStreamingImageData(jpegData1, tripId: "orig_trip", commitRegistryImmediately: true).token
+        let tok2 = try assetStore.registerStreamingImageData(jpegData2, tripId: "orig_trip", commitRegistryImmediately: true).token
+
+        let store = SurfaceStore(
+            storageURL: root.appendingPathComponent("snap.json"),
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false
+        )
+        store.isReadOnlyDemoSession = false
+        store.isViewingEmptyLanding = false
+        store.snapshot = FolioSnapshot(
+            tripId: "proj_original",
+            title: "原始京都卷",
+            publishMode: .xiaohongshuCarousel,
+            frames: [makeFrame(token: tok1), makeFrame(token: tok2)]
+        )
+        store.persistToDisk()
+
+        // 1. Rename project on shelf
+        XCTAssertTrue(store.renameProject(projectId: "proj_original", newTitle: "京都深秋珍藏"))
+        XCTAssertEqual(store.snapshot.title, "京都深秋珍藏")
+        XCTAssertEqual(store.projectSummaries.first(where: { $0.projectId == "proj_original" })?.title, "京都深秋珍藏")
+
+        // 2. Zero-copy duplicate project: reuses exact asset:// tokens & bumps assetReferenceMutationGeneration
+        let refGenBeforeDup = store.assetReferenceMutationGeneration
+        let dupId = try XCTUnwrap(store.duplicateProject(projectId: "proj_original"))
+        XCTAssertNotEqual(dupId, "proj_original")
+        XCTAssertGreaterThan(store.assetReferenceMutationGeneration, refGenBeforeDup, "duplicateProject MUST bump assetReferenceMutationGeneration")
+
+        let dupSnap = try XCTUnwrap(store.loadPersistedSnapshot(projectId: dupId))
+        XCTAssertEqual(Set(dupSnap.frames.map(\.assetToken)), Set([tok1, tok2]), "Duplicate MUST zero-copy reuse exact asset:// tokens")
+        XCTAssertTrue(dupSnap.title.contains("副本"))
+
+        // 3. Delete duplicate and await background disk GC: original project's assets MUST stay 100% intact!
+        XCTAssertTrue(store.deleteProject(projectId: dupId))
+        await store.waitForLegacyOrphanCleanupForTesting()
+        await Task.yield()
+
+        XCTAssertTrue(assetStore.hasAsset(for: tok1), "Deleting duplicate MUST NOT delete shared asset tok1 of original project")
+        XCTAssertTrue(assetStore.hasAsset(for: tok2), "Deleting duplicate MUST NOT delete shared asset tok2 of original project")
+        XCTAssertNotNil(store.loadPersistedSnapshot(projectId: "proj_original"), "Original project must remain readable on disk")
+    }
+
+    // MARK: - On-Demand Wave 2 Offline Visual Artifact Dump (active ONLY when FOLIOZERO_WAVE2_SNAP_DIR is set)
+
+    func testWave2VisualSnapsDumpWhenEnvEnabled() async throws {
+        guard let outPath = ProcessInfo.processInfo.environment["FOLIOZERO_WAVE2_SNAP_DIR"],
+              !outPath.isEmpty
+        else { return }
+
+        let outDir = URL(fileURLWithPath: outPath, isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        func savePNG(_ cg: CGImage, name: String) throws {
+            let url = outDir.appendingPathComponent(name)
+            let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(dest, cg, nil)
+            XCTAssertTrue(CGImageDestinationFinalize(dest), "Failed to save \(name)")
+        }
+
+        let kyotoFrames = BuiltInFixtures.kyotoFrames()
+        let kyotoMeta = BuiltInFixtures.kyotoLocalMetadata()
+        let portraitFrame = try XCTUnwrap(kyotoFrames.first(where: { $0.containsPortrait == true }))
+
+        // 1. 2.5D Depth Cover across 4 packs + Deck P1 + A5 PDF P1 + 5.8s Reveal Video frame
+        let packSpecs: [(String, FolioStylePack?, RealPhotoArtboardLayoutKind)] = [
+            ("warm_cotton", .warmCotton, .magazinePage),
+            ("daylight", .daylightPress, .daylightEditorial),
+            ("darkroom", .darkroomNoir, .atmosphericPlate),
+            ("bleed", nil, .coverBleed),
+        ]
+        for (tag, pack, layout) in packSpecs {
+            let snap = FolioSnapshot(
+                tripId: BuiltInFixtures.tripId,
+                title: BuiltInFixtures.defaultDemoTitle,
+                publishMode: .artboardPoster,
+                frames: [portraitFrame],
+                frameLocalMetadata: kyotoMeta,
+                artboardDraft: RealPhotoArtboardDraft(layoutKind: layout, selectedTokens: [portraitFrame.assetToken], stylePack: pack)
+            )
+            let out = try XCTUnwrap(RealPhotoArtboardEngine.buildArtboard(from: snap))
+            let (cg, _) = RealPhotoArtboardEngine.render(output: out, scale: 1.0, strict: true)
+            try savePNG(try XCTUnwrap(cg), name: "01_depth_cover_poster_\(tag).png")
+        }
+
+        // Full Kyoto Warm Cotton multi-page deck (P1 depth cover + interior p02..p06 + empty colophon)
+        let kyotoWarmSnap = FolioSnapshot(
+            tripId: BuiltInFixtures.tripId,
+            title: BuiltInFixtures.defaultDemoTitle,
+            publishMode: .xiaohongshuCarousel,
+            frames: kyotoFrames,
+            frameLocalMetadata: kyotoMeta,
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .magazinePage, stylePack: .warmCotton)
+        )
+        let kyotoWarmDeck = try XCTUnwrap(RealPhotoArtboardEngine.buildOfflineNativeDeck(from: kyotoWarmSnap))
+        for (idx, pageOut) in kyotoWarmDeck.pageOutputs.enumerated() {
+            let (cg, _) = RealPhotoArtboardEngine.render(output: pageOut, scale: 1.0, strict: true)
+            if idx == 0 {
+                try savePNG(try XCTUnwrap(cg), name: "01_depth_cover_deck_p01.png")
+            } else if idx == kyotoWarmDeck.pageOutputs.count - 1 {
+                try savePNG(try XCTUnwrap(cg), name: "02_colophon_empty_warm_cotton.png")
+            } else {
+                try savePNG(try XCTUnwrap(cg), name: String(format: "03_kyoto_warm_cotton_p%02d.png", idx + 1))
+            }
+        }
+
+        // A5 300dpi PDF P1 rasterization (exercises 896px high-precision matte mask)
+        let pdfResult = try FolioPrintPDFExporter.exportA5PrintPDF(from: kyotoWarmSnap)
+        defer { try? FileManager.default.removeItem(at: pdfResult.fileURL.deletingLastPathComponent()) }
+        if let pdfDoc = CGPDFDocument(pdfResult.fileURL as CFURL), let pdfPage1 = pdfDoc.page(at: 1) {
+            let rw = 909, rh = 1275
+            let srgb = CGColorSpaceCreateDeviceRGB()
+            if let ctx = CGContext(data: nil, width: rw, height: rh, bitsPerComponent: 8, bytesPerRow: rw * 4, space: srgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                let mb = pdfPage1.getBoxRect(.mediaBox)
+                ctx.scaleBy(x: CGFloat(rw) / mb.width, y: CGFloat(rh) / mb.height)
+                ctx.drawPDFPage(pdfPage1)
+                if let img = ctx.makeImage() {
+                    try savePNG(img, name: "01_depth_cover_a5_pdf_p01.png")
+                }
+            }
+        }
+
+        // 5.8s Reveal Video first reveal frame (t = 1.10s after glassine unveils depth cover)
+        let videoRes = try await FolioRevealVideoExporter.exportRevealVideo(
+            from: kyotoWarmSnap,
+            configuration: .init(includeMicroStamp: true, includePaperAudio: false)
+        )
+        defer { try? FileManager.default.removeItem(at: videoRes.fileURL.deletingLastPathComponent()) }
+        let avAsset = AVURLAsset(url: videoRes.fileURL)
+        let imgGen = AVAssetImageGenerator(asset: avAsset)
+        imgGen.appliesPreferredTrackTransform = true
+        imgGen.requestedTimeToleranceBefore = .zero
+        imgGen.requestedTimeToleranceAfter = .zero
+        if let frameCG = try? imgGen.copyCGImage(at: CMTime(seconds: 1.10, preferredTimescale: 600), actualTime: nil) {
+            try savePNG(frameCG, name: "01_depth_cover_video_frame1s.png")
+        }
+
+        // 2. Keepsake Colophon filled states (warmCotton & darkroomNoir)
+        for (tag, pack, layout) in [("warm_cotton", FolioStylePack.warmCotton, RealPhotoArtboardLayoutKind.magazinePage),
+                                    ("darkroom", FolioStylePack.darkroomNoir, RealPhotoArtboardLayoutKind.atmosphericPlate)] {
+            let filledSnap = FolioSnapshot(
+                tripId: "wave2_colophon_\(tag)",
+                title: "京都深秋小刊",
+                publishMode: .xiaohongshuCarousel,
+                frames: kyotoFrames,
+                frameLocalMetadata: kyotoMeta,
+                artboardDraft: RealPhotoArtboardDraft(
+                    layoutKind: layout,
+                    customTitle: "京都深秋小刊",
+                    customFootNote: "京都 · 鸭川畔",
+                    stylePack: pack,
+                    colophonDedication: "把十月傍晚吹过的风，折进这本小刊里。",
+                    colophonAuthor: "记辉"
+                ),
+                issueNumber: 8
+            )
+            let deck = try XCTUnwrap(RealPhotoArtboardEngine.buildOfflineNativeDeck(from: filledSnap))
+            let colophon = try XCTUnwrap(deck.pageOutputs.last)
+            let (cg, _) = RealPhotoArtboardEngine.render(output: colophon, scale: 1.0, strict: true)
+            try savePNG(try XCTUnwrap(cg), name: "02_colophon_filled_\(tag).png")
+        }
+
+        // 3. 3-Photo Mini Multi-Page Deck
+        let miniFrames = Array(kyotoFrames.filter { !$0.isCulled }.prefix(3))
+        let miniSnap = FolioSnapshot(
+            tripId: "wave2_mini_3p",
+            title: "三帧小册",
+            publishMode: .xiaohongshuCarousel,
+            frames: miniFrames,
+            frameLocalMetadata: kyotoMeta,
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .magazinePage, customTitle: "京都三帧", stylePack: .warmCotton),
+            issueNumber: 3
+        )
+        let miniDeck = try XCTUnwrap(RealPhotoArtboardEngine.buildOfflineNativeDeck(from: miniSnap))
+        for (idx, pOut) in miniDeck.pageOutputs.enumerated() {
+            let (cg, _) = RealPhotoArtboardEngine.render(output: pOut, scale: 0.85, strict: true)
+            try savePNG(try XCTUnwrap(cg), name: String(format: "04_mini_deck_3photos_p%02d.png", idx + 1))
+        }
+
+        // 4. Daylight Press 3-Photo Poster with >=72pt Bold Serif Masthead & Aligned Outer Grid Axis
+        let daylight3Snap = FolioSnapshot(
+            tripId: "wave2_daylight_3p",
+            title: "白川日光",
+            publishMode: .artboardPoster,
+            frames: miniFrames,
+            frameLocalMetadata: kyotoMeta,
+            artboardDraft: RealPhotoArtboardDraft(
+                layoutKind: .daylightEditorial,
+                selectedTokens: miniFrames.map(\.assetToken),
+                customTitle: "白川日光",
+                stylePack: .daylightPress
+            ),
+            issueNumber: 2
+        )
+        let daylightOut = try XCTUnwrap(RealPhotoArtboardEngine.buildArtboard(from: daylight3Snap))
+        let (daylightCG, _) = RealPhotoArtboardEngine.render(output: daylightOut, scale: 1.0, strict: true)
+        try savePNG(try XCTUnwrap(daylightCG), name: "05_daylight_3photo_bold_masthead.png")
+
+        // 5. Moments 3x3 Grid with unified 33^3 Display-P3 Film LUTs (Fuji Classic Neg & Ilford HP5 B&W)
+        let gridSnap = FolioSnapshot(
+            tripId: BuiltInFixtures.tripId,
+            title: BuiltInFixtures.defaultDemoTitle,
+            publishMode: .momentsGrid,
+            frames: kyotoFrames,
+            frameLocalMetadata: kyotoMeta
+        )
+        let gridCells = gridSnap.plannedMomentsCells()
+        for (tag, lut) in [("fuji_classic_neg", ArtboardFilmLUT.fujiClassicNeg), ("ilford_hp5_bw", ArtboardFilmLUT.ilfordHP5Darkroom)] {
+            let gridRes = try DarkroomRenderer.shared.exportMomentsGridBatch(
+                cells: gridCells,
+                filmLUT: lut,
+                filmIntensityScale: 0.90
+            )
+            defer { try? FileManager.default.removeItem(at: gridRes.compositeFileURL.deletingLastPathComponent()) }
+            if let src = CGImageSourceCreateWithURL(gridRes.compositeFileURL as CFURL, nil),
+               let cg = CGImageSourceCreateImageAtIndex(src, 0, nil)
+            {
+                try savePNG(cg, name: "06_moments_3x3_lut_\(tag).png")
+            }
+        }
     }
 }

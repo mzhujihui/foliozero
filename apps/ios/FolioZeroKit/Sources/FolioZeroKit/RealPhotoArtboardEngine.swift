@@ -2621,12 +2621,16 @@ public enum RealPhotoArtboardEngine {
 
         case .momentsGrid:
             let cells = snapshot.plannedMomentsCells()
+            let activeFilm = snapshot.resolvedEffectiveFilmSetting()
             let result = try DarkroomRenderer.shared.exportMomentsGridBatch(
                 cells: cells,
                 monochromeAssets: snapshot.monochromeAssets,
                 isDarkTheme: paper.isDark,
                 paperTheme: paper,
-                preserveNaturalAspectForSingle: cells.count == 1
+                preserveNaturalAspectForSingle: cells.count == 1,
+                filmLUT: activeFilm.filmLUT,
+                filmIntensityScale: Double(activeFilm.intensityPercent) / 100.0,
+                assetStore: assetStore
             )
             return ResolvedExportArtifact(
                 mode: .momentsGrid,
@@ -5479,13 +5483,15 @@ public enum RealPhotoArtboardEngine {
             nodes.append(contentsOf: lockup.nodes)
 
             let hasHeroNote = (ctx.notesByToken[hero.assetToken] != nil)
-            let heroTop = max(130.0, lockup.bottomY + 24.0)
+            let heroTop = max(136.0, lockup.bottomY + 26.0)
             let rightColW: Double = useVerticalTitle ? 116.0 : 0.0
             let heroAreaW = innerW - rightColW
-            let heroW = (hero.aspectRatio >= 1.10) ? heroAreaW : min(heroAreaW * 0.76, 760.0).rounded()
-            let heroMaxH: Double = hasHeroNote ? 684.0 : 720.0
-            let heroH = max(440.0, min(heroMaxH, (heroW / max(0.65, min(1.80, hero.aspectRatio))).rounded()))
-            let heroX = useVerticalTitle ? wallMargin : ((canvasWidth - heroW) * 0.5).rounded()
+            // S2-01: Align 3-4 photo hero strictly to the outer grid axis (`wallMargin ... canvasWidth - wallMargin`)
+            // matching both top editorial title and lower companion row, eliminating awkward inset & 17% dead bottom margin!
+            let heroW = heroAreaW
+            let heroMaxH: Double = hasHeroNote ? 736.0 : 776.0
+            let heroH = max(500.0, min(heroMaxH, (heroW / max(1.18, min(1.75, hero.aspectRatio))).rounded()))
+            let heroX = wallMargin
             let heroRect = CGRect(x: heroX, y: heroTop, width: heroW, height: heroH)
             let heroId = "photo::\(hero.assetToken)"
             photoMap[heroId] = hero.assetToken
@@ -5508,12 +5514,12 @@ public enum RealPhotoArtboardEngine {
 
             let gap: Double = max(16.0, (22.0 * ctx.densityMarginScale).rounded())
             let (rowRects, rawH) = computeProportionalRow(
-                frames: others, x: wallMargin, totalWidth: innerW, gap: gap, minHeight: 220, maxHeight: 380
+                frames: others, x: wallMargin, totalWidth: innerW, gap: gap, minHeight: 260, maxHeight: 480
             )
             // Reserve >=54px clean vertical gutter when hero_note is present so caption NEVER touches lower companion row!
             let heroRowClearance: Double = hasHeroNote ? max(56.0, gap + 32.0) : max(24.0, gap + 6.0)
             let rowY = heroRect.maxY + heroRowClearance
-            let finalH = min(rawH, max(200.0, 1480.0 - rowY)).rounded()
+            let finalH = min(rawH, max(240.0, 1484.0 - rowY)).rounded()
             for (idx, sub) in others.enumerated() where idx < rowRects.count {
                 let r0 = rowRects[idx]
                 let sRect = CGRect(x: r0.minX, y: rowY, width: r0.width, height: finalH)
@@ -5840,27 +5846,31 @@ public enum RealPhotoArtboardEngine {
                 textMap[nid] = .photoNote(assetToken: sub.assetToken)
             }
         } else {
-            // 3-4 Frame Daylight Editorial Grid: crisp header + modern serif headline + hero + fine divider + aligned companion row
-            var cursorY = topRuleY + 24.0
+            // S2-01: 3-4 Frame Daylight Editorial Grid: crisp header + bold modern serif masthead (>=72px!)
+            // + full-axis aligned hero + hairline rule + aligned companion row (distinct identity vs warmCotton!)
+            var cursorY = topRuleY + 26.0
             if !useVerticalTitle, let title = ctx.activeTitle {
                 let tid = "poster::title"
+                let isLatin = isPureLatinMasthead(title)
+                let headlineSize: Double = isLatin ? 84.0 : (title.count <= 5 ? 78.0 : 72.0)
                 nodes.append(.text(ArtboardTextNode(
                     id: tid, role: .headline,
-                    x: margin, y: cursorY, w: innerW, h: 66.0,
-                    text: title, style: "lockupTitle", fill: "ink",
-                    size: 48.0, letterSpacing: 2.6, lineHeight: 1.12,
-                    align: .start, vAlign: .middle, maxLines: 1, minScale: 0.62
+                    x: margin, y: cursorY, w: innerW, h: 92.0,
+                    text: title, style: isLatin ? "latinDisplay" : "title", fill: "ink",
+                    size: headlineSize, letterSpacing: isLatin ? 1.4 : 3.2, lineHeight: 1.08,
+                    align: .start, vAlign: .middle, maxLines: 1, minScale: 0.60
                 )))
                 textMap[tid] = .posterTitle
-                cursorY += 80.0
+                cursorY += 106.0
             }
 
             let hasHeroNote = (ctx.notesByToken[hero.assetToken] != nil)
             let rightColW: Double = useVerticalTitle ? 116.0 : 0.0
             let heroAreaW = innerW - rightColW
-            let heroW = (hero.aspectRatio >= 1.10) ? heroAreaW : min(heroAreaW * 0.76, 780.0).rounded()
-            let heroH = max(420.0, min(hasHeroNote ? 664.0 : 700.0, (heroW / max(0.65, min(1.80, hero.aspectRatio))).rounded()))
-            let heroX = useVerticalTitle ? margin : ((canvasWidth - heroW) * 0.5).rounded()
+            // Strict outer grid-axis alignment (`margin ... canvasWidth - margin`)
+            let heroW = heroAreaW
+            let heroH = max(480.0, min(hasHeroNote ? 700.0 : 748.0, (heroW / max(1.22, min(1.75, hero.aspectRatio))).rounded()))
+            let heroX = margin
             let heroRect = CGRect(x: heroX, y: cursorY, width: heroW, height: heroH)
             let heroId = "photo::\(hero.assetToken)"
             photoMap[heroId] = hero.assetToken
@@ -5896,10 +5906,10 @@ public enum RealPhotoArtboardEngine {
 
             let gap: Double = max(16.0, (20.0 * ctx.densityMarginScale).rounded())
             let (rowRects, rawH) = computeProportionalRow(
-                frames: others, x: margin, totalWidth: innerW, gap: gap, minHeight: 220, maxHeight: 380
+                frames: others, x: margin, totalWidth: innerW, gap: gap, minHeight: 260, maxHeight: 460
             )
             let rowY = dividerY + 22.0
-            let finalH = min(rawH, max(200.0, 1480.0 - rowY)).rounded()
+            let finalH = min(rawH, max(240.0, 1484.0 - rowY)).rounded()
             for (idx, sub) in others.enumerated() where idx < rowRects.count {
                 let r0 = rowRects[idx]
                 let sRect = CGRect(x: r0.minX, y: rowY, width: r0.width, height: finalH)
@@ -6423,20 +6433,16 @@ public enum RealPhotoArtboardEngine {
             let hasHeroNote = (ctx.notesByToken[hero.assetToken] != nil)
             let gap: Double = max(16.0, (22.0 * ctx.densityMarginScale).rounded())
             let (subRowRects, rawSubH) = computeProportionalRow(
-                frames: others, x: margin, totalWidth: innerW, gap: gap, minHeight: 220, maxHeight: 340
+                frames: others, x: margin, totalWidth: innerW, gap: gap, minHeight: 250, maxHeight: 420
             )
-            let subH = min(350.0, max(220.0, rawSubH)).rounded()
+            let subH = min(420.0, max(250.0, rawSubH)).rounded()
             let heroSubClearance: Double = hasHeroNote ? 54.0 : 26.0
-            let heroAvailH = max(430.0, stageH - subH - heroSubClearance - 8.0)
+            let heroAvailH = max(460.0, stageH - subH - heroSubClearance - 8.0)
             let heroAreaW = innerW - rightColW
-            let heroAr = max(0.62, min(1.85, hero.aspectRatio))
-            var heroW = heroAreaW
-            var heroH = (heroW / heroAr).rounded()
-            if heroH > heroAvailH {
-                heroH = heroAvailH
-                heroW = (heroH * heroAr).rounded()
-            }
-            let heroX = useVerticalTitle ? margin : ((canvasWidth - heroW) * 0.5).rounded()
+            // S2-01: Align darkroom 3-4 photo hero strictly to outer grid axis (`margin ... canvasWidth - margin`)
+            let heroW = heroAreaW
+            let heroH = max(460.0, min(heroAvailH, (heroW / max(1.18, min(1.75, hero.aspectRatio))).rounded()))
+            let heroX = margin
             let heroRect = CGRect(x: heroX, y: stageTop + 6, width: heroW, height: heroH)
             var hPhoto = makePrintPhotoNode(frame: hero, id: heroId, rect: heroRect, isHero: true, ctx: ctx, shadow: darkShadow)
             hPhoto.stroke = "#FFFFFF16"
@@ -6860,6 +6866,11 @@ public enum RealPhotoArtboardEngine {
     // ⑧ 范式 C · 色场对撞（Color Field / 撞色独立志）：
     // 36% 精炼主图纯色场 + 跨缝破格咬合（Cross-Seam Overlap）照片嵌入 + 三层中西混排刊头 + 纸纤维微肌理
     static func buildColorFieldNodes(_ ctx: LayoutBuildContext) -> BuiltLayout {
+        // S1-04 Guardrail: Never render a 33% blank dead red/color block when no headline is present!
+        let hasActiveHeadline = !(ctx.activeTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        guard hasActiveHeadline else {
+            return buildMagazinePageNodes(ctx)
+        }
         var nodes: [ArtboardNode] = []
         var photoMap: [String: String] = [:]
         var textMap: [String: ArtboardEditableTextTarget] = [:]

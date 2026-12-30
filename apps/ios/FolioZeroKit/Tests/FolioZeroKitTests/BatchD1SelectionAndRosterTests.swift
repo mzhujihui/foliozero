@@ -442,7 +442,7 @@ final class BatchD1SelectionAndRosterTests: XCTestCase {
             userLockedCoverToken: coverTok,
             userLockedClosingToken: closingTok,
             activeCarouselOrder: frames.map(\.assetToken),
-            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .darkroomNoir)
         )
 
         let deckResult = try XCTUnwrap(

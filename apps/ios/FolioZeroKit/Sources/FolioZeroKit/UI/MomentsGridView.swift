@@ -284,6 +284,7 @@ public struct MomentsGridView: View {
     private func soloNaturalPlate(cell: MomentsGridCell, maxWidth: CGFloat) -> some View {
         let frame = cell.frame
         let isMono = store.isMonochrome(assetToken: frame.assetToken)
+        let activeFilm = store.resolvedEffectiveFilmSetting()
         let isSelected = (selectedAssetToken == frame.assetToken)
         let naturalRatio = max(0.65, min(1.85, CGFloat(frame.aspectRatio)))
         let height = min(maxWidth * 1.25, max(190, (maxWidth / naturalRatio).rounded()))
@@ -300,7 +301,9 @@ public struct MomentsGridView: View {
                 tier: .display,
                 bypassGrade: isComparingOriginal,
                 saliencyBox: frame.saliencyBox,
-                placeholderHex: frame.dominantPalette.first
+                placeholderHex: frame.dominantPalette.first,
+                filmLUT: activeFilm.filmLUT,
+                filmIntensityScale: Double(activeFilm.intensityPercent) / 100.0
             )
             .frame(width: maxWidth, height: height)
             .clipped()
@@ -322,6 +325,7 @@ public struct MomentsGridView: View {
     ) -> some View {
         let frame = cell.frame
         let isMono = store.isMonochrome(assetToken: frame.assetToken)
+        let activeFilm = store.resolvedEffectiveFilmSetting()
         let isSelected = (selectedAssetToken == frame.assetToken)
         let hasActiveSelection = (selectedAssetToken != nil)
 
@@ -347,7 +351,9 @@ public struct MomentsGridView: View {
                     tier: .display,
                     bypassGrade: isComparingOriginal,
                     saliencyBox: frame.saliencyBox,
-                    placeholderHex: frame.dominantPalette.first
+                    placeholderHex: frame.dominantPalette.first,
+                    filmLUT: activeFilm.filmLUT,
+                    filmIntensityScale: Double(activeFilm.intensityPercent) / 100.0
                 )
                 .frame(width: photoSide, height: photoSide)
                 .clipped()

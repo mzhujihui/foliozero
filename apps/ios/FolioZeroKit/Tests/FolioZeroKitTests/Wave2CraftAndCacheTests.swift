@@ -354,12 +354,12 @@ final class Wave2CraftAndCacheTests: XCTestCase {
 
     @MainActor
     func testLegacyMultiPageFilelessStrictRenderPassesForValidMultiSlideAndBlocksMissingOrSingleSlide() {
-        // 4 real built-in frames (<5 photos => legacy multi-page carousel) with editorialMagazineDeck => 2+ slides
+        // 2 real built-in frames (<3 photos => legacy multi-page carousel) with editorialMagazineDeck => 2 slides
         var snap = makeKyotoDemoSnapshot()
         snap.publishMode = .xiaohongshuCarousel
         snap.curatedArtboardDeck = nil
         snap.preferredAdaptiveArchetype = .editorialZineDeck
-        snap.frames = Array(snap.eligibleFrames.prefix(4))
+        snap.frames = Array(snap.eligibleFrames.prefix(2))
         snap.activeCarouselOrder = snap.frames.map(\.assetToken)
         XCTAssertFalse(RealPhotoArtboardEngine.shouldUseOfflineNativeDeck(for: snap))
 

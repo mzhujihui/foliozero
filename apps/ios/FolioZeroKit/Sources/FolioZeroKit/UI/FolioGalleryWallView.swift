@@ -169,8 +169,11 @@ public struct FolioGalleryWallView: View {
     @State private var renderedSampleThumbnails: [String: UIImage] = [:]
     @State private var renderingSampleIds: Set<String> = []
     @State private var pendingDeleteProject: FolioProjectSummary?
+    @State private var pendingRenameProject: FolioProjectSummary?
+    @State private var renameDraftText: String = ""
     @State private var unsealLockState = FolioUnsealCardLockState()
     @State private var activeHeroRollId: String? = nil
+    private static let sharedSampleThumbCache = NSCache<NSString, UIImage>()
 
     public init(
         store: SurfaceStore,
@@ -437,6 +440,29 @@ public struct FolioGalleryWallView: View {
             }
         } message: {
             Text("仅移除零印草稿，系统相册原图不受影响。")
+        }
+        .alert(
+            "重命名刊名",
+            isPresented: Binding(
+                get: { pendingRenameProject != nil },
+                set: { if !$0 { pendingRenameProject = nil } }
+            )
+        ) {
+            TextField("输入新刊名", text: $renameDraftText)
+            Button("取消", role: .cancel) {
+                pendingRenameProject = nil
+            }
+            Button("保存") {
+                if let target = pendingRenameProject {
+                    let trimmed = renameDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        _ = store.renameProject(projectId: target.projectId, newTitle: trimmed)
+                    }
+                }
+                pendingRenameProject = nil
+            }
+        } message: {
+            Text("刊名会同步更新到书架与封面标题。")
         }
     }
 
@@ -753,6 +779,22 @@ public struct FolioGalleryWallView: View {
                 onShareProject(project.projectId)
             } label: {
                 Label("分享成片", systemImage: "square.and.arrow.up")
+            }
+
+            Divider()
+
+            Button {
+                renameDraftText = project.title
+                pendingRenameProject = project
+            } label: {
+                Label("重命名刊名", systemImage: "pencil")
+            }
+
+            Button {
+                _ = store.duplicateProject(projectId: project.projectId)
+                FolioHaptics.trigger(.detent)
+            } label: {
+                Label("复制为新刊", systemImage: "plus.square.on.square")
             }
 
             Divider()
@@ -1663,6 +1705,9 @@ public struct FolioGalleryWallView: View {
             .folioHorizontalEdgeFade(trailing: 16)
         }
         .accessibilityIdentifier("gallery_wall_first_launch_samples")
+        .task(id: "prewarm_samples|\(FolioOutputIdentity.currentRenderVersion)|\(fontRefreshGeneration)") {
+            await prewarmAllHonestSampleThumbnailsConcurrently(samples)
+        }
     }
 
     private func compactHonestSampleCard(
@@ -1734,7 +1779,62 @@ public struct FolioGalleryWallView: View {
         }
     }
 
+    private func prewarmAllHonestSampleThumbnailsConcurrently(_ samples: [FolioHonestFirstLaunchSample]) async {
+        let renderVer = FolioOutputIdentity.currentRenderVersion
+        let fontGen = fontRefreshGeneration
+        var missing: [FolioHonestFirstLaunchSample] = []
+        for sample in samples {
+            let cacheKey = "\(sample.id)|\(renderVer)|\(fontGen)" as NSString
+            if let cached = Self.sharedSampleThumbCache.object(forKey: cacheKey) {
+                renderedSampleThumbnails[sample.id] = cached
+            } else if renderedSampleThumbnails[sample.id] == nil && !renderingSampleIds.contains(sample.id) {
+                renderingSampleIds.insert(sample.id)
+                missing.append(sample)
+            }
+        }
+        guard !missing.isEmpty else { return }
+        defer {
+            for sample in missing {
+                renderingSampleIds.remove(sample.id)
+            }
+        }
+
+        await withTaskGroup(of: (String, UIImage?).self) { group in
+            for sample in missing {
+                let sampleId = sample.id
+                let snap = sample.makeSnapshot()
+                group.addTask(priority: .userInitiated) {
+                    guard let output = RealPhotoArtboardEngine.buildArtboard(from: snap) else {
+                        return (sampleId, nil)
+                    }
+                    let (cg, _) = RealPhotoArtboardEngine.render(
+                        output: output,
+                        scale: 0.34,
+                        strict: false,
+                        preferAnalysisTier: true
+                    )
+                    return (sampleId, cg.map { UIImage(cgImage: $0) })
+                }
+            }
+            for await (sampleId, img) in group {
+                guard !Task.isCancelled else { break }
+                if let img {
+                    let cacheKey = "\(sampleId)|\(renderVer)|\(fontGen)" as NSString
+                    Self.sharedSampleThumbCache.setObject(img, forKey: cacheKey)
+                    renderedSampleThumbnails[sampleId] = img
+                }
+            }
+        }
+    }
+
     private func renderHonestSampleThumbnailIfNeeded(_ sample: FolioHonestFirstLaunchSample) async {
+        let cacheKey = "\(sample.id)|\(FolioOutputIdentity.currentRenderVersion)|\(fontRefreshGeneration)" as NSString
+        if let cached = Self.sharedSampleThumbCache.object(forKey: cacheKey) {
+            if renderedSampleThumbnails[sample.id] == nil {
+                renderedSampleThumbnails[sample.id] = cached
+            }
+            return
+        }
         guard renderedSampleThumbnails[sample.id] == nil, !renderingSampleIds.contains(sample.id) else { return }
         renderingSampleIds.insert(sample.id)
         defer { renderingSampleIds.remove(sample.id) }
@@ -1744,7 +1844,7 @@ public struct FolioGalleryWallView: View {
             guard let output = RealPhotoArtboardEngine.buildArtboard(from: snap) else { return nil }
             let (cg, _) = RealPhotoArtboardEngine.render(
                 output: output,
-                scale: 0.44,
+                scale: 0.34,
                 strict: false,
                 preferAnalysisTier: true
             )
@@ -1752,6 +1852,7 @@ public struct FolioGalleryWallView: View {
         }.value
 
         if let uiImg {
+            Self.sharedSampleThumbCache.setObject(uiImg, forKey: cacheKey)
             renderedSampleThumbnails[sample.id] = uiImg
         }
     }

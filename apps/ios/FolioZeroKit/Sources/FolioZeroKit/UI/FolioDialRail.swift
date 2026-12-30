@@ -2784,62 +2784,55 @@ public struct FolioDialRail: View {
         let rawUI = UIImage(cgImage: baseCG)
         if !usesNativeArtboardFilmDial {
             legacyPresetThumbnails[.original] = rawUI
-            let activePreset = store.snapshot.activeOneTapPreset
-            let orderedPresets: [DarkroomPreset] = {
-                var rest = DarkroomPreset.allCases.filter { $0 != .original && $0 != activePreset }
-                if activePreset != .original {
-                    rest.insert(activePreset, at: 0)
+            let orderedPresets = DarkroomPreset.allCases.filter { $0 != .original }
+            await withTaskGroup(of: (DarkroomPreset, UIImage).self) { group in
+                for preset in orderedPresets {
+                    group.addTask(priority: .userInitiated) {
+                        let cg = DarkroomRenderer.shared.renderGradedCGImage(
+                            source: baseCG,
+                            grade: preset.baseGrade,
+                            isMonochrome: preset.isMonochrome
+                        )
+                        return (preset, UIImage(cgImage: cg))
+                    }
                 }
-                return rest
-            }()
-            for preset in orderedPresets {
-                guard !Task.isCancelled, filmThumbLoadKey == key else { return }
-                let graded = await Task.detached(priority: .userInitiated) { () -> UIImage in
-                    let cg = DarkroomRenderer.shared.renderGradedCGImage(
-                        source: baseCG,
-                        grade: preset.baseGrade,
-                        isMonochrome: preset.isMonochrome
-                    )
-                    return UIImage(cgImage: cg)
-                }.value
-                guard !Task.isCancelled, filmThumbLoadKey == key else { return }
-                legacyPresetThumbnails[preset] = graded
+                for await (preset, graded) in group {
+                    guard !Task.isCancelled, filmThumbLoadKey == key else { break }
+                    legacyPresetThumbnails[preset] = graded
+                }
             }
             return
         }
 
-        // Native film stocks: publish RAW immediately, then priority-render active stock first, then remaining 4 one-by-one!
+        // S2-06: Publish RAW immediately, then render all 6 flagship film LUT thumbnails concurrently via TaskGroup!
         filmThumbnails["raw"] = rawUI
-        let selectedLUT = activeFilmLUT.canonicalFlagshipStock
-        let orderedLUTs: [ArtboardFilmLUT] = {
-            var list = ArtboardFilmLUT.flagshipStocks.filter { $0 != selectedLUT }
-            list.insert(selectedLUT, at: 0)
-            return list
-        }()
-
-        for lut in orderedLUTs {
-            guard !Task.isCancelled, filmThumbLoadKey == key else { return }
-            let gradedUI = await Task.detached(priority: .userInitiated) { () -> UIImage in
-                let previewGrade = ArtboardPhotoGrade(
-                    lut: lut,
-                    lutIntensity: 0.90,
-                    lutStrengthScale: 1.0,
-                    proMistBloom: 0.14,
-                    agxRollOff: 0.28,
-                    halation: lut == .cinema2383TealAmber ? 0.30 : nil,
-                    halationThreshold: lut == .cinema2383TealAmber ? 0.72 : nil,
-                    grain: lut == .ilfordHP5Darkroom ? 0.22 : 0.08
-                )
-                let graded = ArtboardNativeRenderer.shared.applyGrade(
-                    previewGrade,
-                    to: baseCG,
-                    cacheKeyPrefix: "dial_thumb_v1_\(token)_\(targetPx)_\(lut.rawValue)",
-                    renderScale: 1.0
-                )
-                return UIImage(cgImage: graded)
-            }.value
-            guard !Task.isCancelled, filmThumbLoadKey == key else { return }
-            filmThumbnails[lut.rawValue] = gradedUI
+        let allStocks = ArtboardFilmLUT.flagshipStocks
+        await withTaskGroup(of: (String, UIImage).self) { group in
+            for lut in allStocks {
+                group.addTask(priority: .userInitiated) {
+                    let previewGrade = ArtboardPhotoGrade(
+                        lut: lut,
+                        lutIntensity: 0.90,
+                        lutStrengthScale: 1.0,
+                        proMistBloom: 0.14,
+                        agxRollOff: 0.28,
+                        halation: lut == .cinema2383TealAmber ? 0.30 : nil,
+                        halationThreshold: lut == .cinema2383TealAmber ? 0.72 : nil,
+                        grain: lut == .ilfordHP5Darkroom ? 0.22 : 0.08
+                    )
+                    let graded = ArtboardNativeRenderer.shared.applyGrade(
+                        previewGrade,
+                        to: baseCG,
+                        cacheKeyPrefix: "dial_thumb_v1_\(token)_\(targetPx)_\(lut.rawValue)",
+                        renderScale: 1.0
+                    )
+                    return (lut.rawValue, UIImage(cgImage: graded))
+                }
+            }
+            for await (lutKey, gradedUI) in group {
+                guard !Task.isCancelled, filmThumbLoadKey == key else { break }
+                filmThumbnails[lutKey] = gradedUI
+            }
         }
     }
 }

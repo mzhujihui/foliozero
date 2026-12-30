@@ -1620,15 +1620,15 @@ public struct EditorialCarouselView: View {
                             )
 
                         case .singlePair(let leftItem, let rightItem):
-                            HStack(alignment: .top, spacing: spacing) {
-                                contactSheetSingleCell(
-                                    item: leftItem,
-                                    cellW: cellW,
-                                    cellH: cellH,
-                                    currentIdx: currentIdx,
-                                    dna: currentDNA
-                                )
-                                if let rightItem {
+                            if let rightItem {
+                                HStack(alignment: .top, spacing: spacing) {
+                                    contactSheetSingleCell(
+                                        item: leftItem,
+                                        cellW: cellW,
+                                        cellH: cellH,
+                                        currentIdx: currentIdx,
+                                        dna: currentDNA
+                                    )
                                     contactSheetSingleCell(
                                         item: rightItem,
                                         cellW: cellW,
@@ -1636,9 +1636,30 @@ public struct EditorialCarouselView: View {
                                         currentIdx: currentIdx,
                                         dna: currentDNA
                                     )
-                                } else {
-                                    Color.clear.frame(width: cellW, height: 1)
                                 }
+                            } else {
+                                // S2-03: Center lone single page before a cross-spread (or final page) as a balanced spotlight plate
+                                // instead of leaving an awkward half-screen dead void on the right!
+                                let soloW = min(fullRowW * 0.62, (cellW * 1.18).rounded(.down))
+                                let soloH = (soloW * (4.0 / 3.0)).rounded(.down)
+                                HStack(spacing: 0) {
+                                    Spacer(minLength: 0)
+                                    contactSheetSingleCell(
+                                        item: leftItem,
+                                        cellW: soloW,
+                                        cellH: soloH,
+                                        currentIdx: currentIdx,
+                                        dna: currentDNA
+                                    )
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.vertical, 4)
+                                .background(palette.surface.opacity(palette.isDark ? 0.24 : 0.36))
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .stroke(palette.border.opacity(0.65), lineWidth: hairline)
+                                )
                             }
                         }
                         }

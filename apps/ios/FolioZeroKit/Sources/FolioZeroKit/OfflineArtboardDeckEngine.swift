@@ -1016,8 +1016,8 @@ public struct DeckRenderRevisionGuard: Sendable, Equatable {
 }
 
 extension RealPhotoArtboardEngine {
-    /// Minimum eligible non-junk photo count for automatic offline multi-page zine deck mode.
-    public static let offlineDeckMinPhotoCount: Int = 5
+    /// Minimum eligible non-junk photo count for automatic offline multi-page zine deck mode (unlocked down to 3–4 photos!).
+    public static let offlineDeckMinPhotoCount: Int = 3
     /// Xiaohongshu carousel upper bound supported natively offline with zero silent drops.
     public static let offlineDeckMaxPhotoCount: Int = 18
 
@@ -2040,28 +2040,7 @@ extension RealPhotoArtboardEngine {
             return fallback.last ?? nonHeroFrames.last!
         }()
 
-        // 7. Plan chapter-respecting 起承转合 pages (3...9 pages, zero dropped photos, zero cross-scene mashing, zero adjacent repeats!)
-        let plannedPages = planDeckPages(
-            heroFrame: heroFrame,
-            coverLayout: coverLayout,
-            chapters: narrativeChapters,
-            crossSpreadFrame: crossSpreadCandidate,
-            finaleFrame: finaleFrame,
-            fingerprint: fingerprint
-        )
-
-        // 8. Pre-flight Vision 2.5D matte once for P1 cover hero across flagship cover layouts (disabled if user overrode hero framing)
-        let coverFraming = draft.framingOverride(for: heroFrame.assetToken)
-        let supportsDepthCover = (coverLayout == .magazinePage
-            || coverLayout == .daylightEditorial
-            || coverLayout == .atmosphericPlate
-            || coverLayout == .coverBleed)
-        let coverMatte: VerifiedHeroMatte = (supportsDepthCover && coverFraming.mode == .auto)
-            ? resolveVerifiedHeroMatte(heroFrame: heroFrame, assetStore: assetStore, imageProvider: imageProvider)
-            : VerifiedHeroMatte(isAvailable: false, mode: .none, upperBandCoverage: 0, lowerBandCoverage: 0, mask: nil)
-        let emptyMatte = VerifiedHeroMatte(isAvailable: false, mode: .none, upperBandCoverage: 0, lowerBandCoverage: 0, mask: nil)
-
-        // Derive unified base palette anchored to the entire deck's hero, Style Pack & toneVariant
+        // 7. Derive unified base palette FIRST so interior paradigm selection respects light-paper book harmony!
         let toneVariant: Int = {
             if let explicit = toneVariantOverride { return explicit }
             if let pack = activeStylePack, pack.isDarkBackdrop { return 2 }
@@ -2077,6 +2056,28 @@ extension RealPhotoArtboardEngine {
             toneVariantIndex: toneVariant,
             layoutKind: baseLayoutForPalette
         )
+
+        // Plan chapter-respecting 起承转合 pages (3...9 pages, zero dropped photos, intra-chapter harmony pairing, light-paper unity!)
+        let plannedPages = planDeckPages(
+            heroFrame: heroFrame,
+            coverLayout: coverLayout,
+            chapters: narrativeChapters,
+            crossSpreadFrame: crossSpreadCandidate,
+            finaleFrame: finaleFrame,
+            fingerprint: fingerprint,
+            basePaperIsLight: !unifiedBasePalette.isDark
+        )
+
+        // 8. Pre-flight Vision 2.5D matte once for P1 cover hero across flagship cover layouts (disabled if user overrode hero framing)
+        let coverFraming = draft.framingOverride(for: heroFrame.assetToken)
+        let supportsDepthCover = (coverLayout == .magazinePage
+            || coverLayout == .daylightEditorial
+            || coverLayout == .atmosphericPlate
+            || coverLayout == .coverBleed)
+        let coverMatte: VerifiedHeroMatte = (supportsDepthCover && coverFraming.mode == .auto)
+            ? resolveVerifiedHeroMatte(heroFrame: heroFrame, assetStore: assetStore, imageProvider: imageProvider)
+            : VerifiedHeroMatte(isAvailable: false, mode: .none, upperBandCoverage: 0, lowerBandCoverage: 0, mask: nil)
+        let emptyMatte = VerifiedHeroMatte(isAvailable: false, mode: .none, upperBandCoverage: 0, lowerBandCoverage: 0, mask: nil)
 
         // Decide which single middle page carries the secondary chapter title (max 2 big titles across entire deck!)
         let chapterTitlePageIndex: Int? = {
@@ -2226,39 +2227,57 @@ extension RealPhotoArtboardEngine {
                 assetStore: assetStore
             ) ?? (plan.kind == .cover || plan.kind == .finale ? deckAuthenticDate : nil)
 
-            // Cohesive deck palette: preserve unified paper/ink/colorField pigment across pages;
-            // allow Cinema Sequence to breathe with deep matte cinema charcoal while keeping the SAME film LUT!
-            let pagePalette = deriveCohesiveDeckPagePalette(
-                basePalette: unifiedBasePalette,
-                deckFrames: deckFrames,
-                deckHero: heroFrame,
-                toneVariant: toneVariant,
-                pageLayout: plan.layout
-            )
-
             let pageTitle: String? = {
                 switch plan.kind {
                 case .cover: return coverTitle
                 case .finale, .colophon: return nil
                 default:
-                    guard pageIdx == chapterTitlePageIndex, let candidate = chapterTitle else { return nil }
-                    // Never slap a night title onto a daytime/non-night chapter!
-                    if candidate.contains("夜") && plan.chapterDomain != .nightUrban {
-                        return nil
-                    }
-                    return candidate
+                    guard pageIdx == chapterTitlePageIndex else { return nil }
+                    // Strictly derive interior chapter headline from THIS page's actual frames & sceneDomain!
+                    // Eliminates cross-chapter mismatches like stamping "慢饮。" onto a Kyoto alley street page.
+                    return resolveInteriorPageChapterTitle(
+                        pageFrames: pageFrames,
+                        chapterDomain: plan.chapterDomain,
+                        coverTitle: coverTitle
+                    )
                 }
             }()
 
+            // S1-04: If an interior colorField page has NO headline, cleanly degrade to magazinePage so we NEVER render a 33% blank dead red block!
+            // S1-05: In light-paper books (warmCotton / daylightPress), forbid daytime frames from abruptly flipping to pitch-black cinemaSequence.
+            let isPagePureNight = !pageFrames.isEmpty && pageFrames.allSatisfy { isGenuinelyNightLightFrame($0) }
+            let effectivePlanLayout: RealPhotoArtboardLayoutKind = {
+                if plan.kind == .interior && plan.layout == .colorField && pageTitle == nil {
+                    return .magazinePage
+                }
+                if plan.kind == .interior && plan.layout == .cinemaSequence && !unifiedBasePalette.isDark && !isPagePureNight {
+                    return pageFrames.count >= 2 ? .typologyGrid : .magazinePage
+                }
+                return plan.layout
+            }()
+
+            // Cohesive deck palette: preserve unified paper/ink/colorField pigment across pages;
+            // light-paper editions keep unified paper stock for daytime pages instead of jolting to pure black.
+            let pagePalette = deriveCohesiveDeckPagePalette(
+                basePalette: unifiedBasePalette,
+                deckFrames: deckFrames,
+                deckHero: heroFrame,
+                toneVariant: toneVariant,
+                pageLayout: effectivePlanLayout,
+                isPagePureNight: isPagePureNight
+            )
+
+            // S1-05: Unique progressive page/chapter header (`02/07 · 街景`, `04/07 · 街景`) prevents duplicate `02 · 街景` numbers!
             let pageIssueLabel: String = {
                 switch plan.kind {
                 case .cover:
                     return issueLabel
                 default:
-                    if narrativeChapters.count >= 2, let badge = plan.chapterBadge, !badge.isEmpty {
-                        return badge
+                    let pageCounter = String(format: "%02d/%02d", pageIdx + 1, plannedPages.count)
+                    if let topic = plan.chapterDomain.shortTopicWord, !topic.isEmpty {
+                        return "\(pageCounter) · \(topic)"
                     }
-                    return issueLabel
+                    return pageCounter
                 }
             }()
 
@@ -2458,7 +2477,36 @@ extension RealPhotoArtboardEngine {
                 )
 
             case .finale:
-                built = buildDeckFinaleNodes(ctx: ctx, deckDate: deckAuthenticDate)
+                var finaleBuilt = buildDeckFinaleNodes(ctx: ctx, deckDate: deckAuthenticDate)
+                let finaleHasFolio = finaleBuilt.nodes.contains { node in
+                    if case .text(let t) = node, let id = t.id {
+                        return id.contains("::folio")
+                    }
+                    return false
+                }
+                if !finaleHasFolio {
+                    var augmented = finaleBuilt.nodes
+                    augmented.append(.text(ArtboardTextNode(
+                        id: "finale::folio",
+                        role: .label,
+                        x: canvasWidth - 136,
+                        y: 1536,
+                        w: 72,
+                        h: 22,
+                        text: String(format: "%02d", pageIdx + 1),
+                        style: "micro11",
+                        fill: "muted",
+                        align: .end,
+                        vAlign: .middle,
+                        maxLines: 1
+                    )))
+                    finaleBuilt = BuiltLayout(
+                        nodes: augmented,
+                        photoMap: finaleBuilt.photoMap,
+                        textMap: finaleBuilt.textMap
+                    )
+                }
+                built = finaleBuilt
                 direction = ArtboardDirection(
                     title: "封底 · 极简收束",
                     concept: "美术馆白墙居中留白小图与真实拍摄时段收尾",
@@ -2475,29 +2523,61 @@ extension RealPhotoArtboardEngine {
                 )
 
             case .interior:
-                switch plan.layout {
+                var interiorBuilt: BuiltLayout
+                switch effectivePlanLayout {
                 case .magazinePage:
-                    built = buildMagazinePageNodes(ctx)
+                    interiorBuilt = buildMagazinePageNodes(ctx)
                 case .atmosphericPlate:
-                    built = buildAtmosphericPlateNodes(ctx)
+                    interiorBuilt = buildAtmosphericPlateNodes(ctx)
                 case .typologyGrid:
-                    built = buildTypologyGridNodes(ctx)
+                    interiorBuilt = buildTypologyGridNodes(ctx)
                 case .cinemaSequence:
-                    built = buildCinemaSequenceNodes(ctx)
+                    interiorBuilt = buildCinemaSequenceNodes(ctx)
                 case .colorField:
-                    built = buildColorFieldNodes(ctx)
+                    interiorBuilt = buildColorFieldNodes(ctx)
                 default:
-                    built = buildMagazinePageNodes(ctx)
+                    interiorBuilt = buildMagazinePageNodes(ctx)
                 }
+                // S2-03: Ensure untitled interior pages (e.g. typologyGrid / pure-photo spreads) still carry a quiet bottom-right folio number
+                // so the entire book maintains continuous editorial cadence without orphan blank headers.
+                let hasPageNumberNode = interiorBuilt.nodes.contains { node in
+                    if case .text(let t) = node, let id = t.id {
+                        return id.contains("::folio") || id.contains("::issue") || id.contains("_lockup::issue") || id.contains("::header_left")
+                    }
+                    return false
+                }
+                if !hasPageNumberNode {
+                    var augmentedNodes = interiorBuilt.nodes
+                    augmentedNodes.append(.text(ArtboardTextNode(
+                        id: "interior::folio",
+                        role: .label,
+                        x: canvasWidth - 136,
+                        y: 1536,
+                        w: 72,
+                        h: 22,
+                        text: String(format: "%02d", pageIdx + 1),
+                        style: "micro11",
+                        fill: "muted",
+                        align: .end,
+                        vAlign: .middle,
+                        maxLines: 1
+                    )))
+                    interiorBuilt = BuiltLayout(
+                        nodes: augmentedNodes,
+                        photoMap: interiorBuilt.photoMap,
+                        textMap: interiorBuilt.textMap
+                    )
+                }
+                built = interiorBuilt
                 let pageDensity: ArtboardDensity = {
-                    switch plan.layout {
+                    switch effectivePlanLayout {
                     case .magazinePage: return .airy
                     case .typologyGrid: return .dense
                     default: return .balanced
                     }
                 }()
                 direction = ArtboardDirection(
-                    title: "第 \(pageIdx + 1) 页 · \(plan.layout.displayTitle)",
+                    title: "第 \(pageIdx + 1) 页 · \(effectivePlanLayout.displayTitle)",
                     concept: "起承转合内页 · \(plan.layout.displayTitle)",
                     voice: "独立画刊",
                     why: "与相邻页保持不同范式与密度，整本锁定同一卷胶片影调",
@@ -2948,7 +3028,8 @@ extension RealPhotoArtboardEngine {
         chapters: [DeckNarrativeChapter],
         crossSpreadFrame: SemanticFrame?,
         finaleFrame: SemanticFrame,
-        fingerprint: Int
+        fingerprint: Int,
+        basePaperIsLight: Bool = true
     ) -> [PlannedDeckPage] {
         let hasCross = (crossSpreadFrame != nil)
         let heroToken = heroFrame.assetToken
@@ -3057,21 +3138,24 @@ extension RealPhotoArtboardEngine {
 
         for (bIdx, bucket) in buckets.enumerated() {
             let pagesForBucket = pageAlloc[bIdx] ?? 0
+            // W2-3: Intra-chapter harmony pairing (window <= 5): pairs frames with compatible luminance (Δ <= 0.32)
+            // and matching portrait/landscape aspect ratios without breaking chapter chronology; isolates high-contrast outliers.
+            let harmonizedRegular = reorderIntraChapterForHarmony(bucket.regularFrames)
             let sizes = pagesForBucket > 0
-                ? partitionRegularMiddle(count: bucket.regularFrames.count, minPages: pagesForBucket, maxPages: pagesForBucket)
+                ? partitionRegularMiddle(count: harmonizedRegular.count, minPages: pagesForBucket, maxPages: pagesForBucket)
                 : []
 
             var slices: [[SemanticFrame]] = []
             var cursor = 0
             for sz in sizes {
-                let end = min(bucket.regularFrames.count, cursor + sz)
+                let end = min(harmonizedRegular.count, cursor + sz)
                 if cursor < end {
-                    slices.append(Array(bucket.regularFrames[cursor..<end]))
+                    slices.append(Array(harmonizedRegular[cursor..<end]))
                 }
                 cursor = end
             }
-            if cursor < bucket.regularFrames.count {
-                let leftovers = Array(bucket.regularFrames[cursor...])
+            if cursor < harmonizedRegular.count {
+                let leftovers = Array(harmonizedRegular[cursor...])
                 if var last = slices.popLast(), last.count + leftovers.count <= 4 {
                     last.append(contentsOf: leftovers)
                     slices.append(last)
@@ -3208,7 +3292,8 @@ extension RealPhotoArtboardEngine {
                     chapterDomain: domain,
                     pageIndex: idx,
                     forbidden: forbidden,
-                    fingerprint: fingerprint
+                    fingerprint: fingerprint,
+                    basePaperIsLight: basePaperIsLight
                 )
                 pages.append(PlannedDeckPage(
                     kind: .interior,
@@ -3309,16 +3394,102 @@ extension RealPhotoArtboardEngine {
         return sizes
     }
 
+    /// Lightweight intra-chapter harmony pairing (local window <= 5):
+    /// Keeps narrative chapter boundaries & rough timeline intact while pairing same-page frames that share
+    /// compatible luminance (`Δluminance <= 0.32`) and portrait/landscape orientation so dark night plates
+    /// never clash inside a bright 2x2 daylight typology grid.
+    static func reorderIntraChapterForHarmony(_ frames: [SemanticFrame]) -> [SemanticFrame] {
+        guard frames.count >= 3 else { return frames }
+        var remaining = frames
+        var ordered: [SemanticFrame] = []
+        ordered.reserveCapacity(frames.count)
+
+        func estimatedLuminance(_ f: SemanticFrame) -> Double {
+            if let tp = f.toneProfile {
+                return max(0.0, min(1.0, tp.highlightRatio * 0.85 + tp.midtoneRatio * 0.50 + tp.shadowRatio * 0.14))
+            }
+            return f.sceneCategory == .nightScene ? 0.18 : 0.55
+        }
+
+        while !remaining.isEmpty {
+            let anchor = remaining.removeFirst()
+            ordered.append(anchor)
+            guard !remaining.isEmpty else { break }
+
+            let windowEnd = min(remaining.count, 5)
+            let anchorLum = estimatedLuminance(anchor)
+            let anchorPortrait = anchor.aspectRatio < 1.0
+
+            var bestIdx: Int?
+            var bestCost = Double.greatestFiniteMagnitude
+            for idx in 0..<windowEnd {
+                let cand = remaining[idx]
+                let lumDiff = abs(estimatedLuminance(cand) - anchorLum)
+                let sameOrientation = (cand.aspectRatio < 1.0) == anchorPortrait
+                let aspectRatioDiff = abs(log(max(0.35, cand.aspectRatio) / max(0.35, anchor.aspectRatio)))
+                // Reject extreme luminance clash (Δ > 0.32) as a preferred partner so high-contrast outlier stays solo
+                if lumDiff > 0.32 { continue }
+                let cost = lumDiff * 2.2 + (sameOrientation ? 0.0 : 0.45) + aspectRatioDiff * 0.55 + Double(idx) * 0.06
+                if cost < bestCost {
+                    bestCost = cost
+                    bestIdx = idx
+                }
+            }
+            if let pick = bestIdx, pick > 0 {
+                let partner = remaining.remove(at: pick)
+                remaining.insert(partner, at: 0)
+            }
+        }
+        return ordered
+    }
+
+    /// Generates an honest interior chapter headline strictly grounded in THAT page's actual frames and `chapterDomain`.
+    /// Prevents cross-chapter leakage (such as stamping dining copy "慢饮。" onto a Kyoto alley street page).
+    static func resolveInteriorPageChapterTitle(
+        pageFrames: [SemanticFrame],
+        chapterDomain: NarrativeSceneDomain,
+        coverTitle: String?
+    ) -> String? {
+        guard let pageHero = pageFrames.first else { return nil }
+        if let ocr = extractCleanOCRSignage(from: pageFrames, heroFrame: pageHero), ocr != coverTitle {
+            return ocr
+        }
+        let allTags = Set(pageFrames.flatMap { $0.semanticTags.map { $0.lowercased() } })
+        let candidates: [String]
+        switch chapterDomain {
+        case .dining:
+            let hasDrink = allTags.contains(where: { $0.contains("coffee") || $0.contains("tea") || $0.contains("matcha") || $0.contains("cup") || $0.contains("cafe") })
+            candidates = hasDrink ? ["慢饮。", "食记。"] : ["食记。", "味觉。"]
+        case .outdoorStreet:
+            candidates = ["街景。", "行旅。"]
+        case .outdoorNature:
+            candidates = ["风物。", "晴日。"]
+        case .portrait:
+            candidates = ["此刻。", "肖像。"]
+        case .pet:
+            candidates = ["同行。", "日常。"]
+        case .indoor:
+            candidates = ["静室。", "光影。"]
+        case .nightUrban:
+            candidates = ["夜色。", "微光。"]
+        case .general:
+            candidates = []
+        }
+        return candidates.first(where: { $0 != coverTitle })
+    }
+
     private static func chooseInteriorParadigm(
         for slice: [SemanticFrame],
         chapterDomain: NarrativeSceneDomain = .general,
         pageIndex: Int,
         forbidden: Set<RealPhotoArtboardLayoutKind>,
-        fingerprint: Int
+        fingerprint: Int,
+        basePaperIsLight: Bool = true
     ) -> RealPhotoArtboardLayoutKind {
         let count = slice.count
         let wideCount = slice.filter { $0.aspectRatio >= 1.20 }.count
         let nightOrDusk = slice.filter { isGenuinelyNightLightFrame($0) || $0.sceneCategory == .goldenHour }.count
+        let isPureNightSlice = !slice.isEmpty && slice.allSatisfy { isGenuinelyNightLightFrame($0) }
         let chroma = dominantChromaScore(from: slice[0].dominantPalette)
         let isFoodOrIndoorTabletop = (chapterDomain == .dining || chapterDomain == .indoor)
 
@@ -3362,6 +3533,11 @@ extension RealPhotoArtboardEngine {
             preferred = [.typologyGrid, .colorField, .magazinePage, .cinemaSequence]
         }
 
+        // S1-05: In light-paper editions (warmCotton / daylightPress), forbid daytime frames from flipping into pure-black cinemaSequence
+        if basePaperIsLight && !isPureNightSlice {
+            preferred.removeAll(where: { $0 == .cinemaSequence })
+        }
+
         // Gentle deterministic tie-break variation across different interior pages
         if preferred.count >= 3 && (pageIndex + fingerprint) % 4 == 3 && count == 2 {
             preferred.swapAt(0, 1)
@@ -3381,11 +3557,15 @@ extension RealPhotoArtboardEngine {
         deckFrames: [SemanticFrame],
         deckHero: SemanticFrame,
         toneVariant: Int,
-        pageLayout: RealPhotoArtboardLayoutKind
+        pageLayout: RealPhotoArtboardLayoutKind,
+        isPagePureNight: Bool = false
     ) -> DerivedPaletteSpec {
-        // Cinema Sequence uses matte cinema charcoal; Color Field uses the deck's anchored pigment;
-        // All light pages share the exact same deck base paper tone so flipping pages feels like one book!
+        // Cinema Sequence uses matte cinema charcoal ONLY for dark editions or genuine pure-night frames;
+        // All light-paper daytime pages share the exact same deck base paper tone so flipping pages feels like one cohesive book!
         if pageLayout == .cinemaSequence {
+            if !basePalette.isDark && !isPagePureNight {
+                return basePalette
+            }
             return derivePalette(from: deckFrames, heroFrame: deckHero, toneVariantIndex: 2, layoutKind: .cinemaSequence)
         }
         if pageLayout == .atmosphericPlate {

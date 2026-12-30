@@ -392,8 +392,12 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
 
         await store.importStreamingPhotoBatch(items: batch, createNewProject: true)
 
-        // Fresh real-photo import MUST default to 「画报」(.artboardPoster)
-        XCTAssertEqual(store.snapshot.publishMode, .artboardPoster, "Fresh real-photo import should land on 「画报」 tab")
+        // Fresh real-photo import with >=3 eligible photos lands directly on flagship Multi-Page Deck (Wave 2 unlock);
+        // <3 eligible photos lands on 「画报」(.artboardPoster).
+        let expectedInitialMode: PublishMode = store.snapshot.eligibleFrames.count >= RealPhotoArtboardEngine.offlineDeckMinPhotoCount
+            ? .xiaohongshuCarousel
+            : .artboardPoster
+        XCTAssertEqual(store.snapshot.publishMode, expectedInitialMode, "Fresh real-photo import should land on expected initial mode")
         XCTAssertEqual(PublishMode.allCases.count, 4, "Unified stage must expose exactly 4 tabs")
 
         // Verify >4 photos enables carousel cover reuse by default and picks <=4 for poster
@@ -1498,7 +1502,8 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
             publishMode: .artboardPoster,
             frames: [f1, f2, f3, f4],
             userLockedCoverToken: f1.assetToken,
-            frameLocalMetadata: [:]
+            frameLocalMetadata: [:],
+            artboardDraft: RealPhotoArtboardDraft(customTitle: "秋日拾光")
         )
         let flagships: [RealPhotoArtboardLayoutKind] = [.coverBleed, .magazinePage, .colorField, .typologyGrid, .cinemaSequence]
         for kind in flagships {
