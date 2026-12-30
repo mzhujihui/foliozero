@@ -332,8 +332,9 @@ extension FolioZeroRootView {
         }
     }
 
-    /// Saves the already-rendered 5.8-second reveal MP4 directly into the system Photos library.
-    func triggerSaveReadyRevealVideoToPhotos() {
+    /// Saves the already-rendered 5.8-second reveal MP4 directly into the system Photos library
+    /// with per-request + per-binding idempotency so timeout retries never write duplicate videos.
+    func triggerSaveReadyRevealVideoToPhotos(retryRequestID: UUID? = nil) {
         let expectedVideoBinding = currentRevealVideoBinding
         guard !isSavingExport,
               readyRevealVideoBinding == expectedVideoBinding,
@@ -344,7 +345,20 @@ extension FolioZeroRootView {
             return
         }
 
-        let (taskID, _) = store.beginExportTask(action: .saveRevealVideoToPhotos)
+        let saveRequestID = retryRequestID ?? UUID()
+        let decision = store.revealVideoSaveDecision(for: expectedVideoBinding, saveRequestID: saveRequestID)
+        switch decision {
+        case .alreadySavedWithFiles, .alreadySavedRegenerateShareFilesOnly:
+            presentToast("5.8 秒翻书短片已存入相册")
+            return
+        case .alreadySubmittedPendingConfirmation:
+            presentToast("5.8 秒翻书短片正在存入系统相册，请勿重复写入")
+            return
+        case .writeToPhotos:
+            break
+        }
+
+        let (taskID, _) = store.beginExportTask(action: .saveRevealVideoToPhotos, saveRequestID: saveRequestID)
         beginExportProgress(message: "正在存入 5.8 秒短片到相册…", initialProgress: 0.65)
 
         BatchPhotoKitSaver.saveVideo(
@@ -358,6 +372,31 @@ extension FolioZeroRootView {
                 finishExportUIStateIfActive(taskID: taskID)
                 store.recordExportPermissionOutcome(forTaskID: taskID, denied: false, restrictedMessage: msg)
                 FolioHaptics.notifyError()
+            },
+            onCommitSubmitted: {
+                store.recordRevealVideoCommitStarted(
+                    binding: expectedVideoBinding,
+                    fileURL: videoURL,
+                    requestID: saveRequestID
+                )
+            },
+            onRealPhotoKitOutcome: { outcome in
+                switch outcome {
+                case .success:
+                    store.recordRevealVideoCommitSettled(
+                        binding: expectedVideoBinding,
+                        fileURL: videoURL,
+                        requestID: saveRequestID,
+                        succeeded: true
+                    )
+                case .failure:
+                    store.recordRevealVideoCommitSettled(
+                        binding: expectedVideoBinding,
+                        fileURL: videoURL,
+                        requestID: saveRequestID,
+                        succeeded: false
+                    )
+                }
             },
             onComplete: { res in
                 finishExportUIStateIfActive(taskID: taskID)
@@ -425,9 +464,13 @@ extension FolioZeroRootView {
         }
     }
 
-    func triggerDirectSaveForCurrentMode(forceRepeatWrite: Bool) {
+    func triggerDirectSaveForCurrentMode(forceRepeatWrite: Bool, retryRequestID: UUID? = nil) {
         guard !isSavingExport, !isImportInProgress, !store.snapshot.eligibleFrames.isEmpty else { return }
-        let decision = store.saveExportDecision(forceRepeatWrite: forceRepeatWrite)
+        let saveRequestID = retryRequestID ?? UUID()
+        let decision = store.saveExportDecision(
+            forceRepeatWrite: forceRepeatWrite,
+            saveRequestID: saveRequestID
+        )
         switch decision {
         case .alreadySavedWithFiles:
             showCompletionCard = true
@@ -437,7 +480,10 @@ extension FolioZeroRootView {
             return
         case .alreadySavedRegenerateShareFilesOnly:
             // Already saved to Photos, but temp files were purged -> regenerate share files ONLY (0 extra Photos write!)
-            let (taskID, binding) = store.beginExportTask(action: .saveToPhotos(forceRepeatWrite: forceRepeatWrite))
+            let (taskID, binding) = store.beginExportTask(
+                action: .saveToPhotos(forceRepeatWrite: forceRepeatWrite),
+                saveRequestID: saveRequestID
+            )
             beginExportProgress(message: "已存相册，正在重建分享文件…", initialProgress: 0.40)
             let snap = store.snapshot
             activeExportTask?.cancel()
@@ -488,7 +534,10 @@ extension FolioZeroRootView {
         }
 
         // Immediately clear any prior project's pending share bundle & errors!
-        let (taskID, binding) = store.beginExportTask(action: .saveToPhotos(forceRepeatWrite: forceRepeatWrite))
+        let (taskID, binding) = store.beginExportTask(
+            action: .saveToPhotos(forceRepeatWrite: forceRepeatWrite),
+            saveRequestID: saveRequestID
+        )
         showCompletionCard = false
 
         let snap = store.snapshot
@@ -525,7 +574,12 @@ extension FolioZeroRootView {
                     unitLabel: artifact.unitLabel
                 )
                 await MainActor.run {
-                    self.handleRenderedBundle(bundle, taskID: taskID, forceRepeatWrite: forceRepeatWrite)
+                    self.handleRenderedBundle(
+                        bundle,
+                        taskID: taskID,
+                        forceRepeatWrite: forceRepeatWrite,
+                        saveRequestID: saveRequestID
+                    )
                 }
             } catch is CancellationError {
                 await MainActor.run {
@@ -545,35 +599,38 @@ extension FolioZeroRootView {
         }
     }
 
-    /// Validates task ownership, idempotency guard, and on-disk existence before committing to Photos library.
+    /// Validates task ownership, per-request idempotency guard, and on-disk existence before committing to Photos library.
     func handleRenderedBundle(
         _ bundle: RenderedExportBundle,
         taskID: UUID,
-        forceRepeatWrite: Bool = false
+        forceRepeatWrite: Bool = false,
+        saveRequestID: UUID = UUID()
     ) {
         guard store.acceptRenderedExportBundle(bundle, forTaskID: taskID) else {
             // User switched project / mode / revision while rendering: discard silently
             finishExportUIStateIfActive(taskID: taskID)
             return
         }
-        // Double-check Photos commit idempotency right at submission boundary (only explicit "再存一份" may repeat-write).
-        if !forceRepeatWrite {
-            let liveDecision = store.saveExportDecision(forceRepeatWrite: false, for: bundle.mode)
-            switch liveDecision {
-            case .alreadySavedWithFiles, .alreadySavedRegenerateShareFilesOnly:
-                finishExportUIStateIfActive(taskID: taskID)
-                store.refreshSavedExportTemporaryFiles(bundle.fileURLs, expectedBinding: bundle.binding)
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                    showCompletionCard = true
-                }
-                return
-            case .alreadySubmittedPendingConfirmation:
-                finishExportUIStateIfActive(taskID: taskID)
-                presentToast("这一版正在存入系统相册，请勿重复写入")
-                return
-            case .writeToPhotos:
-                break
+        // Double-check Photos commit idempotency right at submission boundary (including per-request guard for "再存一份").
+        let liveDecision = store.saveExportDecision(
+            forceRepeatWrite: forceRepeatWrite,
+            for: bundle.mode,
+            saveRequestID: saveRequestID
+        )
+        switch liveDecision {
+        case .alreadySavedWithFiles, .alreadySavedRegenerateShareFilesOnly:
+            finishExportUIStateIfActive(taskID: taskID)
+            store.refreshSavedExportTemporaryFiles(bundle.fileURLs, expectedBinding: bundle.binding)
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                showCompletionCard = true
             }
+            return
+        case .alreadySubmittedPendingConfirmation:
+            finishExportUIStateIfActive(taskID: taskID)
+            presentToast("这一版正在存入系统相册，请勿重复写入")
+            return
+        case .writeToPhotos:
+            break
         }
         exportProgressMessage = "正在存入系统相册…"
         exportProgressFraction = 0.78
@@ -593,11 +650,12 @@ extension FolioZeroRootView {
                 FolioHaptics.notifyError()
             },
             onCommitSubmitted: {
-                // Record submission boundary immediately before PhotoKit performChanges so cancel/timeout retries cannot duplicate-write.
+                // Record per-request & per-binding submission boundary right before PhotoKit performChanges.
                 store.recordPhotoLibraryCommitStarted(
                     binding: bundle.binding,
                     fileURLs: bundle.fileURLs,
-                    expectedCount: bundle.fileURLs.count
+                    expectedCount: bundle.fileURLs.count,
+                    requestID: saveRequestID
                 )
             },
             onRealPhotoKitOutcome: { outcome in
@@ -608,14 +666,16 @@ extension FolioZeroRootView {
                         binding: bundle.binding,
                         fileURLs: bundle.fileURLs,
                         savedCount: savedCount,
-                        succeeded: true
+                        succeeded: true,
+                        requestID: saveRequestID
                     )
                 case .failure:
                     store.recordPhotoLibraryCommitSettled(
                         binding: bundle.binding,
                         fileURLs: bundle.fileURLs,
                         savedCount: nil,
-                        succeeded: false
+                        succeeded: false,
+                        requestID: saveRequestID
                     )
                 }
             },
@@ -2442,17 +2502,29 @@ enum BatchPhotoKitSaver {
         fileURL: URL,
         onDenied: @escaping () -> Void,
         onRestricted: @escaping (String) -> Void,
+        onCommitSubmitted: (() -> Void)? = nil,
+        onRealPhotoKitOutcome: ((Result<Void, Error>) -> Void)? = nil,
         onComplete: @escaping (Result<Void, Error>) -> Void
     ) {
         let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
         switch status {
         case .authorized, .limited:
-            writeVideo(fileURL: fileURL, onComplete: onComplete)
+            writeVideo(
+                fileURL: fileURL,
+                onCommitSubmitted: onCommitSubmitted,
+                onRealPhotoKitOutcome: onRealPhotoKitOutcome,
+                onComplete: onComplete
+            )
         case .notDetermined:
             PHPhotoLibrary.requestAuthorization(for: .addOnly) { next in
                 Task { @MainActor in
                     if next == .authorized || next == .limited {
-                        writeVideo(fileURL: fileURL, onComplete: onComplete)
+                        writeVideo(
+                            fileURL: fileURL,
+                            onCommitSubmitted: onCommitSubmitted,
+                            onRealPhotoKitOutcome: onRealPhotoKitOutcome,
+                            onComplete: onComplete
+                        )
                     } else if next == .restricted {
                         onRestricted("系统限制写入相册，可直接点「分享」保存或发给朋友。")
                     } else {
@@ -2471,7 +2543,14 @@ enum BatchPhotoKitSaver {
         }
     }
 
-    private static func writeVideo(fileURL: URL, onComplete: @escaping (Result<Void, Error>) -> Void) {
+    private static func writeVideo(
+        fileURL: URL,
+        onCommitSubmitted: (() -> Void)? = nil,
+        onRealPhotoKitOutcome: ((Result<Void, Error>) -> Void)? = nil,
+        onComplete: @escaping (Result<Void, Error>) -> Void
+    ) {
+        onCommitSubmitted?()
+        var createdLocalIds: [String] = []
         let gate = OneShotGate()
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
         timer.schedule(deadline: .now() + writeTimeoutSeconds)
@@ -2480,7 +2559,7 @@ enum BatchPhotoKitSaver {
             guard gate.claim() else { return }
             Task { @MainActor in
                 onComplete(.failure(NSError(domain: "FolioZero", code: 31, userInfo: [
-                    NSLocalizedDescriptionKey: "存入短视频到系统相册响应超时，请重试或改用直接分享。",
+                    NSLocalizedDescriptionKey: "存入短视频到系统相册响应超时，若稍后确认已完成将自动去重，也可改用直接分享。",
                 ])))
             }
         }
@@ -2490,16 +2569,25 @@ enum BatchPhotoKitSaver {
             let req = PHAssetCreationRequest.forAsset()
             req.creationDate = Date()
             req.addResource(with: .video, fileURL: fileURL, options: nil)
+            if let placeholderId = req.placeholderForCreatedAsset?.localIdentifier {
+                createdLocalIds.append(placeholderId)
+            }
         }) { success, error in
             timer.cancel()
-            guard gate.claim() else { return }
+            let capturedIds = createdLocalIds
+            let realResult: Result<Void, Error> = success
+                ? .success(())
+                : .failure(error ?? NSError(domain: "FolioZero", code: 5, userInfo: [
+                    NSLocalizedDescriptionKey: "写入短视频到系统相册失败，请重试或改用直接分享。",
+                ]))
+            let shouldDeliverUICallback = gate.claim()
             Task { @MainActor in
                 if success {
-                    onComplete(.success(()))
-                } else {
-                    onComplete(.failure(error ?? NSError(domain: "FolioZero", code: 5, userInfo: [
-                        NSLocalizedDescriptionKey: "写入短视频到系统相册失败，请重试或改用直接分享。",
-                    ])))
+                    SelfExportLedger.shared.recordExportedAssetIdentifiers(capturedIds)
+                }
+                onRealPhotoKitOutcome?(realResult)
+                if shouldDeliverUICallback {
+                    onComplete(realResult)
                 }
             }
         }

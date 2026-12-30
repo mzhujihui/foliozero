@@ -594,4 +594,207 @@ final class UXUnsealOverhaulRegressionTests: XCTestCase {
         XCTAssertTrue(FilmBlendRenderCoordinatorPolicy.shouldDeferUnderlyingDeckRender(liveFilmBlendIntensity: 0.64))
         XCTAssertFalse(FilmBlendRenderCoordinatorPolicy.shouldDeferUnderlyingDeckRender(liveFilmBlendIntensity: nil))
     }
+
+    /// P1-3 (R2 follow-up #1): Explicit "再存一份" (`forceRepeatWrite: true`) mints a per-save request ID.
+    /// If it times out while in-flight or settles late, an in-place retry reuses the SAME request ID and MUST NOT duplicate-write;
+    /// only a brand-new explicit tap on "再存一份" (new request ID) or a genuine PhotoKit failure permits writing again.
+    @MainActor
+    func testP1_3b_RepeatSaveTimeoutInPlaceRetryReusesRequestIDAndBlocksDuplicateWrite() throws {
+        let env = try makeTempStore()
+        defer { env.cleanup() }
+
+        let frames = (0..<5).map { idx in
+            makeSemanticFrame(token: "asset://ux/repeat_\(idx)", aspectRatio: 0.75)
+        }
+        env.store.snapshot = FolioSnapshot(
+            tripId: "ux_repeat_save_idemp",
+            title: "再存一份幂等回归",
+            publishMode: .xiaohongshuCarousel,
+            frames: frames
+        )
+
+        let pageURL = env.dir.appendingPathComponent("repeat-page-01.jpg")
+        try Data([0xFF, 0xD8, 0xFF, 0xD9]).write(to: pageURL)
+
+        // Initial save already confirmed
+        let initialBinding = env.store.currentExportBindingKey
+        env.store.markExportSavedToPhotos(
+            mode: .xiaohongshuCarousel,
+            fileURLs: [pageURL],
+            count: 5,
+            expectedBinding: initialBinding
+        )
+        XCTAssertTrue(env.store.hasAlreadySavedCurrentExport())
+
+        // User explicitly taps "再存一份" -> mints repeatRequestA -> allowed to write
+        let repeatRequestA = UUID()
+        XCTAssertEqual(
+            env.store.saveExportDecision(forceRepeatWrite: true, saveRequestID: repeatRequestA),
+            .writeToPhotos
+        )
+        let (repeatTaskID, repeatBinding) = env.store.beginExportTask(
+            action: .saveToPhotos(forceRepeatWrite: true),
+            saveRequestID: repeatRequestA
+        )
+        env.store.recordPhotoLibraryCommitStarted(
+            binding: repeatBinding,
+            fileURLs: [pageURL],
+            expectedCount: 5,
+            requestID: repeatRequestA
+        )
+
+        // Timeout fires -> store records lastFailedExportAction & preserves repeatRequestA
+        env.store.recordExportFailure(forTaskID: repeatTaskID, message: "写入系统相册响应超时", clearPendingBundle: false)
+        XCTAssertEqual(env.store.lastFailedExportAction, .saveToPhotos(forceRepeatWrite: true))
+        XCTAssertEqual(env.store.lastFailedSaveRequestID, repeatRequestA)
+
+        // User taps "原地重试" -> reuses repeatRequestA -> MUST be blocked while in-flight even though forceRepeatWrite == true!
+        let capturedRetryID = try XCTUnwrap(env.store.lastFailedSaveRequestID)
+        env.store.invalidateTransientExportState()
+        XCTAssertEqual(
+            env.store.saveExportDecision(forceRepeatWrite: true, saveRequestID: capturedRetryID),
+            .alreadySubmittedPendingConfirmation,
+            "In-place retry of a timed-out '再存一份' request must NEVER duplicate-write while in flight"
+        )
+
+        // Late PhotoKit confirmation arrives for repeatRequestA -> retry with repeatRequestA still blocked (alreadySavedWithFiles)
+        env.store.recordPhotoLibraryCommitSettled(
+            binding: repeatBinding,
+            fileURLs: [pageURL],
+            savedCount: 5,
+            succeeded: true,
+            requestID: repeatRequestA
+        )
+        XCTAssertEqual(
+            env.store.saveExportDecision(forceRepeatWrite: true, saveRequestID: capturedRetryID),
+            .alreadySavedWithFiles
+        )
+
+        // A brand-new explicit tap on "再存一份" mints repeatRequestB -> allowed to write an intentional new copy
+        let repeatRequestB = UUID()
+        XCTAssertEqual(
+            env.store.saveExportDecision(forceRepeatWrite: true, saveRequestID: repeatRequestB),
+            .writeToPhotos
+        )
+
+        // Genuine PhotoKit failure on repeatRequestB clears its in-flight lock so in-place retry works safely
+        env.store.recordPhotoLibraryCommitStarted(
+            binding: repeatBinding,
+            fileURLs: [pageURL],
+            expectedCount: 5,
+            requestID: repeatRequestB
+        )
+        XCTAssertEqual(
+            env.store.saveExportDecision(forceRepeatWrite: true, saveRequestID: repeatRequestB),
+            .alreadySubmittedPendingConfirmation
+        )
+        env.store.recordPhotoLibraryCommitSettled(
+            binding: repeatBinding,
+            fileURLs: [pageURL],
+            savedCount: nil,
+            succeeded: false,
+            requestID: repeatRequestB
+        )
+        XCTAssertEqual(
+            env.store.saveExportDecision(forceRepeatWrite: true, saveRequestID: repeatRequestB),
+            .writeToPhotos
+        )
+    }
+
+    /// P1-3 (R2 follow-up #2): Saving a 5.8s reveal MP4 to Photos joins the same per-request + per-binding idempotency guard,
+    /// blocking duplicate video writes across timeout retries while allowing retry after a genuine PhotoKit failure.
+    @MainActor
+    func testP1_3c_RevealVideoPhotosSaveDeduplicatesAcrossTimeoutRetryAndSettlesCleanly() throws {
+        let env = try makeTempStore()
+        defer { env.cleanup() }
+
+        let frames = (0..<5).map { idx in
+            makeSemanticFrame(token: "asset://ux/video_\(idx)", aspectRatio: 0.75)
+        }
+        env.store.snapshot = FolioSnapshot(
+            tripId: "ux_video_save_idemp",
+            title: "短片存相册幂等回归",
+            publishMode: .xiaohongshuCarousel,
+            frames: frames
+        )
+
+        let videoURL = env.dir.appendingPathComponent("reveal-5s.mp4")
+        try Data([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]).write(to: videoURL)
+
+        let videoBinding = env.store.revealVideoExportBindingKey(configuration: .standardVertical)
+        let videoRequestA = UUID()
+        XCTAssertEqual(
+            env.store.revealVideoSaveDecision(for: videoBinding, saveRequestID: videoRequestA),
+            .writeToPhotos
+        )
+
+        // Start reveal-video Photos save and submit to PhotoKit
+        let (videoTaskID, _) = env.store.beginExportTask(
+            action: .saveRevealVideoToPhotos,
+            saveRequestID: videoRequestA
+        )
+        env.store.recordRevealVideoCommitStarted(
+            binding: videoBinding,
+            fileURL: videoURL,
+            requestID: videoRequestA
+        )
+
+        // Timeout fires -> preserves action & videoRequestA
+        env.store.recordExportFailure(forTaskID: videoTaskID, message: "存入短视频到系统相册响应超时", clearPendingBundle: false)
+        XCTAssertEqual(env.store.lastFailedExportAction, .saveRevealVideoToPhotos)
+        XCTAssertEqual(env.store.lastFailedSaveRequestID, videoRequestA)
+
+        // In-place retry with videoRequestA (or tapping save again on the same video binding) MUST be blocked while in flight
+        let capturedVideoRetryID = try XCTUnwrap(env.store.lastFailedSaveRequestID)
+        env.store.invalidateTransientExportState()
+        XCTAssertEqual(
+            env.store.revealVideoSaveDecision(for: videoBinding, saveRequestID: capturedVideoRetryID),
+            .alreadySubmittedPendingConfirmation
+        )
+        XCTAssertEqual(
+            env.store.revealVideoSaveDecision(for: videoBinding, saveRequestID: UUID()),
+            .alreadySubmittedPendingConfirmation
+        )
+
+        // Late real PhotoKit success settles the video without clobbering image-edition `lastSavedExport`
+        env.store.recordRevealVideoCommitSettled(
+            binding: videoBinding,
+            fileURL: videoURL,
+            requestID: videoRequestA,
+            succeeded: true
+        )
+        XCTAssertEqual(
+            env.store.revealVideoSaveDecision(for: videoBinding, saveRequestID: capturedVideoRetryID),
+            .alreadySavedWithFiles
+        )
+        XCTAssertEqual(
+            env.store.revealVideoSaveDecision(for: videoBinding, saveRequestID: UUID()),
+            .alreadySavedWithFiles
+        )
+        XCTAssertNil(env.store.lastSavedExport, "Reveal video save must not overwrite image-edition SavedExportRecord receipt")
+
+        // Verify a genuine PhotoKit failure on a new video option binding unlocks safe retry
+        let altConfig = FolioRevealVideoExporter.ExportConfiguration(includeMicroStamp: false, includePaperAudio: true)
+        let altVideoBinding = env.store.revealVideoExportBindingKey(configuration: altConfig)
+        let videoRequestB = UUID()
+        env.store.recordRevealVideoCommitStarted(
+            binding: altVideoBinding,
+            fileURL: videoURL,
+            requestID: videoRequestB
+        )
+        XCTAssertEqual(
+            env.store.revealVideoSaveDecision(for: altVideoBinding, saveRequestID: videoRequestB),
+            .alreadySubmittedPendingConfirmation
+        )
+        env.store.recordRevealVideoCommitSettled(
+            binding: altVideoBinding,
+            fileURL: videoURL,
+            requestID: videoRequestB,
+            succeeded: false
+        )
+        XCTAssertEqual(
+            env.store.revealVideoSaveDecision(for: altVideoBinding, saveRequestID: videoRequestB),
+            .writeToPhotos
+        )
+    }
 }

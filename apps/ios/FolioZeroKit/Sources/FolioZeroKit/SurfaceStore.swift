@@ -114,11 +114,15 @@ public final class SurfaceStore: ObservableObject {
     /// Tracks PhotoKit commit idempotency keyed by ExportBindingKey so cancellation or timeout after submission
     /// can never silently double-write Photos unless the user explicitly triggers "再存一份".
     public internal(set) var photosCommitStateByBinding: [ExportBindingKey: PhotosLibraryCommitState] = [:]
+    /// Per-save-request idempotency ledger covering explicit "再存一份" and reveal-video saves across timeout/retry.
+    public internal(set) var photosCommitStateByRequestID: [UUID: PhotosSaveRequestCommitState] = [:]
     // Batch 0 Anti-Cross-Contamination Export Session State (strictly separated from lastSavedExport)
     @Published public internal(set) var isExportBusy: Bool = false
     @Published public internal(set) var activeExportTaskID: UUID?
+    @Published public internal(set) var activeSaveRequestID: UUID?
     @Published public internal(set) var activeExportAction: ExportActionKind?
     @Published public internal(set) var lastFailedExportAction: ExportActionKind?
+    @Published public internal(set) var lastFailedSaveRequestID: UUID?
     @Published public internal(set) var activeGalleryQuickShareRequest: GalleryQuickShareRequest?
     @Published public internal(set) var pendingShareBundle: RenderedExportBundle?
     @Published public internal(set) var exportFailureMessage: String?

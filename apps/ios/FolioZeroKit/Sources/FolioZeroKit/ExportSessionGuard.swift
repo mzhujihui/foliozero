@@ -185,6 +185,15 @@ public enum PhotosLibraryCommitState: Sendable, Equatable {
     case confirmedSaved(SavedExportRecord)
 }
 
+/// Per-save-request idempotency state keyed by a single logical user save request UUID.
+/// Even explicit "再存一份" (`forceRepeatWrite: true`) and reveal-video saves receive their own `requestID`:
+/// - An in-place retry reuses the SAME `requestID` -> blocked if that request is already in-flight or confirmed saved.
+/// - A brand-new explicit tap on "再存一份" mints a NEW `requestID` -> allowed to write an intentional extra copy.
+public enum PhotosSaveRequestCommitState: Sendable, Equatable {
+    case submittedInFlight(binding: ExportBindingKey, submittedAt: Date)
+    case confirmedSaved(binding: ExportBindingKey, savedAt: Date)
+}
+
 /// Exact export / publish endpoint action so in-place retry re-runs the failed action verbatim.
 public enum ExportActionKind: Sendable, Equatable {
     /// Direct share (WeChat merged wide spread `.spreadMerged` or split `.carouselSplit`).
@@ -353,14 +362,17 @@ extension SurfaceStore {
     /// Starts a new export task and IMMEDIATELY clears any previous pending share bundle and error state
     /// so a failed render on Project B can NEVER expose or share stale files from Project A.
     public func beginExportTask(
-        action: ExportActionKind = .saveToPhotos(forceRepeatWrite: false)
+        action: ExportActionKind = .saveToPhotos(forceRepeatWrite: false),
+        saveRequestID: UUID? = nil
     ) -> (taskID: UUID, binding: ExportBindingKey) {
         let taskID = UUID()
         let binding = exportBindingKey(for: action)
         activeExportTaskID = taskID
+        activeSaveRequestID = saveRequestID
         activeExportAction = action
         isExportBusy = true
         lastFailedExportAction = nil
+        lastFailedSaveRequestID = nil
         pendingShareBundle = nil
         exportFailureMessage = nil
         exportPermissionDenied = false
@@ -379,9 +391,11 @@ extension SurfaceStore {
     /// Clears transient pending share bundle, busy state, and error alerts on project/mode/revision/gallery switch.
     public func invalidateTransientExportState() {
         activeExportTaskID = nil
+        activeSaveRequestID = nil
         activeExportAction = nil
         isExportBusy = activeGalleryQuickShareRequest != nil
         lastFailedExportAction = nil
+        lastFailedSaveRequestID = nil
         pendingShareBundle = nil
         exportFailureMessage = nil
         exportPermissionDenied = false
@@ -411,13 +425,14 @@ extension SurfaceStore {
     }
 
     /// Records render/write failure for the active task and guarantees `pendingShareBundle` is wiped if render failed.
-    /// Captures `lastFailedExportAction` so in-place retry re-runs the exact failed export endpoint.
+    /// Captures `lastFailedExportAction` and `lastFailedSaveRequestID` so in-place retry re-runs with the exact request ID.
     public func recordExportFailure(forTaskID taskID: UUID, message: String, clearPendingBundle: Bool = true) {
         guard activeExportTaskID == taskID else { return }
         if clearPendingBundle {
             pendingShareBundle = nil
         }
         lastFailedExportAction = activeExportAction
+        lastFailedSaveRequestID = activeSaveRequestID
         exportFailureMessage = message
     }
 
@@ -425,6 +440,7 @@ extension SurfaceStore {
     public func recordExportPermissionOutcome(forTaskID taskID: UUID, denied: Bool, restrictedMessage: String?) {
         guard activeExportTaskID == taskID else { return }
         lastFailedExportAction = activeExportAction
+        lastFailedSaveRequestID = activeSaveRequestID
         exportPermissionDenied = denied
         exportPermissionRestrictedMessage = restrictedMessage
     }
@@ -478,14 +494,25 @@ extension SurfaceStore {
         return nil
     }
 
-    /// Records that a PhotoKit `performChanges` write was submitted for `binding`.
-    /// Persists across local cancellation and timeout so retries never silently duplicate-write Photos.
+    /// Records that a PhotoKit `performChanges` write was submitted for `binding` (and optional per-save `requestID`).
+    /// Persists across local cancellation and timeout so retries — including retries of explicit "再存一份" — never duplicate-write Photos.
     public func recordPhotoLibraryCommitStarted(
         binding: ExportBindingKey,
         fileURLs: [URL],
         expectedCount: Int,
+        requestID: UUID? = nil,
         submittedAt: Date = Date()
     ) {
+        if let requestID {
+            if case .confirmedSaved = photosCommitStateByRequestID[requestID] {
+                // Keep already-confirmed status for this request ID
+            } else {
+                photosCommitStateByRequestID[requestID] = .submittedInFlight(
+                    binding: binding,
+                    submittedAt: submittedAt
+                )
+            }
+        }
         if case .confirmedSaved = photosCommitStateByBinding[binding] {
             return
         }
@@ -497,16 +524,20 @@ extension SurfaceStore {
     }
 
     /// Records the genuine PhotoKit completion outcome (even if the user cancelled locally or a 25s timeout fired earlier).
-    /// - `succeeded == true`: promotes idempotency ledger to `.confirmedSaved` and syncs `lastSavedExport` when still on the same binding.
+    /// - `succeeded == true`: promotes both per-request and per-binding idempotency ledgers to `.confirmedSaved` and syncs `lastSavedExport`.
     /// - `succeeded == false`: clears only `.submittedInFlight` so genuinely failed writes remain retryable.
     public func recordPhotoLibraryCommitSettled(
         binding: ExportBindingKey,
         fileURLs: [URL],
         savedCount: Int?,
         succeeded: Bool,
+        requestID: UUID? = nil,
         fileManager: FileManager = .default
     ) {
         if succeeded {
+            if let requestID {
+                photosCommitStateByRequestID[requestID] = .confirmedSaved(binding: binding, savedAt: Date())
+            }
             let count = max(1, savedCount ?? fileURLs.count)
             let record = SavedExportRecord(
                 projectId: binding.projectId,
@@ -527,6 +558,7 @@ extension SurfaceStore {
             )
             if binding == liveBinding {
                 lastFailedExportAction = nil
+                lastFailedSaveRequestID = nil
                 if !fileURLs.isEmpty, fileURLs.allSatisfy({ fileManager.fileExists(atPath: $0.path) }) {
                     lastSavedExport = record
                 } else if lastSavedExport == nil || !(lastSavedExport?.matches(binding: binding) ?? false) {
@@ -534,6 +566,96 @@ extension SurfaceStore {
                 }
             }
         } else {
+            if let requestID, case .submittedInFlight = photosCommitStateByRequestID[requestID] {
+                photosCommitStateByRequestID.removeValue(forKey: requestID)
+            }
+            if case .submittedInFlight = photosCommitStateByBinding[binding] {
+                photosCommitStateByBinding.removeValue(forKey: binding)
+            }
+        }
+    }
+
+    /// Evaluates per-request + per-binding idempotency for saving a 5.8s reveal MP4 to Photos.
+    public func revealVideoSaveDecision(
+        for binding: ExportBindingKey,
+        saveRequestID: UUID? = nil
+    ) -> SaveExportDecision {
+        if let saveRequestID, let reqState = photosCommitStateByRequestID[saveRequestID] {
+            switch reqState {
+            case .submittedInFlight:
+                return .alreadySubmittedPendingConfirmation
+            case .confirmedSaved:
+                return .alreadySavedWithFiles
+            }
+        }
+        if let bindingState = photosCommitStateByBinding[binding] {
+            switch bindingState {
+            case .submittedInFlight:
+                return .alreadySubmittedPendingConfirmation
+            case .confirmedSaved:
+                return .alreadySavedWithFiles
+            }
+        }
+        return .writeToPhotos
+    }
+
+    /// Records that a reveal-video PhotoKit commit was submitted for `binding` and `requestID`.
+    public func recordRevealVideoCommitStarted(
+        binding: ExportBindingKey,
+        fileURL: URL,
+        requestID: UUID,
+        submittedAt: Date = Date()
+    ) {
+        if case .confirmedSaved = photosCommitStateByRequestID[requestID] {
+            // Preserve confirmed status
+        } else {
+            photosCommitStateByRequestID[requestID] = .submittedInFlight(
+                binding: binding,
+                submittedAt: submittedAt
+            )
+        }
+        if case .confirmedSaved = photosCommitStateByBinding[binding] {
+            return
+        }
+        photosCommitStateByBinding[binding] = .submittedInFlight(
+            fileURLs: [fileURL],
+            expectedCount: 1,
+            submittedAt: submittedAt
+        )
+    }
+
+    /// Records the genuine PhotoKit outcome for a reveal-video save without overwriting the image-edition `lastSavedExport` receipt.
+    public func recordRevealVideoCommitSettled(
+        binding: ExportBindingKey,
+        fileURL: URL,
+        requestID: UUID,
+        succeeded: Bool
+    ) {
+        if succeeded {
+            let now = Date()
+            photosCommitStateByRequestID[requestID] = .confirmedSaved(binding: binding, savedAt: now)
+            let record = SavedExportRecord(
+                projectId: binding.projectId,
+                projectRevision: binding.projectRevision,
+                publishMode: binding.publishMode,
+                adaptiveArchetype: binding.adaptiveArchetype,
+                paperThemeHash: binding.paperThemeHash,
+                outputIdentity: binding.outputIdentity,
+                artifactKind: binding.artifactKind,
+                unitLabel: "条翻书短片",
+                fileURLs: [fileURL],
+                savedCount: 1,
+                savedAt: now
+            )
+            photosCommitStateByBinding[binding] = .confirmedSaved(record)
+            if lastFailedExportAction == .saveRevealVideoToPhotos {
+                lastFailedExportAction = nil
+                lastFailedSaveRequestID = nil
+            }
+        } else {
+            if case .submittedInFlight = photosCommitStateByRequestID[requestID] {
+                photosCommitStateByRequestID.removeValue(forKey: requestID)
+            }
             if case .submittedInFlight = photosCommitStateByBinding[binding] {
                 photosCommitStateByBinding.removeValue(forKey: binding)
             }
@@ -556,12 +678,33 @@ extension SurfaceStore {
     }
 
     /// Evaluates whether tapping Save should reuse existing files, regenerate temp share files ONLY
-    /// (never double-writing Photos), block an already-submitted in-flight PhotoKit write, or execute a genuine Photos write.
-    public func saveExportDecision(forceRepeatWrite: Bool, for mode: PublishMode? = nil) -> SaveExportDecision {
+    /// (never double-writing Photos), block an already-submitted in-flight PhotoKit write (including retries of "再存一份"),
+    /// or execute a genuine Photos write.
+    public func saveExportDecision(
+        forceRepeatWrite: Bool,
+        for mode: PublishMode? = nil,
+        saveRequestID: UUID? = nil
+    ) -> SaveExportDecision {
+        let targetMode = mode ?? snapshot.publishMode
+        // Per-save-request idempotency takes top precedence even when `forceRepeatWrite == true`
+        // so retrying a timed-out "再存一份" request NEVER writes a duplicate copy.
+        if let saveRequestID, let requestState = photosCommitStateByRequestID[saveRequestID] {
+            switch requestState {
+            case .submittedInFlight:
+                return .alreadySubmittedPendingConfirmation
+            case .confirmedSaved:
+                if targetMode == snapshot.publishMode,
+                   let urls = validatedSavedPhotosShareFileURLs(),
+                   !urls.isEmpty
+                {
+                    return .alreadySavedWithFiles
+                }
+                return .alreadySavedRegenerateShareFilesOnly
+            }
+        }
         if forceRepeatWrite {
             return .writeToPhotos
         }
-        let targetMode = mode ?? snapshot.publishMode
         if hasAlreadySavedCurrentExport(for: targetMode) {
             if targetMode == snapshot.publishMode,
                let urls = validatedSavedPhotosShareFileURLs(),
@@ -690,6 +833,7 @@ extension SurfaceStore {
     public func clearSavedExportRecord() {
         lastSavedExport = nil
         photosCommitStateByBinding.removeAll()
+        photosCommitStateByRequestID.removeAll()
     }
 
 

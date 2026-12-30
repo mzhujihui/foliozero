@@ -423,12 +423,13 @@ extension FolioZeroRootView {
                             revealVideoIncludeMicroStamp: $revealVideoIncludeMicroStamp,
                             onTriggerRepeatSave: {
                                 shouldAutoShareAfterSave = false
-                                triggerShutterAndSave(forceRepeatWrite: true)
+                                triggerShutterAndSave(forceRepeatWrite: true, retryRequestID: nil)
                             },
                             onRetryExport: {
                                 let actionToRetry = store.lastFailedExportAction
+                                let retryRequestID = store.lastFailedSaveRequestID
                                 store.invalidateTransientExportState()
-                                handleRetryExportAction(actionToRetry)
+                                handleRetryExportAction(actionToRetry, retryRequestID: retryRequestID)
                             },
                             onOpenShareSheet: {
                                 let targetDeckShareMode: DeckShareLayoutMode = {
@@ -705,29 +706,29 @@ extension FolioZeroRootView {
         inlineTextOriginProjectId = ""
     }
 
-    private func handleRetryExportAction(_ action: ExportActionKind?) {
+    private func handleRetryExportAction(_ action: ExportActionKind?, retryRequestID: UUID? = nil) {
         switch action {
         case .directShare(let deckShareMode):
             handleDialDirectShareTap(deckShareMode: deckShareMode)
         case .saveToPhotos(let forceRepeat):
             if forceRepeat {
                 shouldAutoShareAfterSave = false
-                triggerShutterAndSave(forceRepeatWrite: true)
+                triggerShutterAndSave(forceRepeatWrite: true, retryRequestID: retryRequestID)
             } else {
-                handleDialSaveToPhotosTap()
+                handleDialSaveToPhotosTap(retryRequestID: retryRequestID)
             }
         case .revealVideo:
             triggerRevealVideoExport()
         case .saveRevealVideoToPhotos:
-            triggerSaveReadyRevealVideoToPhotos()
+            triggerSaveReadyRevealVideoToPhotos(retryRequestID: retryRequestID)
         case .printPDF:
             triggerPrintPDFExport()
         case .none:
-            handleDialSaveToPhotosTap()
+            handleDialSaveToPhotosTap(retryRequestID: retryRequestID)
         }
     }
 
-    private func handleDialSaveToPhotosTap() {
+    private func handleDialSaveToPhotosTap(retryRequestID: UUID? = nil) {
         guard !isImportInProgress else { return }
         if Date() < importReturnGuardUntil { return }
         if store.isReadOnlyDemoSession {
@@ -753,7 +754,7 @@ extension FolioZeroRootView {
             return
         }
         shouldAutoShareAfterSave = false
-        triggerShutterAndSave(forceRepeatWrite: false)
+        triggerShutterAndSave(forceRepeatWrite: false, retryRequestID: retryRequestID)
     }
 
     func handleDialDirectShareTap(deckShareMode: DeckShareLayoutMode = .spreadMerged) {
@@ -783,7 +784,7 @@ extension FolioZeroRootView {
         triggerDirectShareForCurrentMode(deckShareMode: deckShareMode)
     }
 
-    private func triggerShutterAndSave(forceRepeatWrite: Bool) {
+    private func triggerShutterAndSave(forceRepeatWrite: Bool, retryRequestID: UUID? = nil) {
         guard !isImportInProgress else { return }
         // Wave 2 restrained haptics: visual press only on tap; mechanical `.shutter` fires ONCE only when Photos write genuinely succeeds!
         if !reduceMotion {
@@ -793,7 +794,7 @@ extension FolioZeroRootView {
                 exportShutterBounce = false
             }
         }
-        triggerDirectSaveForCurrentMode(forceRepeatWrite: forceRepeatWrite)
+        triggerDirectSaveForCurrentMode(forceRepeatWrite: forceRepeatWrite, retryRequestID: retryRequestID)
     }
 
     // MARK: - Strict 3-Item Stage Top Bar (`‹ 画廊 | 形态菜单 ▾ | ⋯`) & Single-Row Contact Sheet Top Bar (`‹ 舞台 | 印样 · N 页 | 试翻`)
