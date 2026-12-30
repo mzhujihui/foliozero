@@ -299,16 +299,10 @@ public struct PrivacyAuditSheetView: View {
     @State private var showCulledDescriptions: Bool = false
     #if DEBUG
     @State private var showAllSerializedFields: Bool = false
+    @State private var showDeveloperOptions: Bool = false
     #endif
     @State private var showEligibleCullManager: Bool = false
-    @State private var showDeveloperOptions: Bool = false
-    @State private var devVersionTapCount: Int = 0
-    @State private var isLanDebugUnlockedInRelease: Bool = false
     @State private var expandedTagFrames: Set<String> = []
-    @State private var serverDraftURL: String = ""
-    @State private var serverProbeMessage: String?
-    @State private var isProbingServer: Bool = false
-    @FocusState private var isServerURLFieldFocused: Bool
     @State private var recommendationActionBanner: String?
 
     // Isolated 5-case chaos self-test state
@@ -369,56 +363,36 @@ public struct PrivacyAuditSheetView: View {
                 onDismiss: { dismiss() }
             )
 
-            ScrollViewReader { scrollProxy in
-                ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        if activeTab == .cullBasket {
-                            segmentedBar
-                            cullBasketContent
-                        } else {
-                            summaryContent
-                        }
-                    }
-                    .padding(.horizontal, FolioChromeLayout.horizontalPadding)
-                    .padding(.top, 10)
-                    .padding(.bottom, isServerURLFieldFocused ? 40 : 32)
-                }
-                .scrollDismissesKeyboard(.interactively)
-                .onChange(of: isServerURLFieldFocused) { _, focused in
-                    guard focused else { return }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-                        withAnimation(reduceMotion ? .none : .easeOut(duration: 0.22)) {
-                            scrollProxy.scrollTo("privacy_server_section_bottom", anchor: .bottom)
-                        }
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 14) {
+                    if activeTab == .cullBasket {
+                        segmentedBar
+                        cullBasketContent
+                    } else {
+                        summaryContent
                     }
                 }
+                .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+                .padding(.top, 10)
+                .padding(.bottom, 32)
             }
         }
         .background(palette.canvas.ignoresSafeArea())
         .accessibilityIdentifier("privacy_audit_sheet")
         .onAppear {
-            serverDraftURL = store.snapshot.serverBaseURL
-            let configuredURL = store.snapshot.serverBaseURL
-            let usesLoopback = FolioSnapshot.isLoopbackServerURL(configuredURL)
             if pendingRemotePrompt != nil {
                 showTechnicalDetailsDrawer = true
-                if !store.serverConnected || usesLoopback {
-                    showDeveloperOptions = true
-                }
             }
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--folio-privacy-expand=1") {
                 showTechnicalDetailsDrawer = true
             }
-            if !usesLoopback && !store.serverConnected && !isProbingServer {
+            let configuredURL = store.snapshot.serverBaseURL
+            let usesLoopback = FolioSnapshot.isLoopbackServerURL(configuredURL)
+            if !usesLoopback && !store.serverConnected {
                 Task {
-                    isProbingServer = true
                     let ok = await onTestServerConnection(configuredURL)
                     store.setServerConnected(ok)
-                    isProbingServer = false
-                    if !ok {
-                        serverProbeMessage = "未连通 \(store.normalizedServerHost)，将继续离线运行"
-                    }
                 }
             }
             #endif
@@ -496,7 +470,7 @@ public struct PrivacyAuditSheetView: View {
             developerDebugAccordion
             #endif
 
-            // Quiet footer version caption — tap 5 times in Release builds to unlock developer LAN debugging.
+            // Quiet footer version caption
             HStack {
                 Spacer()
                 Text(appVersionFooterLabel(modeLabel: seal.footerModeLabel))
@@ -504,30 +478,9 @@ public struct PrivacyAuditSheetView: View {
                     .foregroundStyle(palette.secondaryText.opacity(0.68))
                     .multilineTextAlignment(.center)
                     .padding(.vertical, 6)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        #if !DEBUG
-                        guard !isLanDebugUnlockedInRelease else { return }
-                        devVersionTapCount += 1
-                        if devVersionTapCount >= 5 {
-                            withAnimation(reduceMotion ? .easeOut(duration: 0.12) : FolioMotion.snap) {
-                                isLanDebugUnlockedInRelease = true
-                                showDeveloperOptions = true
-                            }
-                        }
-                        #endif
-                    }
                 Spacer()
             }
         }
-    }
-
-    private var shouldExposeLanServerTools: Bool {
-        #if DEBUG
-        return true
-        #else
-        return isLanDebugUnlockedInRelease
-        #endif
     }
 
     private func appVersionFooterLabel(modeLabel: String) -> String {
@@ -801,14 +754,8 @@ public struct PrivacyAuditSheetView: View {
 
             if showDeveloperOptions {
                 Rectangle().fill(palette.border).frame(height: hairline)
-                VStack(alignment: .leading, spacing: 20) {
-                    isolatedChaosSelfTestSection
-                    if shouldExposeLanServerTools {
-                        Rectangle().fill(palette.border).frame(height: hairline)
-                        advancedServerConnectionSection
-                    }
-                }
-                .padding(16)
+                isolatedChaosSelfTestSection
+                    .padding(16)
             }
         }
         .background(palette.surface.opacity(0.68))
@@ -1572,100 +1519,6 @@ public struct PrivacyAuditSheetView: View {
             } else {
                 FolioHaptics.notifyError()
             }
-        }
-    }
-
-    // MARK: - Advanced Server Connection Section (Bottom of Sheet, Draft Editing)
-
-    private var advancedServerConnectionSection: some View {
-        let trimmedDraft = serverDraftURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isLocalhostOnPhone = trimmedDraft.contains("127.0.0.1") || trimmedDraft.contains("localhost")
-
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("高级 · 远端排版服务（可选）")
-                    .font(FolioFonts.action())
-                    .foregroundStyle(palette.primaryText)
-                Spacer()
-                Text(store.serverConnected ? "已连上" : "仅本机模式")
-                    .font(FolioFonts.secondary())
-                    .foregroundStyle(store.serverConnected ? palette.emeraldText : palette.secondaryText)
-            }
-
-            Text("不填也能用，选照片、调颜色和保存全部都在手机里安静完成。")
-                .font(FolioFonts.secondary())
-                .foregroundStyle(palette.secondaryText)
-
-            HStack(spacing: 8) {
-                TextField("http://192.168.x.x:8787", text: $serverDraftURL)
-                    .font(.system(size: 13, design: .monospaced))
-                    .foregroundStyle(palette.primaryText)
-                    .tint(palette.copperAccent)
-                    .focused($isServerURLFieldFocused)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.done)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 11)
-                    .frame(minHeight: 44)
-                    .background(palette.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(
-                                isServerURLFieldFocused ? palette.copperAccent : palette.border,
-                                lineWidth: isServerURLFieldFocused ? 1.2 : hairline
-                            )
-                    )
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        isServerURLFieldFocused = true
-                    }
-                    .accessibilityIdentifier("privacy_server_url_field")
-
-                Button {
-                    isServerURLFieldFocused = false
-                    Task {
-                        isProbingServer = true
-                        store.setServerBaseURL(serverDraftURL)
-                        let host = store.normalizedServerHost
-                        let ok = await onTestServerConnection(store.snapshot.serverBaseURL)
-                        store.setServerConnected(ok)
-                        isProbingServer = false
-                        serverProbeMessage = ok
-                            ? "已连上 \(host)（还没有发送任何照片信息）"
-                            : "连不上 \(host)，将继续在手机内离线运行"
-                    }
-                } label: {
-                    Text(isProbingServer ? "探测中" : "保存并探测")
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 44)
-                        .background(palette.ghostButtonBg)
-                        .foregroundStyle(palette.primaryText)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-                .fixedSize(horizontal: true, vertical: false)
-                .disabled(isProbingServer || trimmedDraft.isEmpty)
-            }
-
-            if isLocalhostOnPhone {
-                Text("提示：在真机上 127.0.0.1 指向手机本机而非局域网电脑。")
-                    .font(.system(size: 12))
-                    .foregroundStyle(palette.secondaryText)
-            }
-
-            if let serverProbeMessage {
-                Text(serverProbeMessage)
-                    .font(.system(size: 13))
-                    .foregroundStyle(store.serverConnected ? palette.emeraldText : palette.secondaryText)
-            }
-
-            Color.clear
-                .frame(height: 4)
-                .id("privacy_server_section_bottom")
         }
     }
 
