@@ -2114,6 +2114,15 @@ extension RealPhotoArtboardEngine {
         for (pageIdx, plan) in plannedPages.enumerated() {
             if plan.kind == .colophon {
                 let colophonPalette = unifiedBasePalette
+                let resolvedPack = activeStylePack ?? FolioStylePack.inferred(from: coverLayout)
+                let colophonDedicationTrimmed: String? = {
+                    let t = draft.colophonDedication?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    return t.isEmpty ? nil : String(t.prefix(60))
+                }()
+                let colophonAuthorTrimmed: String? = {
+                    let t = draft.colophonAuthor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    return t.isEmpty ? nil : String(t.prefix(24))
+                }()
                 let builtColophon = buildDeckColophonNodes(
                     issueLabel: issueLabel,
                     title: coverTitle,
@@ -2122,20 +2131,24 @@ extension RealPhotoArtboardEngine {
                     totalPages: plannedPages.count,
                     editionName: editionDisplayName,
                     filmName: filmDisplayName,
+                    footNote: userFootNote,
+                    dedication: colophonDedicationTrimmed,
+                    author: colophonAuthorTrimmed,
+                    stylePack: resolvedPack,
                     paletteSpec: colophonPalette
                 )
                 let designSystem = buildDesignSystem(for: colophonPalette, layoutKind: .magazinePage)
                 let packTag = activeStylePack?.rawValue ?? "auto"
                 let docId = "deck_\(snapshot.tripId)_\(packTag)_p\(pageIdx + 1)_colophon_r\(snapshot.projectRevision)_t\(toneVariant)"
                 let direction = ArtboardDirection(
-                    title: "版权页 · 零印",
-                    concept: "极简出版版权页：真实连续刊号、拍摄日期区间、纸种胶片编号与 0 字节离机印章",
-                    voice: "出版落款",
-                    why: "为每本多页刊盖上实体独立刊物的最终印章与隐私立场",
+                    title: "版权页 · 藏书信物",
+                    concept: "独立摄影书活版印刷尾页：刊号、私人献词、摄影署名、真实日期与暗房藏书票铜印",
+                    voice: "出版信物",
+                    why: "为每本多页刊盖上实体摄影书的最终信物印章",
                     axes: ArtboardDirectionAxes(
                         layout: "colophon",
                         palette: colophonPalette.name,
-                        type: "InstrumentSerif 刊号 + 细宋编目 + 显影铜印章",
+                        type: "InstrumentSerif 刊号 + 宋刻献词 + 暗房藏书票铜印",
                         material: colophonPalette.materialLabel,
                         density: .airy,
                         voice: "版权页"
@@ -2157,8 +2170,13 @@ extension RealPhotoArtboardEngine {
                 let rawSig = [
                     docId,
                     issueLabel,
+                    coverTitle ?? "",
                     editionDisplayName,
                     filmDisplayName,
+                    userFootNote ?? "",
+                    colophonDedicationTrimmed ?? "",
+                    colophonAuthorTrimmed ?? "",
+                    resolvedPack.rawValue,
                     "\(deckFrames.count)",
                     "\(plannedPages.count)",
                     allAuthenticDates.first.map(formatAuthenticDate) ?? "",
@@ -2180,7 +2198,7 @@ extension RealPhotoArtboardEngine {
                     includedTokens: [],
                     heroToken: "",
                     photoNodeTokenMap: [:],
-                    textNodeBindingMap: [:],
+                    textNodeBindingMap: builtColophon.textMap,
                     cacheKey: cacheKey,
                     usesAuthenticDate: !allAuthenticDates.isEmpty,
                     usedToneName: colophonPalette.name,
@@ -3765,10 +3783,12 @@ extension RealPhotoArtboardEngine {
         return BuiltLayout(nodes: nodes, photoMap: photoMap, textMap: textMap)
     }
 
-    /// Minimalist archival Colophon (版权页) closing every multi-page FolioZero zine:
-    /// Displays sequential issue number (`No.001`), authentic capture date range, frame/page count,
-    /// paper edition & film code, and the signature Developing Copper offline privacy seal:
-    /// 「本刊原图 0 字节离机印制 · FolioZero」.
+    /// Letterpress Ex-Libris Keepsake Colophon closing every multi-page FolioZero photography book:
+    /// - Header: Developing copper hairline + InstrumentSerif-Italic issue label + optional book title
+    /// - Center: Optional private dedication in Songti serif (zero placeholder text when empty -> serene museum breathing room)
+    /// - Footer: Photographer signature + authentic capture date span & location footnote (omits date cleanly when missing)
+    ///   + adaptive vector 44×44pt Ex-Libris Copper Stamp + restrained single-line darkroom colophon micro-line.
+    /// Zero software slogan box, zero invoice table.
     static func buildDeckColophonNodes(
         issueLabel: String,
         title: String?,
@@ -3777,93 +3797,134 @@ extension RealPhotoArtboardEngine {
         totalPages: Int,
         editionName: String,
         filmName: String,
+        footNote: String? = nil,
+        dedication: String? = nil,
+        author: String? = nil,
+        stylePack: FolioStylePack = .warmCotton,
         paletteSpec: DerivedPaletteSpec
     ) -> BuiltLayout {
         var nodes: [ArtboardNode] = []
+        var textMap: [String: ArtboardEditableTextTarget] = [:]
         let margin: Double = 112.0
         let contentW: Double = canvasWidth - margin * 2
 
-        // 1. Top archival masthead
-        nodes.append(.text(ArtboardTextNode(
-            id: "colophon::brand",
-            role: .label,
-            x: margin,
-            y: 120,
-            w: contentW * 0.5,
-            h: 28,
-            text: "零 · 印   FOLIOZERO",
-            style: "monoAccent",
-            fill: "copper",
-            size: 14,
-            letterSpacing: 3.2,
-            align: .start,
-            maxLines: 1
-        )))
+        let trimmedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasTitle = !(trimmedTitle?.isEmpty ?? true)
+        let trimmedDedication = dedication?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasDedication = !(trimmedDedication?.isEmpty ?? true)
+        let trimmedAuthor = author?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasAuthor = !(trimmedAuthor?.isEmpty ?? true)
+        let trimmedFoot = footNote?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasFoot = !(trimmedFoot?.isEmpty ?? true)
+
+        // Adaptive metallic stamp pigment across all 4 flagship packs
+        let stampStrokeHex: String = {
+            switch stylePack {
+            case .warmCotton: return "#A65232"
+            case .daylightPress: return "#A87B3E"
+            case .darkroomNoir: return "#C89B6E"
+            case .silverScope: return "#A8B5BF"
+            }
+        }()
+
+        // Quiet page folio mark at top right
         nodes.append(.text(ArtboardTextNode(
             id: "colophon::folio",
             role: .label,
-            x: margin + contentW * 0.5,
-            y: 120,
-            w: contentW * 0.5,
-            h: 28,
+            x: margin + contentW * 0.60,
+            y: 88,
+            w: contentW * 0.40,
+            h: 22,
             text: String(format: "%02d / %02d", totalPages, totalPages),
             style: "micro11",
             fill: "muted",
             align: .end,
             maxLines: 1
         )))
+
+        // 1. Header zone: Developing Copper short hairline + InstrumentSerif-Italic issue label + book title
+        let headerTopY: Double = hasDedication ? 228.0 : 304.0
+        let shortRuleW: Double = 64.0
         nodes.append(.line(ArtboardLineNode(
-            id: "colophon::top_rule",
-            opacity: 0.35,
+            id: "colophon::copper_rule",
+            opacity: 0.78,
             role: .decor,
-            x1: margin,
-            y1: 162,
-            x2: canvasWidth - margin,
-            y2: 162,
-            stroke: "rule",
-            strokeWidth: 0.9
+            x1: (canvasWidth - shortRuleW) * 0.5,
+            y1: headerTopY,
+            x2: (canvasWidth + shortRuleW) * 0.5,
+            y2: headerTopY,
+            stroke: stampStrokeHex,
+            strokeWidth: 1.25
         )))
 
-        // 2. Large restrained InstrumentSerif sequential issue number (`No.001`)
+        let issueDisplayText = issueLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "EDITION" : issueLabel
         nodes.append(.text(ArtboardTextNode(
             id: "colophon::issue_display",
             role: .headline,
             x: margin,
-            y: 340,
+            y: headerTopY + 34.0,
             w: contentW,
-            h: 136,
-            text: issueLabel,
+            h: 112,
+            text: issueDisplayText,
             style: "latinItalicDisplay",
             fill: "ink",
-            size: 118,
-            letterSpacing: -1.5,
-            align: .start,
+            size: 92,
+            letterSpacing: -1.0,
+            align: .center,
             vAlign: .middle,
             maxLines: 1
         )))
 
-        if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if hasTitle, let t = trimmedTitle {
             nodes.append(.text(ArtboardTextNode(
                 id: "colophon::title",
                 role: .label,
-                x: margin,
-                y: 490,
-                w: contentW,
+                x: margin + 40,
+                y: headerTopY + 156.0,
+                w: contentW - 80,
                 h: 52,
-                text: title,
+                text: t,
                 style: "galleryTitle",
                 fill: "ink",
                 size: 36,
-                letterSpacing: 3.0,
-                align: .start,
+                letterSpacing: 4.2,
+                align: .center,
+                vAlign: .middle,
                 maxLines: 1,
                 minScale: 0.65
             )))
+            textMap["colophon::title"] = .posterTitle
         }
 
-        // 3. Structured editorial colophon catalog table (100% authentic metadata, zero hallucination)
-        let dateSpanText: String = {
-            guard let first = dates.first else { return "未记录拍摄日期" }
+        // 2. Center Private Dedication Zone (renders Songti centered prose ONLY when filled; serene breathing space when empty)
+        if hasDedication, let ded = trimmedDedication {
+            let dedBoxW: Double = min(760.0, contentW - 60.0)
+            let dedBoxX: Double = (canvasWidth - dedBoxW) * 0.5
+            let dedY: Double = 604.0
+            nodes.append(.text(ArtboardTextNode(
+                id: "colophon::dedication",
+                role: .caption,
+                x: dedBoxX,
+                y: dedY,
+                w: dedBoxW,
+                h: 210,
+                text: ded,
+                style: "galleryTitle",
+                fill: "ink",
+                size: 29,
+                letterSpacing: 2.6,
+                lineHeight: 1.72,
+                align: .center,
+                vAlign: .middle,
+                maxLines: 3,
+                minScale: 0.72
+            )))
+            textMap["colophon::dedication"] = .colophonDedication
+        }
+
+        // 3. Footer Keepsake Signature, Authentic Date/Location & Vector 44×44pt Ex-Libris Copper Stamp
+        let dateSpanText: String? = {
+            guard let first = dates.first else { return nil }
             let startStr = formatAuthenticDate(first)
             if let last = dates.last {
                 let endStr = formatAuthenticDate(last)
@@ -3874,142 +3935,109 @@ extension RealPhotoArtboardEngine {
             return startStr
         }()
 
-        let rows: [(label: String, value: String)] = [
-            ("刊号", issueLabel),
-            ("拍摄日期", dateSpanText),
-            ("收录规模", "\(photoCount) 帧 · 全刊 \(totalPages) 页"),
-            ("纸面刊格", editionName),
-            ("胶片影调", filmName),
-        ]
-
-        var rowY: Double = 640
+        let dividerY: Double = hasDedication ? 984.0 : 940.0
+        let dividerW: Double = 160.0
         nodes.append(.line(ArtboardLineNode(
-            id: "colophon::table_top",
-            opacity: 0.45,
+            id: "colophon::lower_rule",
+            opacity: 0.34,
             role: .decor,
-            x1: margin,
-            y1: rowY - 24,
-            x2: canvasWidth - margin,
-            y2: rowY - 24,
-            stroke: "copper",
-            strokeWidth: 1.0
+            x1: (canvasWidth - dividerW) * 0.5,
+            y1: dividerY,
+            x2: (canvasWidth + dividerW) * 0.5,
+            y2: dividerY,
+            stroke: "rule",
+            strokeWidth: 0.9
         )))
 
-        for (idx, row) in rows.enumerated() {
+        var cursorY: Double = dividerY + 38.0
+        if hasAuthor, let authorText = trimmedAuthor {
+            let formattedAuthor = authorText.contains("·") || authorText.hasPrefix("摄影") || authorText.hasPrefix("By")
+                ? authorText
+                : "摄影  ·  \(authorText)"
             nodes.append(.text(ArtboardTextNode(
-                id: "colophon::label_\(idx)",
+                id: "colophon::author",
                 role: .label,
                 x: margin,
-                y: rowY,
-                w: 220,
-                h: 34,
-                text: row.label,
+                y: cursorY,
+                w: contentW,
+                h: 36,
+                text: formattedAuthor,
+                style: "galleryTitle",
+                fill: "ink",
+                size: 22,
+                letterSpacing: 3.0,
+                align: .center,
+                vAlign: .middle,
+                maxLines: 1,
+                minScale: 0.72
+            )))
+            textMap["colophon::author"] = .colophonAuthor
+            cursorY += 46.0
+        }
+
+        // Authentic date span & location footnote (omits missing date cleanly; NEVER prints "未记录拍摄日期")
+        let provenanceParts: [String] = [dateSpanText, hasFoot ? trimmedFoot : nil].compactMap { $0 }
+        if !provenanceParts.isEmpty {
+            let provenanceText = provenanceParts.joined(separator: "  ·  ")
+            nodes.append(.text(ArtboardTextNode(
+                id: "colophon::footnote",
+                role: .caption,
+                x: margin,
+                y: cursorY,
+                w: contentW,
+                h: 30,
+                text: provenanceText,
                 style: "caption",
                 fill: "muted",
                 size: 18,
-                letterSpacing: 2.0,
-                align: .start,
-                vAlign: .middle,
-                maxLines: 1
-            )))
-            nodes.append(.text(ArtboardTextNode(
-                id: "colophon::value_\(idx)",
-                role: .label,
-                x: margin + 236,
-                y: rowY,
-                w: contentW - 236,
-                h: 34,
-                text: row.value,
-                style: "note",
-                fill: "ink",
-                size: 20,
-                letterSpacing: 1.0,
-                align: .end,
+                letterSpacing: 1.8,
+                align: .center,
                 vAlign: .middle,
                 maxLines: 1,
-                minScale: 0.70
+                minScale: 0.72
             )))
-            nodes.append(.line(ArtboardLineNode(
-                id: "colophon::row_rule_\(idx)",
-                opacity: 0.22,
-                role: .decor,
-                x1: margin,
-                y1: rowY + 48,
-                x2: canvasWidth - margin,
-                y2: rowY + 48,
-                stroke: "rule",
-                strokeWidth: 0.75
-            )))
-            rowY += 68
+            textMap["colophon::footnote"] = .footNote
+            cursorY += 48.0
         }
 
-        // 4. Signature Developing Copper Zero-Byte Privacy Stamp Box
-        let sealY: Double = 1236
-        let sealH: Double = 112
+        // CoreGraphics Native Vector 44×44pt (88×88px canvas scale) Ex-Libris Darkroom Copper Stamp
+        let stampSize: Double = 88.0
+        let stampY: Double = max(cursorY + 34.0, 1218.0)
         nodes.append(.rect(ArtboardRectNode(
-            id: "colophon::privacy_seal_box",
+            id: "colophon::ex_libris_stamp",
             role: .decor,
-            x: margin,
-            y: sealY,
-            w: contentW,
-            h: sealH,
-            r: 2,
+            x: (canvasWidth - stampSize) * 0.5,
+            y: stampY,
+            w: stampSize,
+            h: stampSize,
+            r: 6,
             fill: "none",
-            stroke: "copper",
-            strokeWidth: 1.4
-        )))
-        nodes.append(.text(ArtboardTextNode(
-            id: "colophon::privacy_seal_text",
-            role: .label,
-            x: margin + 28,
-            y: sealY + 24,
-            w: contentW - 56,
-            h: 36,
-            text: "本刊原图 0 字节离机印制 · FolioZero",
-            style: "galleryTitle",
-            fill: "copper",
-            size: 24,
-            letterSpacing: 2.4,
-            align: .center,
-            vAlign: .middle,
-            maxLines: 1,
-            minScale: 0.65
-        )))
-        nodes.append(.text(ArtboardTextNode(
-            id: "colophon::privacy_seal_sub",
-            role: .label,
-            x: margin + 28,
-            y: sealY + 66,
-            w: contentW - 56,
-            h: 24,
-            text: "ZERO BYTES OFF-DEVICE  ·  PRINTED LOCALLY ON THIS IPHONE",
-            style: "micro11",
-            fill: "muted",
-            size: 11,
-            letterSpacing: 2.6,
-            align: .center,
-            vAlign: .middle,
-            maxLines: 1,
-            minScale: 0.68
+            stroke: stampStrokeHex,
+            strokeWidth: 1.5
         )))
 
-        // Bottom quiet colophon mark
+        // Single restrained darkroom archival colophon micro-line (zero software slogans / zero ad boxes)
+        let microMeta = "\(editionName)  ·  \(filmName)  ·  收录 \(photoCount) 帧  ·  零印"
         nodes.append(.text(ArtboardTextNode(
-            id: "colophon::footer",
+            id: "colophon::micro_meta",
             role: .label,
             x: margin,
-            y: 1480,
+            y: min(1474.0, stampY + stampSize + 58.0),
             w: contentW,
             h: 24,
-            text: "COLOPHON  ·  \(issueLabel)",
+            text: microMeta,
             style: "micro11",
             fill: "muted",
+            size: 12.5,
+            letterSpacing: 2.2,
             align: .center,
-            maxLines: 1
+            vAlign: .middle,
+            maxLines: 1,
+            minScale: 0.72
         )))
 
         _ = paletteSpec
-        return BuiltLayout(nodes: nodes, photoMap: [:], textMap: [:])
+        return BuiltLayout(nodes: nodes, photoMap: [:], textMap: textMap)
     }
 
     private static func buildOfflineDeckPost(title: String, pageCount: Int, date: Date?) -> ArtboardDeckPost {

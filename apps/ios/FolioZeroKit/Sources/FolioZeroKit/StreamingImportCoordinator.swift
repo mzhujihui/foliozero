@@ -734,9 +734,10 @@ extension SurfaceStore {
                     activeCarouselOrder: initialCarouselOrder,
                     artboardDraft: RealPhotoArtboardDraft(
                         layoutKind: initialLayoutKind,
-                        useAsCarouselCover: eligibleCount > 4,
+                        useAsCarouselCover: eligibleCount >= RealPhotoArtboardEngine.offlineDeckMinPhotoCount,
                         toneVariantIndex: initialStylePack.defaultToneVariant,
-                        stylePack: initialStylePack
+                        stylePack: initialStylePack,
+                        colophonAuthor: Self.savedDefaultColophonAuthor()
                     ),
                     issueNumber: nextIssueNumber
                 )

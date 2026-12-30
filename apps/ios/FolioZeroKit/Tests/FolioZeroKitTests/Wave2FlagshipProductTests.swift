@@ -357,4 +357,147 @@ final class Wave2FlagshipProductTests: XCTestCase {
         let newID = FolioOutputIdentity.compute(from: deckSnap)
         XCTAssertNotEqual(oldID.layoutIdentity, newID.layoutIdentity)
     }
+
+    // MARK: - Module 2: Keepsake Colophon, Ex-Libris Vector Copper Stamp, Legacy Decode & PrivacyFirewall 0-Byte Isolation
+
+    func testKeepsakeColophonLayoutExLibrisStampBackwardCompatibilityAndHitTest() throws {
+        // 1. Legacy JSON archive without colophonDedication / colophonAuthor decodes 100% cleanly
+        let legacyJSON = #"{"layoutKind":"magazine_page","selectedTokens":[],"notesByAssetToken":{},"hideAutoTitle":false,"useAsCarouselCover":true,"toneVariantIndex":0}"#
+        let decodedLegacy = try JSONDecoder().decode(RealPhotoArtboardDraft.self, from: Data(legacyJSON.utf8))
+        XCTAssertNil(decodedLegacy.colophonDedication)
+        XCTAssertNil(decodedLegacy.colophonAuthor)
+
+        let kyotoFrames = BuiltInFixtures.kyotoFrames()
+        let kyotoMeta = BuiltInFixtures.kyotoLocalMetadata()
+
+        // 2. Empty dedication state: zero placeholder junk, zero "未记录拍摄日期", zero ad-seal box, has Ex-Libris stamp
+        let emptySnap = FolioSnapshot(
+            tripId: BuiltInFixtures.tripId,
+            title: BuiltInFixtures.defaultDemoTitle,
+            publishMode: .xiaohongshuCarousel,
+            frames: kyotoFrames,
+            frameLocalMetadata: [:], // intentionally omit dates to test clean omission
+            artboardDraft: RealPhotoArtboardDraft(layoutKind: .magazinePage, stylePack: .warmCotton)
+        )
+        let emptyDeck = try XCTUnwrap(RealPhotoArtboardEngine.buildOfflineNativeDeck(from: emptySnap))
+        let emptyColophon = try XCTUnwrap(emptyDeck.pageOutputs.last)
+        let emptyTexts: [String] = emptyColophon.document.nodes.compactMap { node in
+            if case .text(let t) = node { return t.text }
+            return nil
+        }
+        XCTAssertFalse(emptyTexts.joined(separator: " ").contains("未记录拍摄日期"), "Missing dates must be omitted cleanly")
+        XCTAssertFalse(emptyTexts.joined(separator: " ").contains("0 字节离机印制"), "Software ad seal must be completely removed")
+        XCTAssertFalse(emptyTexts.joined(separator: " ").contains("点击输入"), "Empty dedication must render serene whitespace with zero placeholder text")
+        XCTAssertFalse(emptyColophon.document.nodes.contains { if case .rect(let r) = $0 { return r.id == "colophon::privacy_seal_box" }; return false })
+        XCTAssertTrue(emptyColophon.document.nodes.contains { if case .rect(let r) = $0 { return r.id == "colophon::ex_libris_stamp" }; return false })
+
+        let (emptyCG, emptyReport) = RealPhotoArtboardEngine.render(output: emptyColophon, scale: 1.0, strict: true)
+        XCTAssertNotNil(emptyCG)
+        XCTAssertTrue(emptyReport.unresolvedViolations.isEmpty)
+
+        // 3. Filled dedication + author + custom footnote state: binds editable targets & hit-tests accurately
+        let filledDraft = RealPhotoArtboardDraft(
+            layoutKind: .magazinePage,
+            customTitle: "京都秋日小刊",
+            customFootNote: "京都 · 鸭川畔",
+            stylePack: .warmCotton,
+            colophonDedication: "把十月傍晚吹过的风，折进这本小刊里。",
+            colophonAuthor: "记辉"
+        )
+        let filledSnap = FolioSnapshot(
+            tripId: "colophon_filled_trip",
+            title: "京都秋日小刊",
+            publishMode: .xiaohongshuCarousel,
+            frames: kyotoFrames,
+            frameLocalMetadata: kyotoMeta,
+            artboardDraft: filledDraft,
+            issueNumber: 7
+        )
+        let filledDeck = try XCTUnwrap(RealPhotoArtboardEngine.buildOfflineNativeDeck(from: filledSnap))
+        let filledColophon = try XCTUnwrap(filledDeck.pageOutputs.last)
+        XCTAssertEqual(filledColophon.textNodeBindingMap["colophon::dedication"], .colophonDedication)
+        XCTAssertEqual(filledColophon.textNodeBindingMap["colophon::author"], .colophonAuthor)
+        XCTAssertEqual(filledColophon.textNodeBindingMap["colophon::footnote"], .footNote)
+        XCTAssertEqual(filledColophon.textNodeBindingMap["colophon::title"], .posterTitle)
+
+        // Hit-test dedication & author nodes directly on solved colophon document
+        let (filledCG, filledReport) = RealPhotoArtboardEngine.render(output: filledColophon, scale: 1.0, strict: true)
+        XCTAssertNotNil(filledCG)
+        XCTAssertTrue(filledReport.unresolvedViolations.isEmpty)
+
+        let solvedDoc = filledReport.document
+        var dedHitChecked = false
+        var authHitChecked = false
+        for node in solvedDoc.nodes {
+            if case .text(let t) = node, t.id == "colophon::dedication" {
+                let norm = CGPoint(x: (t.x + t.w * 0.5) / 1200.0, y: (t.y + t.h * 0.5) / 1600.0)
+                let hit = RealPhotoArtboardEngine.hitTestEditableText(
+                    atNormalizedPoint: norm,
+                    in: solvedDoc,
+                    bindingMap: filledColophon.textNodeBindingMap
+                )
+                XCTAssertEqual(hit?.target, .colophonDedication)
+                dedHitChecked = true
+            }
+            if case .text(let t) = node, t.id == "colophon::author" {
+                let norm = CGPoint(x: (t.x + t.w * 0.5) / 1200.0, y: (t.y + t.h * 0.5) / 1600.0)
+                let hit = RealPhotoArtboardEngine.hitTestEditableText(
+                    atNormalizedPoint: norm,
+                    in: solvedDoc,
+                    bindingMap: filledColophon.textNodeBindingMap
+                )
+                XCTAssertEqual(hit?.target, .colophonAuthor)
+                authHitChecked = true
+            }
+        }
+        XCTAssertTrue(dedHitChecked && authHitChecked, "Colophon dedication & author nodes must hit-test accurately")
+
+        // Verify OutputIdentity updates when dedication/author mutates
+        let idEmpty = FolioOutputIdentity.compute(from: emptySnap)
+        let idFilled = FolioOutputIdentity.compute(from: filledSnap)
+        XCTAssertNotEqual(idEmpty.layoutIdentity, idFilled.layoutIdentity)
+    }
+
+    @MainActor
+    func testPrivateColophonDedicationAndAuthorHaveZeroBytesInOutboundPrivacyPayload() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioZeroWave2PrivacyColophon-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let assetStore = LocalAssetStore(baseDirectory: dir.appendingPathComponent("Assets", isDirectory: true))
+        let store = SurfaceStore(
+            storageURL: dir.appendingPathComponent("snap.json"),
+            assetStore: assetStore,
+            autoLoadBuiltInIfEmpty: false
+        )
+
+        let secretAuthor = "陈清远私人署名SecretAuthor"
+        let secretDedication = "献给妈妈五十岁生日的京都胶片礼物SecretDedication"
+        let secretFootNote = "鸭川四条大桥南侧SecretFootNote"
+
+        store.snapshot = FolioSnapshot(
+            tripId: "privacy_colophon_trip",
+            title: "京都秋行",
+            publishMode: .xiaohongshuCarousel,
+            frames: BuiltInFixtures.kyotoFrames(),
+            userConfirmedAudit: true,
+            artboardDraft: RealPhotoArtboardDraft(
+                layoutKind: .magazinePage,
+                customFootNote: secretFootNote,
+                stylePack: .warmCotton,
+                colophonDedication: secretDedication,
+                colophonAuthor: secretAuthor
+            )
+        )
+
+        let payload = store.buildOutboundPrivacyPayload(confirmedOverride: true)
+        let (encodedDataOpt, report) = PrivacyFirewall.encodeAndInspectOutboundPayload(payload)
+        XCTAssertTrue(report.isAllowed, "Outbound payload must pass PrivacyFirewall")
+        let encodedData = try XCTUnwrap(encodedDataOpt)
+        let jsonString = try XCTUnwrap(String(data: encodedData, encoding: .utf8))
+        XCTAssertFalse(jsonString.contains(secretAuthor), "Private colophonAuthor MUST have 0 bytes in outbound payload")
+        XCTAssertFalse(jsonString.contains(secretDedication), "Private colophonDedication MUST have 0 bytes in outbound payload")
+        XCTAssertFalse(jsonString.contains(secretFootNote), "Private customFootNote MUST have 0 bytes in outbound payload")
+    }
 }

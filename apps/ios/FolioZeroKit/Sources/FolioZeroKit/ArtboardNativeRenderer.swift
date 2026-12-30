@@ -695,6 +695,16 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         case .rect(let r):
             applyLeafOpacityAndRotate(node: node, opacity: opacity, in: ctx)
             let rect = CGRect(x: r.x, y: r.y, width: r.w, height: r.h)
+            if let rid = r.id, rid.hasPrefix("colophon::ex_libris_stamp") {
+                drawExLibrisCopperStamp(
+                    in: rect,
+                    strokePaint: r.stroke ?? "copper",
+                    in: ctx,
+                    state: state,
+                    currentColor: currentColor
+                )
+                return
+            }
             let radius = min(CGFloat(r.r ?? 0), min(rect.width, rect.height) * 0.5)
             let cgPath = radius > 0.1
                 ? CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
@@ -2092,6 +2102,133 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         )
         drawCTLineFlipped(coreLine, at: CGPoint(x: drawX, y: baselineY), in: ctx)
         ctx.restoreGState()
+    }
+
+    /// Renders a tactile vector Letterpress Ex-Libris Copper Stamp (44×44pt physical scale, 88×88px on 1200×1600 canvas)
+    /// adaptive to each of the 4 flagship Style Packs (warm copper / daylight gold / darkroom silver-copper / cool platinum).
+    private func drawExLibrisCopperStamp(
+        in rect: CGRect,
+        strokePaint: String,
+        in ctx: CGContext,
+        state: RenderContext,
+        currentColor: String?
+    ) {
+        let resolvedHex = state.doc.designSystem.palette[strokePaint] ?? currentColor ?? strokePaint
+        let baseColor = ArtboardColor.parse(resolvedHex)
+            ?? ArtboardColor(space: .displayP3, r: 0.65, g: 0.34, b: 0.21, a: 1.0)
+        let stampInk = ArtboardColor(space: baseColor.space, r: baseColor.r, g: baseColor.g, b: baseColor.b, a: 0.88).cgColor
+        let stampSoft = ArtboardColor(space: baseColor.space, r: baseColor.r, g: baseColor.g, b: baseColor.b, a: 0.55).cgColor
+        let stampWash = ArtboardColor(space: baseColor.space, r: baseColor.r, g: baseColor.g, b: baseColor.b, a: 0.055).cgColor
+
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+
+        let side = min(rect.width, rect.height)
+        let box = CGRect(
+            x: rect.midX - side * 0.5,
+            y: rect.midY - side * 0.5,
+            width: side,
+            height: side
+        )
+
+        // Subtle warm letterpress ink wash inside seal (4-5% translucent so paper texture breathes through)
+        let outerR = max(4.0, side * 0.08)
+        let outerPath = CGPath(roundedRect: box, cornerWidth: outerR, cornerHeight: outerR, transform: nil)
+        ctx.setFillColor(stampWash)
+        ctx.addPath(outerPath)
+        ctx.fillPath()
+
+        // Double-hairline outer & inner seal frame
+        ctx.setStrokeColor(stampInk)
+        ctx.setLineWidth(max(1.4, side * 0.022))
+        ctx.addPath(outerPath)
+        ctx.strokePath()
+
+        let inset = max(4.5, side * 0.072)
+        let innerBox = box.insetBy(dx: inset, dy: inset)
+        let innerR = max(2.0, outerR * 0.55)
+        let innerPath = CGPath(roundedRect: innerBox, cornerWidth: innerR, cornerHeight: innerR, transform: nil)
+        ctx.setStrokeColor(stampSoft)
+        ctx.setLineWidth(max(0.8, side * 0.011))
+        ctx.addPath(innerPath)
+        ctx.strokePath()
+
+        // Fine corner registration ticks (classical bookplate ex-libris detail)
+        let tick = max(3.5, side * 0.055)
+        ctx.setStrokeColor(stampInk)
+        ctx.setLineWidth(max(0.9, side * 0.012))
+        let corners: [(CGPoint, CGPoint, CGPoint)] = [
+            (CGPoint(x: innerBox.minX + tick, y: innerBox.minY), CGPoint(x: innerBox.minX, y: innerBox.minY), CGPoint(x: innerBox.minX, y: innerBox.minY + tick)),
+            (CGPoint(x: innerBox.maxX - tick, y: innerBox.minY), CGPoint(x: innerBox.maxX, y: innerBox.minY), CGPoint(x: innerBox.maxX, y: innerBox.minY + tick)),
+            (CGPoint(x: innerBox.minX + tick, y: innerBox.maxY), CGPoint(x: innerBox.minX, y: innerBox.maxY), CGPoint(x: innerBox.minX, y: innerBox.maxY - tick)),
+            (CGPoint(x: innerBox.maxX - tick, y: innerBox.maxY), CGPoint(x: innerBox.maxX, y: innerBox.maxY), CGPoint(x: innerBox.maxX, y: innerBox.maxY - tick)),
+        ]
+        for (p0, p1, p2) in corners {
+            ctx.beginPath()
+            ctx.move(to: p0)
+            ctx.addLine(to: p1)
+            ctx.addLine(to: p2)
+            ctx.strokePath()
+        }
+
+        // Upper calligraphic seal characters: 「零印」 in crisp SongtiSC
+        let hanSize = max(14.0, side * 0.27)
+        let hanStyle = ArtboardResolvedTextStyle(
+            family: .SongtiSC,
+            weight: .semibold,
+            italic: false,
+            size: Double(hanSize),
+            letterSpacing: Double(side * 0.04),
+            lineHeight: 1.0,
+            fill: resolvedHex
+        )
+        var fb1 = false
+        let hanFont = ArtboardFontRegistry.makeCTFont(style: hanStyle, didFallback: &fb1)
+        let hanAttrs: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): hanFont,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): stampInk,
+            NSAttributedString.Key(kCTKernAttributeName as String): side * 0.04,
+        ]
+        let hanLine = CTLineCreateWithAttributedString(NSAttributedString(string: "零印", attributes: hanAttrs))
+        var hAsc: CGFloat = 0, hDesc: CGFloat = 0, hLead: CGFloat = 0
+        let hanW = CGFloat(CTLineGetTypographicBounds(hanLine, &hAsc, &hDesc, &hLead))
+        let hanX = box.midX - hanW * 0.5
+        let hanBaselineY = innerBox.minY + innerBox.height * 0.44 + (hAsc - hDesc) * 0.26
+        drawCTLineFlipped(hanLine, at: CGPoint(x: hanX, y: hanBaselineY), in: ctx)
+
+        // Center micro hairline rule separating Chinese chop & Latin ex-libris mark
+        let midRuleY = innerBox.minY + innerBox.height * 0.62
+        ctx.setStrokeColor(stampSoft)
+        ctx.setLineWidth(max(0.75, side * 0.01))
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: innerBox.minX + innerBox.width * 0.20, y: midRuleY))
+        ctx.addLine(to: CGPoint(x: innerBox.maxX - innerBox.width * 0.20, y: midRuleY))
+        ctx.strokePath()
+
+        // Lower micro Latin engraving: "EX LIBRIS"
+        let latinSize = max(7.0, side * 0.105)
+        let latinStyle = ArtboardResolvedTextStyle(
+            family: .JetBrainsMono,
+            weight: .medium,
+            italic: false,
+            size: Double(latinSize),
+            letterSpacing: Double(side * 0.018),
+            lineHeight: 1.0,
+            fill: resolvedHex
+        )
+        var fb2 = false
+        let latinFont = ArtboardFontRegistry.makeCTFont(style: latinStyle, didFallback: &fb2)
+        let latinAttrs: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): latinFont,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): stampInk,
+            NSAttributedString.Key(kCTKernAttributeName as String): side * 0.018,
+        ]
+        let latinLine = CTLineCreateWithAttributedString(NSAttributedString(string: "EX LIBRIS", attributes: latinAttrs))
+        var lAsc: CGFloat = 0, lDesc: CGFloat = 0, lLead: CGFloat = 0
+        let latinW = CGFloat(CTLineGetTypographicBounds(latinLine, &lAsc, &lDesc, &lLead))
+        let latinX = box.midX - latinW * 0.5
+        let latinBaselineY = innerBox.minY + innerBox.height * 0.82 + (lAsc - lDesc) * 0.24
+        drawCTLineFlipped(latinLine, at: CGPoint(x: latinX, y: latinBaselineY), in: ctx)
     }
 
     /// Evaluates alpha-transition feathering, upper/lower-band presence, and boundary background contrast to block ugly sticker halos.

@@ -1352,6 +1352,61 @@ public final class SurfaceStore: ObservableObject {
         persistToDisk()
     }
 
+    public nonisolated static let defaultColophonAuthorUserDefaultsKey = "foliozero.colophon.default_author.v1"
+
+    public nonisolated static func savedDefaultColophonAuthor(
+        userDefaults: UserDefaults = .standard
+    ) -> String? {
+        let raw = userDefaults.string(forKey: defaultColophonAuthorUserDefaultsKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return raw.isEmpty ? nil : String(raw.prefix(24))
+    }
+
+    public nonisolated static func persistDefaultColophonAuthor(
+        _ author: String?,
+        userDefaults: UserDefaults = .standard
+    ) {
+        let trimmed = author?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            userDefaults.removeObject(forKey: defaultColophonAuthorUserDefaultsKey)
+        } else {
+            userDefaults.set(String(trimmed.prefix(24)), forKey: defaultColophonAuthorUserDefaultsKey)
+        }
+    }
+
+    public func setArtboardColophonDedication(_ text: String?) {
+        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let bounded = trimmed.isEmpty ? nil : String(trimmed.prefix(60))
+        var draft = snapshot.resolvedArtboardDraft()
+        let prev = draft.colophonDedication ?? ""
+        guard prev != (bounded ?? "") else { return }
+        pushUndoSnapshot(kind: .relayout, label: "撤回改献词")
+        draft.colophonDedication = bounded
+        snapshot.artboardDraft = draft
+        snapshot.projectRevision &+= 1
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        persistToDisk()
+    }
+
+    public func setArtboardColophonAuthor(_ text: String?, persistAsDefault: Bool = true) {
+        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let bounded = trimmed.isEmpty ? nil : String(trimmed.prefix(24))
+        var draft = snapshot.resolvedArtboardDraft()
+        let prev = draft.colophonAuthor ?? ""
+        guard prev != (bounded ?? "") else { return }
+        pushUndoSnapshot(kind: .relayout, label: "撤回改署名")
+        draft.colophonAuthor = bounded
+        if persistAsDefault, let bounded, !bounded.isEmpty {
+            Self.persistDefaultColophonAuthor(bounded)
+        }
+        snapshot.artboardDraft = draft
+        snapshot.projectRevision &+= 1
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        persistToDisk()
+    }
+
     public func clearCuratedArtboardDocument() {
         guard snapshot.curatedArtboardDocument != nil else { return }
         pushUndoSnapshot(kind: .relayout, label: "撤回恢复导演画报")

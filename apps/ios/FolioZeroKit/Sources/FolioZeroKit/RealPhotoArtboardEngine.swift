@@ -8,12 +8,16 @@ public enum ArtboardEditableTextTarget: Equatable, Hashable, Sendable {
     case photoNote(assetToken: String)
     case posterTitle
     case footNote
+    case colophonDedication
+    case colophonAuthor
 
     public var promptTitle: String {
         switch self {
         case .photoNote: return "给这张照片写句旁注"
         case .posterTitle: return "换一句画报标题"
         case .footNote: return "写句简短落款"
+        case .colophonDedication: return "写一句私人献词"
+        case .colophonAuthor: return "写下摄影署名"
         }
     }
 
@@ -22,6 +26,8 @@ public enum ArtboardEditableTextTarget: Equatable, Hashable, Sendable {
         case .photoNote: return "比如当时说的一句话，清空即收起"
         case .posterTitle: return "写一句短标题，或点下方候选一键切换"
         case .footNote: return "留空则只保留简洁时间注脚"
+        case .colophonDedication: return "如：把十月傍晚吹过的风，折进这本小刊里。"
+        case .colophonAuthor: return "如：摄影 · 你的名字（最多 24 字）"
         }
     }
 }

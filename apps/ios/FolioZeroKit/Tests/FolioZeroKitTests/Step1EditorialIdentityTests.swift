@@ -282,8 +282,12 @@ final class Step1EditorialIdentityTests: XCTestCase {
         XCTAssertTrue(lastPage.document.id.contains("colophon"))
         XCTAssertTrue(lastTexts.contains(where: { $0.contains("No.012") }), "Colophon must display sequential issue No.012")
         XCTAssertTrue(
-            lastTexts.contains(where: { $0.contains("本刊原图 0 字节离机印制 · FolioZero") }),
-            "Colophon must carry the signature 0-byte offline seal"
+            lastPage.document.nodes.contains(where: { if case .rect(let r) = $0 { return r.id == "colophon::ex_libris_stamp" }; return false }),
+            "Colophon must carry the adaptive Ex-Libris vector copper stamp"
+        )
+        XCTAssertTrue(
+            lastTexts.contains(where: { $0.contains("零印") }),
+            "Colophon must carry the restrained archival micro-line"
         )
         XCTAssertTrue(collectPhotos(in: lastPage.document.nodes).isEmpty)
 

@@ -433,6 +433,10 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
     public var preferVerticalTitle: Bool?
     /// Optional user hand-written social post caption; when non-empty, NEVER overwritten by automatic copy styles.
     public var customPostCaption: String?
+    /// Optional private keepsake colophon dedication (<=60 chars, 0 bytes off-device).
+    public var colophonDedication: String?
+    /// Optional private photographer / editor signature on colophon (<=24 chars, 0 bytes off-device).
+    public var colophonAuthor: String?
 
     public var isQuartzDateImprintEnabled: Bool {
         enableQuartzDateImprint ?? true
@@ -466,7 +470,9 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
         photoFramingByToken: [String: ArtboardPhotoFramingOverride] = [:],
         layoutDensity: ArtboardDensity? = nil,
         preferVerticalTitle: Bool? = nil,
-        customPostCaption: String? = nil
+        customPostCaption: String? = nil,
+        colophonDedication: String? = nil,
+        colophonAuthor: String? = nil
     ) {
         self.layoutKind = layoutKind
         self.selectedTokens = selectedTokens
@@ -484,10 +490,12 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
         self.layoutDensity = layoutDensity
         self.preferVerticalTitle = preferVerticalTitle
         self.customPostCaption = customPostCaption
+        self.colophonDedication = colophonDedication
+        self.colophonAuthor = colophonAuthor
     }
 
     private enum CodingKeys: String, CodingKey {
-        case layoutKind, selectedTokens, notesByAssetToken, customTitle, hideAutoTitle, customFootNote, useAsCarouselCover, toneVariantIndex, stylePack, filmLUTOverride, filmIntensityScale, enableQuartzDateImprint, photoFramingByToken, layoutDensity, preferVerticalTitle, customPostCaption
+        case layoutKind, selectedTokens, notesByAssetToken, customTitle, hideAutoTitle, customFootNote, useAsCarouselCover, toneVariantIndex, stylePack, filmLUTOverride, filmIntensityScale, enableQuartzDateImprint, photoFramingByToken, layoutDensity, preferVerticalTitle, customPostCaption, colophonDedication, colophonAuthor
     }
 
     public init(from decoder: Decoder) throws {
@@ -508,6 +516,8 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
         layoutDensity = try c.decodeIfPresent(ArtboardDensity.self, forKey: .layoutDensity)
         preferVerticalTitle = try c.decodeIfPresent(Bool.self, forKey: .preferVerticalTitle)
         customPostCaption = try c.decodeIfPresent(String.self, forKey: .customPostCaption)
+        colophonDedication = try c.decodeIfPresent(String.self, forKey: .colophonDedication)
+        colophonAuthor = try c.decodeIfPresent(String.self, forKey: .colophonAuthor)
     }
 
     /// Deterministic compact signature for cache isolation & export identity verification.
@@ -525,7 +535,7 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
         let quartzStr = isQuartzDateImprintEnabled ? "Q1" : "Q0"
         let densityStr = resolvedLayoutDensity.rawValue
         let verticalStr = isVerticalTitlePreferred ? "V1" : "V0"
-        return [
+        let parts: [String] = [
             layoutKind.rawValue,
             selectedTokens.joined(separator: ","),
             sortedNotes,
@@ -541,7 +551,10 @@ public struct RealPhotoArtboardDraft: Codable, Sendable, Equatable {
             quartzStr,
             densityStr,
             verticalStr,
-        ].joined(separator: "|")
+            colophonDedication ?? "",
+            colophonAuthor ?? "",
+        ]
+        return parts.joined(separator: "|")
     }
 }
 

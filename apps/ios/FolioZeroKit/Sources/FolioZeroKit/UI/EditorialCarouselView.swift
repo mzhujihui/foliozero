@@ -246,6 +246,7 @@ public struct EditorialCarouselView: View {
     public let onOpenFineTune: (String) -> Void
     public let onOpenUnselectedPool: () -> Void
     public let onTapEmptyWall: () -> Void
+    public let onTapEditableText: ((ArtboardEditableTextTarget, String) -> Void)?
     public let onShowToast: (String) -> Void
     public let onPageCounterChanged: ((Int, Int?) -> Void)?
     public let onFlipEntryStateChanged: ((DeckFlipEntryState) -> Void)?
@@ -312,6 +313,7 @@ public struct EditorialCarouselView: View {
         onOpenFineTune: @escaping (String) -> Void,
         onOpenUnselectedPool: @escaping () -> Void,
         onTapEmptyWall: @escaping () -> Void = {},
+        onTapEditableText: ((ArtboardEditableTextTarget, String) -> Void)? = nil,
         onShowToast: @escaping (String) -> Void,
         onPageCounterChanged: ((Int, Int?) -> Void)? = nil,
         onFlipEntryStateChanged: ((DeckFlipEntryState) -> Void)? = nil,
@@ -341,6 +343,7 @@ public struct EditorialCarouselView: View {
         self.onOpenFineTune = onOpenFineTune
         self.onOpenUnselectedPool = onOpenUnselectedPool
         self.onTapEmptyWall = onTapEmptyWall
+        self.onTapEditableText = onTapEditableText
         self.onShowToast = onShowToast
         self.onPageCounterChanged = onPageCounterChanged
         self.onFlipEntryStateChanged = onFlipEntryStateChanged
@@ -2522,8 +2525,20 @@ public struct EditorialCarouselView: View {
                                 x: max(0, min(1, pt.x / max(1, cardWidth))),
                                 y: max(0, min(1, pt.y / max(1, cardH)))
                             )
-                            // Hit test strictly against solved document; tapping non-photo area NEVER falls back to hero!
+                            // Hit test strictly against solved document: editable text first (e.g. colophon dedication/author/title),
+                            // then photo frame; tapping non-interactive wall area NEVER falls back to hero!
                             if let output,
+                               let doc = solvedDoc,
+                               let onTapEditableText,
+                               let textHit = RealPhotoArtboardEngine.hitTestEditableText(
+                                   atNormalizedPoint: norm,
+                                   in: doc,
+                                   bindingMap: output.textNodeBindingMap
+                               )
+                            {
+                                selectedAssetToken = nil
+                                onTapEditableText(textHit.target, textHit.currentText)
+                            } else if let output,
                                let doc = solvedDoc,
                                let token = RealPhotoArtboardEngine.hitTestPhotoToken(
                                    atNormalizedPoint: norm,

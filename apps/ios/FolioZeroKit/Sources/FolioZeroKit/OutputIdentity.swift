@@ -110,6 +110,8 @@ public struct FolioOutputIdentity: Equatable, Hashable, Sendable {
         parts.append("cTitle=\(draft.customTitle ?? "")")
         parts.append("hTitle=\(draft.hideAutoTitle ? 1 : 0)")
         parts.append("cFoot=\(draft.customFootNote ?? "")")
+        parts.append("cDed=\(draft.colophonDedication ?? "")")
+        parts.append("cAuth=\(draft.colophonAuthor ?? "")")
         parts.append("lut=\(draft.filmLUTOverride?.rawValue ?? "")")
         if let scale = draft.filmIntensityScale {
             parts.append(String(format: "lutS=%.4f", scale))

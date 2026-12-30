@@ -172,6 +172,9 @@ extension FolioZeroRootView {
                                 onTapEmptyWall: {
                                     dismissActiveStageOverlay()
                                 },
+                                onTapEditableText: { target, currentText in
+                                    handleStageTextTap(target: target, currentText: currentText)
+                                },
                                 onShowToast: { msg in
                                     presentToast(msg)
                                 },
@@ -640,6 +643,12 @@ extension FolioZeroRootView {
             case .footNote:
                 inlineTextDraft = currentText
                 inlineTextSlot = .footNote
+            case .colophonDedication:
+                inlineTextDraft = store.snapshot.resolvedArtboardDraft().colophonDedication ?? currentText
+                inlineTextSlot = .colophonDedication
+            case .colophonAuthor:
+                inlineTextDraft = store.snapshot.resolvedArtboardDraft().colophonAuthor ?? currentText
+                inlineTextSlot = .colophonAuthor
             }
         }
     }
@@ -697,6 +706,12 @@ extension FolioZeroRootView {
                 copyStyleIndex = 0
             }
             presentToast(trimmed.isEmpty ? "已恢复自动配文" : "发帖配文已保存")
+        case .colophonDedication:
+            store.setArtboardColophonDedication(trimmed.isEmpty ? nil : trimmed)
+            presentToast(trimmed.isEmpty ? "已收起献词" : "献词已更新")
+        case .colophonAuthor:
+            store.setArtboardColophonAuthor(trimmed.isEmpty ? nil : trimmed)
+            presentToast(trimmed.isEmpty ? "已清除署名" : "署名已更新")
         }
     }
 

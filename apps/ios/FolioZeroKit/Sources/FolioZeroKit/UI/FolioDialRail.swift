@@ -140,6 +140,8 @@ public enum FolioInlineTextSlot: Equatable, Identifiable, Sendable {
     case photoNote(assetToken: String)
     case footNote
     case postCaption
+    case colophonDedication
+    case colophonAuthor
 
     public var id: String {
         switch self {
@@ -147,6 +149,8 @@ public enum FolioInlineTextSlot: Equatable, Identifiable, Sendable {
         case .photoNote(let token): return "photo_note_\(token)"
         case .footNote: return "foot_note"
         case .postCaption: return "post_caption"
+        case .colophonDedication: return "colophon_dedication"
+        case .colophonAuthor: return "colophon_author"
         }
     }
 
@@ -156,6 +160,8 @@ public enum FolioInlineTextSlot: Equatable, Identifiable, Sendable {
         case .photoNote: return "给这张照片写一句小旁注"
         case .footNote: return "写一句时间或地点落款"
         case .postCaption: return "写一句发帖配文（留空则恢复自动配文）"
+        case .colophonDedication: return "写一句私人献词（最多 60 字，留空则纯粹留白）"
+        case .colophonAuthor: return "写下摄影署名（最多 24 字，本机自动记住）"
         }
     }
 
@@ -165,6 +171,8 @@ public enum FolioInlineTextSlot: Equatable, Identifiable, Sendable {
         case .photoNote: return "照片旁注"
         case .footNote: return "落款"
         case .postCaption: return "发帖配文"
+        case .colophonDedication: return "献词"
+        case .colophonAuthor: return "署名"
         }
     }
 }
@@ -1520,6 +1528,9 @@ public struct FolioDialRail: View {
         let heroToken = heroReferenceToken
         let heroNote = heroToken.flatMap { draft.notesByAssetToken[$0] } ?? ""
         let footNote = draft.customFootNote ?? ""
+        let colophonDedication = draft.colophonDedication ?? ""
+        let colophonAuthor = draft.colophonAuthor ?? ""
+        let showColophonSlots = (store.snapshot.publishMode == .xiaohongshuCarousel)
         let isPureNoTitle = (activeTitle == nil)
         let isVerticalOn = draft.isVerticalTitlePreferred
 
@@ -1603,35 +1614,95 @@ public struct FolioDialRail: View {
             }
             .folioHorizontalEdgeFade(trailing: 24)
 
-            // Row 2: All editable text slots on stage
-            HStack(spacing: 8) {
-                textSlotChip(
-                    title: "标题",
-                    preview: activeTitle ?? "未显示",
-                    accessibilityId: "dial_text_slot_title"
-                ) {
-                    inlineTextDraft = activeTitle ?? ""
-                    inlineTextSlot = .posterTitle
-                }
+            // Row 2: All editable text slots on stage (includes Keepsake Colophon dedication & signature in multi-page deck)
+            if showColophonSlots {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        textSlotChip(
+                            title: "标题",
+                            preview: activeTitle ?? "未显示",
+                            accessibilityId: "dial_text_slot_title"
+                        ) {
+                            inlineTextDraft = activeTitle ?? ""
+                            inlineTextSlot = .posterTitle
+                        }
+                        .frame(minWidth: 96)
 
-                if let heroToken {
-                    textSlotChip(
-                        title: "主角旁注",
-                        preview: heroNote.isEmpty ? "添加" : heroNote,
-                        accessibilityId: "dial_text_slot_note"
-                    ) {
-                        inlineTextDraft = heroNote
-                        inlineTextSlot = .photoNote(assetToken: heroToken)
+                        textSlotChip(
+                            title: "献词",
+                            preview: colophonDedication.isEmpty ? "添加" : colophonDedication,
+                            accessibilityId: "dial_text_slot_dedication"
+                        ) {
+                            inlineTextDraft = colophonDedication
+                            inlineTextSlot = .colophonDedication
+                        }
+                        .frame(minWidth: 96)
+
+                        textSlotChip(
+                            title: "署名",
+                            preview: colophonAuthor.isEmpty ? "添加" : colophonAuthor,
+                            accessibilityId: "dial_text_slot_author"
+                        ) {
+                            inlineTextDraft = colophonAuthor
+                            inlineTextSlot = .colophonAuthor
+                        }
+                        .frame(minWidth: 96)
+
+                        textSlotChip(
+                            title: "落款",
+                            preview: footNote.isEmpty ? "添加" : footNote,
+                            accessibilityId: "dial_text_slot_footnote"
+                        ) {
+                            inlineTextDraft = footNote
+                            inlineTextSlot = .footNote
+                        }
+                        .frame(minWidth: 96)
+
+                        if let heroToken {
+                            textSlotChip(
+                                title: "主角旁注",
+                                preview: heroNote.isEmpty ? "添加" : heroNote,
+                                accessibilityId: "dial_text_slot_note"
+                            ) {
+                                inlineTextDraft = heroNote
+                                inlineTextSlot = .photoNote(assetToken: heroToken)
+                            }
+                            .frame(minWidth: 100)
+                        }
                     }
+                    .padding(.trailing, 18)
                 }
+                .folioHorizontalEdgeFade(trailing: 20)
+            } else {
+                HStack(spacing: 8) {
+                    textSlotChip(
+                        title: "标题",
+                        preview: activeTitle ?? "未显示",
+                        accessibilityId: "dial_text_slot_title"
+                    ) {
+                        inlineTextDraft = activeTitle ?? ""
+                        inlineTextSlot = .posterTitle
+                    }
 
-                textSlotChip(
-                    title: "落款",
-                    preview: footNote.isEmpty ? "添加" : footNote,
-                    accessibilityId: "dial_text_slot_footnote"
-                ) {
-                    inlineTextDraft = footNote
-                    inlineTextSlot = .footNote
+                    if let heroToken {
+                        textSlotChip(
+                            title: "主角旁注",
+                            preview: heroNote.isEmpty ? "添加" : heroNote,
+                            accessibilityId: "dial_text_slot_note"
+                        ) {
+                            inlineTextDraft = heroNote
+                            inlineTextSlot = .photoNote(assetToken: heroToken)
+                        }
+                    }
+
+                    textSlotChip(
+                        title: "落款",
+                        preview: footNote.isEmpty ? "添加" : footNote,
+                        accessibilityId: "dial_text_slot_footnote"
+                    ) {
+                        inlineTextDraft = footNote
+                        inlineTextSlot = .footNote
+                    }
                 }
             }
         }

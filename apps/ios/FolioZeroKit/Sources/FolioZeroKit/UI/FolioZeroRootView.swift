@@ -806,6 +806,10 @@ public struct FolioZeroRootView: View {
                     inlineTextOriginValue = draft.customFootNote ?? ""
                 case .postCaption:
                     inlineTextOriginValue = draft.customPostCaption ?? ""
+                case .colophonDedication:
+                    inlineTextOriginValue = draft.colophonDedication ?? ""
+                case .colophonAuthor:
+                    inlineTextOriginValue = draft.colophonAuthor ?? ""
                 }
             }
         }
