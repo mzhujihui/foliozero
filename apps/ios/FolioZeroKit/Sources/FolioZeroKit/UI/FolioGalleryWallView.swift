@@ -143,6 +143,7 @@ public struct FolioGalleryWallView: View {
     public let sampleZoomNamespace: Namespace.ID
     public let lastOpenedProjectId: String?
     public let frozenOrderDuringReturn: [FolioProjectSummary]?
+    public let unsealResetNonce: UInt64
 
     public let onOpenProject: (String) -> Void
     public let onShareProject: (String) -> Void
@@ -168,11 +169,7 @@ public struct FolioGalleryWallView: View {
     @State private var renderedSampleThumbnails: [String: UIImage] = [:]
     @State private var renderingSampleIds: Set<String> = []
     @State private var pendingDeleteProject: FolioProjectSummary?
-    @State private var tearProgressByCard: [String: CGFloat] = [:]
-    @State private var lastTearBucketByCard: [String: Int] = [:]
-    @State private var crossedThresholdCardIds: Set<String> = []
-    @State private var committedUnsealCardId: String? = nil
-    @State private var observedActiveImportForUnseal: Bool = false
+    @State private var unsealLockState = FolioUnsealCardLockState()
     @State private var activeHeroRollId: String? = nil
 
     public init(
@@ -184,6 +181,7 @@ public struct FolioGalleryWallView: View {
         sampleZoomNamespace: Namespace.ID,
         lastOpenedProjectId: String? = nil,
         frozenOrderDuringReturn: [FolioProjectSummary]? = nil,
+        unsealResetNonce: UInt64 = 0,
         onOpenProject: @escaping (String) -> Void,
         onShareProject: @escaping (String) -> Void,
         onDeleteProject: @escaping (String) -> Void,
@@ -204,6 +202,7 @@ public struct FolioGalleryWallView: View {
         self.sampleZoomNamespace = sampleZoomNamespace
         self.lastOpenedProjectId = lastOpenedProjectId
         self.frozenOrderDuringReturn = frozenOrderDuringReturn
+        self.unsealResetNonce = unsealResetNonce
         self.onOpenProject = onOpenProject
         self.onShareProject = onShareProject
         self.onDeleteProject = onDeleteProject
@@ -371,20 +370,25 @@ public struct FolioGalleryWallView: View {
             }
         }
         .accessibilityIdentifier("gallery_wall_home")
-        .onChange(of: recommendationController.activeImportProgress?.cardId) { _, activeCardId in
-            if activeCardId != nil {
-                observedActiveImportForUnseal = true
-            } else if observedActiveImportForUnseal,
-                      store.streamingImportPreview == nil,
-                      (store.isViewingGalleryWall || store.isViewingEmptyLanding)
-            {
-                // Import was cancelled or aborted while staying on Gallery Wall -> smoothly fold vellum back.
-                resetCommittedUnsealState(animated: true)
-            }
+        .onChange(of: recommendationController.activeImportProgress?.cardId) { _, _ in
+            syncUnsealLockLifecycle(animated: true)
+        }
+        .onChange(of: store.streamingImportPreview != nil) { _, _ in
+            syncUnsealLockLifecycle(animated: true)
         }
         .onChange(of: store.isViewingGalleryWall) { _, onWall in
             if onWall && recommendationController.activeImportProgress == nil && store.streamingImportPreview == nil {
                 resetCommittedUnsealState(animated: false)
+            }
+        }
+        .onChange(of: store.isViewingEmptyLanding) { _, onEmpty in
+            if onEmpty && recommendationController.activeImportProgress == nil && store.streamingImportPreview == nil {
+                resetCommittedUnsealState(animated: false)
+            }
+        }
+        .onChange(of: unsealResetNonce) { _, _ in
+            if recommendationController.activeImportProgress == nil && store.streamingImportPreview == nil {
+                resetCommittedUnsealState(animated: true)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .folioZeroArtboardFontsDidUpdate)) { _ in
@@ -400,16 +404,15 @@ public struct FolioGalleryWallView: View {
                 commitUnsealCard(firstCard, viaTap: false)
             } else if let holdUnsealing = note.userInfo?["holdUnsealing"] as? Bool, holdUnsealing {
                 withAnimation(reduceMotion ? .none : FolioMotion.snap) {
-                    tearProgressByCard[firstCard.id] = 1.0
-                    committedUnsealCardId = firstCard.id
+                    unsealLockState.beginCommit(cardId: firstCard.id)
                 }
             } else if let p = note.userInfo?["progress"] as? CGFloat {
                 let clamped = min(1.0, max(0.0, p))
                 withAnimation(reduceMotion ? .none : .easeOut(duration: 0.14)) {
                     if clamped <= 0.001 {
-                        tearProgressByCard.removeValue(forKey: firstCard.id)
+                        unsealLockState.tearProgressByCard.removeValue(forKey: firstCard.id)
                     } else {
-                        tearProgressByCard[firstCard.id] = clamped
+                        unsealLockState.tearProgressByCard[firstCard.id] = clamped
                     }
                 }
             }
@@ -1051,43 +1054,51 @@ public struct FolioGalleryWallView: View {
 
     // MARK: - P0-1 & P1-2: Tactile Glassine Unseal Deck (Scheme A Tear-Strip + Horizontal Stacked Rolls)
 
-    private func resetCommittedUnsealState(animated: Bool) {
-        let reset = {
-            committedUnsealCardId = nil
-            observedActiveImportForUnseal = false
-            tearProgressByCard.removeAll()
-            lastTearBucketByCard.removeAll()
-            crossedThresholdCardIds.removeAll()
-        }
-        if animated && !reduceMotion {
+    private func syncUnsealLockLifecycle(animated: Bool) {
+        var next = unsealLockState
+        let didUnlock = next.syncImportLifecycle(
+            activeRecommendationCardId: recommendationController.activeImportProgress?.cardId,
+            hasStreamingImportPreview: store.streamingImportPreview != nil,
+            isViewingGalleryOrEmptyLanding: store.isViewingGalleryWall || store.isViewingEmptyLanding
+        )
+        if didUnlock && animated && !reduceMotion {
             withAnimation(FolioMotion.snap) {
-                reset()
+                unsealLockState = next
             }
         } else {
-            reset()
+            unsealLockState = next
+        }
+    }
+
+    private func resetCommittedUnsealState(animated: Bool) {
+        if animated && !reduceMotion {
+            withAnimation(FolioMotion.snap) {
+                unsealLockState.reset()
+            }
+        } else {
+            unsealLockState.reset()
         }
     }
 
     private func commitUnsealCard(_ card: RecommendedAlbumCard, viaTap: Bool) {
-        guard committedUnsealCardId == nil, recommendationController.activeImportProgress == nil else { return }
-        observedActiveImportForUnseal = false
+        guard !unsealLockState.isLocked,
+              recommendationController.activeImportProgress == nil,
+              store.streamingImportPreview == nil
+        else { return }
+        let alreadyCrossed = unsealLockState.crossedThresholdCardIds.contains(card.id)
         if viaTap {
             FolioHaptics.trigger(.detent)
             withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeOut(duration: FolioUnsealTearStripPolicy.tapRevealDuration)) {
-                tearProgressByCard[card.id] = 1.0
-                committedUnsealCardId = card.id
+                unsealLockState.beginCommit(cardId: card.id)
             }
         } else {
-            if !crossedThresholdCardIds.contains(card.id) {
+            if !alreadyCrossed {
                 FolioRatchetHapticsEngine.shared.fireImmediate(isZero: true, isMajor: false)
             }
             withAnimation(reduceMotion ? .easeOut(duration: 0.12) : FolioMotion.snap) {
-                tearProgressByCard[card.id] = 1.0
-                committedUnsealCardId = card.id
+                unsealLockState.beginCommit(cardId: card.id)
             }
         }
-        crossedThresholdCardIds.remove(card.id)
-        lastTearBucketByCard.removeValue(forKey: card.id)
         onSelectRecommendation(card)
     }
 
@@ -1118,7 +1129,7 @@ public struct FolioGalleryWallView: View {
                 }
                 .scrollTargetBehavior(.viewAligned)
                 .scrollPosition(id: $activeHeroRollId)
-                .scrollDisabled(committedUnsealCardId != nil || !tearProgressByCard.isEmpty)
+                .scrollDisabled(unsealLockState.isLocked || !unsealLockState.tearProgressByCard.isEmpty)
                 .accessibilityIdentifier("gallery_unseal_hero_deck")
             } else {
                 glassineUnsealCard(
@@ -1195,8 +1206,8 @@ public struct FolioGalleryWallView: View {
         let periodLabel = Self.unsealHeroBadgePeriod(for: card)
         let headline = Self.unsealHeroHeadline(for: card)
         let activeImport = recommendationController.activeImportProgress
-        let isUnsealingThisCard = (committedUnsealCardId == card.id) || (activeImport?.cardId == card.id)
-        let progress: CGFloat = isUnsealingThisCard ? 1.0 : (tearProgressByCard[card.id] ?? 0.0)
+        let isUnsealingThisCard = (unsealLockState.committedCardId == card.id) || (activeImport?.cardId == card.id)
+        let progress: CGFloat = isUnsealingThisCard ? 1.0 : (unsealLockState.tearProgressByCard[card.id] ?? 0.0)
         let cardScale = FolioUnsealTearStripPolicy.cardScale(for: progress, reduceMotion: reduceMotion)
 
         return VStack(alignment: .leading, spacing: 0) {
@@ -1407,37 +1418,39 @@ public struct FolioGalleryWallView: View {
 
                     // Localized UIKit single-direction horizontal pan + tap layer (100% conflict-free with vertical shelf ScrollView)
                     FolioHorizontalTearStripPanView(
-                        isEnabled: committedUnsealCardId == nil && recommendationController.activeImportProgress == nil,
+                        isEnabled: !unsealLockState.isLocked
+                            && recommendationController.activeImportProgress == nil
+                            && store.streamingImportPreview == nil,
                         usableTrackWidth: usableTrackW,
                         onProgressChanged: { nextP in
                             var tx = Transaction()
                             tx.disablesAnimations = true
                             withTransaction(tx) {
-                                tearProgressByCard[card.id] = nextP
+                                unsealLockState.tearProgressByCard[card.id] = nextP
                             }
 
                             let bucket = FolioUnsealTearStripPolicy.ratchetBucket(for: nextP)
-                            let prevBucket = lastTearBucketByCard[card.id] ?? 0
+                            let prevBucket = unsealLockState.lastTearBucketByCard[card.id] ?? 0
                             if bucket != prevBucket {
-                                lastTearBucketByCard[card.id] = bucket
+                                unsealLockState.lastTearBucketByCard[card.id] = bucket
                                 if bucket > 0 && nextP < FolioUnsealTearStripPolicy.commitProgressThreshold {
                                     FolioRatchetHapticsEngine.shared.fireImmediate(isZero: false, isMajor: false)
                                 }
                             }
 
                             let crossed = nextP >= FolioUnsealTearStripPolicy.commitProgressThreshold
-                            if crossed && !crossedThresholdCardIds.contains(card.id) {
-                                crossedThresholdCardIds.insert(card.id)
+                            if crossed && !unsealLockState.crossedThresholdCardIds.contains(card.id) {
+                                unsealLockState.crossedThresholdCardIds.insert(card.id)
                                 FolioRatchetHapticsEngine.shared.fireImmediate(isZero: true, isMajor: false)
-                            } else if !crossed && crossedThresholdCardIds.contains(card.id) {
-                                crossedThresholdCardIds.remove(card.id)
+                            } else if !crossed && unsealLockState.crossedThresholdCardIds.contains(card.id) {
+                                unsealLockState.crossedThresholdCardIds.remove(card.id)
                             }
                         },
                         onCancelled: {
-                            crossedThresholdCardIds.remove(card.id)
-                            lastTearBucketByCard.removeValue(forKey: card.id)
+                            unsealLockState.crossedThresholdCardIds.remove(card.id)
+                            unsealLockState.lastTearBucketByCard.removeValue(forKey: card.id)
                             withAnimation(reduceMotion ? .none : FolioMotion.snap) {
-                                tearProgressByCard.removeValue(forKey: card.id)
+                                unsealLockState.tearProgressByCard.removeValue(forKey: card.id)
                             }
                         },
                         onCommit: {

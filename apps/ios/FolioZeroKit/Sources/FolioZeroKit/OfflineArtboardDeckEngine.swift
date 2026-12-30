@@ -1288,6 +1288,73 @@ extension RealPhotoArtboardEngine {
     /// Horizontal focus drift tolerance (`|focusX - 0.5| <= 0.02`) allowed while keeping a wide photo in cross-spread mode.
     public static let crossSpreadHorizontalFocusTolerance: Double = 0.02
 
+    /// Maximum subtle zoom margin used when a user shifts vertical framing on a 50/50 cross-spread plate
+    /// so vertical pan produces real displacement while keeping the left/right gutter seam 0px aligned.
+    public static let crossSpreadVerticalPanZoom: Double = 1.18
+
+    /// Unified crop specification shared 1:1 between offline cross-spread rendering and live in-frame drag preview.
+    public struct CrossSpreadCropSpec: Equatable, Sendable {
+        public let focusX: Double
+        public let focusY: Double
+        public let zoom: Double
+        public let cropRect: CGRect
+    }
+
+    /// Computes exact left-half or right-half crop parameters for a seamless 50/50 cross-spread plate.
+    /// - `.left` anchors the crop's right edge strictly at `sourceWidth * 0.5`
+    /// - `.right` anchors the crop's left edge strictly at `sourceWidth * 0.5`
+    /// - `userFocusY` in `[0, 1]` maps smoothly and monotonically across vertical framing travel with zero jump at `0.5`.
+    public static func crossSpreadCropSpec(
+        role: CrossSpreadPageRole,
+        userFocusY: Double,
+        sourcePixelSize: CGSize,
+        slotAspect: Double,
+        horizontalSplitDrift: Double = 0.0
+    ) -> CrossSpreadCropSpec {
+        let W = max(1.0, Double(sourcePixelSize.width))
+        let H = max(1.0, Double(sourcePixelSize.height))
+        let aspect = max(0.05, slotAspect)
+        let clampedY = min(1.0, max(0.0, userFocusY))
+
+        // Continuous ramp from 1.0 at center (0.5) to `crossSpreadVerticalPanZoom` within 4% travel (zero jump on touch-down).
+        let ramp = min(1.0, abs(clampedY - 0.5) / 0.04)
+        let zoom = 1.0 + (crossSpreadVerticalPanZoom - 1.0) * ramp
+
+        var cw: Double
+        var ch: Double
+        if W / H > aspect {
+            ch = H
+            cw = H * aspect
+        } else {
+            cw = W
+            ch = W / aspect
+        }
+        cw /= zoom
+        ch /= zoom
+
+        let baseCX: Double = {
+            switch role {
+            case .left:
+                return max(0.0, W * 0.5 - cw)
+            case .right:
+                return min(max(0.0, W - cw), W * 0.5)
+            }
+        }()
+        let baseFocusX = (baseCX + cw * 0.5) / W
+        let effectiveFocusX = min(1.0, max(0.0, baseFocusX + horizontalSplitDrift))
+        let cx = min(max(effectiveFocusX * W - cw * 0.5, 0.0), max(0.0, W - cw))
+
+        let availY = max(0.0, H - ch)
+        let cy = min(max(clampedY * H - ch * 0.5, 0.0), availY)
+
+        return CrossSpreadCropSpec(
+            focusX: effectiveFocusX,
+            focusY: clampedY,
+            zoom: zoom,
+            cropRect: CGRect(x: cx, y: cy, width: cw, height: ch)
+        )
+    }
+
     /// Returns false when a photo carries an explicit `.fitWhole` framing override or explicit horizontal focus shift
     /// (`|focusX - 0.5| > 0.02`), causing it to exit cross-spread candidacy so its user framing is respected on a single page.
     public static func isFramingCompatibleWithCrossSpread(
@@ -2300,7 +2367,13 @@ extension RealPhotoArtboardEngine {
                 }
 
             case .crossSpreadLeft:
-                let spreadGeom = computeCrossSpreadGeometry(frame: pageHero, asset: pageAssets[pageHero.assetToken])
+                let spreadFraming = draft.framingOverride(for: pageHero.assetToken)
+                let spreadHasVerticalPan = spreadFraming.mode == .customFocus && abs(spreadFraming.focusY - 0.5) > 0.005
+                let spreadGeom = computeCrossSpreadGeometry(
+                    frame: pageHero,
+                    asset: pageAssets[pageHero.assetToken],
+                    hasVerticalPan: spreadHasVerticalPan
+                )
                 pendingCrossLeftRect = spreadGeom.leftRect
                 built = buildCrossSpreadLeftNodes(ctx: ctx, spreadRect: spreadGeom.leftRect, pageNumber: pageIdx + 1, totalPages: plannedPages.count)
                 direction = ArtboardDirection(
@@ -2319,7 +2392,13 @@ extension RealPhotoArtboardEngine {
                 )
 
             case .crossSpreadRight:
-                let spreadGeom = computeCrossSpreadGeometry(frame: pageHero, asset: pageAssets[pageHero.assetToken])
+                let spreadFraming = draft.framingOverride(for: pageHero.assetToken)
+                let spreadHasVerticalPan = spreadFraming.mode == .customFocus && abs(spreadFraming.focusY - 0.5) > 0.005
+                let spreadGeom = computeCrossSpreadGeometry(
+                    frame: pageHero,
+                    asset: pageAssets[pageHero.assetToken],
+                    hasVerticalPan: spreadHasVerticalPan
+                )
                 let leftRect = pendingCrossLeftRect ?? spreadGeom.leftRect
                 built = buildCrossSpreadRightNodes(
                     ctx: ctx,
@@ -3299,18 +3378,20 @@ extension RealPhotoArtboardEngine {
     }
 
     /// Computes exact symmetric geometry for a 50/50 seamless cross-spread bleed across Page k (right edge) & Page k+1 (left edge):
-    /// `2 * halfW / spreadH == sourceAspectRatio`, guaranteeing `computeCropRect` slices exact `[0, 0, W/2, H]` & `[W/2, 0, W/2, H]`.
+    /// `2 * halfW / spreadH == sourceAspectRatio`, guaranteeing `computeCropRect` slices exact left/right halves meeting at `W/2`.
     private static func computeCrossSpreadGeometry(
         frame: SemanticFrame,
-        asset: ArtboardAssetMeta?
+        asset: ArtboardAssetMeta?,
+        hasVerticalPan: Bool = false
     ) -> (leftRect: CGRect, rightRect: CGRect) {
         let srcW = Double(asset?.cgOriginalPixelSize.width ?? 1600)
         let srcH = Double(asset?.cgOriginalPixelSize.height ?? 1000)
         let ar = max(1.45, srcW / max(1.0, srcH))
 
-        // Clamp half-width within 1.24x of half source width so R1 upscale guard never shrinks the seam!
-        let maxSafeHalfW = floor((srcW * 0.5) * 1.24)
-        var halfW = min(880.0, max(560.0, min(860.0, maxSafeHalfW)))
+        // Clamp half-width within 1.24x of half source width (accounting for vertical pan zoom) so R1 upscale guard never shrinks the seam!
+        let zoomDivisor = hasVerticalPan ? crossSpreadVerticalPanZoom : 1.0
+        let maxSafeHalfW = floor((srcW * 0.5 / zoomDivisor) * 1.24)
+        var halfW = min(880.0, max(480.0, min(860.0, maxSafeHalfW)))
         var spreadH = ((2.0 * halfW) / ar).rounded()
 
         if spreadH > 1160.0 {
@@ -3342,10 +3423,17 @@ extension RealPhotoArtboardEngine {
         let pid = "photo::\(frame.assetToken)"
         photoMap[pid] = frame.assetToken
 
-        // Exact left-half crop [0, 0, W/2, H] flush to canvas right edge (x = 1200)
-        // Honors user's vertical focus override while preserving exact 50/50 horizontal seam continuity.
+        // Exact left-half crop anchored to seam `x = W/2` flush to canvas right edge (`x = 1200`)
+        // Honors user's vertical focus override with matching pan zoom so left & right pages stay 0px aligned.
         let spreadFraming = ctx.framingOverride(for: frame.assetToken)
-        let focusY = (spreadFraming.mode == .customFocus) ? spreadFraming.focusY : 0.50
+        let userFocusY = (spreadFraming.mode == .customFocus) ? spreadFraming.focusY : 0.50
+        let sourceSize = ctx.assets[frame.assetToken]?.cgPixelSize ?? CGSize(width: 1600, height: 1000)
+        let cropSpec = crossSpreadCropSpec(
+            role: .left(assetToken: frame.assetToken),
+            userFocusY: userFocusY,
+            sourcePixelSize: sourceSize,
+            slotAspect: Double(spreadRect.width / max(1.0, spreadRect.height))
+        )
         nodes.append(.photo(ArtboardPhotoNode(
             id: pid,
             role: .hero,
@@ -3356,8 +3444,8 @@ extension RealPhotoArtboardEngine {
             asset: frame.assetToken,
             mask: ArtboardPhotoMask(shape: .rect),
             cropIntent: .fill,
-            focus: ArtboardFocusPoint(x: 0.25, y: focusY),
-            zoom: 1.0,
+            focus: ArtboardFocusPoint(x: cropSpec.focusX, y: cropSpec.focusY),
+            zoom: cropSpec.zoom,
             grade: ctx.grade(for: frame.assetToken)
         )))
 
@@ -3458,9 +3546,16 @@ extension RealPhotoArtboardEngine {
         let pid = "photo::\(frame.assetToken)"
         photoMap[pid] = frame.assetToken
 
-        // Exact right-half crop [W/2, 0, W/2, H] seamlessly docked at canvas left edge (x = 0)
+        // Exact right-half crop anchored to seam `x = W/2` seamlessly docked at canvas left edge (`x = 0`)
         let spreadFraming = ctx.framingOverride(for: frame.assetToken)
-        let focusY = (spreadFraming.mode == .customFocus) ? spreadFraming.focusY : 0.50
+        let userFocusY = (spreadFraming.mode == .customFocus) ? spreadFraming.focusY : 0.50
+        let sourceSize = ctx.assets[frame.assetToken]?.cgPixelSize ?? CGSize(width: 1600, height: 1000)
+        let cropSpec = crossSpreadCropSpec(
+            role: .right(assetToken: frame.assetToken),
+            userFocusY: userFocusY,
+            sourcePixelSize: sourceSize,
+            slotAspect: Double(spreadRect.width / max(1.0, spreadRect.height))
+        )
         nodes.append(.photo(ArtboardPhotoNode(
             id: pid,
             role: .hero,
@@ -3471,8 +3566,8 @@ extension RealPhotoArtboardEngine {
             asset: frame.assetToken,
             mask: ArtboardPhotoMask(shape: .rect),
             cropIntent: .fill,
-            focus: ArtboardFocusPoint(x: 0.75, y: focusY),
-            zoom: 1.0,
+            focus: ArtboardFocusPoint(x: cropSpec.focusX, y: cropSpec.focusY),
+            zoom: cropSpec.zoom,
             grade: ctx.grade(for: frame.assetToken)
         )))
 

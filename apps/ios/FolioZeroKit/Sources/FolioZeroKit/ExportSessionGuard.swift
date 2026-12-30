@@ -20,9 +20,53 @@ public enum ExportSessionGuard {
     }
 }
 
+/// Exact artifact variant exported for a publish mode, strictly isolating per-page carousel saves
+/// from merged wide cross-spread chat shares so receipts and shareable files can never cross-contaminate.
+public enum ExportArtifactKind: String, Sendable, Equatable, Hashable {
+    case carouselSplitPages
+    case spreadMergedPlates
+    case singlePlate
+    case momentsGridTiles
+    case longFormPoster
+
+    public static func defaultKind(for mode: PublishMode) -> ExportArtifactKind {
+        resolve(publishMode: mode, deckShareMode: .carouselSplit)
+    }
+
+    public static func resolve(
+        publishMode: PublishMode,
+        deckShareMode: DeckShareLayoutMode
+    ) -> ExportArtifactKind {
+        switch publishMode {
+        case .xiaohongshuCarousel:
+            return deckShareMode == .spreadMerged ? .spreadMergedPlates : .carouselSplitPages
+        case .artboardPoster:
+            return .singlePlate
+        case .momentsGrid:
+            return .momentsGridTiles
+        case .longFormZine:
+            return .longFormPoster
+        }
+    }
+
+    public var deckShareLayoutMode: DeckShareLayoutMode {
+        self == .spreadMergedPlates ? .spreadMerged : .carouselSplit
+    }
+
+    public var unitLabel: String {
+        switch self {
+        case .carouselSplitPages: return "页画刊"
+        case .spreadMergedPlates: return "张整图"
+        case .singlePlate: return "张高清画报"
+        case .momentsGridTiles: return "张九宫格"
+        case .longFormPoster: return "张高清长图"
+        }
+    }
+}
+
 /// Cryptographic-style identity binding an export task / pending share bundle strictly to
-/// `(projectId, projectRevision, publishMode, adaptiveArchetype, paperThemeHash)` so a failed render
-/// on project B can NEVER expose or share stale files from project A.
+/// `(projectId, projectRevision, publishMode, adaptiveArchetype, paperThemeHash, artifactKind)` so a failed render
+/// on project B or a merged-spread share can NEVER cross-contaminate per-page save receipts or files.
 public struct ExportBindingKey: Sendable, Equatable, Hashable {
     public let projectId: String
     public let projectRevision: UInt64
@@ -30,6 +74,7 @@ public struct ExportBindingKey: Sendable, Equatable, Hashable {
     public let adaptiveArchetype: AdaptivePresentationArchetype
     public let paperThemeHash: String
     public let outputIdentity: String
+    public let artifactKind: ExportArtifactKind
 
     public init(
         projectId: String,
@@ -37,7 +82,8 @@ public struct ExportBindingKey: Sendable, Equatable, Hashable {
         publishMode: PublishMode,
         adaptiveArchetype: AdaptivePresentationArchetype,
         paperThemeHash: String,
-        outputIdentity: String = ""
+        outputIdentity: String = "",
+        artifactKind: ExportArtifactKind? = nil
     ) {
         self.projectId = projectId
         self.projectRevision = projectRevision
@@ -45,6 +91,7 @@ public struct ExportBindingKey: Sendable, Equatable, Hashable {
         self.adaptiveArchetype = adaptiveArchetype
         self.paperThemeHash = paperThemeHash
         self.outputIdentity = outputIdentity
+        self.artifactKind = artifactKind ?? ExportArtifactKind.defaultKind(for: publishMode)
     }
 }
 
@@ -77,8 +124,8 @@ public struct RenderedExportBundle: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Tracks the last genuinely confirmed Photos library save keyed by `(projectId, projectRevision, publishMode, archetype, paperThemeHash)`.
-/// Strictly separated from transient `pendingShareBundle` so failed renders on another project never cross-contaminate.
+/// Tracks the last genuinely confirmed Photos library save keyed by `(projectId, projectRevision, publishMode, archetype, paperThemeHash, artifactKind)`.
+/// Strictly separated from transient `pendingShareBundle` so failed renders or merged-spread shares never cross-contaminate.
 public struct SavedExportRecord: Sendable, Equatable {
     public let projectId: String
     public let projectRevision: UInt64
@@ -86,6 +133,8 @@ public struct SavedExportRecord: Sendable, Equatable {
     public let adaptiveArchetype: AdaptivePresentationArchetype
     public let paperThemeHash: String
     public let outputIdentity: String
+    public let artifactKind: ExportArtifactKind
+    public let unitLabel: String
     public let fileURLs: [URL]
     public let savedCount: Int
     public let savedAt: Date
@@ -97,20 +146,43 @@ public struct SavedExportRecord: Sendable, Equatable {
         adaptiveArchetype: AdaptivePresentationArchetype = .editorialZineDeck,
         paperThemeHash: String = AmbientPaperTheme.warmRicePaper.themeHash,
         outputIdentity: String = "",
+        artifactKind: ExportArtifactKind? = nil,
+        unitLabel: String? = nil,
         fileURLs: [URL],
         savedCount: Int,
         savedAt: Date = Date()
     ) {
+        let resolvedKind = artifactKind ?? ExportArtifactKind.defaultKind(for: publishMode)
         self.projectId = projectId
         self.projectRevision = projectRevision
         self.publishMode = publishMode
         self.adaptiveArchetype = adaptiveArchetype
         self.paperThemeHash = paperThemeHash
         self.outputIdentity = outputIdentity
+        self.artifactKind = resolvedKind
+        self.unitLabel = unitLabel ?? resolvedKind.unitLabel
         self.fileURLs = fileURLs
         self.savedCount = savedCount
         self.savedAt = savedAt
     }
+
+    public func matches(binding: ExportBindingKey) -> Bool {
+        projectId == binding.projectId
+            && projectRevision == binding.projectRevision
+            && publishMode == binding.publishMode
+            && adaptiveArchetype == binding.adaptiveArchetype
+            && paperThemeHash == binding.paperThemeHash
+            && artifactKind == binding.artifactKind
+            && (outputIdentity.isEmpty || binding.outputIdentity.isEmpty || outputIdentity == binding.outputIdentity)
+    }
+}
+
+/// Idempotency ledger state for PhotoKit library writes keyed by `ExportBindingKey`.
+public enum PhotosLibraryCommitState: Sendable, Equatable {
+    /// Already submitted to `PHPhotoLibrary.performChanges`; not yet failed (covers local cancel or 25s timeout window).
+    case submittedInFlight(fileURLs: [URL], expectedCount: Int, submittedAt: Date)
+    /// Confirmed written to Photos library (including late confirmations arriving after local cancel/timeout).
+    case confirmedSaved(SavedExportRecord)
 }
 
 /// Exact export / publish endpoint action so in-place retry re-runs the failed action verbatim.
@@ -127,12 +199,15 @@ public enum ExportActionKind: Sendable, Equatable {
     case printPDF
 }
 
-/// Separates "already saved to Photos library" from "temporary share files still exist on disk".
+/// Separates "already saved to Photos library" from "temporary share files still exist on disk"
+/// and guards in-flight PhotoKit submissions against accidental duplicate writes after cancel/timeout.
 public enum SaveExportDecision: Sendable, Equatable {
     /// Already saved and temporary files are still intact on disk -> show completion / share directly without writing Photos again.
     case alreadySavedWithFiles
     /// Already saved to Photos, but temp share files were cleaned up -> regenerate temp share files ONLY (zero extra Photos write).
     case alreadySavedRegenerateShareFilesOnly
+    /// PhotoKit write was already submitted for this exact binding (e.g. cancelled locally or timed out waiting) -> block silent duplicate write.
+    case alreadySubmittedPendingConfirmation
     /// Not yet saved for current output identity, or user explicitly tapped "再存一份" -> render and write to Photos.
     case writeToPhotos
 }
@@ -200,13 +275,17 @@ extension SurfaceStore {
     // MARK: - Anti-Cross-Contamination Export Session & Anti-Duplicate Save Tracking
 
     public var currentExportBindingKey: ExportBindingKey {
-        exportBindingKey(for: snapshot.publishMode)
+        exportBindingKey(for: snapshot.publishMode, deckShareMode: .carouselSplit)
     }
 
-    /// Single source of truth for constructing an export / save identity binding for any publish mode.
+    /// Single source of truth for constructing an export / save identity binding for any publish mode & artifact kind.
     /// Shared identically by `beginExportTask`, `validatedShareableFileURLs`, `markExportSavedToPhotos`,
-    /// and `hasAlreadySavedCurrentExport` so cover/closing pins, framing overrides, and style changes stay 100% consistent.
-    public func exportBindingKey(for mode: PublishMode) -> ExportBindingKey {
+    /// and `hasAlreadySavedCurrentExport` so cover/closing pins, framing overrides, style changes,
+    /// and split-vs-spread variants stay 100% isolated and consistent.
+    public func exportBindingKey(
+        for mode: PublishMode,
+        deckShareMode: DeckShareLayoutMode = .carouselSplit
+    ) -> ExportBindingKey {
         let dna = snapshot.computedStyleDNA()
         let draft = snapshot.resolvedArtboardDraft()
         let curatedSuffix = snapshot.curatedArtboardDocument.map { "|curated:\($0.id)" } ?? ""
@@ -235,8 +314,18 @@ extension SurfaceStore {
             publishMode: mode,
             adaptiveArchetype: dna.archetype,
             paperThemeHash: effectiveHash,
-            outputIdentity: identity
+            outputIdentity: identity,
+            artifactKind: ExportArtifactKind.resolve(publishMode: mode, deckShareMode: deckShareMode)
         )
+    }
+
+    public func exportBindingKey(for action: ExportActionKind) -> ExportBindingKey {
+        switch action {
+        case .directShare(let deckShareMode):
+            return exportBindingKey(for: snapshot.publishMode, deckShareMode: deckShareMode)
+        case .saveToPhotos, .printPDF, .revealVideo, .saveRevealVideoToPhotos:
+            return exportBindingKey(for: snapshot.publishMode, deckShareMode: .carouselSplit)
+        }
     }
 
     /// Single source of truth for reveal-video export cache binding, mixing `currentExportBindingKey`
@@ -256,7 +345,8 @@ extension SurfaceStore {
             publishMode: base.publishMode,
             adaptiveArchetype: base.adaptiveArchetype,
             paperThemeHash: "\(base.paperThemeHash)|reveal:\(configuration.optionsSignature)",
-            outputIdentity: videoIdentity
+            outputIdentity: videoIdentity,
+            artifactKind: base.artifactKind
         )
     }
 
@@ -266,9 +356,10 @@ extension SurfaceStore {
         action: ExportActionKind = .saveToPhotos(forceRepeatWrite: false)
     ) -> (taskID: UUID, binding: ExportBindingKey) {
         let taskID = UUID()
-        let binding = currentExportBindingKey
+        let binding = exportBindingKey(for: action)
         activeExportTaskID = taskID
         activeExportAction = action
+        isExportBusy = true
         lastFailedExportAction = nil
         pendingShareBundle = nil
         exportFailureMessage = nil
@@ -277,10 +368,19 @@ extension SurfaceStore {
         return (taskID, binding)
     }
 
-    /// Clears transient pending share bundle and error alerts on project/mode/revision switch.
+    /// Marks the active export task as no longer busy while preserving `activeExportTaskID`
+    /// so immediate completion acceptance or error recording for that exact task stays atomic.
+    public func markExportBusyFinished(forTaskID taskID: UUID) {
+        if activeExportTaskID == taskID || (activeExportTaskID == nil && activeGalleryQuickShareRequest == nil) {
+            isExportBusy = false
+        }
+    }
+
+    /// Clears transient pending share bundle, busy state, and error alerts on project/mode/revision/gallery switch.
     public func invalidateTransientExportState() {
         activeExportTaskID = nil
         activeExportAction = nil
+        isExportBusy = activeGalleryQuickShareRequest != nil
         lastFailedExportAction = nil
         pendingShareBundle = nil
         exportFailureMessage = nil
@@ -288,12 +388,17 @@ extension SurfaceStore {
         exportPermissionRestrictedMessage = nil
     }
 
-    /// Accepts a rendered export bundle ONLY when its taskID, full ExportBindingKey, and on-disk files all match.
+    /// Accepts a rendered export bundle ONLY when its taskID, full ExportBindingKey (including artifactKind), and on-disk files all match.
     @discardableResult
     public func acceptRenderedExportBundle(_ bundle: RenderedExportBundle, forTaskID taskID: UUID) -> Bool {
+        let expected = exportBindingKey(
+            for: bundle.binding.publishMode,
+            deckShareMode: bundle.binding.artifactKind.deckShareLayoutMode
+        )
         guard activeExportTaskID == taskID,
               bundle.id == taskID,
-              bundle.binding == currentExportBindingKey,
+              bundle.binding.publishMode == snapshot.publishMode,
+              bundle.binding == expected,
               !bundle.fileURLs.isEmpty,
               bundle.fileURLs.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) })
         else {
@@ -324,85 +429,178 @@ extension SurfaceStore {
         exportPermissionRestrictedMessage = restrictedMessage
     }
 
-    /// Double-checks binding ownership and on-disk file existence before returning files to UIActivityViewController.
-    public func validatedShareableFileURLs() -> [URL]? {
-        let current = currentExportBindingKey
+    /// Double-checks binding ownership (including `artifactKind`) and on-disk file existence before returning files to UIActivityViewController.
+    /// Strictly isolates per-page carousel files (`.carouselSplit`) from merged wide cross-spread plates (`.spreadMerged`).
+    public func validatedShareableFileURLs(
+        deckShareMode: DeckShareLayoutMode = .carouselSplit,
+        fileManager: FileManager = .default
+    ) -> [URL]? {
+        let expected = exportBindingKey(for: snapshot.publishMode, deckShareMode: deckShareMode)
         if let pending = pendingShareBundle,
-           pending.binding == current,
+           pending.binding == expected,
            !pending.fileURLs.isEmpty,
-           pending.fileURLs.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) })
+           pending.fileURLs.allSatisfy({ fileManager.fileExists(atPath: $0.path) })
         {
             return pending.fileURLs
         }
-        if let saved = lastSavedExport,
-           saved.projectId == current.projectId,
-           saved.projectRevision == current.projectRevision,
-           saved.publishMode == current.publishMode,
-           saved.adaptiveArchetype == current.adaptiveArchetype,
-           saved.paperThemeHash == current.paperThemeHash,
-           (saved.outputIdentity.isEmpty || saved.outputIdentity == current.outputIdentity),
+        if let saved = resolvedSavedExportRecord(for: expected),
            !saved.fileURLs.isEmpty,
-           saved.fileURLs.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) })
+           saved.fileURLs.allSatisfy({ fileManager.fileExists(atPath: $0.path) })
         {
             return saved.fileURLs
         }
         return nil
     }
 
+    /// Strictly returns the verified on-disk files from the confirmed Photos save for the current publish mode,
+    /// NEVER mixing in a separate `.spreadMerged` direct-share bundle.
+    public func validatedSavedPhotosShareFileURLs(fileManager: FileManager = .default) -> [URL]? {
+        let expected = exportBindingKey(for: snapshot.publishMode, deckShareMode: .carouselSplit)
+        guard let saved = resolvedSavedExportRecord(for: expected),
+              !saved.fileURLs.isEmpty,
+              saved.fileURLs.allSatisfy({ fileManager.fileExists(atPath: $0.path) })
+        else {
+            return nil
+        }
+        return saved.fileURLs
+    }
+
+    /// Returns the authoritative `SavedExportRecord` for a binding (checking both `lastSavedExport` and the commit ledger).
+    public func resolvedSavedExportRecord(for binding: ExportBindingKey) -> SavedExportRecord? {
+        if let record = lastSavedExport, record.matches(binding: binding) {
+            return record
+        }
+        if case .confirmedSaved(let record) = photosCommitStateByBinding[binding],
+           record.matches(binding: binding)
+        {
+            return record
+        }
+        return nil
+    }
+
+    /// Records that a PhotoKit `performChanges` write was submitted for `binding`.
+    /// Persists across local cancellation and timeout so retries never silently duplicate-write Photos.
+    public func recordPhotoLibraryCommitStarted(
+        binding: ExportBindingKey,
+        fileURLs: [URL],
+        expectedCount: Int,
+        submittedAt: Date = Date()
+    ) {
+        if case .confirmedSaved = photosCommitStateByBinding[binding] {
+            return
+        }
+        photosCommitStateByBinding[binding] = .submittedInFlight(
+            fileURLs: fileURLs,
+            expectedCount: max(1, expectedCount),
+            submittedAt: submittedAt
+        )
+    }
+
+    /// Records the genuine PhotoKit completion outcome (even if the user cancelled locally or a 25s timeout fired earlier).
+    /// - `succeeded == true`: promotes idempotency ledger to `.confirmedSaved` and syncs `lastSavedExport` when still on the same binding.
+    /// - `succeeded == false`: clears only `.submittedInFlight` so genuinely failed writes remain retryable.
+    public func recordPhotoLibraryCommitSettled(
+        binding: ExportBindingKey,
+        fileURLs: [URL],
+        savedCount: Int?,
+        succeeded: Bool,
+        fileManager: FileManager = .default
+    ) {
+        if succeeded {
+            let count = max(1, savedCount ?? fileURLs.count)
+            let record = SavedExportRecord(
+                projectId: binding.projectId,
+                projectRevision: binding.projectRevision,
+                publishMode: binding.publishMode,
+                adaptiveArchetype: binding.adaptiveArchetype,
+                paperThemeHash: binding.paperThemeHash,
+                outputIdentity: binding.outputIdentity,
+                artifactKind: binding.artifactKind,
+                unitLabel: binding.artifactKind.unitLabel,
+                fileURLs: fileURLs,
+                savedCount: count
+            )
+            photosCommitStateByBinding[binding] = .confirmedSaved(record)
+            let liveBinding = exportBindingKey(
+                for: snapshot.publishMode,
+                deckShareMode: binding.artifactKind.deckShareLayoutMode
+            )
+            if binding == liveBinding {
+                lastFailedExportAction = nil
+                if !fileURLs.isEmpty, fileURLs.allSatisfy({ fileManager.fileExists(atPath: $0.path) }) {
+                    lastSavedExport = record
+                } else if lastSavedExport == nil || !(lastSavedExport?.matches(binding: binding) ?? false) {
+                    lastSavedExport = record
+                }
+            }
+        } else {
+            if case .submittedInFlight = photosCommitStateByBinding[binding] {
+                photosCommitStateByBinding.removeValue(forKey: binding)
+            }
+        }
+    }
+
+    public func hasInFlightPhotoLibraryCommit(for mode: PublishMode? = nil) -> Bool {
+        let targetMode = mode ?? snapshot.publishMode
+        let targetBinding = exportBindingKey(for: targetMode, deckShareMode: .carouselSplit)
+        if case .submittedInFlight = photosCommitStateByBinding[targetBinding] {
+            return true
+        }
+        return false
+    }
+
     public func hasAlreadySavedCurrentExport(for mode: PublishMode? = nil) -> Bool {
         let targetMode = mode ?? snapshot.publishMode
-        guard let record = lastSavedExport else { return false }
-        let targetBinding = exportBindingKey(for: targetMode)
-        return record.projectId == targetBinding.projectId
-            && record.projectRevision == targetBinding.projectRevision
-            && record.publishMode == targetBinding.publishMode
-            && record.adaptiveArchetype == targetBinding.adaptiveArchetype
-            && record.paperThemeHash == targetBinding.paperThemeHash
-            && (record.outputIdentity.isEmpty || record.outputIdentity == targetBinding.outputIdentity)
+        let targetBinding = exportBindingKey(for: targetMode, deckShareMode: .carouselSplit)
+        return resolvedSavedExportRecord(for: targetBinding) != nil
     }
 
     /// Evaluates whether tapping Save should reuse existing files, regenerate temp share files ONLY
-    /// (never double-writing Photos), or execute a genuine Photos write.
+    /// (never double-writing Photos), block an already-submitted in-flight PhotoKit write, or execute a genuine Photos write.
     public func saveExportDecision(forceRepeatWrite: Bool, for mode: PublishMode? = nil) -> SaveExportDecision {
         if forceRepeatWrite {
             return .writeToPhotos
         }
-        guard hasAlreadySavedCurrentExport(for: mode) else {
-            return .writeToPhotos
-        }
         let targetMode = mode ?? snapshot.publishMode
-        if targetMode == snapshot.publishMode, let urls = validatedShareableFileURLs(), !urls.isEmpty {
-            return .alreadySavedWithFiles
+        if hasAlreadySavedCurrentExport(for: targetMode) {
+            if targetMode == snapshot.publishMode,
+               let urls = validatedSavedPhotosShareFileURLs(),
+               !urls.isEmpty
+            {
+                return .alreadySavedWithFiles
+            }
+            return .alreadySavedRegenerateShareFilesOnly
         }
-        return .alreadySavedRegenerateShareFilesOnly
+        if hasInFlightPhotoLibraryCommit(for: targetMode) {
+            return .alreadySubmittedPendingConfirmation
+        }
+        return .writeToPhotos
     }
 
     /// Refreshes temporary share file URLs on the matching `SavedExportRecord` without incrementing Photos writes.
     public func refreshSavedExportTemporaryFiles(_ fileURLs: [URL], expectedBinding: ExportBindingKey) {
-        guard let existing = lastSavedExport,
-              existing.projectId == expectedBinding.projectId,
-              existing.projectRevision == expectedBinding.projectRevision,
-              existing.publishMode == expectedBinding.publishMode,
-              existing.adaptiveArchetype == expectedBinding.adaptiveArchetype,
-              existing.paperThemeHash == expectedBinding.paperThemeHash,
-              (existing.outputIdentity.isEmpty || existing.outputIdentity == expectedBinding.outputIdentity),
+        guard let existing = resolvedSavedExportRecord(for: expectedBinding),
               !fileURLs.isEmpty,
               fileURLs.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) })
         else {
             return
         }
         lastFailedExportAction = nil
-        lastSavedExport = SavedExportRecord(
+        let refreshed = SavedExportRecord(
             projectId: existing.projectId,
             projectRevision: existing.projectRevision,
             publishMode: existing.publishMode,
             adaptiveArchetype: existing.adaptiveArchetype,
             paperThemeHash: existing.paperThemeHash,
             outputIdentity: expectedBinding.outputIdentity,
+            artifactKind: existing.artifactKind,
+            unitLabel: existing.unitLabel,
             fileURLs: fileURLs,
             savedCount: existing.savedCount,
             savedAt: existing.savedAt
         )
+        lastSavedExport = refreshed
+        photosCommitStateByBinding[expectedBinding] = .confirmedSaved(refreshed)
     }
 
     // MARK: - Gallery Wall Quick-Share Guard (Independent Request ID, Zero Active-Project Switch)
@@ -422,11 +620,13 @@ extension SurfaceStore {
             expectedOutputIdentity: identity
         )
         activeGalleryQuickShareRequest = request
+        isExportBusy = true
         return (request, snap)
     }
 
     public func cancelGalleryQuickShare() {
         activeGalleryQuickShareRequest = nil
+        isExportBusy = activeExportTaskID != nil
     }
 
     /// Verifies that the quick-share completion still matches the active request ID, user is still on Gallery Wall,
@@ -451,6 +651,7 @@ extension SurfaceStore {
             return false
         }
         activeGalleryQuickShareRequest = nil
+        isExportBusy = activeExportTaskID != nil
         return true
     }
 
@@ -460,7 +661,7 @@ extension SurfaceStore {
         count: Int,
         expectedBinding: ExportBindingKey? = nil
     ) {
-        let targetBinding = exportBindingKey(for: mode)
+        let targetBinding = exportBindingKey(for: mode, deckShareMode: .carouselSplit)
         if let expectedBinding, expectedBinding != targetBinding {
             return
         }
@@ -470,20 +671,25 @@ extension SurfaceStore {
             return
         }
         lastFailedExportAction = nil
-        lastSavedExport = SavedExportRecord(
+        let record = SavedExportRecord(
             projectId: targetBinding.projectId,
             projectRevision: targetBinding.projectRevision,
             publishMode: targetBinding.publishMode,
             adaptiveArchetype: targetBinding.adaptiveArchetype,
             paperThemeHash: targetBinding.paperThemeHash,
             outputIdentity: targetBinding.outputIdentity,
+            artifactKind: targetBinding.artifactKind,
+            unitLabel: targetBinding.artifactKind.unitLabel,
             fileURLs: fileURLs,
             savedCount: count
         )
+        lastSavedExport = record
+        photosCommitStateByBinding[targetBinding] = .confirmedSaved(record)
     }
 
     public func clearSavedExportRecord() {
         lastSavedExport = nil
+        photosCommitStateByBinding.removeAll()
     }
 
 

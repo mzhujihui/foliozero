@@ -44,6 +44,7 @@ public struct FolioZeroRootView: View {
     @State var selectedPhotoItems: [PhotosPickerItem] = []
     @State var photoLoadTask: Task<Void, Never>?
     @State var recommendationImportTask: Task<Void, Never>?
+    @State var unsealResetNonce: UInt64 = 0
     @State var importReturnGuardUntil: Date = .distantPast
 
     // In-place selection, compare-original, live 0ms GPU film blend, and Layer 2 fine-tune
@@ -371,6 +372,9 @@ public struct FolioZeroRootView: View {
         } else {
             frozenGalleryOrderDuringReturn = nil
         }
+        // Atomically cancel any in-flight export or relayout and clear busy/rail state before leaving stage.
+        cancelOngoingExport(showToast: false)
+        cancelOngoingRelayout(showBanner: false)
         resetStageTransientState()
         store.openGalleryWall()
         if shouldFreeze {
@@ -490,8 +494,11 @@ public struct FolioZeroRootView: View {
                             sampleZoomNamespace: sampleZoomNamespace,
                             lastOpenedProjectId: lastOpenedGalleryProjectId,
                             frozenOrderDuringReturn: frozenGalleryOrderDuringReturn,
+                            unsealResetNonce: unsealResetNonce,
                             onOpenProject: { projectId in
                                 guard !isImportInProgress else { return }
+                                cancelOngoingExport(showToast: false)
+                                cancelOngoingRelayout(showBanner: false)
                                 lastOpenedGalleryProjectId = projectId
                                 galleryOrderSnapshotBeforeOpen = store.projectSummaries
                                 frozenGalleryOrderDuringReturn = nil
@@ -553,6 +560,8 @@ public struct FolioZeroRootView: View {
                             },
                             onOpenDemoShowcase: {
                                 guard !isImportInProgress else { return }
+                                cancelOngoingExport(showToast: false)
+                                cancelOngoingRelayout(showBanner: false)
                                 lastOpenedGalleryProjectId = nil
                                 galleryOrderSnapshotBeforeOpen = nil
                                 isShowingContactSheet = false
@@ -688,6 +697,15 @@ public struct FolioZeroRootView: View {
             deckStageCache.invalidateForFontUpdate()
             activeMultiPageTotal = nil
             deckFlipEntryState = .hidden
+        }
+        .onChange(of: store.isExportBusy) { _, busy in
+            if !busy && store.activeExportTaskID == nil && store.activeGalleryQuickShareRequest == nil && isSavingExport {
+                activeExportTask?.cancel()
+                activeExportTask = nil
+                isSavingExport = false
+                resetExportProgressRailState()
+                shouldAutoShareAfterSave = false
+            }
         }
         .onChange(of: store.currentProjectRevision) { _, _ in
             cancelOngoingExport(showToast: false)

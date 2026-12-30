@@ -72,8 +72,6 @@ public struct FolioExportPanelPresentation: Equatable, Sendable {
     public let showsFailureFallback: Bool
     public let showsReadOnlyDemoCTA: Bool
     public let showsInlineSavedReceipt: Bool
-    /// Always true for normal user sessions (even after saving to Photos!), ensuring Reveal Video / Spread / Per-Page / A5 PDF never vanish.
-    public let showsAllExportEndpoints: Bool
 
     public static func resolve(
         hasFailure: Bool,
@@ -85,23 +83,20 @@ public struct FolioExportPanelPresentation: Equatable, Sendable {
             return FolioExportPanelPresentation(
                 showsFailureFallback: true,
                 showsReadOnlyDemoCTA: false,
-                showsInlineSavedReceipt: false,
-                showsAllExportEndpoints: false
+                showsInlineSavedReceipt: false
             )
         }
         if isReadOnlyDemo {
             return FolioExportPanelPresentation(
                 showsFailureFallback: false,
                 showsReadOnlyDemoCTA: true,
-                showsInlineSavedReceipt: false,
-                showsAllExportEndpoints: false
+                showsInlineSavedReceipt: false
             )
         }
         return FolioExportPanelPresentation(
             showsFailureFallback: false,
             showsReadOnlyDemoCTA: false,
-            showsInlineSavedReceipt: showExportFeedback && hasSavedCurrentExport,
-            showsAllExportEndpoints: true
+            showsInlineSavedReceipt: showExportFeedback && hasSavedCurrentExport
         )
     }
 
@@ -110,6 +105,29 @@ public struct FolioExportPanelPresentation: Equatable, Sendable {
         delayElapsed: Bool
     ) -> Bool {
         isSavingExport && delayElapsed
+    }
+}
+
+/// Strictly bound receipt view-model for the inline emerald "Saved to Photos" banner.
+/// Reads ONLY from the confirmed `SavedExportRecord` matching the save binding (never from a transient
+/// `.spreadMerged` direct-share bundle), preventing count and file cross-contamination.
+public struct FolioExportSavedReceiptPresentation: Equatable, Sendable {
+    public let savedCount: Int
+    public let unitLabel: String
+    public let fileURLs: [URL]
+
+    public static func resolve(
+        savedRecord: SavedExportRecord?,
+        expectedSaveBinding: ExportBindingKey
+    ) -> FolioExportSavedReceiptPresentation? {
+        guard let savedRecord, savedRecord.matches(binding: expectedSaveBinding) else {
+            return nil
+        }
+        return FolioExportSavedReceiptPresentation(
+            savedCount: savedRecord.savedCount,
+            unitLabel: savedRecord.unitLabel,
+            fileURLs: savedRecord.fileURLs
+        )
     }
 }
 
@@ -234,6 +252,7 @@ public struct FolioDialRail: View {
     public let onTriggerRepeatSave: () -> Void
     public let onRetryExport: () -> Void
     public let onOpenShareSheet: () -> Void
+    public let onOpenSavedReceiptShareSheet: (() -> Void)?
     public let onCopyCaption: () -> Void
     public let onEditPostCaption: (() -> Void)?
     public let onSelectCopyStyle: (MomentsCopyStyle) -> Void
@@ -307,6 +326,7 @@ public struct FolioDialRail: View {
         onTriggerRepeatSave: @escaping () -> Void,
         onRetryExport: @escaping () -> Void = {},
         onOpenShareSheet: @escaping () -> Void,
+        onOpenSavedReceiptShareSheet: (() -> Void)? = nil,
         onCopyCaption: @escaping () -> Void,
         onEditPostCaption: (() -> Void)? = nil,
         onSelectCopyStyle: @escaping (MomentsCopyStyle) -> Void,
@@ -357,6 +377,7 @@ public struct FolioDialRail: View {
         self.onTriggerRepeatSave = onTriggerRepeatSave
         self.onRetryExport = onRetryExport
         self.onOpenShareSheet = onOpenShareSheet
+        self.onOpenSavedReceiptShareSheet = onOpenSavedReceiptShareSheet
         self.onCopyCaption = onCopyCaption
         self.onEditPostCaption = onEditPostCaption
         self.onSelectCopyStyle = onSelectCopyStyle
@@ -1644,12 +1665,22 @@ public struct FolioDialRail: View {
         let hasFailure = store.exportPermissionDenied
             || store.exportPermissionRestrictedMessage != nil
             || store.exportFailureMessage != nil
-        let bundle = (store.pendingShareBundle?.binding == store.currentExportBindingKey) ? store.pendingShareBundle : nil
-        let savedRecord = hasSavedCurrentExport ? store.lastSavedExport : nil
+        let saveBinding = store.exportBindingKey(for: store.snapshot.publishMode, deckShareMode: .carouselSplit)
+        let savedRecord = store.resolvedSavedExportRecord(for: saveBinding)
+        let savedReceipt = FolioExportSavedReceiptPresentation.resolve(
+            savedRecord: savedRecord,
+            expectedSaveBinding: saveBinding
+        )
+        let failedDeckShareMode: DeckShareLayoutMode = {
+            if case .directShare(let mode) = store.lastFailedExportAction {
+                return mode
+            }
+            return .carouselSplit
+        }()
         let exportPresentation = FolioExportPanelPresentation.resolve(
             hasFailure: hasFailure,
             showExportFeedback: showExportFeedback,
-            hasSavedCurrentExport: hasSavedCurrentExport,
+            hasSavedCurrentExport: hasSavedCurrentExport && savedReceipt != nil,
             isReadOnlyDemo: store.isReadOnlyDemoSession
         )
 
@@ -1696,7 +1727,9 @@ public struct FolioDialRail: View {
                         .disabled(isSavingExport)
                         .accessibilityIdentifier("dial_export_retry_button")
 
-                        if let verified = store.validatedShareableFileURLs(), !verified.isEmpty {
+                        if let verified = store.validatedShareableFileURLs(deckShareMode: failedDeckShareMode),
+                           !verified.isEmpty
+                        {
                             Button {
                                 onOpenShareSheet()
                             } label: {
@@ -1751,21 +1784,24 @@ public struct FolioDialRail: View {
                 // above the endpoints and NEVER collapses or hides the 5.8s Reveal Video / Spread / Per-Page / A5 PDF buttons!
                 VStack(alignment: .leading, spacing: 8) {
                     if exportPresentation.showsInlineSavedReceipt,
-                       let savedCount = bundle?.itemCount ?? savedRecord?.savedCount
+                       let receipt = savedReceipt
                     {
-                        let unit = bundle?.unitLabel ?? exportUnitLabel
                         HStack(spacing: 8) {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(palette.emeraldText)
-                            Text("已存 \(savedCount) \(unit)到相册")
+                            Text("已存 \(receipt.savedCount) \(receipt.unitLabel)到相册")
                                 .font(FolioType.labelSemibold)
                                 .monospacedDigit()
                                 .foregroundStyle(palette.emeraldText)
                                 .lineLimit(1)
                             Spacer(minLength: 4)
                             Button("分享") {
-                                onOpenShareSheet()
+                                if let shareSaved = onOpenSavedReceiptShareSheet {
+                                    shareSaved()
+                                } else {
+                                    onOpenShareSheet()
+                                }
                             }
                             .font(FolioType.micro)
                             .foregroundStyle(palette.emeraldText)

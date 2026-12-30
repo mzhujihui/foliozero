@@ -279,10 +279,12 @@ public struct EditorialCarouselView: View {
     @State private var packCoverThumbsSig: String?
     // P0-3: Zero-latency GPU alpha-blend pair for active multi-page deck slide while dragging film VernierRuler
     @State private var deckFilmBlendKey: String? = nil
+    @State private var deckFilmBlendInFlightKey: String? = nil
     @State private var deckFilmBlendZeroImage: UIImage? = nil
     @State private var deckFilmBlendFullImage: UIImage? = nil
     @State private var deckFilmBlendTask: Task<Void, Never>? = nil
     @State private var deckFilmBlendHoldIntensity: Double? = nil
+    @State private var deckFilmBlendHoldResetTask: Task<Void, Never>? = nil
     // P1-3: Immediate breathing copper border feedback on Contact Sheet cover when pinning hero
     @State private var isHeroPinReorderingFeedback: Bool = false
     @State private var heroPinBreathingHigh: Bool = false
@@ -668,7 +670,12 @@ public struct EditorialCarouselView: View {
         let pageIdx = min(max(0, activeSlideIndex ?? 0), max(0, curatedDeckOutputs.count - 1))
         guard curatedDeckOutputs.indices.contains(pageIdx) else { return }
         let anchorKey = deckFilmBlendAnchorKey(forPageIndex: pageIdx)
-        guard deckFilmBlendKey != anchorKey || deckFilmBlendZeroImage == nil || deckFilmBlendFullImage == nil else {
+        guard FilmBlendRenderCoordinatorPolicy.shouldStartNewBlendTask(
+            anchorKey: anchorKey,
+            readyKey: deckFilmBlendKey,
+            hasReadyImages: deckFilmBlendZeroImage != nil && deckFilmBlendFullImage != nil,
+            inFlightKey: deckFilmBlendInFlightKey
+        ) else {
             return
         }
 
@@ -677,7 +684,15 @@ public struct EditorialCarouselView: View {
         let resolvedLUT = store.resolvedEffectiveFilmSetting().filmLUT
 
         deckFilmBlendTask?.cancel()
+        deckFilmBlendInFlightKey = anchorKey
         deckFilmBlendTask = Task.detached(priority: .userInitiated) {
+            defer {
+                Task { @MainActor in
+                    if self.deckFilmBlendInFlightKey == anchorKey {
+                        self.deckFilmBlendInFlightKey = nil
+                    }
+                }
+            }
             func renderWithIntensity(_ intensity: Double) -> CGImage? {
                 var snap = baseSnap
                 var d = snap.resolvedArtboardDraft()
@@ -768,6 +783,12 @@ public struct EditorialCarouselView: View {
             deckStageCache.buffer.cancelInFlightKeepingCommitted()
             activeFlipSnapshot = nil
             publishFlipEntryState()
+            return
+        }
+        // Pure GPU dual-base alpha blend while scrubbing VernierRuler; defer full-deck re-render until drag release!
+        if FilmBlendRenderCoordinatorPolicy.shouldDeferUnderlyingDeckRender(
+            liveFilmBlendIntensity: liveFilmBlendIntensity
+        ) {
             return
         }
         let sig = curatedDeckSignature
@@ -1308,6 +1329,8 @@ public struct EditorialCarouselView: View {
             artboardCoverTask?.cancel()
             legacyVerifyTask?.cancel()
             deckFilmBlendTask?.cancel()
+            deckFilmBlendInFlightKey = nil
+            deckFilmBlendHoldResetTask?.cancel()
             heroPinFallbackResetTask?.cancel()
         }
         .onChange(of: isFilmDialActive) { _, active in
@@ -1315,17 +1338,23 @@ public struct EditorialCarouselView: View {
                 prepareActiveDeckPageFilmBlendIfNeeded()
             } else {
                 deckFilmBlendTask?.cancel()
+                deckFilmBlendInFlightKey = nil
+                deckFilmBlendHoldResetTask?.cancel()
                 deckFilmBlendHoldIntensity = nil
             }
         }
         .onChange(of: liveFilmBlendIntensity) { oldVal, newVal in
             if let newVal {
+                deckFilmBlendHoldResetTask?.cancel()
                 deckFilmBlendHoldIntensity = newVal
                 prepareActiveDeckPageFilmBlendIfNeeded()
             } else if let oldVal {
                 deckFilmBlendHoldIntensity = oldVal
-                Task { @MainActor in
+                refreshCuratedDeckIfNeeded()
+                deckFilmBlendHoldResetTask?.cancel()
+                deckFilmBlendHoldResetTask = Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 480_000_000)
+                    guard !Task.isCancelled else { return }
                     if self.liveFilmBlendIntensity == nil {
                         self.deckFilmBlendHoldIntensity = nil
                     }
@@ -2547,7 +2576,7 @@ public struct EditorialCarouselView: View {
                         viewRect: viewRect,
                         framingOverride: framingOverride,
                         autoFocusCenter: autoCenter,
-                        isCrossSpreadHalf: isCrossSpreadPage,
+                        crossSpreadRole: output.crossSpreadRole,
                         palette: palette,
                         onCommitFocus: { fx, fy in
                             let willExitSpread = isCrossSpreadPage && abs(fx - 0.5) > RealPhotoArtboardEngine.crossSpreadHorizontalFocusTolerance

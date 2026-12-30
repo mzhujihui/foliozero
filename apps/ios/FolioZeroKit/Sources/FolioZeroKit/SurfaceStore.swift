@@ -111,7 +111,11 @@ public final class SurfaceStore: ObservableObject {
     @Published public internal(set) var corruptedArchiveError: String?
     @Published public internal(set) var corruptedArchiveURL: URL?
     @Published public internal(set) var lastSavedExport: SavedExportRecord?
+    /// Tracks PhotoKit commit idempotency keyed by ExportBindingKey so cancellation or timeout after submission
+    /// can never silently double-write Photos unless the user explicitly triggers "再存一份".
+    public internal(set) var photosCommitStateByBinding: [ExportBindingKey: PhotosLibraryCommitState] = [:]
     // Batch 0 Anti-Cross-Contamination Export Session State (strictly separated from lastSavedExport)
+    @Published public internal(set) var isExportBusy: Bool = false
     @Published public internal(set) var activeExportTaskID: UUID?
     @Published public internal(set) var activeExportAction: ExportActionKind?
     @Published public internal(set) var lastFailedExportAction: ExportActionKind?

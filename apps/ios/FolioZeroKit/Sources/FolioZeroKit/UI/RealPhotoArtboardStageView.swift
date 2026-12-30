@@ -83,10 +83,12 @@ public struct RealPhotoArtboardStageView: View {
 
     // P0-3: Zero-latency GPU alpha-blend pair (0% raw plate + 100% film plate) while scrubbing film concentration
     @State private var filmBlendPairKey: String?
+    @State private var filmBlendInFlightKey: String?
     @State private var filmBlendZeroImage: UIImage?
     @State private var filmBlendFullImage: UIImage?
     @State private var filmBlendTask: Task<Void, Never>?
     @State private var filmBlendHoldIntensity: Double?
+    @State private var filmBlendHoldResetTask: Task<Void, Never>?
 
     // Micro-interactions: Long-press original X-Ray, face-avoidance halo, hero pin pulse
     @State private var isPeekingOriginal: Bool = false
@@ -397,24 +399,31 @@ public struct RealPhotoArtboardStageView: View {
             packRenderTask?.cancel()
             singleRenderTask?.cancel()
             filmBlendTask?.cancel()
+            filmBlendInFlightKey = nil
+            filmBlendHoldResetTask?.cancel()
         }
         .onChange(of: isFilmDialActive) { _, active in
             if active {
                 prepareFilmBlendPairIfNeeded()
             } else {
                 filmBlendTask?.cancel()
+                filmBlendInFlightKey = nil
+                filmBlendHoldResetTask?.cancel()
                 filmBlendHoldIntensity = nil
             }
         }
         .onChange(of: liveFilmBlendIntensity) { oldVal, newVal in
             if let newVal {
+                filmBlendHoldResetTask?.cancel()
                 filmBlendHoldIntensity = newVal
                 prepareFilmBlendPairIfNeeded()
             } else if let oldVal {
                 // Hold the last GPU blend ratio briefly until exact re-render lands so release has 0 flicker.
                 filmBlendHoldIntensity = oldVal
-                Task { @MainActor in
+                filmBlendHoldResetTask?.cancel()
+                filmBlendHoldResetTask = Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 420_000_000)
+                    guard !Task.isCancelled else { return }
                     if self.liveFilmBlendIntensity == nil {
                         self.filmBlendHoldIntensity = nil
                     }
@@ -975,7 +984,7 @@ public struct RealPhotoArtboardStageView: View {
                     viewRect: viewRect,
                     framingOverride: framingOverride,
                     autoFocusCenter: autoCenter,
-                    isCrossSpreadHalf: false,
+                    crossSpreadRole: nil,
                     palette: palette,
                     onCommitFocus: { fx, fy in
                         store.setPhotoFraming(.customFocus(x: fx, y: fy), forAssetToken: sel)
@@ -1468,7 +1477,12 @@ public struct RealPhotoArtboardStageView: View {
 
     private func prepareFilmBlendPairIfNeeded() {
         let anchorKey = filmBlendAnchorSignature
-        guard filmBlendPairKey != anchorKey || filmBlendZeroImage == nil || filmBlendFullImage == nil else {
+        guard FilmBlendRenderCoordinatorPolicy.shouldStartNewBlendTask(
+            anchorKey: anchorKey,
+            readyKey: filmBlendPairKey,
+            hasReadyImages: filmBlendZeroImage != nil && filmBlendFullImage != nil,
+            inFlightKey: filmBlendInFlightKey
+        ) else {
             return
         }
         let baseSnap = store.snapshot
@@ -1476,7 +1490,15 @@ public struct RealPhotoArtboardStageView: View {
         let isFlagship = isFlagshipPackMode
 
         filmBlendTask?.cancel()
+        filmBlendInFlightKey = anchorKey
         filmBlendTask = Task.detached(priority: .userInitiated) {
+            defer {
+                Task { @MainActor in
+                    if self.filmBlendInFlightKey == anchorKey {
+                        self.filmBlendInFlightKey = nil
+                    }
+                }
+            }
             func makeSnapshot(intensity: Double) -> FolioSnapshot {
                 var snap = baseSnap
                 var d = snap.resolvedArtboardDraft()
@@ -1612,7 +1634,7 @@ public struct RealPhotoArtboardStageView: View {
 /// - Strictly single-finger drag (zero pinch-zoom gestures to avoid conflicting with Contact Sheet pinch-out)
 /// - Uses graded proxy image during drag (never flashes raw ungraded original)
 /// - Commits focus ONCE on drag end; system interruption / scene background discards temporary drag without mutating store
-/// - For cross-spread halves, keeps horizontal x = 0.5 during vertical-only adjustments so face-safe center offset never accidentally splits the spread
+/// - For cross-spread halves, previews the EXACT left or right half (`CrossSpreadPageRole`) with live vertical pan tracking 1:1 to persisted render
 struct ArtboardInFrameFocusOverlay: View {
     let assetToken: String
     let assetMeta: ArtboardAssetMeta
@@ -1621,7 +1643,7 @@ struct ArtboardInFrameFocusOverlay: View {
     let viewRect: CGRect
     let framingOverride: ArtboardPhotoFramingOverride
     let autoFocusCenter: CGPoint
-    let isCrossSpreadHalf: Bool
+    let crossSpreadRole: CrossSpreadPageRole?
     let palette: DarkroomPalette
     let onCommitFocus: (Double, Double) -> Void
 
@@ -1635,12 +1657,16 @@ struct ArtboardInFrameFocusOverlay: View {
     @State private var didTriggerSplitWarningHaptic: Bool = false
     @State private var cornerBreathScale: CGFloat = 1.04
 
+    private var isCrossSpreadHalf: Bool {
+        crossSpreadRole != nil
+    }
+
     private var baseFocus: CGPoint {
         switch framingOverride.mode {
         case .customFocus:
             return CGPoint(x: framingOverride.focusX, y: framingOverride.focusY)
         case .auto, .fitWhole:
-            return isCrossSpreadHalf ? CGPoint(x: 0.5, y: autoFocusCenter.y) : autoFocusCenter
+            return isCrossSpreadHalf ? CGPoint(x: 0.5, y: 0.5) : autoFocusCenter
         }
     }
 
@@ -1662,41 +1688,66 @@ struct ArtboardInFrameFocusOverlay: View {
         let imgAR = imgW / imgH
         let slotAR = max(0.05, viewRect.width / max(1.0, viewRect.height))
 
-        // Compute cover dimensions inside `viewRect` so live drag maps 1:1 to `computeCropRect`
-        let coverW: CGFloat = (imgAR > slotAR) ? (viewRect.height * imgAR) : viewRect.width
-        let coverH: CGFloat = (imgAR > slotAR) ? viewRect.height : (viewRect.width / max(0.05, imgAR))
-        let maxPanX = max(0, coverW - viewRect.width)
-        let maxPanY = max(0, coverH - viewRect.height)
-
         let focus = displayedFocus
         let isExceedingCrossSpreadSplit = isCrossSpreadHalf
             && liveFocus != nil
             && abs(focus.x - 0.5) > RealPhotoArtboardEngine.crossSpreadHorizontalFocusTolerance
-        // P1-3: Cross-spread halves track vertical focus live while locking x=0.5 (with soft rubber-band horizontal resistance if splitting)
-        let effectiveRenderFocusX: CGFloat = {
-            if isCrossSpreadHalf {
-                let dx = focus.x - 0.5
-                return 0.5 + dx * 0.35
+
+        let previewLayout: (drawW: CGFloat, drawH: CGFloat, offsetX: CGFloat, offsetY: CGFloat, maxPanX: CGFloat, maxPanY: CGFloat) = {
+            if let role = crossSpreadRole {
+                let splitDrift = Double(focus.x - 0.5) * 0.35
+                let spec = RealPhotoArtboardEngine.crossSpreadCropSpec(
+                    role: role,
+                    userFocusY: Double(focus.y),
+                    sourcePixelSize: assetMeta.cgPixelSize,
+                    slotAspect: Double(slotAR),
+                    horizontalSplitDrift: splitDrift
+                )
+                let crop = spec.cropRect
+                let scale = viewRect.width / max(1.0, crop.width)
+                let drawW = imgW * scale
+                let drawH = imgH * scale
+                let offsetX = (imgW * 0.5 - crop.midX) * scale
+                let offsetY = (imgH * 0.5 - crop.midY) * scale
+                return (
+                    drawW: drawW,
+                    drawH: drawH,
+                    offsetX: offsetX,
+                    offsetY: offsetY,
+                    maxPanX: max(0, drawW - viewRect.width),
+                    maxPanY: max(0, drawH - viewRect.height)
+                )
+            } else {
+                // Single-frame cover dimensions inside `viewRect` mapping 1:1 to `computeCropRect`
+                let coverW: CGFloat = (imgAR > slotAR) ? (viewRect.height * imgAR) : viewRect.width
+                let coverH: CGFloat = (imgAR > slotAR) ? viewRect.height : (viewRect.width / max(0.05, imgAR))
+                let maxPanX = max(0, coverW - viewRect.width)
+                let maxPanY = max(0, coverH - viewRect.height)
+                let cropW = (imgAR > slotAR) ? (imgH * slotAR) : imgW
+                let cropH = (imgAR > slotAR) ? imgH : (imgW / max(0.05, slotAR))
+                let cx = min(max(focus.x * imgW - cropW * 0.5, 0), max(0, imgW - cropW))
+                let cy = min(max(focus.y * imgH - cropH * 0.5, 0), max(0, imgH - cropH))
+                let fracX = (imgW - cropW) > 0.5 ? (cx / (imgW - cropW)) : 0.5
+                let fracY = (imgH - cropH) > 0.5 ? (cy / (imgH - cropH)) : 0.5
+                return (
+                    drawW: coverW,
+                    drawH: coverH,
+                    offsetX: (0.5 - fracX) * maxPanX,
+                    offsetY: (0.5 - fracY) * maxPanY,
+                    maxPanX: maxPanX,
+                    maxPanY: maxPanY
+                )
             }
-            return focus.x
         }()
-        let cropW = (imgAR > slotAR) ? (imgH * slotAR) : imgW
-        let cropH = (imgAR > slotAR) ? imgH : (imgW / max(0.05, slotAR))
-        let cx = min(max(effectiveRenderFocusX * imgW - cropW * 0.5, 0), max(0, imgW - cropW))
-        let cy = min(max(focus.y * imgH - cropH * 0.5, 0), max(0, imgH - cropH))
-        let fracX = (imgW - cropW) > 0.5 ? (cx / (imgW - cropW)) : 0.5
-        let fracY = (imgH - cropH) > 0.5 ? (cy / (imgH - cropH)) : 0.5
-        let offsetX = (0.5 - fracX) * maxPanX
-        let offsetY = (0.5 - fracY) * maxPanY
 
         ZStack {
-            // Live direct-manipulation preview using graded proxy (enabled for BOTH single frames & cross-spread vertical tracking!)
+            // Live direct-manipulation preview using graded proxy (enabled for BOTH single frames & cross-spread halves!)
             if liveFocus != nil, let liveImg = gradedProxyImage {
                 Image(uiImage: liveImg)
                     .resizable()
                     .interpolation(.medium)
-                    .frame(width: coverW, height: coverH)
-                    .offset(x: offsetX, y: offsetY)
+                    .frame(width: previewLayout.drawW, height: previewLayout.drawH)
+                    .offset(x: previewLayout.offsetX, y: previewLayout.offsetY)
                     .frame(width: viewRect.width, height: viewRect.height)
                     .clipped()
             }
@@ -1803,8 +1854,10 @@ struct ArtboardInFrameFocusOverlay: View {
                     }
                     let start = dragStartFocus ?? baseFocus
                     // Direct manipulation: dragging image right moves crop focal center left
-                    let sensitivityX = max(120.0, Double(max(viewRect.width, maxPanX)))
-                    let sensitivityY = max(120.0, Double(max(viewRect.height, maxPanY)))
+                    let sensitivityX = max(120.0, Double(max(viewRect.width, previewLayout.maxPanX)))
+                    let sensitivityY = isCrossSpreadHalf
+                        ? max(240.0, Double(viewRect.height) * 1.6)
+                        : max(120.0, Double(max(viewRect.height, previewLayout.maxPanY)))
                     let deltaXNorm = Double(value.translation.width) / sensitivityX
                     let deltaYNorm = Double(value.translation.height) / sensitivityY
 
@@ -1827,7 +1880,7 @@ struct ArtboardInFrameFocusOverlay: View {
                     }
 
                     // Tactile snap when crossing the auto / face-safe focal center
-                    let snapTarget = isCrossSpreadHalf ? CGPoint(x: 0.5, y: autoFocusCenter.y) : autoFocusCenter
+                    let snapTarget = isCrossSpreadHalf ? CGPoint(x: 0.5, y: 0.5) : autoFocusCenter
                     let nearAutoX = abs(rawX - Double(snapTarget.x)) < 0.028
                     let nearAutoY = abs(rawY - Double(snapTarget.y)) < 0.028
                     let snapped = nearAutoX && nearAutoY

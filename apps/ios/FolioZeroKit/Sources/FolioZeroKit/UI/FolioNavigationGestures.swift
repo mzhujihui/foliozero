@@ -227,6 +227,89 @@ public enum FolioUnsealTearStripPolicy {
     }
 }
 
+/// Authoritative unseal card lock & progress state machine shared by `FolioGalleryWallView` and unit tests.
+/// Tracks both Phase 3A/3B recommendation probe (`activeRecommendationCardId`) AND Phase 3C streaming import
+/// (`hasStreamingImportPreview`), guaranteeing cancellation or early exit immediately unlocks unsealing.
+public struct FolioUnsealCardLockState: Equatable, Sendable {
+    public var committedCardId: String? = nil
+    public var observedImportActivity: Bool = false
+    public var tearProgressByCard: [String: CGFloat] = [:]
+    public var lastTearBucketByCard: [String: Int] = [:]
+    public var crossedThresholdCardIds: Set<String> = []
+
+    public init() {}
+
+    public var isLocked: Bool {
+        committedCardId != nil
+    }
+
+    public mutating func beginCommit(cardId: String) {
+        committedCardId = cardId
+        observedImportActivity = false
+        tearProgressByCard[cardId] = 1.0
+        crossedThresholdCardIds.remove(cardId)
+        lastTearBucketByCard.removeValue(forKey: cardId)
+    }
+
+    /// Synchronizes lock state with live recommendation-probe and streaming-import activity.
+    /// Returns `true` when the card was unlocked and its vellum should fold back.
+    @discardableResult
+    public mutating func syncImportLifecycle(
+        activeRecommendationCardId: String?,
+        hasStreamingImportPreview: Bool,
+        isViewingGalleryOrEmptyLanding: Bool
+    ) -> Bool {
+        let hasActiveImport = (activeRecommendationCardId != nil) || hasStreamingImportPreview
+        if hasActiveImport {
+            observedImportActivity = true
+            return false
+        }
+        if committedCardId != nil && observedImportActivity && isViewingGalleryOrEmptyLanding {
+            reset()
+            return true
+        }
+        return false
+    }
+
+    /// Resets lock & tear progress immediately (used on explicit cancel, early-return failure, or returning to gallery wall).
+    public mutating func reset() {
+        committedCardId = nil
+        observedImportActivity = false
+        tearProgressByCard.removeAll()
+        lastTearBucketByCard.removeAll()
+        crossedThresholdCardIds.removeAll()
+    }
+}
+
+/// Pure coordinator rules preventing VernierRuler drags from repeatedly cancelling and restarting
+/// the 0%/100% GPU film-blend pair or triggering redundant full-deck re-renders mid-drag.
+public enum FilmBlendRenderCoordinatorPolicy {
+    /// Returns `true` only when a new background blend-pair render should actually be launched.
+    /// Coalesces repeated `onStepChange` ticks while the same `anchorKey` is already rendering in flight.
+    public static func shouldStartNewBlendTask(
+        anchorKey: String,
+        readyKey: String?,
+        hasReadyImages: Bool,
+        inFlightKey: String?
+    ) -> Bool {
+        if readyKey == anchorKey && hasReadyImages {
+            return false
+        }
+        if inFlightKey == anchorKey {
+            return false
+        }
+        return true
+    }
+
+    /// Defers underlying multi-page deck re-renders while the user is actively scrubbing the film ruler
+    /// so scrubbing stays pure 60fps GPU alpha-blend and commits ONE exact render on release.
+    public static func shouldDeferUnderlyingDeckRender(
+        liveFilmBlendIntensity: Double?
+    ) -> Bool {
+        liveFilmBlendIntensity != nil
+    }
+}
+
 /// Evaluates whether a darkroom editing session has real unsaved semantic changes (normalized values + group-apply intent).
 public enum DarkroomDirtyStateEvaluator {
     public static func normalizeGrade(_ grade: ManualGrade?) -> ManualGrade? {

@@ -431,7 +431,20 @@ extension FolioZeroRootView {
                                 handleRetryExportAction(actionToRetry)
                             },
                             onOpenShareSheet: {
-                                if let verifiedURLs = store.validatedShareableFileURLs() {
+                                let targetDeckShareMode: DeckShareLayoutMode = {
+                                    if case .directShare(let mode) = store.lastFailedExportAction {
+                                        return mode
+                                    }
+                                    return .carouselSplit
+                                }()
+                                if let verifiedURLs = store.validatedShareableFileURLs(deckShareMode: targetDeckShareMode) {
+                                    sharePayload = SharePayloadItem(fileURLs: verifiedURLs)
+                                } else {
+                                    presentToast("成片已更新，请重新保存")
+                                }
+                            },
+                            onOpenSavedReceiptShareSheet: {
+                                if let verifiedURLs = store.validatedSavedPhotosShareFileURLs() {
                                     sharePayload = SharePayloadItem(fileURLs: verifiedURLs)
                                 } else {
                                     presentToast("成片已更新，请重新保存")
@@ -759,10 +772,9 @@ extension FolioZeroRootView {
             showLongFormOverflowAlert = true
             return
         }
-        // For multi-page decks in `.spreadMerged` chat-sharing mode, always render merged 2400x1600 spreads
-        // rather than reusing split 1200x1600 carousel files cached from a Photos save!
-        if !(store.snapshot.publishMode == .xiaohongshuCarousel && deckShareMode == .spreadMerged),
-           let verified = store.validatedShareableFileURLs(),
+        // Strictly match cached share files by exact `deckShareMode` / `artifactKind` so per-page saves
+        // (.carouselSplit) and WeChat merged spreads (.spreadMerged) NEVER cross-contaminate.
+        if let verified = store.validatedShareableFileURLs(deckShareMode: deckShareMode),
            !verified.isEmpty
         {
             sharePayload = SharePayloadItem(fileURLs: verified)
