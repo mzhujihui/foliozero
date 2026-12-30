@@ -59,6 +59,16 @@ public enum FolioPreviewAudioSessionMode: Equatable, Sendable {
     case restoreDeactivate
 }
 
+/// Exact ordered audio-session side effects executed during a mode transition (testable without UIKit).
+public enum FolioAudioSessionTransitionStep: Equatable, Sendable {
+    case mutePlayer
+    case unmutePlayer
+    case deactivateAndNotifyOthers
+    case setPlaybackCategory
+    case activateSession
+    case setAmbientMixWithOthers
+}
+
 public enum FolioPreviewAudioSessionPolicy {
     public static func resolve(
         isPreviewActive: Bool,
@@ -69,6 +79,134 @@ public enum FolioPreviewAudioSessionPolicy {
             return .restoreDeactivate
         }
         return includePaperAudio ? .playbackAudibleThroughMuteSwitch : .ambientMixSilent
+    }
+
+    /// Computes exact AVAudioSession steps so switching `.playback` -> `.ambientMixSilent` ALWAYS releases
+    /// exclusive audio focus (`.notifyOthersOnDeactivation`) BEFORE restoring `.ambient` + `.mixWithOthers`,
+    /// without re-activating the session and re-stealing focus from background music.
+    public static func transitionSteps(
+        from previousMode: FolioPreviewAudioSessionMode?,
+        didActivatePlaybackSession: Bool,
+        to targetMode: FolioPreviewAudioSessionMode
+    ) -> [FolioAudioSessionTransitionStep] {
+        guard previousMode != targetMode else {
+            return targetMode == .playbackAudibleThroughMuteSwitch ? [.unmutePlayer] : [.mutePlayer]
+        }
+        switch targetMode {
+        case .playbackAudibleThroughMuteSwitch:
+            return [.unmutePlayer, .setPlaybackCategory, .activateSession]
+        case .ambientMixSilent:
+            var steps: [FolioAudioSessionTransitionStep] = [.mutePlayer]
+            if didActivatePlaybackSession {
+                steps.append(.deactivateAndNotifyOthers)
+            }
+            steps.append(.setAmbientMixWithOthers)
+            return steps
+        case .restoreDeactivate:
+            var steps: [FolioAudioSessionTransitionStep] = [.mutePlayer]
+            if didActivatePlaybackSession {
+                steps.append(.deactivateAndNotifyOthers)
+            }
+            steps.append(.setAmbientMixWithOthers)
+            return steps
+        }
+    }
+}
+
+/// Pure foreground/visibility playback gate ensuring background or modal-covered re-render completions
+/// NEVER activate `.playback` or resume playback until the stage returns to active foreground.
+public struct FolioPreviewPlaybackDecision: Equatable, Sendable {
+    public let shouldPlayNow: Bool
+    public let audioMode: FolioPreviewAudioSessionMode
+
+    public init(shouldPlayNow: Bool, audioMode: FolioPreviewAudioSessionMode) {
+        self.shouldPlayNow = shouldPlayNow
+        self.audioMode = audioMode
+    }
+}
+
+public enum FolioPreviewPlaybackPolicy {
+    public static func resolveForItemLoad(
+        canPlayMediaNow: Bool,
+        isPausedByUser: Bool,
+        includePaperAudio: Bool
+    ) -> FolioPreviewPlaybackDecision {
+        guard canPlayMediaNow else {
+            return FolioPreviewPlaybackDecision(
+                shouldPlayNow: false,
+                audioMode: .restoreDeactivate
+            )
+        }
+        let audioMode = FolioPreviewAudioSessionPolicy.resolve(
+            isPreviewActive: true,
+            isRevealVideo: true,
+            includePaperAudio: includePaperAudio
+        )
+        return FolioPreviewPlaybackDecision(
+            shouldPlayNow: !isPausedByUser,
+            audioMode: audioMode
+        )
+    }
+}
+
+/// Separates transient visibility interruptions (system share sheet / document picker / app backgrounding)
+/// from permanent stage dismissal so temporary `onDisappear` can NEVER brick close or drop re-renders.
+public struct FolioPreviewStageLifecycle: Equatable, Sendable {
+    public private(set) var isPermanentlyClosed: Bool = false
+    public private(set) var isViewVisible: Bool = false
+    public private(set) var isSceneActive: Bool = true
+    public private(set) var isSystemModalPresented: Bool = false
+
+    public init() {}
+
+    public var canPlayMediaNow: Bool {
+        !isPermanentlyClosed && isViewVisible && isSceneActive && !isSystemModalPresented
+    }
+
+    public var canAcceptRerenderCompletion: Bool {
+        !isPermanentlyClosed
+    }
+
+    public var canBeginDismiss: Bool {
+        !isPermanentlyClosed
+    }
+
+    public mutating func handleAppear(isSceneActive: Bool) {
+        guard !isPermanentlyClosed else { return }
+        self.isViewVisible = true
+        self.isSceneActive = isSceneActive
+    }
+
+    /// Transient disappearance (e.g. covered by full-screen UIActivityViewController / UIDocumentPicker):
+    /// pauses media without permanently closing the stage.
+    public mutating func handleTemporaryDisappear() {
+        self.isViewVisible = false
+    }
+
+    public mutating func handleScenePhase(isActive: Bool) {
+        self.isSceneActive = isActive
+    }
+
+    public mutating func handleSystemModalPresentation(isPresented: Bool) {
+        guard !isPermanentlyClosed else { return }
+        self.isSystemModalPresented = isPresented
+    }
+
+    public mutating func markPermanentlyClosed() {
+        self.isPermanentlyClosed = true
+        self.isViewVisible = false
+        self.isSystemModalPresented = false
+    }
+}
+
+/// Authoritative toggle options paired with a rendered reveal video artifact.
+public struct FolioRevealVideoOptionFlags: Equatable, Sendable {
+    public let includePaperAudio: Bool
+    public let includeMicroStamp: Bool
+
+    public init(includePaperAudio: Bool, includeMicroStamp: Bool) {
+        self.includePaperAudio = includePaperAudio
+        self.includeMicroStamp = includeMicroStamp
     }
 }
 
@@ -101,8 +239,9 @@ public enum FolioShareActivityPayloadPolicy {
     }
 }
 
-/// Generation-scoped race guard & per-binding cache coordinator for in-place paper-audio / micro-stamp re-renders.
-/// Guarantees rapid toggles cancel stale jobs, accept ONLY the latest generation, and reuse cached MP4s instantaneously.
+/// Generation-scoped race guard, option-sync verifier & per-binding cache coordinator for in-place paper-audio / micro-stamp re-renders.
+/// Guarantees rapid toggles cancel stale jobs, accept ONLY the latest generation, roll back options on failure,
+/// and prevent exporting a stale video whose options disagree with the active UI toggles.
 public struct FolioRevealVideoRerenderCoordinator: Sendable {
     public enum ToggleAction: Equatable, Sendable {
         case alreadyActive
@@ -112,20 +251,35 @@ public struct FolioRevealVideoRerenderCoordinator: Sendable {
 
     public private(set) var generation: UInt64 = 0
     public private(set) var activeBinding: ExportBindingKey
+    public private(set) var activeOptions: FolioRevealVideoOptionFlags
     public private(set) var pendingBinding: ExportBindingKey?
+    public private(set) var pendingOptions: FolioRevealVideoOptionFlags?
     public private(set) var isRerendering: Bool = false
     public private(set) var cachedURLByBinding: [ExportBindingKey: URL]
+    public private(set) var cachedOptionsByBinding: [ExportBindingKey: FolioRevealVideoOptionFlags]
 
-    public init(initialBinding: ExportBindingKey, initialFileURL: URL) {
+    public init(
+        initialBinding: ExportBindingKey,
+        initialFileURL: URL,
+        initialOptions: FolioRevealVideoOptionFlags = FolioRevealVideoOptionFlags(
+            includePaperAudio: true,
+            includeMicroStamp: true
+        )
+    ) {
         self.activeBinding = initialBinding
+        self.activeOptions = initialOptions
         self.cachedURLByBinding = [initialBinding: initialFileURL]
+        self.cachedOptionsByBinding = [initialBinding: initialOptions]
     }
 
     public mutating func beginToggle(
         targetBinding: ExportBindingKey,
+        targetOptions: FolioRevealVideoOptionFlags? = nil,
         fileManager: FileManager = .default
     ) -> ToggleAction {
+        let resolvedOptions = targetOptions ?? cachedOptionsByBinding[targetBinding] ?? activeOptions
         if targetBinding == activeBinding && !isRerendering {
+            activeOptions = resolvedOptions
             return .alreadyActive
         }
         generation &+= 1
@@ -133,11 +287,15 @@ public struct FolioRevealVideoRerenderCoordinator: Sendable {
            fileManager.fileExists(atPath: cached.path)
         {
             activeBinding = targetBinding
+            activeOptions = resolvedOptions
+            cachedOptionsByBinding[targetBinding] = resolvedOptions
             pendingBinding = nil
+            pendingOptions = nil
             isRerendering = false
             return .useCached(cached)
         }
         pendingBinding = targetBinding
+        pendingOptions = resolvedOptions
         isRerendering = true
         return .startRender(generation: generation, targetBinding: targetBinding)
     }
@@ -146,14 +304,19 @@ public struct FolioRevealVideoRerenderCoordinator: Sendable {
     public mutating func acceptCompletion(
         generation completedGeneration: UInt64,
         binding: ExportBindingKey,
-        fileURL: URL
+        fileURL: URL,
+        options: FolioRevealVideoOptionFlags? = nil
     ) -> Bool {
         guard completedGeneration == generation, pendingBinding == binding else {
             return false
         }
+        let resolvedOptions = options ?? pendingOptions ?? activeOptions
         cachedURLByBinding[binding] = fileURL
+        cachedOptionsByBinding[binding] = resolvedOptions
         activeBinding = binding
+        activeOptions = resolvedOptions
         pendingBinding = nil
+        pendingOptions = nil
         isRerendering = false
         return true
     }
@@ -164,8 +327,57 @@ public struct FolioRevealVideoRerenderCoordinator: Sendable {
             return false
         }
         pendingBinding = nil
+        pendingOptions = nil
         isRerendering = false
         return true
+    }
+
+    /// Strict export/save boundary guard ensuring the currently loaded MP4 matches BOTH the requested toggle flags
+    /// and the expected binding fingerprint (blocks exporting a stale audio-ON file when UI shows audio OFF).
+    public func canExportCurrentVideo(
+        requestedOptions: FolioRevealVideoOptionFlags,
+        expectedBinding: ExportBindingKey
+    ) -> Bool {
+        !isRerendering
+            && activeOptions == requestedOptions
+            && activeBinding == expectedBinding
+    }
+}
+
+@MainActor
+extension SurfaceStore {
+    /// Reconciles an external Photos save triggered inside `UIActivityViewController` (`.saveToCameraRoll`)
+    /// into the exact `ExportSessionGuard` ledger for the active preview artifact without polluting split-page receipts.
+    @discardableResult
+    public func recordExternalSystemCameraRollSave(
+        kind: FolioExportPreviewKind,
+        binding: ExportBindingKey,
+        fileURLs: [URL],
+        requestID: UUID = UUID()
+    ) -> Bool {
+        guard !fileURLs.isEmpty else { return false }
+        switch kind {
+        case .revealVideo:
+            guard let url = fileURLs.first else { return false }
+            _ = recordRevealVideoCommitSettled(
+                binding: binding,
+                fileURL: url,
+                requestID: requestID,
+                succeeded: true
+            )
+            return true
+        case .wechatSpreadImages:
+            _ = recordSpreadImagesCommitSettled(
+                binding: binding,
+                fileURLs: fileURLs,
+                savedCount: fileURLs.count,
+                requestID: requestID,
+                succeeded: true
+            )
+            return true
+        case .printPDF:
+            return false
+        }
     }
 }
 
@@ -358,11 +570,12 @@ private final class FolioPreviewModalPresenter: NSObject, UIDocumentPickerDelega
         return current
     }
 
+    @discardableResult
     func presentActivityShare(
         items: [Any],
         onComplete: @escaping (UIActivity.ActivityType?, Bool) -> Void
-    ) {
-        guard !isPresentingModal, !items.isEmpty, let presenter = resolveTopPresenter() else { return }
+    ) -> Bool {
+        guard !isPresentingModal, !items.isEmpty, let presenter = resolveTopPresenter() else { return false }
         isPresentingModal = true
         let activityVC = UIActivityViewController(activityItems: items, applicationActivities: nil)
         activityVC.completionWithItemsHandler = { [weak self] activityType, completed, _, _ in
@@ -382,18 +595,20 @@ private final class FolioPreviewModalPresenter: NSObject, UIDocumentPickerDelega
             popover.permittedArrowDirections = []
         }
         presenter.present(activityVC, animated: true) { [weak self] in
-            // Allow subsequent presentations once dismissed; keep guard while sheet is active if needed
             if activityVC.presentingViewController == nil {
                 self?.isPresentingModal = false
+                onComplete(nil, false)
             }
         }
+        return true
     }
 
+    @discardableResult
     func presentDocumentExport(
         urls: [URL],
         onComplete: @escaping (Bool) -> Void
-    ) {
-        guard !isPresentingModal, !urls.isEmpty, let presenter = resolveTopPresenter() else { return }
+    ) -> Bool {
+        guard !isPresentingModal, !urls.isEmpty, let presenter = resolveTopPresenter() else { return false }
         isPresentingModal = true
         activeDocumentExportCompletion = onComplete
         let picker = UIDocumentPickerViewController(forExporting: urls, asCopy: true)
@@ -410,10 +625,13 @@ private final class FolioPreviewModalPresenter: NSObject, UIDocumentPickerDelega
         }
         presenter.present(picker, animated: true) { [weak self] in
             if picker.presentingViewController == nil {
-                self?.isPresentingModal = false
+                let cb = self?.activeDocumentExportCompletion
                 self?.activeDocumentExportCompletion = nil
+                self?.isPresentingModal = false
+                cb?(false)
             }
         }
+        return true
     }
 
     nonisolated func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
@@ -488,6 +706,72 @@ private final class FolioShareCaptionItemSource: NSObject, UIActivityItemSource 
 
 @MainActor
 private final class FolioRevealVideoPlayerController: ObservableObject {
+    private final class ObserverCleanupBox: @unchecked Sendable {
+        private let lock = NSLock()
+        weak var player: AVPlayer?
+        var timeObserverToken: Any?
+        var itemEndObserver: NSObjectProtocol?
+        var rerenderTask: Task<Void, Never>?
+
+        func setRerenderTask(_ task: Task<Void, Never>?) {
+            lock.lock()
+            let previous = rerenderTask
+            rerenderTask = task
+            lock.unlock()
+            previous?.cancel()
+        }
+
+        func setEndObserver(_ observer: NSObjectProtocol?) {
+            lock.lock()
+            let previous = itemEndObserver
+            itemEndObserver = observer
+            lock.unlock()
+            if let previous {
+                NotificationCenter.default.removeObserver(previous)
+            }
+        }
+
+        func setTimeObserver(_ token: Any?, on player: AVPlayer) {
+            lock.lock()
+            let previous = timeObserverToken
+            let prevPlayer = self.player
+            self.player = player
+            timeObserverToken = token
+            lock.unlock()
+            if let previous, let prevPlayer {
+                prevPlayer.removeTimeObserver(previous)
+            }
+        }
+
+        var hasTimeObserver: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return timeObserverToken != nil
+        }
+
+        func cleanup() {
+            lock.lock()
+            let timeToken = timeObserverToken
+            let endObs = itemEndObserver
+            let targetPlayer = player
+            let taskToCancel = rerenderTask
+            timeObserverToken = nil
+            itemEndObserver = nil
+            rerenderTask = nil
+            lock.unlock()
+
+            taskToCancel?.cancel()
+            targetPlayer?.pause()
+            if let timeToken, let targetPlayer {
+                targetPlayer.removeTimeObserver(timeToken)
+            }
+            if let endObs {
+                NotificationCenter.default.removeObserver(endObs)
+            }
+            targetPlayer?.replaceCurrentItem(with: nil)
+        }
+    }
+
     let player: AVPlayer = {
         let p = AVPlayer()
         p.actionAtItemEnd = .none
@@ -500,151 +784,156 @@ private final class FolioRevealVideoPlayerController: ObservableObject {
     @Published var durationSeconds: Double = 5.8
     @Published var isReadyForDisplay: Bool = false
 
-    private var timeObserverToken: Any?
-    private var itemEndObserver: NSObjectProtocol?
-    private var isStageActive: Bool = false
+    private let cleanupBox = ObserverCleanupBox()
+    private var isStageOpen: Bool = false
+    private var canPlayNow: Bool = false
     private var didActivatePlaybackSession: Bool = false
     private var appliedAudioMode: FolioPreviewAudioSessionMode?
 
-    func loadAndPlay(
+    deinit {
+        cleanupBox.cleanup()
+    }
+
+    func loadItem(
         url: URL,
         durationSeconds: Double,
         includePaperAudio: Bool,
+        canPlayNow: Bool,
         preservePauseState: Bool = false
     ) {
-        isStageActive = true
+        isStageOpen = true
+        self.canPlayNow = canPlayNow
         self.durationSeconds = max(0.1, durationSeconds)
         if !preservePauseState {
             isPausedByUser = false
         }
         currentTimeSeconds = 0
 
-        if let endObs = itemEndObserver {
-            NotificationCenter.default.removeObserver(endObs)
-            itemEndObserver = nil
-        }
-
         let item = AVPlayerItem(url: url)
         player.replaceCurrentItem(with: item)
         isReadyForDisplay = true
 
-        itemEndObserver = NotificationCenter.default.addObserver(
+        let endObs = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.isStageActive else { return }
+                guard let self, self.isStageOpen else { return }
                 self.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
                     Task { @MainActor [weak self] in
-                        guard let self, finished, self.isStageActive, !self.isPausedByUser else { return }
+                        guard let self, finished, self.isStageOpen, self.canPlayNow, !self.isPausedByUser else { return }
                         self.player.play()
                     }
                 }
             }
         }
+        cleanupBox.setEndObserver(endObs)
 
         installTimeObserverIfNeeded()
-        applyAudioPolicy(isPreviewActive: true, includePaperAudio: includePaperAudio)
+        player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
 
-        if !isPausedByUser {
-            player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+        let decision = FolioPreviewPlaybackPolicy.resolveForItemLoad(
+            canPlayMediaNow: canPlayNow,
+            isPausedByUser: isPausedByUser,
+            includePaperAudio: includePaperAudio
+        )
+        applyAudioMode(decision.audioMode)
+        if decision.shouldPlayNow {
             player.play()
+        } else {
+            player.pause()
         }
     }
 
-    func applyAudioPolicy(isPreviewActive: Bool, includePaperAudio: Bool) {
-        let mode = FolioPreviewAudioSessionPolicy.resolve(
-            isPreviewActive: isPreviewActive && isStageActive,
-            isRevealVideo: true,
+    func syncPlaybackReadiness(canPlayNow: Bool, includePaperAudio: Bool) {
+        self.canPlayNow = canPlayNow
+        guard isStageOpen else { return }
+        let decision = FolioPreviewPlaybackPolicy.resolveForItemLoad(
+            canPlayMediaNow: canPlayNow,
+            isPausedByUser: isPausedByUser,
             includePaperAudio: includePaperAudio
         )
-        guard mode != appliedAudioMode else {
-            player.isMuted = (mode != .playbackAudibleThroughMuteSwitch)
-            return
+        applyAudioMode(decision.audioMode)
+        if decision.shouldPlayNow {
+            player.play()
+        } else {
+            player.pause()
         }
+    }
+
+    func suspendForTemporaryInterruption() {
+        canPlayNow = false
+        player.pause()
+        applyAudioMode(.restoreDeactivate)
+    }
+
+    func applyAudioMode(_ mode: FolioPreviewAudioSessionMode) {
+        let steps = FolioPreviewAudioSessionPolicy.transitionSteps(
+            from: appliedAudioMode,
+            didActivatePlaybackSession: didActivatePlaybackSession,
+            to: mode
+        )
         let session = AVAudioSession.sharedInstance()
-        switch mode {
-        case .playbackAudibleThroughMuteSwitch:
-            player.isMuted = false
-            try? session.setCategory(.playback, mode: .default, options: [])
-            try? session.setActive(true)
-            didActivatePlaybackSession = true
-        case .ambientMixSilent:
-            player.isMuted = true
-            if didActivatePlaybackSession {
+        for step in steps {
+            switch step {
+            case .mutePlayer:
+                player.isMuted = true
+            case .unmutePlayer:
+                player.isMuted = false
+            case .deactivateAndNotifyOthers:
                 try? session.setActive(false, options: [.notifyOthersOnDeactivation])
                 didActivatePlaybackSession = false
+            case .setPlaybackCategory:
+                try? session.setCategory(.playback, mode: .default, options: [])
+            case .activateSession:
+                try? session.setActive(true)
+                didActivatePlaybackSession = true
+            case .setAmbientMixWithOthers:
+                try? session.setCategory(.ambient, mode: .default, options: [.mixWithOthers])
             }
-            try? session.setCategory(.ambient, mode: .default, options: [.mixWithOthers])
-            try? session.setActive(true)
-        case .restoreDeactivate:
-            player.isMuted = true
-            if didActivatePlaybackSession {
-                try? session.setActive(false, options: [.notifyOthersOnDeactivation])
-                didActivatePlaybackSession = false
-            }
-            try? session.setCategory(.ambient, mode: .default, options: [.mixWithOthers])
         }
         appliedAudioMode = mode
     }
 
-    func togglePlayPause() {
-        guard isStageActive else { return }
+    func togglePlayPause(canPlayNow: Bool, includePaperAudio: Bool) {
+        guard isStageOpen else { return }
+        self.canPlayNow = canPlayNow
         if isPausedByUser {
             isPausedByUser = false
-            player.play()
+            syncPlaybackReadiness(canPlayNow: canPlayNow, includePaperAudio: includePaperAudio)
         } else {
             isPausedByUser = true
             player.pause()
         }
     }
 
-    func handleScenePhase(_ phase: ScenePhase, includePaperAudio: Bool) {
-        guard isStageActive else { return }
-        switch phase {
-        case .active:
-            applyAudioPolicy(isPreviewActive: true, includePaperAudio: includePaperAudio)
-            if !isPausedByUser {
-                player.play()
-            }
-        case .inactive, .background:
-            player.pause()
-            applyAudioPolicy(isPreviewActive: false, includePaperAudio: includePaperAudio)
-        @unknown default:
-            break
-        }
+    func setRerenderTask(_ task: Task<Void, Never>?) {
+        cleanupBox.setRerenderTask(task)
     }
 
     func stopAndRelease() {
-        isStageActive = false
-        player.pause()
-        if let token = timeObserverToken {
-            player.removeTimeObserver(token)
-            timeObserverToken = nil
-        }
-        if let endObs = itemEndObserver {
-            NotificationCenter.default.removeObserver(endObs)
-            itemEndObserver = nil
-        }
-        player.replaceCurrentItem(with: nil)
-        applyAudioPolicy(isPreviewActive: false, includePaperAudio: false)
+        isStageOpen = false
+        canPlayNow = false
+        cleanupBox.cleanup()
+        applyAudioMode(.restoreDeactivate)
         isReadyForDisplay = false
         currentTimeSeconds = 0
     }
 
     private func installTimeObserverIfNeeded() {
-        guard timeObserverToken == nil else { return }
+        guard !cleanupBox.hasTimeObserver else { return }
         let interval = CMTime(seconds: 1.0 / 30.0, preferredTimescale: 600)
-        timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+        let token = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             Task { @MainActor [weak self] in
-                guard let self, self.isStageActive else { return }
+                guard let self, self.isStageOpen else { return }
                 let sec = time.seconds
                 if sec.isFinite && sec >= 0 {
                     self.currentTimeSeconds = min(self.durationSeconds, sec)
                 }
             }
         }
+        cleanupBox.setTimeObserver(token, on: player)
     }
 }
 
@@ -1044,9 +1333,10 @@ public struct FolioExportPreviewStageView: View {
     @State private var localSaveErrorMessage: String? = nil
     @State private var localSavePermissionDenied: Bool = false
 
-    // Pull-down dismiss & in-preview receipt toast
+    // Pull-down dismiss, lifecycle & in-preview receipt toast
     @State private var pullDownOffsetY: CGFloat = 0
-    @State private var didDismiss: Bool = false
+    @State private var stageLifecycle = FolioPreviewStageLifecycle()
+    @State private var hasLoadedInitialVideo: Bool = false
     @State private var previewToastMessage: String? = nil
     @State private var previewToastTask: Task<Void, Never>? = nil
 
@@ -1083,7 +1373,11 @@ public struct FolioExportPreviewStageView: View {
         _activeVideoHeight = State(initialValue: initialPayload.pixelHeight)
         _rerenderCoordinator = State(initialValue: FolioRevealVideoRerenderCoordinator(
             initialBinding: initialPayload.binding,
-            initialFileURL: initialURL
+            initialFileURL: initialURL,
+            initialOptions: FolioRevealVideoOptionFlags(
+                includePaperAudio: initialPayload.includePaperAudio,
+                includeMicroStamp: initialPayload.includeMicroStamp
+            )
         ))
         _activePDFTotalPages = State(initialValue: max(1, initialPayload.pdfPageCount))
     }
@@ -1241,22 +1535,41 @@ public struct FolioExportPreviewStageView: View {
         .preferredColorScheme(.dark)
         .statusBarHidden(false)
         .onAppear {
+            stageLifecycle.handleAppear(isSceneActive: scenePhase == .active)
             if initialPayload.kind == .revealVideo {
-                playerController.loadAndPlay(
-                    url: activeVideoURL,
-                    durationSeconds: activeVideoDuration,
-                    includePaperAudio: revealVideoIncludePaperAudio
-                )
-            } else if initialPayload.kind == .wechatSpreadImages {
+                if !hasLoadedInitialVideo {
+                    hasLoadedInitialVideo = true
+                    playerController.loadItem(
+                        url: activeVideoURL,
+                        durationSeconds: activeVideoDuration,
+                        includePaperAudio: rerenderCoordinator.activeOptions.includePaperAudio,
+                        canPlayNow: stageLifecycle.canPlayMediaNow
+                    )
+                } else {
+                    playerController.syncPlaybackReadiness(
+                        canPlayNow: stageLifecycle.canPlayMediaNow,
+                        includePaperAudio: rerenderCoordinator.activeOptions.includePaperAudio
+                    )
+                }
+            } else if initialPayload.kind == .wechatSpreadImages, spreadPixelSizesByIndex.isEmpty {
                 loadSpreadImageDimensions()
             }
         }
         .onDisappear {
-            cleanupResourcesOnExit()
+            // Transient disappearance (e.g. full-screen UIActivityViewController / UIDocumentPicker covering stage)
+            // pauses playback & releases audio focus cleanly WITHOUT marking the stage permanently closed!
+            stageLifecycle.handleTemporaryDisappear()
+            if initialPayload.kind == .revealVideo {
+                playerController.suspendForTemporaryInterruption()
+            }
         }
         .onChange(of: scenePhase) { _, phase in
+            stageLifecycle.handleScenePhase(isActive: phase == .active)
             if initialPayload.kind == .revealVideo {
-                playerController.handleScenePhase(phase, includePaperAudio: revealVideoIncludePaperAudio)
+                playerController.syncPlaybackReadiness(
+                    canPlayNow: stageLifecycle.canPlayMediaNow,
+                    includePaperAudio: rerenderCoordinator.activeOptions.includePaperAudio
+                )
             }
         }
         .onChange(of: store.photosCommitLedgerVersion) { _, _ in
@@ -1426,7 +1739,10 @@ public struct FolioExportPreviewStageView: View {
                     .onTapGesture {
                         guard !isRerenderingVideo else { return }
                         withAnimation(reduceMotion ? .none : .easeOut(duration: 0.14)) {
-                            playerController.togglePlayPause()
+                            playerController.togglePlayPause(
+                                canPlayNow: stageLifecycle.canPlayMediaNow,
+                                includePaperAudio: rerenderCoordinator.activeOptions.includePaperAudio
+                            )
                         }
                     }
                     .accessibilityLabel(playerController.isPausedByUser ? "继续播放翻书短片" : "暂停翻书短片")
@@ -1815,25 +2131,64 @@ public struct FolioExportPreviewStageView: View {
         .accessibilityIdentifier("export_preview_share_button")
     }
 
-    // MARK: - Actions: In-Place Reveal Video Toggle (Cancel Stale + Monotonic Generation + Hot-Swap)
+    // MARK: - Actions: In-Place Reveal Video Toggle (Cancel Stale + Monotonic Generation + Hot-Swap + Rollback)
+
+    private var currentToggleOptions: FolioRevealVideoOptionFlags {
+        FolioRevealVideoOptionFlags(
+            includePaperAudio: revealVideoIncludePaperAudio,
+            includeMicroStamp: revealVideoIncludeMicroStamp
+        )
+    }
+
+    private func rollbackTogglesToLoadedVideo() {
+        let loaded = rerenderCoordinator.activeOptions
+        revealVideoIncludePaperAudio = loaded.includePaperAudio
+        revealVideoIncludeMicroStamp = loaded.includeMicroStamp
+        playerController.syncPlaybackReadiness(
+            canPlayNow: stageLifecycle.canPlayMediaNow,
+            includePaperAudio: loaded.includePaperAudio
+        )
+    }
+
+    private func verifyLoadedRevealVideoMatchesToggles() -> Bool {
+        let requested = currentToggleOptions
+        let expectedBinding = store.revealVideoExportBindingKey(
+            configuration: FolioRevealVideoExporter.ExportConfiguration(
+                includeMicroStamp: requested.includeMicroStamp,
+                includePaperAudio: requested.includePaperAudio
+            )
+        )
+        guard rerenderCoordinator.canExportCurrentVideo(
+            requestedOptions: requested,
+            expectedBinding: expectedBinding
+        ), activeVideoBinding == expectedBinding else {
+            rollbackTogglesToLoadedVideo()
+            showPreviewToast("当前成片与开关不一致，已恢复实际成片状态，请重新切换")
+            return false
+        }
+        return true
+    }
 
     private func toggleRevealVideoOption(toggleAudio: Bool) {
         if toggleAudio {
             revealVideoIncludePaperAudio.toggle()
-            // Apply mute immediately if turned off so user doesn't keep hearing sound while silent MP4 renders
+            // Immediately mute & release exclusive `.playback` focus when turned off so background music resumes right away
             if !revealVideoIncludePaperAudio {
-                playerController.applyAudioPolicy(isPreviewActive: true, includePaperAudio: false)
+                playerController.syncPlaybackReadiness(
+                    canPlayNow: stageLifecycle.canPlayMediaNow,
+                    includePaperAudio: false
+                )
             }
         } else {
             revealVideoIncludeMicroStamp.toggle()
         }
 
+        let targetOptions = currentToggleOptions
         let newConfig = FolioRevealVideoExporter.ExportConfiguration(
-            includeMicroStamp: revealVideoIncludeMicroStamp,
-            includePaperAudio: revealVideoIncludePaperAudio
+            includeMicroStamp: targetOptions.includeMicroStamp,
+            includePaperAudio: targetOptions.includePaperAudio
         )
         let targetBinding = store.revealVideoExportBindingKey(configuration: newConfig)
-        let includeAudio = revealVideoIncludePaperAudio
 
         // Clear any local error/request ID from the previous binding
         pendingSaveRequestID = nil
@@ -1842,12 +2197,19 @@ public struct FolioExportPreviewStageView: View {
 
         activeRerenderTask?.cancel()
         activeRerenderTask = nil
+        playerController.setRerenderTask(nil)
 
-        let action = rerenderCoordinator.beginToggle(targetBinding: targetBinding)
+        let action = rerenderCoordinator.beginToggle(
+            targetBinding: targetBinding,
+            targetOptions: targetOptions
+        )
         switch action {
         case .alreadyActive:
             isRerenderingVideo = false
-            playerController.applyAudioPolicy(isPreviewActive: true, includePaperAudio: includeAudio)
+            playerController.syncPlaybackReadiness(
+                canPlayNow: stageLifecycle.canPlayMediaNow,
+                includePaperAudio: targetOptions.includePaperAudio
+            )
             return
 
         case .useCached(let cachedURL):
@@ -1868,16 +2230,17 @@ public struct FolioExportPreviewStageView: View {
                     durationSeconds: activeVideoDuration,
                     frameCount: max(1, Int((activeVideoDuration * 30.0).rounded())),
                     fileSizeBytes: (try? FileManager.default.attributesOfItem(atPath: cachedURL.path)[.size] as? Int64) ?? 0,
-                    hasAudioTrack: includeAudio,
-                    includeMicroStamp: revealVideoIncludeMicroStamp,
-                    includePaperAudio: includeAudio
+                    hasAudioTrack: targetOptions.includePaperAudio,
+                    includeMicroStamp: targetOptions.includeMicroStamp,
+                    includePaperAudio: targetOptions.includePaperAudio
                 )
                 onSyncReadyRevealVideo(cachedURL, targetBinding, fallbackResult)
             }
-            playerController.loadAndPlay(
+            playerController.loadItem(
                 url: cachedURL,
                 durationSeconds: activeVideoDuration,
-                includePaperAudio: includeAudio,
+                includePaperAudio: targetOptions.includePaperAudio,
+                canPlayNow: stageLifecycle.canPlayMediaNow,
                 preservePauseState: false
             )
             FolioHaptics.trigger(.detent)
@@ -1886,7 +2249,7 @@ public struct FolioExportPreviewStageView: View {
         case .startRender(let gen, let renderBinding):
             isRerenderingVideo = true
             let snap = store.snapshot
-            activeRerenderTask = Task.detached(priority: .userInitiated) {
+            let task = Task.detached(priority: .userInitiated) {
                 await FolioRenderScheduler.shared.pausePrefetch(reason: .exporting)
                 defer {
                     Task { await FolioRenderScheduler.shared.resumePrefetch(reason: .exporting) }
@@ -1899,11 +2262,12 @@ public struct FolioExportPreviewStageView: View {
                     )
                     try Task.checkCancellation()
                     await MainActor.run {
-                        guard !self.didDismiss,
+                        guard self.stageLifecycle.canAcceptRerenderCompletion,
                               self.rerenderCoordinator.acceptCompletion(
                                 generation: gen,
                                 binding: renderBinding,
-                                fileURL: result.fileURL
+                                fileURL: result.fileURL,
+                                options: targetOptions
                               )
                         else { return }
                         self.isRerenderingVideo = false
@@ -1914,30 +2278,39 @@ public struct FolioExportPreviewStageView: View {
                         self.activeVideoHeight = result.height
                         self.cachedVideoResultByBinding[renderBinding] = result
                         self.onSyncReadyRevealVideo(result.fileURL, renderBinding, result)
-                        self.playerController.loadAndPlay(
+                        self.playerController.loadItem(
                             url: result.fileURL,
                             durationSeconds: result.durationSeconds,
                             includePaperAudio: result.includePaperAudio,
+                            canPlayNow: self.stageLifecycle.canPlayMediaNow,
                             preservePauseState: false
                         )
-                        FolioHaptics.trigger(.detent)
+                        if self.stageLifecycle.canPlayMediaNow {
+                            FolioHaptics.trigger(.detent)
+                        }
                     }
                 } catch is CancellationError {
                     await MainActor.run {
-                        _ = self.rerenderCoordinator.recordFailureOrCancel(generation: gen)
-                        if !self.rerenderCoordinator.isRerendering {
-                            self.isRerenderingVideo = false
-                        }
+                        guard self.stageLifecycle.canAcceptRerenderCompletion,
+                              self.rerenderCoordinator.recordFailureOrCancel(generation: gen)
+                        else { return }
+                        self.isRerenderingVideo = false
+                        self.rollbackTogglesToLoadedVideo()
                     }
                 } catch {
                     await MainActor.run {
-                        guard self.rerenderCoordinator.recordFailureOrCancel(generation: gen) else { return }
+                        guard self.stageLifecycle.canAcceptRerenderCompletion,
+                              self.rerenderCoordinator.recordFailureOrCancel(generation: gen)
+                        else { return }
                         self.isRerenderingVideo = false
-                        self.showPreviewToast("重绘短片失败，已保留当前画面")
+                        self.rollbackTogglesToLoadedVideo()
+                        self.showPreviewToast("重绘短片失败，已恢复原开关与当前画面")
                         FolioHaptics.notifyError()
                     }
                 }
             }
+            activeRerenderTask = task
+            playerController.setRerenderTask(task)
         }
     }
 
@@ -1956,6 +2329,7 @@ public struct FolioExportPreviewStageView: View {
     }
 
     private func saveActiveRevealVideoToPhotos() {
+        guard verifyLoadedRevealVideoMatchesToggles() else { return }
         let binding = activeVideoBinding
         let videoURL = activeVideoURL
         guard FileManager.default.fileExists(atPath: videoURL.path) else {
@@ -2129,11 +2503,15 @@ public struct FolioExportPreviewStageView: View {
 
     private func presentNativeShareSheet() {
         let urls: [URL]
+        let shareBinding: ExportBindingKey
         switch initialPayload.kind {
         case .revealVideo:
+            guard verifyLoadedRevealVideoMatchesToggles() else { return }
             urls = [activeVideoURL]
+            shareBinding = activeVideoBinding
         case .wechatSpreadImages, .printPDF:
             urls = initialPayload.fileURLs
+            shareBinding = initialPayload.binding
         }
         guard !urls.isEmpty, urls.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) else {
             showPreviewToast("成片文件不存在，请关闭后重新生成")
@@ -2149,9 +2527,36 @@ public struct FolioExportPreviewStageView: View {
         if let caption = payload.captionToAttach {
             activityItems.append(FolioShareCaptionItemSource(caption: caption))
         }
-        modalPresenter.presentActivityShare(items: activityItems) { activityType, completed in
+        let capturedKind = initialPayload.kind
+        let capturedRequestID = pendingSaveRequestID ?? UUID()
+        let didPresent = modalPresenter.presentActivityShare(items: activityItems) { activityType, completed in
+            stageLifecycle.handleSystemModalPresentation(isPresented: false)
+            if initialPayload.kind == .revealVideo {
+                playerController.syncPlaybackReadiness(
+                    canPlayNow: stageLifecycle.canPlayMediaNow,
+                    includePaperAudio: rerenderCoordinator.activeOptions.includePaperAudio
+                )
+            }
             guard completed else { return }
+            if activityType == .saveToCameraRoll {
+                if store.recordExternalSystemCameraRollSave(
+                    kind: capturedKind,
+                    binding: shareBinding,
+                    fileURLs: urls,
+                    requestID: capturedRequestID
+                ) {
+                    localSaveErrorMessage = nil
+                    localSavePermissionDenied = false
+                    isSavingPhotosLocally = false
+                }
+            }
             showPreviewToast(FolioZeroRootView.honestShareCompletionToast(for: activityType))
+        }
+        if didPresent {
+            stageLifecycle.handleSystemModalPresentation(isPresented: true)
+            if initialPayload.kind == .revealVideo {
+                playerController.suspendForTemporaryInterruption()
+            }
         }
     }
 
@@ -2162,11 +2567,15 @@ public struct FolioExportPreviewStageView: View {
             showPreviewToast("PDF 文件不存在，请关闭后重新生成")
             return
         }
-        modalPresenter.presentDocumentExport(urls: [pdfURL]) { exported in
+        let didPresent = modalPresenter.presentDocumentExport(urls: [pdfURL]) { exported in
+            stageLifecycle.handleSystemModalPresentation(isPresented: false)
             if exported {
                 FolioHaptics.trigger(.shutter)
                 showPreviewToast("已存到「文件」")
             }
+        }
+        if didPresent {
+            stageLifecycle.handleSystemModalPresentation(isPresented: true)
         }
     }
 
@@ -2243,10 +2652,11 @@ public struct FolioExportPreviewStageView: View {
         }
     }
 
-    private func cleanupResourcesOnExit() {
-        didDismiss = true
+    private func teardownPermanently() {
+        stageLifecycle.markPermanentlyClosed()
         activeRerenderTask?.cancel()
         activeRerenderTask = nil
+        playerController.setRerenderTask(nil)
         previewToastTask?.cancel()
         previewToastTask = nil
         if initialPayload.kind == .revealVideo {
@@ -2255,8 +2665,8 @@ public struct FolioExportPreviewStageView: View {
     }
 
     private func dismissStage() {
-        guard !didDismiss else { return }
-        cleanupResourcesOnExit()
+        guard stageLifecycle.canBeginDismiss else { return }
+        teardownPermanently()
         onClose()
     }
 
@@ -2274,7 +2684,10 @@ public struct FolioExportPreviewStageView: View {
             }
         case "toggle_pause":
             if initialPayload.kind == .revealVideo {
-                playerController.togglePlayPause()
+                playerController.togglePlayPause(
+                    canPlayNow: stageLifecycle.canPlayMediaNow,
+                    includePaperAudio: rerenderCoordinator.activeOptions.includePaperAudio
+                )
             }
         case "share":
             presentNativeShareSheet()

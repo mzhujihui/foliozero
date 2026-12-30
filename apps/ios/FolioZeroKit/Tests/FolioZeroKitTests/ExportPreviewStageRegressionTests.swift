@@ -418,4 +418,223 @@ final class ExportPreviewStageRegressionTests: XCTestCase {
         )
         XCTAssertEqual(pdfPayload.headerSpecText(), "A5 印刷 PDF · 共 8 页")
     }
+
+    // MARK: - 5. R1 Interleaved State Regressions (Rollback, Background Gate, Transient Disappear, System Share Ledger)
+
+    /// P1-1: If toggling paper audio OFF fails during re-render, coordinator rolls back active options cleanly
+    /// and `canExportCurrentVideo` strictly blocks exporting/saving the stale audio-ON file under mismatched UI toggles.
+    @MainActor
+    func testRerenderFailureRollsBackOptionsAndBlocksExportingMismatchedStaleAudioVideo() throws {
+        let env = try makeTempStore()
+        defer { env.cleanup() }
+
+        let urlAudioOn = env.dir.appendingPathComponent("reel-audio-on.mp4")
+        try Data([0x00, 0x00, 0x00, 0x18]).write(to: urlAudioOn)
+
+        let optsAudioOn = FolioRevealVideoOptionFlags(includePaperAudio: true, includeMicroStamp: true)
+        let optsAudioOff = FolioRevealVideoOptionFlags(includePaperAudio: false, includeMicroStamp: true)
+
+        let bindAudioOn = env.store.revealVideoExportBindingKey(
+            configuration: FolioRevealVideoExporter.ExportConfiguration(includeMicroStamp: true, includePaperAudio: true)
+        )
+        let bindAudioOff = env.store.revealVideoExportBindingKey(
+            configuration: FolioRevealVideoExporter.ExportConfiguration(includeMicroStamp: true, includePaperAudio: false)
+        )
+
+        var coord = FolioRevealVideoRerenderCoordinator(
+            initialBinding: bindAudioOn,
+            initialFileURL: urlAudioOn,
+            initialOptions: optsAudioOn
+        )
+        XCTAssertTrue(coord.canExportCurrentVideo(requestedOptions: optsAudioOn, expectedBinding: bindAudioOn))
+
+        // User toggles paper audio OFF -> begins re-render
+        let action = coord.beginToggle(targetBinding: bindAudioOff, targetOptions: optsAudioOff)
+        guard case .startRender(let gen, _) = action else {
+            XCTFail("Expected startRender, got \(action)")
+            return
+        }
+        // While re-rendering, exporting is strictly blocked
+        XCTAssertFalse(coord.canExportCurrentVideo(requestedOptions: optsAudioOff, expectedBinding: bindAudioOff))
+        XCTAssertFalse(coord.canExportCurrentVideo(requestedOptions: optsAudioOn, expectedBinding: bindAudioOn))
+
+        // Re-render fails -> coordinator clears pending state and retains loaded audio-ON options for rollback
+        XCTAssertTrue(coord.recordFailureOrCancel(generation: gen))
+        XCTAssertFalse(coord.isRerendering)
+        XCTAssertEqual(coord.activeOptions, optsAudioOn)
+        XCTAssertEqual(coord.activeBinding, bindAudioOn)
+
+        // Even if UI toggles somehow stayed at audio-OFF, boundary guard MUST block sending/saving old audio-ON MP4!
+        XCTAssertFalse(
+            coord.canExportCurrentVideo(requestedOptions: optsAudioOff, expectedBinding: bindAudioOff),
+            "Stale audio-ON video must NEVER be exported when requested toggle says paperAudio=false"
+        )
+        XCTAssertFalse(
+            coord.canExportCurrentVideo(requestedOptions: optsAudioOff, expectedBinding: bindAudioOn),
+            "Option flag mismatch must also block export even with matching binding"
+        )
+
+        // Once UI rolls back to `coord.activeOptions`, export is permitted again for the actual loaded video
+        XCTAssertTrue(coord.canExportCurrentVideo(requestedOptions: coord.activeOptions, expectedBinding: bindAudioOn))
+    }
+
+    /// P1-2 & P2-4: Background re-render completion MUST NOT activate `.playback` or start playback until returning
+    /// to active foreground; switching from `.playback` -> `.ambientMixSilent` releases exclusive focus first.
+    func testBackgroundRerenderStaysSilentAndMutingReleasesPlaybackFocusBeforeAmbient() {
+        var lifecycle = FolioPreviewStageLifecycle()
+        lifecycle.handleAppear(isSceneActive: true)
+        XCTAssertTrue(lifecycle.canPlayMediaNow)
+
+        // User backgrounds the app while a re-render is in flight
+        lifecycle.handleScenePhase(isActive: false)
+        XCTAssertFalse(lifecycle.canPlayMediaNow)
+        XCTAssertTrue(lifecycle.canAcceptRerenderCompletion, "Background re-render should still hot-swap AVPlayerItem silently")
+
+        // Re-render completes in background -> MUST stay paused & deactivated (never activate .playback in background!)
+        let bgDecision = FolioPreviewPlaybackPolicy.resolveForItemLoad(
+            canPlayMediaNow: lifecycle.canPlayMediaNow,
+            isPausedByUser: false,
+            includePaperAudio: true
+        )
+        XCTAssertFalse(bgDecision.shouldPlayNow)
+        XCTAssertEqual(bgDecision.audioMode, .restoreDeactivate)
+
+        // App returns to foreground `.active` -> resumes playback with audible paper sound
+        lifecycle.handleScenePhase(isActive: true)
+        XCTAssertTrue(lifecycle.canPlayMediaNow)
+        let fgDecision = FolioPreviewPlaybackPolicy.resolveForItemLoad(
+            canPlayMediaNow: lifecycle.canPlayMediaNow,
+            isPausedByUser: false,
+            includePaperAudio: true
+        )
+        XCTAssertTrue(fgDecision.shouldPlayNow)
+        XCTAssertEqual(fgDecision.audioMode, .playbackAudibleThroughMuteSwitch)
+
+        // If user had manually paused, returning to foreground still respects pause
+        let fgPausedDecision = FolioPreviewPlaybackPolicy.resolveForItemLoad(
+            canPlayMediaNow: lifecycle.canPlayMediaNow,
+            isPausedByUser: true,
+            includePaperAudio: true
+        )
+        XCTAssertFalse(fgPausedDecision.shouldPlayNow)
+        XCTAssertEqual(fgPausedDecision.audioMode, .playbackAudibleThroughMuteSwitch)
+
+        // P2-4: Switching paper audio ON -> OFF releases exclusive `.playback` focus (.notifyOthersOnDeactivation)
+        // BEFORE setting `.ambient` + `.mixWithOthers`, without calling `setActive(true)` to re-steal focus!
+        let muteSteps = FolioPreviewAudioSessionPolicy.transitionSteps(
+            from: .playbackAudibleThroughMuteSwitch,
+            didActivatePlaybackSession: true,
+            to: .ambientMixSilent
+        )
+        XCTAssertEqual(muteSteps, [.mutePlayer, .deactivateAndNotifyOthers, .setAmbientMixWithOthers])
+        XCTAssertFalse(muteSteps.contains(.activateSession), "Silent ambient mode must not call setActive(true) and steal background music focus")
+
+        // Switching OFF -> ON activates `.playback` audibly through mute switch
+        let unmuteSteps = FolioPreviewAudioSessionPolicy.transitionSteps(
+            from: .ambientMixSilent,
+            didActivatePlaybackSession: false,
+            to: .playbackAudibleThroughMuteSwitch
+        )
+        XCTAssertEqual(unmuteSteps, [.unmutePlayer, .setPlaybackCategory, .activateSession])
+    }
+
+    /// P1-3: Transient `onDisappear` caused by full-screen UIActivityViewController / UIDocumentPicker
+    /// MUST NOT permanently close the stage, drop re-renders, or deadlock the Close button upon return.
+    func testTransientDisappearFromSystemModalNeverBricksStageRerenderOrDismiss() {
+        var lifecycle = FolioPreviewStageLifecycle()
+        lifecycle.handleAppear(isSceneActive: true)
+        XCTAssertTrue(lifecycle.canPlayMediaNow)
+        XCTAssertTrue(lifecycle.canAcceptRerenderCompletion)
+        XCTAssertTrue(lifecycle.canBeginDismiss)
+
+        // System share sheet / document picker presents over the preview stage and triggers SwiftUI onDisappear
+        lifecycle.handleSystemModalPresentation(isPresented: true)
+        lifecycle.handleTemporaryDisappear()
+
+        XCTAssertFalse(lifecycle.isPermanentlyClosed, "Transient onDisappear must NEVER permanently close the stage")
+        XCTAssertFalse(lifecycle.canPlayMediaNow, "Media must stay paused while system modal covers the stage")
+        XCTAssertTrue(lifecycle.canAcceptRerenderCompletion, "Stage must still accept in-flight re-renders during transient modal")
+        XCTAssertTrue(lifecycle.canBeginDismiss, "Close action must remain usable after returning from system modal")
+
+        // User dismisses share sheet -> view reappears -> playback and close both work normally
+        lifecycle.handleSystemModalPresentation(isPresented: false)
+        lifecycle.handleAppear(isSceneActive: true)
+        XCTAssertTrue(lifecycle.canPlayMediaNow)
+        XCTAssertTrue(lifecycle.canBeginDismiss)
+
+        // Only explicit close / permanent teardown marks the stage permanently closed
+        lifecycle.markPermanentlyClosed()
+        XCTAssertTrue(lifecycle.isPermanentlyClosed)
+        XCTAssertFalse(lifecycle.canPlayMediaNow)
+        XCTAssertFalse(lifecycle.canAcceptRerenderCompletion)
+        XCTAssertFalse(lifecycle.canBeginDismiss)
+    }
+
+    /// P2-5: Completing `.saveToCameraRoll` inside `UIActivityViewController` synchronizes into `ExportSessionGuard`
+    /// so the preview Save button lights up emerald `.saved` and prevents accidental duplicate saves,
+    /// without polluting Xiaohongshu split-page `lastSavedExport`.
+    @MainActor
+    func testSystemShareSaveToCameraRollReconcilesLedgerAndPreventsDuplicateSaves() throws {
+        let env = try makeTempStore()
+        defer { env.cleanup() }
+
+        let videoURL = env.dir.appendingPathComponent("share-saved-reel.mp4")
+        let spreadURL = env.dir.appendingPathComponent("share-saved-spread.jpg")
+        let pdfURL = env.dir.appendingPathComponent("share-print.pdf")
+        try Data([0x00, 0x00, 0x00, 0x18]).write(to: videoURL)
+        try Data([0xFF, 0xD8, 0xFF, 0xD9]).write(to: spreadURL)
+        try Data("%PDF-1.4\n%%EOF".utf8).write(to: pdfURL)
+
+        let videoBinding = env.store.revealVideoExportBindingKey(configuration: .standardVertical)
+        let spreadBinding = env.store.spreadImagesExportBindingKey()
+        let pdfBinding = env.store.printPDFExportBindingKey()
+
+        // 1) Reveal video saved via UIActivityViewController `.saveToCameraRoll`
+        XCTAssertEqual(env.store.revealVideoSaveDecision(for: videoBinding), .writeToPhotos)
+        let v0 = env.store.photosCommitLedgerVersion
+        XCTAssertTrue(
+            env.store.recordExternalSystemCameraRollSave(
+                kind: .revealVideo,
+                binding: videoBinding,
+                fileURLs: [videoURL]
+            )
+        )
+        XCTAssertGreaterThan(env.store.photosCommitLedgerVersion, v0)
+        let videoDecisionAfter = env.store.revealVideoSaveDecision(for: videoBinding)
+        XCTAssertEqual(videoDecisionAfter, .alreadySavedWithFiles)
+        XCTAssertEqual(
+            FolioPreviewSaveButtonState.resolve(
+                decision: videoDecisionAfter,
+                isSavingLocally: false,
+                localFailureMessage: nil,
+                retryRequestID: nil,
+                permissionDenied: false
+            ),
+            .saved
+        )
+
+        // 2) WeChat cross-spread saved via UIActivityViewController `.saveToCameraRoll`
+        XCTAssertEqual(env.store.spreadImagesSaveDecision(for: spreadBinding), .writeToPhotos)
+        let v1 = env.store.photosCommitLedgerVersion
+        XCTAssertTrue(
+            env.store.recordExternalSystemCameraRollSave(
+                kind: .wechatSpreadImages,
+                binding: spreadBinding,
+                fileURLs: [spreadURL]
+            )
+        )
+        XCTAssertGreaterThan(env.store.photosCommitLedgerVersion, v1)
+        XCTAssertEqual(env.store.spreadImagesSaveDecision(for: spreadBinding), .alreadySavedWithFiles)
+
+        // 3) PDF ignores Camera Roll reconciliation & split-page receipt remains completely isolated
+        XCTAssertFalse(
+            env.store.recordExternalSystemCameraRollSave(
+                kind: .printPDF,
+                binding: pdfBinding,
+                fileURLs: [pdfURL]
+            )
+        )
+        XCTAssertNil(env.store.lastSavedExport, "System share save of video/spread must never overwrite Xiaohongshu split receipt")
+        XCTAssertFalse(env.store.hasAlreadySavedCurrentExport(for: .xiaohongshuCarousel))
+    }
 }
