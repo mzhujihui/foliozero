@@ -9,6 +9,8 @@
 
 **[English](./README.md)** · **[隐私说明](./docs/PRIVACY.zh-CN.md)** · **[在线协议透视台](https://mzhujihui.github.io/foliozero/)** · **[v1.0.0 发布说明](./docs/launch/v1.0.0-release-notes.md)** · **[App Store 上架物料](./docs/launch/appstore-metadata-zh-en.md)**
 
+**[官方静态展厅](./docs/site/index.html)** · **[隐私政策页](./docs/site/privacy.html)** · **[技术支持页](./docs/site/support.html)**
+
 <p align="center">
   <img src="./docs/launch/github-hero-banner.png" alt="零印 FolioZero — 2.5D 主体穿字封面、四套自有出版刊格与藏书票末页" width="100%" />
 </p>

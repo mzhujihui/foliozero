@@ -1,16 +1,15 @@
 # FolioZero（零印）v1.0.0 App Store 提审预检清单与审核备注
 
-> 基于 `main @ d9d3020` 只读源码核查生成。包含 **1 项提交前必须先补齐的 P0 隐私清单项**、全套 App Store 审核预检项，以及可直接粘贴给苹果审核员的中英双语审核备注（零账号开箱验证路径）。
+> 基于 `main @ d9d3020` 只读源码核查生成，并在合入轨 A（`981736d` / 本分支 `a667e1f`）与轨 C 官方静态站后同步更新。原 P0 隐私清单项已补齐并加单测守门，包含全套 App Store 审核预检项与可直接粘贴给苹果审核员的中英双语审核备注（零账号开箱验证路径）。
 
 ---
 
 ## 一、提交前阻断级核查结果（实证只读审计）
 
-### 🔴 P0（提交 App Store Connect 前务必补齐，防 `ITMS-91053` 退包）
-- **`PrivacyInfo.xcprivacy` 缺少 `NSPrivacyAccessedAPICategoryUserDefaults`（原因码 `CA92.1`）声明**
+### ✅ 已于轨 A 补齐并加单测守门（981736d）
+- **`PrivacyInfo.xcprivacy` 已补齐 `NSPrivacyAccessedAPICategoryUserDefaults`（原因码 `CA92.1`）声明**
   - **源码实证**：`apps/ios/FolioZeroKit/Sources/FolioZeroKit/SurfaceStore.swift` 第 1359–1377 行调用了 `UserDefaults.standard`（读写 `foliozero.colophon.default_author.v1`，用于本机记住用户的末页藏书票署名）。
-  - **现状**：`apps/ios/FolioZeroApp/PrivacyInfo.xcprivacy` 当前仅声明了 `NSPrivacyAccessedAPICategoryFileTimestamp`（`C617.1`），尚未添加 `NSPrivacyAccessedAPICategoryUserDefaults`（`CA92.1`）。
-  - **建议修复（供真机/打包轨执行）**：在 `apps/ios/FolioZeroApp/PrivacyInfo.xcprivacy` 的 `NSPrivacyAccessedAPITypes` 中追加 `NSPrivacyAccessedAPICategoryUserDefaults` + 原因码 `CA92.1`（App 内自有偏好设置读写）。
+  - **现状**：**✅ 已于轨 A 补齐并加单测守门（`981736d`，本分支 `a667e1f`）**。`apps/ios/FolioZeroApp/PrivacyInfo.xcprivacy` 已同时声明 `NSPrivacyAccessedAPICategoryFileTimestamp`（`C617.1`）与 `NSPrivacyAccessedAPICategoryUserDefaults`（`CA92.1`），并由 `SimUXPolishRegressionTests.testPrivacyManifestDeclaresFileTimestampAndUserDefaultsCA92_1` 持续守门，防止 `ITMS-91053` 退包。
 
 ### 🟢 已确认通过的关键过审项
 | 核查项 | 状态 | 源码 / 配置实证 |
@@ -22,6 +21,7 @@
 | **iOS 17.0 部署目标与无登录开箱** | ✅ 通过 | `CFBundleShortVersionString = 1.0.0`，`CFBundleVersion = 1`，支持仅竖屏（`UIInterfaceOrientationPortrait`），免注册免登录，飞行模式全功能可用。 |
 | **隐私追踪与数据收集声明** | ✅ 通过 | `NSPrivacyTracking = false`，`NSPrivacyCollectedDataTypes = []`，零第三方 SDK，零广告，零内购。 |
 | **FileTimestamp Required Reason API** | ✅ 通过 | `LocalAssetStore.swift` / `OutputIdentity.swift` 访问文件修改时间，`PrivacyInfo.xcprivacy` 已正确声明 `NSPrivacyAccessedAPICategoryFileTimestamp` + `C617.1`。 |
+| **UserDefaults Required Reason API** | ✅ 已补齐 | **✅ 已于轨 A 补齐并加单测守门（`981736d`，本分支 `a667e1f`）**：`PrivacyInfo.xcprivacy` 已声明 `NSPrivacyAccessedAPICategoryUserDefaults` + `CA92.1`。 |
 
 ---
 
@@ -75,11 +75,11 @@ Thank you for reviewing FolioZero (零印).
 
 ## 三、提审上线最终检查清单（Pre-Submission Checklist）
 
-- [ ] **隐私清单补齐（P0）**：在 `apps/ios/FolioZeroApp/PrivacyInfo.xcprivacy` 补加 `NSPrivacyAccessedAPICategoryUserDefaults`（`CA92.1`），并重新 Archive 验证无 `ITMS-91053` 告警。
+- [x] **隐私清单补齐（P0）**：✅ 已于轨 A 补齐并加单测守门（`981736d`，本分支 `a667e1f`），已在 `apps/ios/FolioZeroApp/PrivacyInfo.xcprivacy` 补加 `NSPrivacyAccessedAPICategoryUserDefaults`（`CA92.1`）；提交前仍需 Archive 验证无 `ITMS-91053` 告警。
 - [ ] **真机 Release 归档冒烟**：使用 Release 配置安装到真机，开启**飞行模式**完成一次「PhotosPicker 选 4 张 → 切 4 套刊格 → 调游标尺 → 导出 5.8s 短片（切纸声/微戳） → 预览 A5 PDF → 保存相册」。
 - [ ] **Bundle ID / 签名核对**：本地私有 `.xcconfig`（不入开源仓）配置个人 Team ID 与正式 Bundle ID，确认 `CFBundleVersion` 递增。
 - [ ] **6.9" 宣传图上传**：上传 `docs/launch/appstore-screenshots/zh/`（简体中文）与 `docs/launch/appstore-screenshots/en/`（英文）各 5 张 `1320×2868` PNG。
 - [ ] **6.5" 宣传图（如 App Store Connect 要求单独补传）**：运行 `node tools/launch_assets/render-assets.mjs --size 6.5 --only screenshots` 一键生成 `1284×2778` 中英双语套图并上传。
-- [ ] **App Store Connect 隐私标签**：选择「否，我们不从此 App 收集数据（Data Not Collected）」，并填入隐私政策网址与支持网址。
+- [ ] **App Store Connect 隐私标签**：选择「否，我们不从此 App 收集数据（Data Not Collected）」，并填入隐私政策网址（对应仓内 `docs/site/privacy.html`，开启 GitHub Pages 即可用）与技术支持网址（对应仓内 `docs/site/support.html`，开启 GitHub Pages 即可用）。
 - [ ] **App Icon 终检**：确认 `AppIcon-1024.png`（暖棉哑铜精修版）无透明通道（Alpha = false）且在浅/深主屏下清晰锐利。
 - [ ] **MIT 开源洁净室复查**：确认提交至 GitHub 公开仓库前，无本机路径、无个人 Team ID、无私有证书或 `.local/` 临时文件。

@@ -9,6 +9,8 @@
 
 **[简体中文](./README.zh-CN.md)** · **[Privacy Policy](./docs/PRIVACY.md)** · **[Live Protocol Inspector](https://mzhujihui.github.io/foliozero/)** · **[v1.0.0 Release Notes](./docs/launch/v1.0.0-release-notes.md)** · **[App Store Kit](./docs/launch/appstore-metadata-zh-en.md)**
 
+**[Official Static Site](./docs/site/index.html)** · **[Site Privacy Policy](./docs/site/privacy.html)** · **[Support Page](./docs/site/support.html)**
+
 <p align="center">
   <img src="./docs/launch/github-hero-banner.png" alt="FolioZero — 2.5D Depth Cover, Four Proprietary Print Editions & Ex Libris Colophon" width="100%" />
 </p>
