@@ -655,7 +655,7 @@ final class Wave2FlagshipProductTests: XCTestCase {
             source: img,
             grade: nil,
             isMonochrome: false,
-            filmLUT: .ilfordHP5Darkroom,
+            filmLUT: .fz05DarkroomMono,
             filmIntensityScale: 1.0
         )
 
@@ -691,13 +691,13 @@ final class Wave2FlagshipProductTests: XCTestCase {
             tripId: "moments_lut_id",
             publishMode: .momentsGrid,
             frames: frames,
-            artboardDraft: RealPhotoArtboardDraft(filmLUTOverride: .fujiClassicNeg, filmIntensityScale: 0.85)
+            artboardDraft: RealPhotoArtboardDraft(filmLUTOverride: .fz01CleanNeg, filmIntensityScale: 0.85)
         )
         let snapB = FolioSnapshot(
             tripId: "moments_lut_id",
             publishMode: .momentsGrid,
             frames: frames,
-            artboardDraft: RealPhotoArtboardDraft(filmLUTOverride: .ilfordHP5Darkroom, filmIntensityScale: 0.85)
+            artboardDraft: RealPhotoArtboardDraft(filmLUTOverride: .fz05DarkroomMono, filmIntensityScale: 0.85)
         )
         XCTAssertNotEqual(
             FolioOutputIdentity.compute(from: snapA).layoutIdentity,
@@ -991,20 +991,20 @@ final class Wave2FlagshipProductTests: XCTestCase {
 
         // 1. DarkroomRenderer MUST apply filmIntensityScale exactly once (identical to ArtboardNativeRenderer)
         let img = try makeTestImage(width: 240, height: 240, fill: (210, 140, 88))
-        let stock = RealPhotoArtboardEngine.filmStock(for: .ilfordHP5Darkroom, isDarkroom: false)
+        let stock = RealPhotoArtboardEngine.filmStock(for: .fz05DarkroomMono, isDarkroom: false)
         let targetScale = 0.65
         let momentsCG = DarkroomRenderer.shared.renderGradedCGImage(
             source: img,
             grade: nil,
             isMonochrome: false,
-            filmLUT: .ilfordHP5Darkroom,
+            filmLUT: .fz05DarkroomMono,
             filmIntensityScale: targetScale,
             cacheKeyPrefix: "w2r2_single_mul_moments"
         )
         let opticalScale = stock.intensity > 1e-4 ? min(1.25, targetScale / stock.intensity) : targetScale
         let expectedArtboardCG = ArtboardNativeRenderer.shared.applyGrade(
             ArtboardPhotoGrade(
-                lut: .ilfordHP5Darkroom,
+                lut: .fz05DarkroomMono,
                 lutIntensity: targetScale,
                 lutStrengthScale: 1.0,
                 proMistBloom: stock.proMistBloom * opticalScale,
@@ -1033,7 +1033,7 @@ final class Wave2FlagshipProductTests: XCTestCase {
             title: "色准核验",
             publishMode: .momentsGrid,
             frames: [makeFrame(token: tok)],
-            artboardDraft: RealPhotoArtboardDraft(filmLUTOverride: .ilfordHP5Darkroom, filmIntensityScale: 1.0)
+            artboardDraft: RealPhotoArtboardDraft(filmLUTOverride: .fz05DarkroomMono, filmIntensityScale: 1.0)
         )
         let snapOriginal = FolioSnapshot(
             tripId: "mc_trip",
@@ -1311,7 +1311,7 @@ final class Wave2FlagshipProductTests: XCTestCase {
         let blueToken = try assetStore.registerStreamingImageData(blueJPEG, tripId: "iso_blue", commitRegistryImmediately: true).token
 
         let sharedDraft = RealPhotoArtboardDraft(
-            filmLUTOverride: .fujiClassicNeg,
+            filmLUTOverride: .fz01CleanNeg,
             filmIntensityScale: 0.85
         )
         let snapRed = FolioSnapshot(
@@ -1593,7 +1593,7 @@ final class Wave2FlagshipProductTests: XCTestCase {
             frameLocalMetadata: kyotoMeta
         )
         let gridCells = gridSnap.plannedMomentsCells()
-        for (tag, lut) in [("fuji_classic_neg", ArtboardFilmLUT.fujiClassicNeg), ("ilford_hp5_bw", ArtboardFilmLUT.ilfordHP5Darkroom)] {
+        for (tag, lut) in [("fz_01_clean_neg", ArtboardFilmLUT.fz01CleanNeg), ("fz_05_darkroom_mono", ArtboardFilmLUT.fz05DarkroomMono)] {
             let gridRes = try DarkroomRenderer.shared.exportMomentsGridBatch(
                 cells: gridCells,
                 filmLUT: lut,

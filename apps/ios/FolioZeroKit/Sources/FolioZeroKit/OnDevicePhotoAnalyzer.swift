@@ -1317,7 +1317,7 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             if let output = histFilter.outputImage {
                 var rawBins = [Float](repeating: 0, count: bins * 4)
                 let colorSpace = CGColorSpaceCreateDeviceRGB()
-                DarkroomRenderer.shared.ciContext.render(
+                DarkroomRenderer.shared.renderToBitmap(
                     output,
                     toBitmap: &rawBins,
                     rowBytes: bins * 4 * MemoryLayout<Float>.size,
@@ -1502,7 +1502,7 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             avgFilter.setValue(CIVector(cgRect: ciImage.extent), forKey: kCIInputExtentKey)
             if let output = avgFilter.outputImage {
                 var pixel = [UInt8](repeating: 0, count: 4)
-                DarkroomRenderer.shared.ciContext.render(
+                DarkroomRenderer.shared.renderToBitmap(
                     output,
                     toBitmap: &pixel,
                     rowBytes: 4,

@@ -430,6 +430,18 @@ public struct DeckStageDoubleBuffer<PageImage> {
         }
         return true
     }
+
+    /// Evicts non-active (or all) cached page images on OS memory warning while keeping layout metadata intact.
+    public mutating func evictImagesForMemoryWarning(keepingActiveIndex activeIndex: Int? = nil) {
+        if let keep = activeIndex, let activeImg = committedImages[keep] {
+            committedImages = [keep: activeImg]
+        } else {
+            committedImages.removeAll()
+        }
+        inFlightSignature = nil
+        inFlightCompletedPages = 0
+        inFlightTotalPages = nil
+    }
 }
 
 /// Platform-independent strict poster fallback cache paired with `DeckStageDoubleBuffer`.
@@ -455,6 +467,10 @@ public struct DeckStagePosterCache<PageImage> {
     public mutating func invalidateForFontUpdate() {
         signature = nil
         imagesByPack = [:]
+    }
+
+    public mutating func evictForMemoryWarning() {
+        imagesByPack.removeAll()
     }
 
     public mutating func store(
@@ -526,8 +542,60 @@ public final class DeckStageRenderCache: ObservableObject {
     @Published public var buffer = DeckStageDoubleBuffer<UIImage>()
     public var posterCache = DeckStagePosterCache<UIImage>()
     public var activeRenderTask: Task<Void, Never>?
+    private var memoryWarningObservers: [NSObjectProtocol] = []
 
-    public init() {}
+    public init() {
+        memoryWarningObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleMemoryWarning()
+                }
+            }
+        )
+        memoryWarningObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: .folioZeroMemoryWarning,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleMemoryWarning()
+                }
+            }
+        )
+    }
+
+    deinit {
+        for obs in memoryWarningObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    public func handleMemoryWarning(keepingActiveIndex activeIndex: Int? = nil) {
+        cancelActiveTask()
+        buffer.evictImagesForMemoryWarning(keepingActiveIndex: activeIndex)
+        posterCache.evictForMemoryWarning()
+    }
+
+    public var nonActiveEstimatedMemoryBytes: Int {
+        let activeIdx = buffer.lastActiveSlideIndex
+        var total = 0
+        for (idx, img) in buffer.committedImages where idx != activeIdx {
+            if let cg = img.cgImage {
+                total += cg.bytesPerRow * cg.height
+            }
+        }
+        for img in posterCache.imagesByPack.values {
+            if let cg = img.cgImage {
+                total += cg.bytesPerRow * cg.height
+            }
+        }
+        return total
+    }
 
     public func cancelActiveTask() {
         activeRenderTask?.cancel()

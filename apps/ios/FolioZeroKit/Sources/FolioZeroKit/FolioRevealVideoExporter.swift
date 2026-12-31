@@ -192,72 +192,12 @@ public enum FolioRevealVideoExporter {
     ])
     static let supportsMetalGPUCompositor: Bool = (MTLCreateSystemDefaultDevice() != nil)
 
-    #if canImport(UIKit)
-    private final class BackgroundGPUStateTracker: @unchecked Sendable {
-        static let shared = BackgroundGPUStateTracker()
-        private let lock = NSLock()
-        private var _isBackgrounded = false
-
-        private init() {
-            NotificationCenter.default.addObserver(
-                forName: UIApplication.didEnterBackgroundNotification,
-                object: nil,
-                queue: nil
-            ) { [weak self] _ in
-                self?.setBackgrounded(true)
-            }
-            NotificationCenter.default.addObserver(
-                forName: UIApplication.willEnterForegroundNotification,
-                object: nil,
-                queue: nil
-            ) { [weak self] _ in
-                self?.setBackgrounded(false)
-            }
-            NotificationCenter.default.addObserver(
-                forName: UIApplication.didBecomeActiveNotification,
-                object: nil,
-                queue: nil
-            ) { [weak self] _ in
-                self?.setBackgrounded(false)
-            }
-        }
-
-        var isBackgrounded: Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return _isBackgrounded
-        }
-
-        func setBackgrounded(_ value: Bool) {
-            lock.lock()
-            _isBackgrounded = value
-            lock.unlock()
-        }
-
-        func syncFromMainActor() async -> Bool {
-            let bg = await MainActor.run {
-                UIApplication.shared.applicationState == .background
-            }
-            setBackgrounded(bg)
-            return bg
-        }
-    }
-    #endif
-
     private static func syncIsAppInBackgroundForGPU() async -> Bool {
-        #if canImport(UIKit)
-        return await BackgroundGPUStateTracker.shared.syncFromMainActor()
-        #else
-        return false
-        #endif
+        await FolioGPUBackgroundGate.shared.syncFromMainActor()
     }
 
     private static func isAppInBackgroundForGPUNow() -> Bool {
-        #if canImport(UIKit)
-        return BackgroundGPUStateTracker.shared.isBackgrounded
-        #else
-        return false
-        #endif
+        FolioGPUBackgroundGate.shared.isBackgrounded
     }
 
     /// Submits a frame to Metal via `CIRenderDestination` + `CIContext.startTask` and awaits completion
@@ -269,9 +209,10 @@ public enum FolioRevealVideoExporter {
         bounds: CGRect,
         colorSpace: CGColorSpace
     ) -> Bool {
-        guard !isAppInBackgroundForGPUNow() else {
+        guard FolioGPUBackgroundGate.shared.canSubmitMetalWork else {
             return false
         }
+        FolioGPUBackgroundGate.shared.recordMetalSubmission()
         let destination = CIRenderDestination(pixelBuffer: pixelBuffer)
         destination.colorSpace = colorSpace
         do {
@@ -321,10 +262,14 @@ public enum FolioRevealVideoExporter {
     ) async throws -> ExportResult {
         _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
         let initiallyBackgrounded = await syncIsAppInBackgroundForGPU()
+        if initiallyBackgrounded {
+            throw FolioBackgroundGPUError.backgroundInterrupted("5.8 秒翻书短片")
+        }
         let exportStartTime = CFAbsoluteTimeGetCurrent()
         let overallDeadline = exportStartTime + configuration.overallTimeoutSeconds
 
         try Task.checkCancellation()
+        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "5.8 秒翻书短片")
         onProgress?(0.04)
 
         let storyboard = try buildStoryboardAssets(
@@ -977,6 +922,7 @@ public enum FolioRevealVideoExporter {
             assetStore: assetStore,
             imageProvider: imageProvider
         )
+        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "5.8 秒翻书短片")
         let outputs = resolvedScope.outputs
         guard !outputs.isEmpty else {
             throw ExportError.noRenderablePages

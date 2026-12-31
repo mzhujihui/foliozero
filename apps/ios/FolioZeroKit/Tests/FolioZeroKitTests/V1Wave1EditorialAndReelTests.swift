@@ -140,7 +140,7 @@ final class V1Wave1EditorialAndReelTests: XCTestCase {
             ["素棉日刊", "日光画报", "暗房黑刊", "银盐宽幅"]
         )
         XCTAssertEqual(FolioStylePack.daylightPress.primaryLayout, .daylightEditorial)
-        XCTAssertEqual(FolioStylePack.daylightPress.filmLUT, .daylightPorcelain)
+        XCTAssertEqual(FolioStylePack.daylightPress.filmLUT, .fz06DaylightPorcelain)
         XCTAssertFalse(FolioStylePack.daylightPress.isDarkBackdrop)
         XCTAssertEqual(FolioStylePack.inferred(from: .daylightEditorial), .daylightPress)
 
@@ -157,11 +157,11 @@ final class V1Wave1EditorialAndReelTests: XCTestCase {
         XCTAssertEqual(decodedSilver, .silverScope)
 
         // Original 3 packs remain untouched (0 regression on LUT / primaryLayout / defaultToneVariant)
-        XCTAssertEqual(FolioStylePack.warmCotton.filmLUT, .fujiClassicNeg)
+        XCTAssertEqual(FolioStylePack.warmCotton.filmLUT, .fz01CleanNeg)
         XCTAssertEqual(FolioStylePack.warmCotton.primaryLayout, .magazinePage)
-        XCTAssertEqual(FolioStylePack.darkroomNoir.filmLUT, .kodakPortra400)
+        XCTAssertEqual(FolioStylePack.darkroomNoir.filmLUT, .fz02WarmSkin)
         XCTAssertEqual(FolioStylePack.darkroomNoir.primaryLayout, .atmosphericPlate)
-        XCTAssertEqual(FolioStylePack.silverScope.filmLUT, .cinema2383TealAmber)
+        XCTAssertEqual(FolioStylePack.silverScope.filmLUT, .fz03SilverHalide)
         XCTAssertEqual(FolioStylePack.silverScope.primaryLayout, .cinemaSequence)
 
         // Daylight Press renders clean #FAF9F6 high-white porcelain artboard + multi-page deck + A5 PDF with 0 violations
@@ -183,7 +183,7 @@ final class V1Wave1EditorialAndReelTests: XCTestCase {
         let deck = try XCTUnwrap(
             RealPhotoArtboardEngine.buildOfflineNativeDeck(from: snap, stylePackOverride: .daylightPress, imageProvider: { images[$0] })
         )
-        XCTAssertEqual(deck.unifiedFilmLUT, .daylightPorcelain)
+        XCTAssertEqual(deck.unifiedFilmLUT, .fz06DaylightPorcelain)
         XCTAssertGreaterThanOrEqual(deck.pageOutputs.count, 4)
 
         let pdfRes = try FolioPrintPDFExporter.exportA5PrintPDF(from: snap, imageProvider: { images[$0] })

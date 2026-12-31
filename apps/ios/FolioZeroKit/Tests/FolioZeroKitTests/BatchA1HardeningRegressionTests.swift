@@ -200,7 +200,7 @@ final class BatchA1HardeningRegressionTests: XCTestCase {
         let banner = try XCTUnwrap(store.statusBanner)
         XCTAssertTrue(banner.contains("iCloud 云端"), "Cloud-only missing photo must display clear human-readable iCloud notice: \(banner)")
 
-        // 2) All-cloud failure leaves prior project untouched with explicit iCloud message
+        // 2) Mixed cloud-unavailable + stalled-timeout failure leaves prior project untouched and distinguishes both causes honestly
         let allCloudSources: [StreamingImportItemSource] = [
             StreamingImportItemSource(originalIndex: 0, loadItem: { .cloudUnavailable }),
             StreamingImportItemSource(originalIndex: 1, loadItem: { .timedOut }),
@@ -208,7 +208,8 @@ final class BatchA1HardeningRegressionTests: XCTestCase {
         let cloudTask = store.startStreamingImport(sources: allCloudSources, createNewProject: true)
         await cloudTask.value
         let cloudBanner = try XCTUnwrap(store.statusBanner)
-        XCTAssertTrue(cloudBanner.contains("2 张原图还在 iCloud 云端"), "All-cloud failure must explain iCloud cause clearly: \(cloudBanner)")
+        XCTAssertTrue(cloudBanner.contains("1 张原图还在 iCloud 云端"), "Cloud-unavailable failure must explain iCloud cause clearly: \(cloudBanner)")
+        XCTAssertTrue(cloudBanner.contains("1 张高像素原片读取停滞超时"), "Timed-out transfer must be reported separately from offline iCloud: \(cloudBanner)")
         XCTAssertEqual(store.snapshot.frames.count, 1, "Prior project must stay untouched when all new imports fail")
 
         // 3) Stale temporary export directories (> 24h) cleaned up while fresh ones survive

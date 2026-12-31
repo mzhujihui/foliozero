@@ -929,7 +929,7 @@ final class SchemeCArtboardTests: XCTestCase {
             splitY: 64
         )
         let graded = ArtboardNativeRenderer.shared.applyGrade(
-            ArtboardPhotoGrade(lut: .portraWarm, lutIntensity: 0.65, agxRollOff: 0.55),
+            ArtboardPhotoGrade(lut: .fz02WarmSkin, lutIntensity: 0.65, agxRollOff: 0.55),
             to: glareImg,
             cacheKeyPrefix: "step2-lut-agx"
         )

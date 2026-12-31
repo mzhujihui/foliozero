@@ -211,46 +211,46 @@ public enum FolioInlineTextSlot: Equatable, Identifiable, Sendable {
 public extension ArtboardFilmLUT {
     var dialShortCode: String {
         switch self {
-        case .fujiClassicNeg, .fujiClean: return "FZ-01"
-        case .daylightPorcelain: return "FZ-06"
-        case .kodakPortra400, .portraWarm: return "FZ-02"
-        case .cinema2383TealAmber, .kodakCinema: return "FZ-03"
-        case .kinfolkAiryMist: return "FZ-04"
-        case .ilfordHP5Darkroom: return "FZ-BW"
+        case .fz01CleanNeg: return "FZ-01"
+        case .fz06DaylightPorcelain: return "FZ-06"
+        case .fz02WarmSkin: return "FZ-02"
+        case .fz03SilverHalide: return "FZ-03"
+        case .fz04AiryMist: return "FZ-04"
+        case .fz05DarkroomMono: return "FZ-BW"
         }
     }
 
     var dialBaseName: String {
         switch self {
-        case .fujiClassicNeg, .fujiClean: return "清负"
-        case .daylightPorcelain: return "日光"
-        case .kodakPortra400, .portraWarm: return "暖肤"
-        case .cinema2383TealAmber, .kodakCinema: return "银盐"
-        case .kinfolkAiryMist: return "雾白"
-        case .ilfordHP5Darkroom: return "黑白"
+        case .fz01CleanNeg: return "清负"
+        case .fz06DaylightPorcelain: return "日光"
+        case .fz02WarmSkin: return "暖肤"
+        case .fz03SilverHalide: return "银盐"
+        case .fz04AiryMist: return "雾白"
+        case .fz05DarkroomMono: return "黑白"
         }
     }
 
     var dialShortName: String {
         switch self {
-        case .fujiClassicNeg, .fujiClean: return "清负 01"
-        case .daylightPorcelain: return "日光 06"
-        case .kodakPortra400, .portraWarm: return "暖肤 02"
-        case .cinema2383TealAmber, .kodakCinema: return "银盐 03"
-        case .kinfolkAiryMist: return "雾白 04"
-        case .ilfordHP5Darkroom: return "黑白 05"
+        case .fz01CleanNeg: return "清负 01"
+        case .fz06DaylightPorcelain: return "日光 06"
+        case .fz02WarmSkin: return "暖肤 02"
+        case .fz03SilverHalide: return "银盐 03"
+        case .fz04AiryMist: return "雾白 04"
+        case .fz05DarkroomMono: return "黑白 05"
         }
     }
 
     /// Best matching legacy `DarkroomPreset` for Modes that use `DarkroomRenderer` (Moments Grid / Long Zine).
     var mappedLegacyPreset: DarkroomPreset {
         switch self {
-        case .fujiClassicNeg, .fujiClean: return .portraCool
-        case .daylightPorcelain: return .portraCool
-        case .kodakPortra400, .portraWarm: return .kyotoGold
-        case .cinema2383TealAmber, .kodakCinema: return .kyotoGold
-        case .kinfolkAiryMist: return .softMist
-        case .ilfordHP5Darkroom: return .silverMono
+        case .fz01CleanNeg: return .portraCool
+        case .fz06DaylightPorcelain: return .portraCool
+        case .fz02WarmSkin: return .kyotoGold
+        case .fz03SilverHalide: return .kyotoGold
+        case .fz04AiryMist: return .softMist
+        case .fz05DarkroomMono: return .silverMono
         }
     }
 }
@@ -320,6 +320,7 @@ public struct FolioDialRail: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
     @Namespace private var tabIndicatorNamespace
 
     @State private var isInlineFieldFocused: Bool = false
@@ -522,15 +523,15 @@ public struct FolioDialRail: View {
         }
     }
 
-    /// Flushes any pending debounced VernierRuler intensity into the EXACT project it belonged to (never leaking to next project).
+    /// Flushes any pending debounced VernierRuler intensity into the EXACT project it belonged to (never dropping on switch or leaking to next project).
     private func flushPendingFilmIntensityIfNeeded() {
         filmCommitDebounceTask?.cancel()
         filmCommitDebounceTask = nil
         if let pending = liveFilmStrengthPercent,
-           liveFilmTargetTripId == store.snapshot.tripId,
+           let targetTripId = liveFilmTargetTripId,
            usesNativeArtboardFilmDial
         {
-            store.setFilmIntensityScale(Double(pending) / 100.0)
+            store.flushPendingFilmIntensity(forTripId: targetTripId, scale: Double(pending) / 100.0)
         }
         liveFilmStrengthPercent = nil
         liveFilmTargetTripId = nil
@@ -697,6 +698,16 @@ public struct FolioDialRail: View {
             if newVal == nil {
                 isShowingPhotoSwapStrip = false
                 isFramingPhoto = false
+            }
+        }
+        .onAppear {
+            store.pendingDialFlushHandler = {
+                flushPendingFilmIntensityIfNeeded()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                flushPendingFilmIntensityIfNeeded()
             }
         }
         .onChange(of: store.snapshot.tripId) { _, _ in
@@ -2913,9 +2924,9 @@ public struct FolioDialRail: View {
                         lutStrengthScale: 1.0,
                         proMistBloom: 0.14,
                         agxRollOff: 0.28,
-                        halation: lut == .cinema2383TealAmber ? 0.30 : nil,
-                        halationThreshold: lut == .cinema2383TealAmber ? 0.72 : nil,
-                        grain: lut == .ilfordHP5Darkroom ? 0.22 : 0.08
+                        halation: lut == .fz03SilverHalide ? 0.30 : nil,
+                        halationThreshold: lut == .fz03SilverHalide ? 0.72 : nil,
+                        grain: lut == .fz05DarkroomMono ? 0.22 : 0.08
                     )
                     let graded = ArtboardNativeRenderer.shared.applyGrade(
                         previewGrade,

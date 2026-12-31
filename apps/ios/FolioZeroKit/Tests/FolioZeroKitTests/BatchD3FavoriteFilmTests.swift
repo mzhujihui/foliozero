@@ -110,19 +110,19 @@ final class BatchD3FavoriteFilmTests: XCTestCase {
             frames: framesA,
             artboardDraft: RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
         )
-        storeA.setFilmLUTOverride(.cinema2383TealAmber)
+        storeA.setFilmLUTOverride(.fz03SilverHalide)
         storeA.setFilmIntensityScale(0.70)
 
         let saved = storeA.saveCurrentFilmAsFavorite()
         XCTAssertNotNil(saved)
-        XCTAssertEqual(saved?.filmLUT, .cinema2383TealAmber)
+        XCTAssertEqual(saved?.filmLUT, .fz03SilverHalide)
         XCTAssertEqual(saved?.intensityPercent, 70)
-        XCTAssertEqual(storeA.savedFavoriteFilmSetting?.filmLUT, .cinema2383TealAmber)
+        XCTAssertEqual(storeA.savedFavoriteFilmSetting?.filmLUT, .fz03SilverHalide)
         XCTAssertEqual(storeA.savedFavoriteFilmSetting?.intensityPercent, 70)
 
         // Simulate app relaunch with an isolated fresh SurfaceStore pointing at the same base directory
         let storeB = SurfaceStore(storageURL: env.storageURL, assetStore: env.assetStore, autoLoadBuiltInIfEmpty: false)
-        XCTAssertEqual(storeB.savedFavoriteFilmSetting?.filmLUT, .cinema2383TealAmber)
+        XCTAssertEqual(storeB.savedFavoriteFilmSetting?.filmLUT, .fz03SilverHalide)
         XCTAssertEqual(storeB.savedFavoriteFilmSetting?.intensityPercent, 70)
 
         // Project B: rich multi-page deck with custom title, footNote, photo note, framing, locks, order, manualGrade & monochrome
@@ -180,9 +180,9 @@ final class BatchD3FavoriteFilmTests: XCTestCase {
 
         // Display effective values & draft values match Cinema 2383 at 70%
         let effectiveAfter = storeB.resolvedEffectiveFilmSetting()
-        XCTAssertEqual(effectiveAfter.filmLUT, .cinema2383TealAmber)
+        XCTAssertEqual(effectiveAfter.filmLUT, .fz03SilverHalide)
         XCTAssertEqual(effectiveAfter.intensityPercent, 70)
-        XCTAssertEqual(storeB.snapshot.resolvedArtboardDraft().filmLUTOverride, .cinema2383TealAmber)
+        XCTAssertEqual(storeB.snapshot.resolvedArtboardDraft().filmLUTOverride, .fz03SilverHalide)
         XCTAssertEqual(storeB.snapshot.resolvedArtboardDraft().filmIntensityScale ?? -1, 0.70, accuracy: 0.0001)
 
         // All non-film project B structure remains 100% untouched
@@ -211,12 +211,12 @@ final class BatchD3FavoriteFilmTests: XCTestCase {
         XCTAssertFalse(monoNodes.isEmpty)
         for node in colorNodes {
             let grade = try XCTUnwrap(node.grade, "Color frame \(node.asset) must carry applied film grade")
-            XCTAssertEqual(grade.lut, .cinema2383TealAmber)
+            XCTAssertEqual(grade.lut, .fz03SilverHalide)
             let mix = (grade.lutIntensity ?? 0) * (grade.lutStrengthScale ?? 1.0)
             XCTAssertEqual(mix, 0.70, accuracy: 0.002)
         }
         for node in monoNodes {
-            XCTAssertEqual(node.grade?.lut, .ilfordHP5Darkroom, "Monochrome intent must remain preserved")
+            XCTAssertEqual(node.grade?.lut, .fz05DarkroomMono, "Monochrome intent must remain preserved")
         }
 
         // Single-step undo cleanly reverts Project B back to its original film & intensity
@@ -226,7 +226,7 @@ final class BatchD3FavoriteFilmTests: XCTestCase {
         XCTAssertNil(restoredDraft.filmLUTOverride)
         XCTAssertNil(restoredDraft.filmIntensityScale)
         let effectiveRestored = storeB.resolvedEffectiveFilmSetting()
-        XCTAssertEqual(effectiveRestored.filmLUT, .fujiClassicNeg)
+        XCTAssertEqual(effectiveRestored.filmLUT, .fz01CleanNeg)
         XCTAssertEqual(effectiveRestored.intensityPercent, 86)
     }
 
@@ -248,10 +248,10 @@ final class BatchD3FavoriteFilmTests: XCTestCase {
         )
 
         // 2A. 0% must save as 0% and apply as explicit 0.0 (ungraded original), NEVER falling back to default 88%
-        store.setFilmLUTOverride(.kodakPortra400)
+        store.setFilmLUTOverride(.fz02WarmSkin)
         store.setFilmIntensityScale(0.0)
         let zeroSaved = try XCTUnwrap(store.saveCurrentFilmAsFavorite())
-        XCTAssertEqual(zeroSaved.filmLUT, .kodakPortra400)
+        XCTAssertEqual(zeroSaved.filmLUT, .fz02WarmSkin)
         XCTAssertEqual(zeroSaved.intensityPercent, 0)
 
         let relaunched = SurfaceStore(storageURL: env.storageURL, assetStore: env.assetStore, autoLoadBuiltInIfEmpty: false)
@@ -273,7 +273,7 @@ final class BatchD3FavoriteFilmTests: XCTestCase {
         XCTAssertNil(zeroPhoto.grade, "0% favorite film must render as ungraded raw photo without falling back to default intensity")
 
         // 2B. 100% must save as 100% and render at 1.0 mix strength
-        relaunched.setFilmLUTOverride(.fujiClassicNeg)
+        relaunched.setFilmLUTOverride(.fz01CleanNeg)
         relaunched.setFilmIntensityScale(1.0)
         let fullSaved = try XCTUnwrap(relaunched.saveCurrentFilmAsFavorite())
         XCTAssertEqual(fullSaved.intensityPercent, 100)
@@ -290,7 +290,7 @@ final class BatchD3FavoriteFilmTests: XCTestCase {
             RealPhotoArtboardEngine.buildArtboard(from: relaunched100.snapshot, imageProvider: { _ in cg })
         )
         let fullPhoto = try XCTUnwrap(findPhotoNodes(in: fullArtboard.document.nodes).first)
-        XCTAssertEqual(fullPhoto.grade?.lut, .fujiClassicNeg)
+        XCTAssertEqual(fullPhoto.grade?.lut, .fz01CleanNeg)
         XCTAssertEqual((fullPhoto.grade?.lutIntensity ?? 0) * (fullPhoto.grade?.lutStrengthScale ?? 1.0), 1.0, accuracy: 0.001)
     }
 
@@ -309,14 +309,14 @@ final class BatchD3FavoriteFilmTests: XCTestCase {
             artboardDraft: RealPhotoArtboardDraft(
                 layoutKind: .coverBleed,
                 stylePack: .warmCotton,
-                filmLUTOverride: .kodakPortra400,
+                filmLUTOverride: .fz02WarmSkin,
                 filmIntensityScale: 0.88
             )
         )
 
         // Simulate user dragging VernierRuler rapidly to 54% and tapping "记住这卷" before the 110ms debounce fires
         let saved = try XCTUnwrap(store.saveCurrentFilmAsFavorite(pendingIntensityPercent: 54))
-        XCTAssertEqual(saved.filmLUT, .kodakPortra400)
+        XCTAssertEqual(saved.filmLUT, .fz02WarmSkin)
         XCTAssertEqual(saved.intensityPercent, 54, "Must capture pending Vernier value 54%, never stale persisted 88%")
         XCTAssertEqual(store.snapshot.resolvedArtboardDraft().filmIntensityScale ?? -1, 0.54, accuracy: 0.0001)
 
@@ -337,7 +337,7 @@ final class BatchD3FavoriteFilmTests: XCTestCase {
         XCTAssertNil(ProjectArchiveStore.loadFavoriteFilmSetting(from: env.dir))
 
         let store = SurfaceStore(storageURL: env.storageURL, assetStore: env.assetStore, autoLoadBuiltInIfEmpty: false)
-        // Simulate legacy snapshot with no stylePack, legacy LUT alias `.portraWarm`, and zero EXIF timestamps
+        // Simulate legacy snapshot with no stylePack, legacy LUT alias `.fz02WarmSkin`, and zero EXIF timestamps
         let noExifFrame = makeFrame(token: "asset://d3/legacy_0")
         store.snapshot = FolioSnapshot(
             tripId: "d3_legacy",
@@ -349,27 +349,27 @@ final class BatchD3FavoriteFilmTests: XCTestCase {
             artboardDraft: RealPhotoArtboardDraft(
                 layoutKind: .thisMoment,
                 stylePack: nil,
-                filmLUTOverride: .portraWarm,
+                filmLUTOverride: .fz02WarmSkin,
                 filmIntensityScale: nil
             )
         )
 
-        // First save normalizes legacy alias `.portraWarm` -> `.kodakPortra400`
+        // First save normalizes legacy alias `.fz02WarmSkin` -> `.fz02WarmSkin`
         let firstSaved = try XCTUnwrap(store.saveCurrentFilmAsFavorite())
-        XCTAssertEqual(firstSaved.filmLUT, .kodakPortra400)
+        XCTAssertEqual(firstSaved.filmLUT, .fz02WarmSkin)
         XCTAssertFalse(store.canUndoFavoriteFilmOverwrite)
 
         // Overwrite with HP5 @ 75% -> can undo overwrite back to Kodak Portra
-        store.setFilmLUTOverride(.ilfordHP5Darkroom)
+        store.setFilmLUTOverride(.fz05DarkroomMono)
         store.setFilmIntensityScale(0.75)
         let secondSaved = try XCTUnwrap(store.saveCurrentFilmAsFavorite())
-        XCTAssertEqual(secondSaved.filmLUT, .ilfordHP5Darkroom)
+        XCTAssertEqual(secondSaved.filmLUT, .fz05DarkroomMono)
         XCTAssertEqual(secondSaved.intensityPercent, 75)
         XCTAssertTrue(store.canUndoFavoriteFilmOverwrite)
 
         XCTAssertTrue(store.undoFavoriteFilmOverwrite())
-        XCTAssertEqual(store.savedFavoriteFilmSetting?.filmLUT, .kodakPortra400)
-        XCTAssertEqual(ProjectArchiveStore.loadFavoriteFilmSetting(from: env.dir)?.filmLUT, .kodakPortra400)
+        XCTAssertEqual(store.savedFavoriteFilmSetting?.filmLUT, .fz02WarmSkin)
+        XCTAssertEqual(ProjectArchiveStore.loadFavoriteFilmSetting(from: env.dir)?.filmLUT, .fz02WarmSkin)
 
         // Clear favorite film -> memory & disk both empty
         store.clearFavoriteFilmSetting()
@@ -394,7 +394,7 @@ final class BatchD3FavoriteFilmTests: XCTestCase {
         let cg = try makeSyntheticCGImage(seed: 33)
 
         let store = SurfaceStore(storageURL: env.storageURL, assetStore: env.assetStore, autoLoadBuiltInIfEmpty: false)
-        let presetFav = SavedFavoriteFilmSetting(filmLUT: .cinema2383TealAmber, intensityPercent: 68)
+        let presetFav = SavedFavoriteFilmSetting(filmLUT: .fz03SilverHalide, intensityPercent: 68)
         store.saveFavoriteFilmSetting(presetFav)
         XCTAssertEqual(store.savedFavoriteFilmSetting, presetFav)
 
@@ -489,7 +489,7 @@ final class BatchD3FavoriteFilmTests: XCTestCase {
         XCTAssertNotNil(store.pendingShareBundle)
 
         // Applying a favorite film must immediately invalidate both pendingShareBundle & lastSavedExport
-        store.saveFavoriteFilmSetting(SavedFavoriteFilmSetting(filmLUT: .kinfolkAiryMist, intensityPercent: 65))
+        store.saveFavoriteFilmSetting(SavedFavoriteFilmSetting(filmLUT: .fz04AiryMist, intensityPercent: 65))
         XCTAssertTrue(store.applySavedFavoriteFilm())
         XCTAssertFalse(store.hasAlreadySavedCurrentExport(), "Applying favorite film must invalidate anti-duplicate save guard")
         XCTAssertNil(store.lastSavedExport, "Applying favorite film must clear stale saved export record")

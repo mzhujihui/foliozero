@@ -199,7 +199,7 @@ final class Wave2CraftAndCacheTests: XCTestCase {
     func testStylePackCandidateTransformMatchesRealSetStylePackSemantics() {
         let store = SurfaceStore(storageURL: makeTempDir(prefix: "fz-pack-transform").appendingPathComponent("s.json"))
         store.loadSeededBuiltInDemo(kind: .kyotoFullWalk, readOnly: false, persistToLegacyPath: false)
-        store.setFilmLUTOverride(.kodakPortra400)
+        store.setFilmLUTOverride(.fz02WarmSkin)
         store.setArtboardToneVariant(2)
 
         let beforeSnap = store.snapshot
@@ -212,7 +212,7 @@ final class Wave2CraftAndCacheTests: XCTestCase {
             pack: currentPack,
             isCurrentSelectedPack: true
         )
-        XCTAssertEqual(preserved.resolvedArtboardDraft().filmLUTOverride, .kodakPortra400)
+        XCTAssertEqual(preserved.resolvedArtboardDraft().filmLUTOverride, .fz02WarmSkin)
         XCTAssertEqual(preserved.resolvedArtboardDraft().toneVariantIndex, 2)
 
         // Neighbor candidate mirrors `SurfaceStore.setStylePack(targetPack)` EXACTLY (clears filmLUTOverride, resets toneVariant)

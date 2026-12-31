@@ -251,10 +251,10 @@ public enum FolioStylePack: String, Codable, Sendable, CaseIterable, Identifiabl
 
     public var filmLUT: ArtboardFilmLUT {
         switch self {
-        case .warmCotton: return .fujiClassicNeg
-        case .daylightPress: return .daylightPorcelain
-        case .darkroomNoir: return .kodakPortra400
-        case .silverScope: return .cinema2383TealAmber
+        case .warmCotton: return .fz01CleanNeg
+        case .daylightPress: return .fz06DaylightPorcelain
+        case .darkroomNoir: return .fz02WarmSkin
+        case .silverScope: return .fz03SilverHalide
         }
     }
 

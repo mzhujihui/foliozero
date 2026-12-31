@@ -17,7 +17,7 @@
 | **Release / Debug `Info.plist` 隔离** | ✅ 通过 | Release `Info.plist` 已移除 `NSLocalNetworkUsageDescription`、`NSAllowsLocalNetworking` 与 `FolioZeroDefaultServerURL`（仅保留在 `Info-Debug.plist`），不会在商店版触发莫名其妙的局域网权限弹窗。 |
 | **Release 版远端开发入口清理** | ✅ 通过 | `PrivacyAuditSheetView.swift` 开发者区已由 `#if DEBUG` 隔离，商店版无多余测试服务器表单，避免被审成“未完成开发菜单”。 |
 | **加密出口合规声明** | ✅ 通过 | `Info.plist` 已设置 `ITSAppUsesNonExemptEncryption = false`。 |
-| **照片权限说明文案合规** | ✅ 通过 | `NSPhotoLibraryUsageDescription` 与 `NSPhotoLibraryAddUsageDescription` 均清晰说明用途（仅本机整理推荐 / 保存成片不改原图），且 `PHPhotoLibraryPreventAutomaticLimitedAccessAlert = true` 避免反复打扰。 |
+| **照片权限说明文案合规（中英双语底座）** | ✅ 通过 | `zh-Hans.lproj/InfoPlist.strings` 与 `en.lproj/InfoPlist.strings` 均已补齐应用名与 `NSPhotoLibraryUsageDescription` / `NSPhotoLibraryAddUsageDescription`（英文弹窗 0 中文字符），`project.pbxproj` `knownRegions` 已包含 `en`，且 `PHPhotoLibraryPreventAutomaticLimitedAccessAlert = true` 避免反复打扰。 |
 | **iOS 17.0 部署目标与无登录开箱** | ✅ 通过 | `CFBundleShortVersionString = 1.0.0`，`CFBundleVersion = 1`，支持仅竖屏（`UIInterfaceOrientationPortrait`），免注册免登录，飞行模式全功能可用。 |
 | **隐私追踪与数据收集声明** | ✅ 通过 | `NSPrivacyTracking = false`，`NSPrivacyCollectedDataTypes = []`，零第三方 SDK，零广告，零内购。 |
 | **FileTimestamp Required Reason API** | ✅ 通过 | `LocalAssetStore.swift` / `OutputIdentity.swift` 访问文件修改时间，`PrivacyInfo.xcprivacy` 已正确声明 `NSPrivacyAccessedAPICategoryFileTimestamp` + `C617.1`。 |
@@ -78,7 +78,7 @@ Thank you for reviewing FolioZero (零印).
 - [x] **隐私清单补齐（P0）**：✅ 已于轨 A 补齐并加单测守门（`981736d`，本分支 `a667e1f`），已在 `apps/ios/FolioZeroApp/PrivacyInfo.xcprivacy` 补加 `NSPrivacyAccessedAPICategoryUserDefaults`（`CA92.1`）；提交前仍需 Archive 验证无 `ITMS-91053` 告警。
 - [ ] **真机 Release 归档冒烟**：使用 Release 配置安装到真机，开启**飞行模式**完成一次「PhotosPicker 选 4 张 → 切 4 套刊格 → 调游标尺 → 导出 5.8s 短片（切纸声/微戳） → 预览 A5 PDF → 保存相册」。
 - [ ] **Bundle ID / 签名核对**：本地私有 `.xcconfig`（不入开源仓）配置个人 Team ID 与正式 Bundle ID，确认 `CFBundleVersion` 递增。
-- [ ] **6.9" 宣传图上传**：上传 `docs/launch/appstore-screenshots/zh/`（简体中文）与 `docs/launch/appstore-screenshots/en/`（英文）各 5 张 `1320×2868` PNG。
+- [ ] **6.9" 宣传图上传（语言一致性红线）**：若 v1.0 未落地全站英文 UI 字符串，提审时英文区截图**必须与真机实际界面语言保持一致**，严禁上传与真机不符的未落地英文 UI 截图（避免触发 Guideline 2.3.3 虚假截图拒审）；简体中文区可正常上传 `docs/launch/appstore-screenshots/zh/` 各 5 张 `1320×2868` PNG，待全站英文 UI 本地化正式落地后再同步启用英文 UI 宣传图。
 - [ ] **6.5" 宣传图（如 App Store Connect 要求单独补传）**：运行 `node tools/launch_assets/render-assets.mjs --size 6.5 --only screenshots` 一键生成 `1284×2778` 中英双语套图并上传。
 - [ ] **App Store Connect 隐私标签**：选择「否，我们不从此 App 收集数据（Data Not Collected）」，并填入隐私政策网址（对应仓内 `docs/site/privacy.html`，开启 GitHub Pages 即可用）与技术支持网址（对应仓内 `docs/site/support.html`，开启 GitHub Pages 即可用）。
 - [ ] **App Icon 终检**：确认 `AppIcon-1024.png`（暖棉哑铜精修版）无透明通道（Alpha = false）且在浅/深主屏下清晰锐利。

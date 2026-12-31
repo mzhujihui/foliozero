@@ -1,0 +1,4 @@
+"CFBundleDisplayName" = "FolioZero";
+"CFBundleName" = "FolioZero";
+"NSPhotoLibraryUsageDescription" = "Reads only the photos and capture dates you allow to organize and suggest curated sets strictly on device. Original photos never leave your iPhone.";
+"NSPhotoLibraryAddUsageDescription" = "Saves the photos, posters, or multi-page editions you choose to export into your Photo Library without modifying original photos.";

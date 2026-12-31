@@ -1618,6 +1618,10 @@ extension RealPhotoArtboardEngine {
             reports.reserveCapacity(outputs.count)
 
             for (itemIdx, item) in items.enumerated() {
+                if Task.isCancelled || !FolioGPUBackgroundGate.shared.canSubmitMetalWork {
+                    try? FileManager.default.removeItem(at: exportDir)
+                    return nil
+                }
                 switch item {
                 case .singlePage(let pageIdx, _, _, _):
                     let pageOut = outputs[pageIdx]
@@ -1705,6 +1709,10 @@ extension RealPhotoArtboardEngine {
         reports.reserveCapacity(outputs.count)
 
         for (idx, pageOut) in outputs.enumerated() {
+            if Task.isCancelled || !FolioGPUBackgroundGate.shared.canSubmitMetalWork {
+                try? FileManager.default.removeItem(at: exportDir)
+                return nil
+            }
             let pageResult: (url: URL, report: ArtboardSolverResult)? = autoreleasepool {
                 let (cgOpt, report) = render(
                     output: pageOut,

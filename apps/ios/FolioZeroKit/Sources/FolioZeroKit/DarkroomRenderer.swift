@@ -121,13 +121,23 @@ public final class DarkroomRenderer: @unchecked Sendable {
     }()
 
     public let ciContext: CIContext
+    private let softwareCIContext: CIContext
     public let usesMetal: Bool
     private let grainBaseTile: CIImage?
     private let exportLock = NSLock()
+    private var memoryWarningObservers: [NSObjectProtocol] = []
+    private let statsLock = NSLock()
+    private var _memoryWarningFlushCount: Int = 0
 
     private init() {
         let p3 = Self.displayP3ColorSpace
         let srgb = CGColorSpace(name: CGColorSpace.sRGB) as Any
+        self.softwareCIContext = CIContext(options: [
+            .workingColorSpace: srgb,
+            .outputColorSpace: p3,
+            .cacheIntermediates: false,
+            .useSoftwareRenderer: true,
+        ])
         #if canImport(Metal)
         if let device = MTLCreateSystemDefaultDevice() {
             self.ciContext = CIContext(mtlDevice: device, options: [
@@ -154,8 +164,8 @@ public final class DarkroomRenderer: @unchecked Sendable {
         self.usesMetal = false
         #endif
 
-        // Pre-bake a single deterministic monochrome grain tile so sliders never flicker across frames
-        // and grain scale stays consistent across 512 / 1024 / 2048 render tiers.
+        // Pre-bake a single deterministic monochrome grain tile on software CIContext (safe even before foreground active)
+        // so sliders never flicker across frames and grain scale stays consistent across 512 / 1024 / 2048 render tiers.
         if let random = CIFilter(name: "CIRandomGenerator")?.outputImage,
            let mono = CIFilter(name: "CIColorMonochrome")
         {
@@ -164,7 +174,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
             mono.setValue(CIColor(red: 0.5, green: 0.5, blue: 0.5), forKey: kCIInputColorKey)
             mono.setValue(1.0, forKey: kCIInputIntensityKey)
             if let gray = mono.outputImage,
-               let tileCG = ciContext.createCGImage(gray, from: tileRect)
+               let tileCG = softwareCIContext.createCGImage(gray, from: tileRect)
             {
                 self.grainBaseTile = CIImage(cgImage: tileCG)
             } else {
@@ -173,6 +183,89 @@ public final class DarkroomRenderer: @unchecked Sendable {
         } else {
             self.grainBaseTile = nil
         }
+
+        #if canImport(UIKit)
+        self.memoryWarningObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.clearMemoryCaches()
+            }
+        )
+        #endif
+        self.memoryWarningObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: .folioZeroMemoryWarning,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.clearMemoryCaches()
+            }
+        )
+    }
+
+    deinit {
+        for observer in memoryWarningObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    public var memoryWarningFlushCountForTesting: Int {
+        statsLock.lock()
+        defer { statsLock.unlock() }
+        return _memoryWarningFlushCount
+    }
+
+    /// Releases CoreImage intermediate buffers on OS memory pressure.
+    public func clearMemoryCaches() {
+        ciContext.clearCaches()
+        softwareCIContext.clearCaches()
+        statsLock.lock()
+        _memoryWarningFlushCount &+= 1
+        statsLock.unlock()
+    }
+
+    /// Background-safe bitmap render helper (used by OnDevicePhotoAnalyzer histogram/average queries).
+    public func renderToBitmap(
+        _ image: CIImage,
+        toBitmap data: UnsafeMutableRawPointer,
+        rowBytes: Int,
+        bounds: CGRect,
+        format: CIFormat,
+        colorSpace: CGColorSpace?
+    ) {
+        if FolioGPUBackgroundGate.shared.canSubmitMetalWork {
+            if usesMetal {
+                FolioGPUBackgroundGate.shared.recordMetalSubmission()
+            }
+            ciContext.render(image, toBitmap: data, rowBytes: rowBytes, bounds: bounds, format: format, colorSpace: colorSpace)
+        } else {
+            softwareCIContext.render(image, toBitmap: data, rowBytes: rowBytes, bounds: bounds, format: format, colorSpace: colorSpace)
+        }
+    }
+
+    private func makeGradedCGImage(_ image: CIImage, from extent: CGRect) -> CGImage? {
+        if FolioGPUBackgroundGate.shared.canSubmitMetalWork {
+            if usesMetal {
+                FolioGPUBackgroundGate.shared.recordMetalSubmission()
+            }
+            if let gpu = ciContext.createCGImage(
+                image,
+                from: extent,
+                format: .RGBA8,
+                colorSpace: Self.displayP3ColorSpace
+            ) {
+                return gpu
+            }
+        }
+        return softwareCIContext.createCGImage(
+            image,
+            from: extent,
+            format: .RGBA8,
+            colorSpace: Self.displayP3ColorSpace
+        )
     }
 
     // MARK: - Real-Time CoreImage Grading Pipeline
@@ -188,7 +281,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
         let clampedScale = max(0.0, min(1.0, filmIntensityScale))
         // W2-3: Apply unified 33^3 Display-P3 film LUT via ArtboardNativeRenderer so Poster, Multi-Page Deck & Moments Grid share identical color science!
         var base = source
-        if let filmLUT, clampedScale > 0.001, !isMonochrome || filmLUT == .ilfordHP5Darkroom {
+        if let filmLUT, clampedScale > 0.001, !isMonochrome || filmLUT == .fz05DarkroomMono {
             let stock = RealPhotoArtboardEngine.filmStock(for: filmLUT, isDarkroom: false)
             // `clampedScale` is already the resolved effective LUT mix (`0.0...1.0`) matching Poster & Multi-Page Deck,
             // so pass it once as `lutIntensity` with `lutStrengthScale = 1.0` (never double-multiply by `stock.intensity`).
@@ -307,12 +400,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
             }
         }
 
-        return ciContext.createCGImage(
-            current,
-            from: extent,
-            format: .RGBA8,
-            colorSpace: Self.displayP3ColorSpace
-        ) ?? source
+        return makeGradedCGImage(current, from: extent) ?? source
     }
 
     #if canImport(UIKit)
@@ -672,6 +760,8 @@ public final class DarkroomRenderer: @unchecked Sendable {
         public let frames: [SemanticFrame]
         public let isDarkTheme: Bool
         public let printPlan: PrintPlan?
+        public let filmLUT: ArtboardFilmLUT?
+        public let filmIntensityScale: Double
 
         public init(
             title: String,
@@ -681,7 +771,9 @@ public final class DarkroomRenderer: @unchecked Sendable {
             paletteHexes: [String],
             frames: [SemanticFrame],
             isDarkTheme: Bool,
-            printPlan: PrintPlan? = nil
+            printPlan: PrintPlan? = nil,
+            filmLUT: ArtboardFilmLUT? = nil,
+            filmIntensityScale: Double = 1.0
         ) {
             self.title = title
             self.subtitle = subtitle
@@ -691,6 +783,8 @@ public final class DarkroomRenderer: @unchecked Sendable {
             self.frames = frames
             self.isDarkTheme = isDarkTheme
             self.printPlan = printPlan
+            self.filmLUT = filmLUT
+            self.filmIntensityScale = filmIntensityScale
         }
     }
 
@@ -795,10 +889,17 @@ public final class DarkroomRenderer: @unchecked Sendable {
     /// Renders a genuine 2048px-wide museum-grade editorial long poster with Core Text two-pass typography.
     public func exportEditorialPoster2048(
         config: ExportConfiguration,
-        assetStore: LocalAssetStore = .shared
+        assetStore: LocalAssetStore = .shared,
+        onBlockRendered: ((Int, Int) -> Void)? = nil
     ) throws -> ExportResult {
+        try Task.checkCancellation()
+        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "2048px 长图")
+
         exportLock.lock()
         defer { exportLock.unlock() }
+
+        try Task.checkCancellation()
+        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "2048px 长图")
 
         let plan = config.printPlan ?? fallbackPrintPlan(from: config)
         guard plan.totalEligibleCount > 0, !plan.blocks.isEmpty else {
@@ -1235,10 +1336,22 @@ public final class DarkroomRenderer: @unchecked Sendable {
         ctx.fill(CGRect(x: margin, y: 124, width: contentWidth, height: 2))
 
         // Execute measured layout ops
-        for op in drawOps {
+        let totalOps = drawOps.count
+        for (opIdx, op) in drawOps.enumerated() {
+            try Task.checkCancellation()
+            try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "2048px 长图")
             switch op {
             case .hero(let hero):
-                try drawPrintImage(in: ctx, rect: hero.imageRect, item: hero.frame, tier: .export, assetStore: assetStore)
+                try drawPrintImage(
+                    in: ctx,
+                    rect: hero.imageRect,
+                    item: hero.frame,
+                    tier: .export,
+                    assetStore: assetStore,
+                    filmLUT: config.filmLUT,
+                    filmIntensityScale: config.filmIntensityScale,
+                    cacheResult: false
+                )
                 drawCoreText(hero.titleAttr, in: ctx, rect: hero.titleRect)
                 if let subAttr = hero.subtitleAttr, let subRect = hero.subtitleRect {
                     drawCoreText(subAttr, in: ctx, rect: subRect)
@@ -1270,9 +1383,30 @@ public final class DarkroomRenderer: @unchecked Sendable {
 
             case .splitPairs(let pairs):
                 for pair in pairs {
-                    try drawPrintImage(in: ctx, rect: pair.leftRect, item: pair.leftItem, tier: .export, assetStore: assetStore)
+                    try Task.checkCancellation()
+                    try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "2048px 长图")
+                    try drawPrintImage(
+                        in: ctx,
+                        rect: pair.leftRect,
+                        item: pair.leftItem,
+                        tier: .export,
+                        assetStore: assetStore,
+                        filmLUT: config.filmLUT,
+                        filmIntensityScale: config.filmIntensityScale,
+                        cacheResult: false
+                    )
                     if let rightRect = pair.rightRect, let rightItem = pair.rightItem {
-                        try drawPrintImage(in: ctx, rect: rightRect, item: rightItem, tier: .export, assetStore: assetStore)
+                        try Task.checkCancellation()
+                        try drawPrintImage(
+                            in: ctx,
+                            rect: rightRect,
+                            item: rightItem,
+                            tier: .export,
+                            assetStore: assetStore,
+                            filmLUT: config.filmLUT,
+                            filmIntensityScale: config.filmIntensityScale,
+                            cacheResult: false
+                        )
                     }
                     if let capAttr = pair.captionAttr, let capRect = pair.captionRect {
                         drawCoreText(capAttr, in: ctx, rect: capRect)
@@ -1303,9 +1437,20 @@ public final class DarkroomRenderer: @unchecked Sendable {
                 for (rowIdx, row) in sheet.rows.enumerated() {
                     let rowY = sheet.originY + CGFloat(rowIdx) * (sheet.rowHeight + sheet.rowSpacing)
                     for (colIdx, item) in row.enumerated() {
+                        try Task.checkCancellation()
+                        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "2048px 长图")
                         let cellX = margin + CGFloat(colIdx) * (sheet.cellWidth + sheet.gap)
                         let imgRect = CGRect(x: cellX, y: rowY, width: sheet.cellWidth, height: sheet.imageHeight)
-                        try drawPrintImage(in: ctx, rect: imgRect, item: item, tier: .display, assetStore: assetStore)
+                        try drawPrintImage(
+                            in: ctx,
+                            rect: imgRect,
+                            item: item,
+                            tier: .display,
+                            assetStore: assetStore,
+                            filmLUT: config.filmLUT,
+                            filmIntensityScale: config.filmIntensityScale,
+                            cacheResult: false
+                        )
 
                         let numLabel = String(format: "%02d · %@", frameSeq, item.frame.sceneCategory.displayName)
                         let numAttr = makeEditorialAttributedString(
@@ -1321,8 +1466,10 @@ public final class DarkroomRenderer: @unchecked Sendable {
                     }
                 }
             }
+            onBlockRendered?(opIdx + 1, totalOps)
         }
 
+        try Task.checkCancellation()
         // Clean editorial closing rule + quiet whitespace margin (zero watermark, zero Darkroom / FRAMES text)
         ctx.setFillColor(hairlineInk)
         ctx.fill(CGRect(x: margin, y: footerY - 28, width: contentWidth, height: 2))
@@ -1331,6 +1478,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
             throw ExportError.contextAllocationFailed
         }
 
+        try Task.checkCancellation()
         let encodedData = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(
             encodedData,
@@ -1348,11 +1496,22 @@ public final class DarkroomRenderer: @unchecked Sendable {
             throw ExportError.pngEncodingFailed
         }
 
+        try Task.checkCancellation()
         let exportDir = FileManager.default.temporaryDirectory.appendingPathComponent("FolioZeroExports", isDirectory: true)
         try? FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
         let fileURL = exportDir.appendingPathComponent("FolioZero-2048px-\(UUID().uuidString).jpg")
         let finalData = encodedData as Data
-        try finalData.write(to: fileURL, options: [.atomic])
+        do {
+            try Task.checkCancellation()
+            try finalData.write(to: fileURL, options: [.atomic])
+            if Task.isCancelled {
+                try? FileManager.default.removeItem(at: fileURL)
+                throw CancellationError()
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: fileURL)
+            throw error
+        }
 
         return ExportResult(
             pngData: finalData,
@@ -1453,6 +1612,9 @@ public final class DarkroomRenderer: @unchecked Sendable {
         filmIntensityScale: Double = 1.0,
         assetStore: LocalAssetStore = .shared
     ) throws -> MomentsGridExportResult {
+        try Task.checkCancellation()
+        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "九宫格导出")
+
         exportLock.lock()
         defer { exportLock.unlock() }
 
@@ -1475,8 +1637,11 @@ public final class DarkroomRenderer: @unchecked Sendable {
         let resolvedPaper = paperTheme ?? (isDarkTheme ? .deepIndigoDarkroom : .warmRicePaper)
         var tiles: [BatchRenderedTile] = []
 
+        do {
         // Render and flush each tile page-by-page immediately to disk in Display P3 JPEG (0 multi-page bitmap retention)
         for (idx, cell) in limitedCells.enumerated() {
+            try Task.checkCancellation()
+            try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "九宫格导出")
             var writtenByteCount = 0
             var writtenURL: URL?
             var outW = tilePixelSize
@@ -1641,6 +1806,10 @@ public final class DarkroomRenderer: @unchecked Sendable {
             tilePixelSize: tilePixelSize,
             isDarkTheme: isDarkTheme
         )
+        } catch {
+            try? FileManager.default.removeItem(at: exportDir)
+            throw error
+        }
     }
 
     // MARK: - Editorial 3:4 Carousel Batch Export (1200x1600 Display P3 Magazine Cards, Page-by-Page Flush)
@@ -1681,6 +1850,8 @@ public final class DarkroomRenderer: @unchecked Sendable {
         monochromeAssets: Set<String> = [],
         scale: CGFloat = 1.0,
         tier: AssetRenderTier = .display,
+        filmLUT: ArtboardFilmLUT? = nil,
+        filmIntensityScale: Double = 1.0,
         assetStore: LocalAssetStore = .shared
     ) throws -> CGImage {
         let clampedScale = max(0.25, min(1.0, scale))
@@ -1774,7 +1945,10 @@ public final class DarkroomRenderer: @unchecked Sendable {
                 item: item,
                 tier: tier,
                 assetStore: assetStore,
-                contentFit: slot.contentFit
+                contentFit: slot.contentFit,
+                filmLUT: filmLUT,
+                filmIntensityScale: filmIntensityScale,
+                cacheResult: false
             )
         }
 
@@ -1920,8 +2094,13 @@ public final class DarkroomRenderer: @unchecked Sendable {
         isDarkTheme: Bool = false,
         styleDNA: CollectionStyleDNA? = nil,
         coverOverrideCGImage: CGImage? = nil,
+        filmLUT: ArtboardFilmLUT? = nil,
+        filmIntensityScale: Double = 1.0,
         assetStore: LocalAssetStore = .shared
     ) throws -> CarouselExportResult {
+        try Task.checkCancellation()
+        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "多页画刊导出")
+
         exportLock.lock()
         defer { exportLock.unlock() }
 
@@ -1963,9 +2142,12 @@ public final class DarkroomRenderer: @unchecked Sendable {
 
         var renderedSlides: [BatchRenderedTile] = []
 
+        do {
         // Render each 3:4 slide from the SAME EditorialPageSpec shared with SwiftUI preview & fileless flip,
         // flush Display P3 JPEG immediately, and release bitmap inside autoreleasepool.
         for (slideIdx, slide) in slides.enumerated() {
+            try Task.checkCancellation()
+            try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "多页画刊导出")
             if slideIdx == 0, let overrideCG = coverOverrideCGImage {
                 let fileName = String(format: "FolioZero-Carousel-3x4-%02d.jpg", slide.pageIndex)
                 let fileURL = exportDir.appendingPathComponent(fileName)
@@ -1997,6 +2179,8 @@ public final class DarkroomRenderer: @unchecked Sendable {
                         monochromeAssets: monochromeAssets,
                         scale: 1.0,
                         tier: .export,
+                        filmLUT: filmLUT,
+                        filmIntensityScale: filmIntensityScale,
                         assetStore: assetStore
                     )
                     let jpegData = try encodeDisplayP3JPEGData(from: cardCG, quality: 0.92)
@@ -2031,6 +2215,10 @@ public final class DarkroomRenderer: @unchecked Sendable {
             pixelHeight: cardH,
             isDarkTheme: paper.isDark
         )
+        } catch {
+            try? FileManager.default.removeItem(at: exportDir)
+            throw error
+        }
     }
 
     private func encodeDisplayP3JPEGData(from cgImage: CGImage, quality: Double = 0.92) throws -> Data {
@@ -2145,18 +2333,28 @@ public final class DarkroomRenderer: @unchecked Sendable {
         item: PrintFrameItem,
         tier: AssetRenderTier,
         assetStore: LocalAssetStore,
-        contentFit: SlotContentFit = .aspectFillSaliency
+        contentFit: SlotContentFit = .aspectFillSaliency,
+        filmLUT: ArtboardFilmLUT? = nil,
+        filmIntensityScale: Double = 1.0,
+        cacheResult: Bool = false
     ) throws {
         var missingToken: String?
         autoreleasepool {
-            guard let raw = assetStore.loadDownsampledCGImage(for: item.frame.assetToken, tier: tier) else {
+            guard let raw = assetStore.loadDownsampledCGImage(
+                for: item.frame.assetToken,
+                tier: tier,
+                cacheResult: cacheResult
+            ) else {
                 missingToken = item.frame.assetToken
                 return
             }
             let graded = renderGradedCGImage(
                 source: raw,
                 grade: item.frame.manualGrade,
-                isMonochrome: item.isMonochrome
+                isMonochrome: item.isMonochrome,
+                filmLUT: filmLUT,
+                filmIntensityScale: filmIntensityScale,
+                cacheKeyPrefix: "darkroom_print|\(item.frame.assetToken)"
             )
             let imgSize = CGSize(width: graded.width, height: graded.height)
             let drawRect: CGRect

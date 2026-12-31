@@ -279,15 +279,11 @@ public final class FolioMemoryCoverCache {
     public let maxByteBudget: Int
     private var entriesByProject: [String: Entry] = [:]
     private var accessSequence: UInt64 = 0
-    private var memoryWarningObserver: NSObjectProtocol?
+    private var memoryWarningObservers: [NSObjectProtocol] = []
 
     public init(maxByteBudget: Int = 12 * 1024 * 1024) {
         self.maxByteBudget = max(1 * 1024 * 1024, maxByteBudget)
-        self.memoryWarningObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
+        let onMemoryWarning: @Sendable (Notification) -> Void = { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.evictAll()
             }
@@ -297,10 +293,26 @@ public final class FolioMemoryCoverCache {
                 await FolioRenderScheduler.shared.resumePrefetch(reason: .memoryWarning)
             }
         }
+        self.memoryWarningObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil,
+                queue: .main,
+                using: onMemoryWarning
+            )
+        )
+        self.memoryWarningObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: .folioZeroMemoryWarning,
+                object: nil,
+                queue: .main,
+                using: onMemoryWarning
+            )
+        )
     }
 
     deinit {
-        if let obs = memoryWarningObserver {
+        for obs in memoryWarningObservers {
             NotificationCenter.default.removeObserver(obs)
         }
     }
@@ -508,10 +520,15 @@ public enum FolioWallCoverRenderer {
             }
             if let firstSlide = slides.first {
                 let dna = snapshot.computedStyleDNA()
+                let activeFilm = snapshot.resolvedEffectiveFilmSetting()
+                let activeFilmLUT: ArtboardFilmLUT? = activeFilm.intensityPercent > 0 ? activeFilm.filmLUT : nil
+                let activeFilmScale = Double(activeFilm.intensityPercent) / 100.0
                 let cg = renderLegacySlideCover(
                     slide: firstSlide,
                     dna: dna,
                     monochromeAssets: snapshot.monochromeAssets,
+                    filmLUT: activeFilmLUT,
+                    filmIntensityScale: activeFilmScale,
                     width: targetW,
                     height: targetH,
                     assetStore: assetStore,
@@ -780,6 +797,9 @@ public enum FolioWallCoverRenderer {
         cursorY += 16
 
         // Draw ONLY blocks that intersect the visible head viewport [0...h] (zero full-poster allocation!)
+        let activeFilm = snapshot.resolvedEffectiveFilmSetting()
+        let activeFilmLUT: ArtboardFilmLUT? = activeFilm.intensityPercent > 0 ? activeFilm.filmLUT : nil
+        let activeFilmScale = Double(activeFilm.intensityPercent) / 100.0
         var drewAnyPhoto = false
         for block in blocksToDraw {
             if cursorY >= h - 12 { break }
@@ -788,6 +808,8 @@ public enum FolioWallCoverRenderer {
                 guard let graded = loadGradedFrameCG(
                     item.frame,
                     isMonochrome: item.isMonochrome,
+                    filmLUT: activeFilmLUT,
+                    filmIntensityScale: activeFilmScale,
                     assetStore: assetStore,
                     imageProvider: imageProvider
                 ) else {
@@ -847,16 +869,16 @@ public enum FolioWallCoverRenderer {
                 if pair.count == 2 {
                     let leftW = floor((contentW - gap) * 0.58)
                     let rightW = contentW - gap - leftW
-                    if let lCG = loadGradedFrameCG(pair[0].frame, isMonochrome: pair[0].isMonochrome, assetStore: assetStore, imageProvider: imageProvider) {
+                    if let lCG = loadGradedFrameCG(pair[0].frame, isMonochrome: pair[0].isMonochrome, filmLUT: activeFilmLUT, filmIntensityScale: activeFilmScale, assetStore: assetStore, imageProvider: imageProvider) {
                         drawAspectFill(lCG, in: ctx, rect: CGRect(x: pad, y: cursorY, width: leftW, height: remainH), saliencyBox: pair[0].frame.saliencyBox)
                         drewAnyPhoto = true
                     }
-                    if let rCG = loadGradedFrameCG(pair[1].frame, isMonochrome: pair[1].isMonochrome, assetStore: assetStore, imageProvider: imageProvider) {
+                    if let rCG = loadGradedFrameCG(pair[1].frame, isMonochrome: pair[1].isMonochrome, filmLUT: activeFilmLUT, filmIntensityScale: activeFilmScale, assetStore: assetStore, imageProvider: imageProvider) {
                         drawAspectFill(rCG, in: ctx, rect: CGRect(x: pad + leftW + gap, y: cursorY, width: rightW, height: remainH), saliencyBox: pair[1].frame.saliencyBox)
                         drewAnyPhoto = true
                     }
                 } else if let solo = pair.first,
-                          let sCG = loadGradedFrameCG(solo.frame, isMonochrome: solo.isMonochrome, assetStore: assetStore, imageProvider: imageProvider)
+                          let sCG = loadGradedFrameCG(solo.frame, isMonochrome: solo.isMonochrome, filmLUT: activeFilmLUT, filmIntensityScale: activeFilmScale, assetStore: assetStore, imageProvider: imageProvider)
                 {
                     drawAspectFill(sCG, in: ctx, rect: CGRect(x: pad, y: cursorY, width: contentW, height: remainH), saliencyBox: solo.frame.saliencyBox)
                     drewAnyPhoto = true
@@ -903,6 +925,8 @@ public enum FolioWallCoverRenderer {
         slide: EditorialCarouselSlide,
         dna: CollectionStyleDNA,
         monochromeAssets: Set<String>,
+        filmLUT: ArtboardFilmLUT? = nil,
+        filmIntensityScale: Double = 0.0,
         width: Int,
         height: Int,
         assetStore: LocalAssetStore,
@@ -934,6 +958,8 @@ public enum FolioWallCoverRenderer {
             guard let graded = loadGradedFrameCG(
                 slot.frame,
                 isMonochrome: monochromeAssets.contains(slot.frame.assetToken),
+                filmLUT: filmLUT,
+                filmIntensityScale: filmIntensityScale,
                 assetStore: assetStore,
                 imageProvider: imageProvider
             ) else {

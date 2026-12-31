@@ -856,8 +856,8 @@ struct InlineZeroPermissionPickerSheet: View {
                 selection: $selection,
                 maxSelectionCount: SurfaceStore.maxBatchImportCount,
                 selectionBehavior: .continuousAndOrdered,
-                matching: .all(of: [.images, .not(.screenshots)]),
-                preferredItemEncoding: .compatible,
+                matching: .images,
+                preferredItemEncoding: .current,
                 photoLibrary: .shared()
             ) {
                 EmptyView()

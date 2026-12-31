@@ -138,7 +138,7 @@ public struct MomentsGridView: View {
         .padding(.horizontal, metrics.horizontalMargin)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
-        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility3)
         .onTapGesture {
             if selectedAssetToken != nil {
                 selectedAssetToken = nil

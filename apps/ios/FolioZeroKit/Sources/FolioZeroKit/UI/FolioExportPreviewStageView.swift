@@ -604,7 +604,7 @@ import UIKit
 // MARK: - Top-Most UIKit Modal Presenter Bridge (Eliminates SwiftUI Nested-Sheet Swallowing)
 
 @MainActor
-private final class FolioPreviewModalPresenter: NSObject, UIDocumentPickerDelegate {
+final class FolioPreviewModalPresenter: NSObject, UIDocumentPickerDelegate {
     weak var hostViewController: UIViewController?
     private var activeDocumentExportCompletion: ((Bool) -> Void)?
     private var isPresentingModal: Bool = false
@@ -709,7 +709,7 @@ private final class FolioPreviewModalPresenter: NSObject, UIDocumentPickerDelega
     }
 }
 
-private struct FolioPreviewPresenterAnchorView: UIViewControllerRepresentable {
+struct FolioPreviewPresenterAnchorView: UIViewControllerRepresentable {
     let presenter: FolioPreviewModalPresenter
 
     func makeUIViewController(context: Context) -> UIViewController {

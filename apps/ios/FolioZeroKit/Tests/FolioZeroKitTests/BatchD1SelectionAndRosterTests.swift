@@ -606,7 +606,7 @@ final class BatchD1SelectionAndRosterTests: XCTestCase {
         XCTAssertEqual(frozen18AfterAppend, frozen18BeforeAppend, "Appending to a large roll must never alter the existing 18-photo roster")
 
         // Changing film / style pack must also never alter the roster
-        env.store.setFilmLUTOverride(.kodakPortra400)
+        env.store.setFilmLUTOverride(.fz02WarmSkin)
         XCTAssertEqual(
             RealPhotoArtboardEngine.resolvedActiveDeckFrames(for: env.store.snapshot).map(\.assetToken),
             frozen18BeforeAppend

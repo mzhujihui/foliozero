@@ -1045,75 +1045,57 @@ public struct ArtboardFocusPoint: Codable, Sendable, Equatable {
 }
 
 public enum ArtboardFilmLUT: String, Codable, Sendable, CaseIterable {
-    case fujiClassicNeg = "fuji_classic_neg"
-    case daylightPorcelain = "daylight_porcelain"
-    case kodakPortra400 = "kodak_portra_400"
-    case cinema2383TealAmber = "cinema_2383_teal_amber"
-    case kinfolkAiryMist = "kinfolk_airy_mist"
-    case ilfordHP5Darkroom = "ilford_hp5_darkroom"
-    // Legacy aliases preserved for 100% backward compatibility with persisted drafts & protocol specs
-    case portraWarm = "portra_warm"
-    case fujiClean = "fuji_clean"
-    case kodakCinema = "kodak_cinema"
+    case fz01CleanNeg = "fz_01_clean_neg"
+    case fz02WarmSkin = "fz_02_warm_skin"
+    case fz03SilverHalide = "fz_03_silver_halide"
+    case fz04AiryMist = "fz_04_airy_mist"
+    case fz05DarkroomMono = "fz_05_darkroom_mono"
+    case fz06DaylightPorcelain = "fz_06_daylight_porcelain"
 
     /// Canonical 6 flagship film stocks exposed in modern UI & Style Packs.
     public static let flagshipStocks: [ArtboardFilmLUT] = [
-        .fujiClassicNeg,
-        .daylightPorcelain,
-        .kodakPortra400,
-        .cinema2383TealAmber,
-        .kinfolkAiryMist,
-        .ilfordHP5Darkroom,
+        .fz01CleanNeg,
+        .fz06DaylightPorcelain,
+        .fz02WarmSkin,
+        .fz03SilverHalide,
+        .fz04AiryMist,
+        .fz05DarkroomMono,
     ]
 
-    /// Maps legacy enum aliases onto their canonical flagship stock for clean display & persistence parity.
+    /// Returns the canonical flagship stock for display & persistence parity.
     public var canonicalFlagshipStock: ArtboardFilmLUT {
-        switch self {
-        case .fujiClassicNeg, .fujiClean: return .fujiClassicNeg
-        case .daylightPorcelain: return .daylightPorcelain
-        case .kodakPortra400, .portraWarm: return .kodakPortra400
-        case .cinema2383TealAmber, .kodakCinema: return .cinema2383TealAmber
-        case .kinfolkAiryMist: return .kinfolkAiryMist
-        case .ilfordHP5Darkroom: return .ilfordHP5Darkroom
-        }
+        self
     }
 
-    /// Maps legacy enum aliases smoothly onto the newly baked high-character 33^3 Display P3 LUT files.
+    /// Maps each proprietary FolioZero stock onto its bundled 33^3 Display P3 `.cube` file.
     public var resolvedCubeFileName: String {
-        switch self {
-        case .fujiClassicNeg, .fujiClean: return "fuji_classic_neg"
-        case .daylightPorcelain: return "daylight_porcelain"
-        case .kodakPortra400, .portraWarm: return "kodak_portra_400"
-        case .cinema2383TealAmber, .kodakCinema: return "cinema_2383_teal_amber"
-        case .kinfolkAiryMist: return "kinfolk_airy_mist"
-        case .ilfordHP5Darkroom: return "ilford_hp5_darkroom"
-        }
+        rawValue
     }
 
     public var displayName: String {
         switch self {
-        case .fujiClassicNeg, .fujiClean: return "零印 01 · 清负"
-        case .daylightPorcelain: return "零印 06 · 日光"
-        case .kodakPortra400, .portraWarm: return "零印 02 · 暖肤"
-        case .cinema2383TealAmber, .kodakCinema: return "零印 03 · 银盐"
-        case .kinfolkAiryMist: return "零印 04 · 雾白"
-        case .ilfordHP5Darkroom: return "零印 05 · 黑白"
+        case .fz01CleanNeg: return "零印 01 · 清负"
+        case .fz06DaylightPorcelain: return "零印 06 · 日光"
+        case .fz02WarmSkin: return "零印 02 · 暖肤"
+        case .fz03SilverHalide: return "零印 03 · 银盐"
+        case .fz04AiryMist: return "零印 04 · 雾白"
+        case .fz05DarkroomMono: return "零印 05 · 黑白"
         }
     }
 
     public var folioRecipeCode: String {
         switch self {
-        case .fujiClassicNeg, .fujiClean: return "FZ-01"
-        case .kodakPortra400, .portraWarm: return "FZ-02"
-        case .cinema2383TealAmber, .kodakCinema: return "FZ-03"
-        case .kinfolkAiryMist: return "FZ-04"
-        case .ilfordHP5Darkroom: return "FZ-05"
-        case .daylightPorcelain: return "FZ-06"
+        case .fz01CleanNeg: return "FZ-01"
+        case .fz02WarmSkin: return "FZ-02"
+        case .fz03SilverHalide: return "FZ-03"
+        case .fz04AiryMist: return "FZ-04"
+        case .fz05DarkroomMono: return "FZ-05"
+        case .fz06DaylightPorcelain: return "FZ-06"
         }
     }
 
     public var isMonochromeFilm: Bool {
-        self == .ilfordHP5Darkroom
+        self == .fz05DarkroomMono
     }
 }
 

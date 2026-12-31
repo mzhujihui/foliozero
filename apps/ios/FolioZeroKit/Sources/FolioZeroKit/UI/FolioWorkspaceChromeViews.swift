@@ -592,7 +592,10 @@ extension FolioZeroRootView {
 
     private func performUnifiedExitStep() {
         switch FolioGesturePolicy.resolveExitAction(for: currentNavigationSnapshot) {
-        case .blockedByBusyTask, .noneOnRoot:
+        case .blockedByBusyTask:
+            presentToast("正在生成成片，点底部「取消」即可返回")
+            return
+        case .noneOnRoot:
             return
         case .commitOrDismissInlineText:
             requestSafeInlineTextCommit()
@@ -643,7 +646,9 @@ extension FolioZeroRootView {
                 highlightedTextTarget = nil
                 activeDialTab = nil
             }
-        case .blockedByBusyTask, .exitContactSheetToStage, .returnToGalleryWall, .noneOnRoot:
+        case .blockedByBusyTask:
+            presentToast("正在生成成片，点底部「取消」即可返回")
+        case .exitContactSheetToStage, .returnToGalleryWall, .noneOnRoot:
             break
         }
     }
@@ -1450,11 +1455,20 @@ extension FolioZeroRootView {
             ScrollViewReader { scrollProxy in
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 16) {
-                        TextField("写下想要的氛围（留空则自动重排）", text: $customComposePromptDraft)
-                            .font(FolioType.body)
-                            .foregroundStyle(palette.primaryText)
-                            .tint(palette.copperAccent)
-                            .focused($isCustomComposeFieldFocused)
+                        VStack(alignment: .trailing, spacing: 4) {
+                            FolioIMESafeTextField(
+                                text: $customComposePromptDraft,
+                                placeholder: "写下想要的氛围（留空则自动重排）",
+                                isFocused: isCustomComposeFieldFocused,
+                                textColor: UIColor(palette.primaryText),
+                                placeholderColor: UIColor(palette.secondaryText),
+                                tintColor: UIColor(palette.copperAccent),
+                                accessibilityId: "custom_compose_prompt_field",
+                                onCommit: { committed in
+                                    customComposePromptDraft = committed
+                                    submitCustomComposePrompt()
+                                }
+                            )
                             .padding(.horizontal, 14)
                             .padding(.vertical, 12)
                             .frame(minHeight: 48)
@@ -1471,11 +1485,11 @@ extension FolioZeroRootView {
                             .onTapGesture {
                                 isCustomComposeFieldFocused = true
                             }
-                            .submitLabel(.go)
-                            .onSubmit {
-                                submitCustomComposePrompt()
-                            }
-                            .accessibilityIdentifier("custom_compose_prompt_field")
+
+                            Text("\(customComposePromptDraft.count)/160")
+                                .font(FolioType.micro)
+                                .foregroundStyle(customComposePromptDraft.count > 160 ? palette.dangerText : palette.secondaryText)
+                        }
 
                         VStack(alignment: .leading, spacing: 8) {
                             Text("灵感方向")
@@ -1633,11 +1647,20 @@ extension FolioZeroRootView {
                             }
                         }
 
-                        TextField("标题（选填，留空按拍摄日期命名）", text: $draftAnchor)
-                            .font(FolioType.body)
-                            .foregroundStyle(palette.primaryText)
-                            .tint(palette.copperAccent)
-                            .focused($isLayoutAnchorFieldFocused)
+                        VStack(alignment: .trailing, spacing: 4) {
+                            FolioIMESafeTextField(
+                                text: $draftAnchor,
+                                placeholder: "标题（选填，留空按拍摄日期命名）",
+                                isFocused: isLayoutAnchorFieldFocused,
+                                textColor: UIColor(palette.primaryText),
+                                placeholderColor: UIColor(palette.secondaryText),
+                                tintColor: UIColor(palette.copperAccent),
+                                accessibilityId: "layout_style_title_field",
+                                onCommit: { committed in
+                                    draftAnchor = committed
+                                    isLayoutAnchorFieldFocused = false
+                                }
+                            )
                             .padding(.horizontal, 14)
                             .padding(.vertical, 12)
                             .frame(minHeight: 46)
@@ -1654,8 +1677,11 @@ extension FolioZeroRootView {
                             .onTapGesture {
                                 isLayoutAnchorFieldFocused = true
                             }
-                            .submitLabel(.done)
-                            .accessibilityIdentifier("layout_style_title_field")
+
+                            Text("\(draftAnchor.count)/32")
+                                .font(FolioType.micro)
+                                .foregroundStyle(draftAnchor.count > 32 ? palette.dangerText : palette.secondaryText)
+                        }
 
                         if let draftError {
                             Text(draftError)

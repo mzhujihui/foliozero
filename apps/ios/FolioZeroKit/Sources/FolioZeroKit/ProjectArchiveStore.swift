@@ -127,12 +127,14 @@ public enum ProjectArchiveStore {
         let tmp = dir.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
         do {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            LocalAssetStore.applyBackupExclusionPolicy(to: dir)
             try data.write(to: tmp, options: [.atomic])
             if fm.fileExists(atPath: url.path) {
                 _ = try fm.replaceItemAt(url, withItemAt: tmp)
             } else {
                 try fm.moveItem(at: tmp, to: url)
             }
+            LocalAssetStore.applyBackupExclusionPolicy(to: url)
         } catch {
             try? fm.removeItem(at: tmp)
             throw IssueCounterError.persistenceFailed(error.localizedDescription)
@@ -179,6 +181,7 @@ public enum ProjectArchiveStore {
         let fm = FileManager.default
         let dir = url.deletingLastPathComponent()
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        LocalAssetStore.applyBackupExclusionPolicy(to: dir)
         let tmp = dir.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
         do {
             try data.write(to: tmp, options: [.atomic])
@@ -187,6 +190,7 @@ public enum ProjectArchiveStore {
             } else {
                 try fm.moveItem(at: tmp, to: url)
             }
+            LocalAssetStore.applyBackupExclusionPolicy(to: url)
         } catch {
             try? fm.removeItem(at: tmp)
         }
@@ -983,6 +987,7 @@ extension SurfaceStore {
     static func writeAtomically(_ data: Data, to destination: URL) throws {
         let dir = destination.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        LocalAssetStore.applyBackupExclusionPolicy(to: dir)
         let tmp = dir.appendingPathComponent("\(destination.lastPathComponent).\(UUID().uuidString).tmp")
         try data.write(to: tmp, options: [.atomic])
         if FileManager.default.fileExists(atPath: destination.path) {
@@ -990,6 +995,7 @@ extension SurfaceStore {
         } else {
             try FileManager.default.moveItem(at: tmp, to: destination)
         }
+        LocalAssetStore.applyBackupExclusionPolicy(to: destination)
     }
 
     /// Allocates the next persistent sequential issue number (`No.001`, `No.002`...) in this store's archive directory.
@@ -1365,9 +1371,38 @@ extension SurfaceStore {
         statusBanner = nil
     }
 
+    /// Persists a pending debounced VernierRuler film-intensity tweak strictly to `targetTripId`
+    /// even if `snapshot.tripId` has already transitioned to another project (prevents losing the last tweak on switch).
+    public func flushPendingFilmIntensity(forTripId targetTripId: String, scale: Double) {
+        let clamped = max(0.0, min(1.0, scale))
+        if snapshot.tripId == targetTripId {
+            setFilmIntensityScale(clamped)
+            return
+        }
+        guard !BuiltInFixtures.isBuiltInDemoTripId(targetTripId),
+              let url = snapshotFileURL(forProjectId: targetTripId),
+              case .loaded(var oldSnap) = Self.loadFromDiskDetailed(url: url)
+        else {
+            return
+        }
+        var draft = oldSnap.resolvedArtboardDraft()
+        let prev = draft.filmIntensityScale ?? 1.0
+        guard abs(prev - clamped) > 0.001 else { return }
+        draft.filmIntensityScale = clamped
+        oldSnap.artboardDraft = draft
+        oldSnap.projectRevision &+= 1
+        oldSnap.updatedAt = Date()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(oldSnap) {
+            try? Self.writeAtomically(data, to: url)
+        }
+    }
+
     /// Switches to a persisted user project by ID, incrementing projectRevision to invalidate stale tasks.
     @discardableResult
     public func switchToProject(projectId: String) -> Bool {
+        pendingDialFlushHandler?()
         if let demoKind = BuiltInFixtures.demoShowcaseKind(forTripId: projectId) {
             openReadOnlyDemoShowcase(kind: demoKind)
             return true
@@ -1839,7 +1874,7 @@ extension SurfaceStore {
         #endif
         FolioDiskCoverCache.shared.invalidate(projectId: projectId)
         if activeGalleryQuickShareRequest?.projectId == projectId {
-            activeGalleryQuickShareRequest = nil
+            cancelGalleryQuickShare()
         }
         if projectIdBeforeDemo == projectId {
             projectIdBeforeDemo = nil

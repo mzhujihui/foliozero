@@ -13,7 +13,7 @@ struct FineTuneTargetItem: Identifiable, Equatable {
 }
 
 /// Wrapper for presenting the real UIActivityViewController share sheet bound to verified exported files.
-struct SharePayloadItem: Identifiable {
+struct SharePayloadItem: Identifiable, Equatable {
     let id = UUID()
     let fileURLs: [URL]
 }
@@ -26,6 +26,7 @@ public struct FolioZeroRootView: View {
     @StateObject var store: SurfaceStore
     @StateObject var recommendationController: PhotoLibraryRecommendationController
     @StateObject var deckStageCache = DeckStageRenderCache()
+    @State var rootModalPresenter = FolioPreviewModalPresenter()
     @Environment(\.colorScheme) var systemColorScheme
     @Environment(\.scenePhase) var scenePhase
     @Environment(\.openURL) var openURL
@@ -482,6 +483,29 @@ public struct FolioZeroRootView: View {
     }
 
     public var body: some View {
+        attachRootSharePresenter(to: rootBodyContent)
+    }
+
+    private func attachRootSharePresenter<Content: View>(to content: Content) -> some View {
+        content
+            .background(
+                FolioPreviewPresenterAnchorView(presenter: rootModalPresenter)
+                    .frame(width: 0, height: 0)
+            )
+            .onChange(of: sharePayload) { _, payload in
+                guard let payload else { return }
+                let presented = rootModalPresenter.presentActivityShare(items: payload.fileURLs) { activityType, completed in
+                    self.sharePayload = nil
+                    guard completed else { return }
+                    presentToast(Self.honestShareCompletionToast(for: activityType))
+                }
+                if !presented {
+                    self.sharePayload = nil
+                }
+            }
+    }
+
+    private var rootBodyContent: some View {
         GeometryReader { rootGeo in
             let metrics = FolioMetrics(containerWidth: rootGeo.size.width)
 
@@ -527,6 +551,11 @@ public struct FolioZeroRootView: View {
                             },
                             onDeleteProject: { projectId in
                                 guard !isImportInProgress else { return }
+                                if store.activeGalleryQuickShareRequest?.projectId == projectId
+                                    || store.snapshot.tripId == projectId
+                                {
+                                    cancelOngoingExport(showToast: false)
+                                }
                                 if lastOpenedGalleryProjectId == projectId {
                                     lastOpenedGalleryProjectId = nil
                                     galleryOrderSnapshotBeforeOpen = nil
@@ -694,6 +723,7 @@ public struct FolioZeroRootView: View {
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:
+                FolioGPUBackgroundGate.shared.setSceneActive(true)
                 recommendationController.handleForegroundActive()
                 if store.exportPermissionDenied {
                     let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
@@ -702,8 +732,20 @@ public struct FolioZeroRootView: View {
                     }
                 }
             case .inactive:
+                FolioGPUBackgroundGate.shared.setSceneActive(false)
+                deckStageCache.cancelActiveTask()
+                store.pendingDialFlushHandler?()
+                if inlineTextSlot != nil {
+                    inlineTextCommitNonce &+= 1
+                }
                 recommendationController.handleSceneBackgrounded()
             case .background:
+                FolioGPUBackgroundGate.shared.setSceneActive(false)
+                deckStageCache.cancelActiveTask()
+                store.pendingDialFlushHandler?()
+                if inlineTextSlot != nil {
+                    inlineTextCommitNonce &+= 1
+                }
                 recommendationController.handleSceneBackgrounded()
                 scheduleTemporaryDiskBudgetSweep()
             @unknown default:
@@ -836,13 +878,13 @@ public struct FolioZeroRootView: View {
                 }
             }
         }
-        // Batch 0: Exclude system screenshots by default in the photo picker!
+        // Stream original HEIC/JPEG/DNG directly (`.current`, zero full-res transcoding) without swallowing screenshots.
         .photosPicker(
             isPresented: $showPhotoPicker,
             selection: $selectedPhotoItems,
             maxSelectionCount: activePhotoPickerMaxSelectionCount,
-            matching: .all(of: [.images, .not(.screenshots)]),
-            preferredItemEncoding: .compatible,
+            matching: .images,
+            preferredItemEncoding: .current,
             photoLibrary: .shared()
         )
         .onChange(of: showPhotoPicker) { _, isPresented in
@@ -1115,16 +1157,6 @@ public struct FolioZeroRootView: View {
                     activeExportPreview = nil
                 }
             )
-        }
-        .sheet(item: $sharePayload) { payload in
-            SystemShareSheetView(
-                activityItems: payload.fileURLs,
-                onCompleteWithActivity: { activityType, completed in
-                    guard completed else { return }
-                    presentToast(Self.honestShareCompletionToast(for: activityType))
-                }
-            )
-            .ignoresSafeArea()
         }
     }
 

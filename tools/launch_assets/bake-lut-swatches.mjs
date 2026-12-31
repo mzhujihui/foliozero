@@ -21,12 +21,12 @@ const sampleJpg = path.join(repoRoot, "assets/samples/kyoto-alley-hero.jpg");
 const outDir = path.join(__dirname, "sources/luts");
 
 const FLAGSHIP_LUTS = [
-  { id: "fz01", code: "FZ-01", zh: "清负", en: "Clean Neg", file: "fuji_classic_neg.cube", intensity: 0.90 },
-  { id: "fz02", code: "FZ-02", zh: "暖肤", en: "Warm Skin", file: "kodak_portra_400.cube", intensity: 0.90 },
-  { id: "fz03", code: "FZ-03", zh: "银盐", en: "Silver Halide", file: "cinema_2383_teal_amber.cube", intensity: 0.92 },
-  { id: "fz04", code: "FZ-04", zh: "雾白", en: "Airy Mist", file: "kinfolk_airy_mist.cube", intensity: 0.88 },
-  { id: "fzbw", code: "FZ-BW", zh: "黑白", en: "Darkroom Mono", file: "ilford_hp5_darkroom.cube", intensity: 0.95 },
-  { id: "fz06", code: "FZ-06", zh: "日光", en: "Daylight", file: "daylight_porcelain.cube", intensity: 0.88 },
+  { id: "fz01", code: "FZ-01", zh: "清负", en: "Clean Neg", file: "fz_01_clean_neg.cube", intensity: 0.90 },
+  { id: "fz02", code: "FZ-02", zh: "暖肤", en: "Warm Skin", file: "fz_02_warm_skin.cube", intensity: 0.90 },
+  { id: "fz03", code: "FZ-03", zh: "银盐", en: "Silver Halide", file: "fz_03_silver_halide.cube", intensity: 0.92 },
+  { id: "fz04", code: "FZ-04", zh: "雾白", en: "Airy Mist", file: "fz_04_airy_mist.cube", intensity: 0.88 },
+  { id: "fzbw", code: "FZ-BW", zh: "黑白", en: "Darkroom Mono", file: "fz_05_darkroom_mono.cube", intensity: 0.95 },
+  { id: "fz06", code: "FZ-06", zh: "日光", en: "Daylight", file: "fz_06_daylight_porcelain.cube", intensity: 0.88 },
 ];
 
 function parseCubeLUT(cubePath) {

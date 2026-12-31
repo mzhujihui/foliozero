@@ -2135,9 +2135,9 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
         store.setArtboardToneVariant(0)
         XCTAssertEqual(store.snapshot.resolvedArtboardDraft().toneVariantIndex, 0)
 
-        store.setFilmLUTOverride(.cinema2383TealAmber)
+        store.setFilmLUTOverride(.fz03SilverHalide)
         store.setFilmIntensityScale(0.0)
-        XCTAssertEqual(store.snapshot.resolvedArtboardDraft().filmLUTOverride, .cinema2383TealAmber)
+        XCTAssertEqual(store.snapshot.resolvedArtboardDraft().filmLUTOverride, .fz03SilverHalide)
         XCTAssertEqual(store.snapshot.resolvedArtboardDraft().filmIntensityScale ?? -1, 0.0, accuracy: 0.001)
 
         // Verify 0% strength skips LUT photo grades when frame has no explicit manual grade
@@ -2150,7 +2150,7 @@ final class RealPhotoArtboardPlanCTests: XCTestCase {
             artboardDraft: RealPhotoArtboardDraft(
                 layoutKind: .coverBleed,
                 stylePack: .warmCotton,
-                filmLUTOverride: .fujiClassicNeg,
+                filmLUTOverride: .fz01CleanNeg,
                 filmIntensityScale: 0.0
             )
         )

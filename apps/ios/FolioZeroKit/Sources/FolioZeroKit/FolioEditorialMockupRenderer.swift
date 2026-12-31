@@ -126,6 +126,8 @@ public enum FolioEditorialMockupRenderer {
         imageProvider: ((String) -> CGImage?)? = nil
     ) throws -> ExportResult {
         _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
+        try Task.checkCancellation()
+        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "桌面实体样机图")
 
         let resolvedScope = RealPhotoArtboardEngine.resolvePublishScopedOutputs(
             from: snapshot,
@@ -155,6 +157,8 @@ public enum FolioEditorialMockupRenderer {
         var renderedPages: [CGImage] = []
         renderedPages.reserveCapacity(selected.outputs.count)
         for out in selected.outputs {
+            try Task.checkCancellation()
+            try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "桌面实体样机图")
             let pageCG: CGImage? = autoreleasepool {
                 let (cg, _) = RealPhotoArtboardEngine.render(
                     output: out,
@@ -171,6 +175,7 @@ public enum FolioEditorialMockupRenderer {
             renderedPages.append(pageCG)
         }
 
+        try Task.checkCancellation()
         let pageIsDark = isDarkPaper
         guard let composedCG = renderMockupCGImage(
             pageImages: renderedPages,
@@ -181,7 +186,9 @@ public enum FolioEditorialMockupRenderer {
             throw ExportError.contextAllocationFailed
         }
 
+        try Task.checkCancellation()
         let destinationURL: URL
+        let createdExportDir: URL?
         if let outputURL {
             try FileManager.default.createDirectory(
                 at: outputURL.deletingLastPathComponent(),
@@ -191,6 +198,7 @@ public enum FolioEditorialMockupRenderer {
                 try FileManager.default.removeItem(at: outputURL)
             }
             destinationURL = outputURL
+            createdExportDir = nil
         } else {
             let exportDir = FileManager.default.temporaryDirectory
                 .appendingPathComponent("FolioZeroExports", isDirectory: true)
@@ -198,19 +206,30 @@ public enum FolioEditorialMockupRenderer {
             try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
             let issueSlug = (snapshot.issueNumber.map { String(format: "no%03d", $0) }) ?? "edition"
             destinationURL = exportDir.appendingPathComponent("foliozero-mockup-\(issueSlug).png")
+            createdExportDir = exportDir
         }
 
-        let pngData = try encodeDisplayP3PNG(cgImage: composedCG)
-        try pngData.write(to: destinationURL, options: [.atomic])
+        do {
+            try Task.checkCancellation()
+            let pngData = try encodeDisplayP3PNG(cgImage: composedCG)
+            try Task.checkCancellation()
+            try pngData.write(to: destinationURL, options: [.atomic])
 
-        return ExportResult(
-            fileURL: destinationURL,
-            width: composedCG.width,
-            height: composedCG.height,
-            deskSurface: deskSurface,
-            presentation: selected.presentation,
-            fileSizeBytes: Int64(pngData.count)
-        )
+            return ExportResult(
+                fileURL: destinationURL,
+                width: composedCG.width,
+                height: composedCG.height,
+                deskSurface: deskSurface,
+                presentation: selected.presentation,
+                fileSizeBytes: Int64(pngData.count)
+            )
+        } catch {
+            try? FileManager.default.removeItem(at: destinationURL)
+            if let createdExportDir {
+                try? FileManager.default.removeItem(at: createdExportDir)
+            }
+            throw error
+        }
     }
 
     /// Low-level deterministic CoreGraphics composition usable directly by tests or custom pipelines.

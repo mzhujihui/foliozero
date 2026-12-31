@@ -1072,7 +1072,7 @@ public enum RealPhotoArtboardEngine {
         switch pack {
         case .warmCotton:
             return GroupFilmStock(
-                lut: .fujiClassicNeg,
+                lut: .fz01CleanNeg,
                 intensity: 0.86,
                 agxRollOff: 0.32,
                 proMistBloom: 0.22,
@@ -1083,7 +1083,7 @@ public enum RealPhotoArtboardEngine {
             )
         case .daylightPress:
             return GroupFilmStock(
-                lut: .daylightPorcelain,
+                lut: .fz06DaylightPorcelain,
                 intensity: 0.84,
                 agxRollOff: 0.24,
                 proMistBloom: 0.14,
@@ -1094,7 +1094,7 @@ public enum RealPhotoArtboardEngine {
             )
         case .darkroomNoir:
             return GroupFilmStock(
-                lut: .kodakPortra400,
+                lut: .fz02WarmSkin,
                 intensity: 0.88,
                 agxRollOff: 0.34,
                 proMistBloom: 0.24,
@@ -1105,7 +1105,7 @@ public enum RealPhotoArtboardEngine {
             )
         case .silverScope:
             return GroupFilmStock(
-                lut: .cinema2383TealAmber,
+                lut: .fz03SilverHalide,
                 intensity: 0.92,
                 agxRollOff: 0.36,
                 proMistBloom: 0.24,
@@ -1120,17 +1120,17 @@ public enum RealPhotoArtboardEngine {
     /// Returns a calibrated film stock recipe for an explicit `ArtboardFilmLUT` selection (darkroom dial / film strip).
     public static func filmStock(for lut: ArtboardFilmLUT, isDarkroom: Bool = false) -> GroupFilmStock {
         switch lut {
-        case .fujiClassicNeg, .fujiClean:
+        case .fz01CleanNeg:
             return filmStock(for: .warmCotton)
-        case .daylightPorcelain:
+        case .fz06DaylightPorcelain:
             return filmStock(for: .daylightPress)
-        case .kodakPortra400, .portraWarm:
+        case .fz02WarmSkin:
             return filmStock(for: .darkroomNoir)
-        case .cinema2383TealAmber, .kodakCinema:
+        case .fz03SilverHalide:
             return filmStock(for: .silverScope)
-        case .kinfolkAiryMist:
+        case .fz04AiryMist:
             return GroupFilmStock(
-                lut: .kinfolkAiryMist,
+                lut: .fz04AiryMist,
                 intensity: 0.86,
                 agxRollOff: 0.30,
                 proMistBloom: 0.24,
@@ -1139,9 +1139,9 @@ public enum RealPhotoArtboardEngine {
                 vignette: 0.06,
                 grain: 0.13
             )
-        case .ilfordHP5Darkroom:
+        case .fz05DarkroomMono:
             return GroupFilmStock(
-                lut: .ilfordHP5Darkroom,
+                lut: .fz05DarkroomMono,
                 intensity: 0.92,
                 agxRollOff: 0.34,
                 proMistBloom: 0.18,
@@ -1469,7 +1469,7 @@ public enum RealPhotoArtboardEngine {
                     saturation: 1.0,
                     contrast: g.map { max(0.85, min(1.22, 1.0 + $0.contrast * 0.6)) } ?? max(1.04, d.con),
                     fade: g.map { max(0.0, min(0.25, $0.fade)) } ?? (d.fade > 0.005 ? d.fade : nil),
-                    lut: .ilfordHP5Darkroom,
+                    lut: .fz05DarkroomMono,
                     lutIntensity: monoFinalLutMix,
                     lutStrengthScale: 1.0,
                     proMistBloom: 0.18 * monoOpticalScale,
@@ -2543,8 +2543,14 @@ public enum RealPhotoArtboardEngine {
         assetStore: LocalAssetStore = .shared,
         imageProvider: ((String) -> CGImage?)? = nil
     ) throws -> ResolvedExportArtifact {
+        try Task.checkCancellation()
+        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "成片导出")
+
         let dna = snapshot.computedStyleDNA()
         let paper = dna.paperTheme
+        let activeFilm = snapshot.resolvedEffectiveFilmSetting()
+        let activeFilmLUT: ArtboardFilmLUT? = activeFilm.intensityPercent > 0 ? activeFilm.filmLUT : nil
+        let activeFilmScale = Double(activeFilm.intensityPercent) / 100.0
 
         switch snapshot.publishMode {
         case .artboardPoster:
@@ -2610,7 +2616,10 @@ public enum RealPhotoArtboardEngine {
                     monochromeAssets: snapshot.monochromeAssets,
                     isDarkTheme: paper.isDark,
                     styleDNA: dna,
-                    coverOverrideCGImage: coverOverride
+                    coverOverrideCGImage: coverOverride,
+                    filmLUT: activeFilmLUT,
+                    filmIntensityScale: activeFilmScale,
+                    assetStore: assetStore
                 )
                 return ResolvedExportArtifact(
                     mode: .xiaohongshuCarousel,
@@ -2655,9 +2664,14 @@ public enum RealPhotoArtboardEngine {
                 paletteHexes: snapshot.palette,
                 frames: snapshot.frames,
                 isDarkTheme: paper.isDark,
-                printPlan: plan
+                printPlan: plan,
+                filmLUT: activeFilmLUT,
+                filmIntensityScale: activeFilmScale
             )
-            let result = try DarkroomRenderer.shared.exportEditorialPoster2048(config: config)
+            let result = try DarkroomRenderer.shared.exportEditorialPoster2048(
+                config: config,
+                assetStore: assetStore
+            )
             return ResolvedExportArtifact(
                 mode: .longFormZine,
                 fileURLs: [result.fileURL],
@@ -2720,6 +2734,10 @@ public enum RealPhotoArtboardEngine {
         var reports: [ArtboardSolverResult] = []
 
         for (idx, pageOut) in outputs.enumerated() {
+            if Task.isCancelled || !FolioGPUBackgroundGate.shared.canSubmitMetalWork {
+                try? FileManager.default.removeItem(at: exportDir)
+                return nil
+            }
             let (cgOpt, report) = render(
                 output: pageOut,
                 scale: 1.0,

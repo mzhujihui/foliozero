@@ -338,6 +338,19 @@ public struct DarkroomGradingDeckView: View {
             loadInitialImagesAndPresets()
             recomputeDebouncedPlan(immediate: true)
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active && hasRealUnsavedChanges && !didCommitAnyChange {
+                _ = store.commitDarkroomDeckChanges(
+                    referenceToken: assetToken,
+                    baselineGrade: baselineGrade,
+                    draftGrade: draftGrade,
+                    isMonochrome: draftMonochrome,
+                    applyToWholeGroup: applyToWholeGroup,
+                    excludedTargetTokens: disabledSyncTargets
+                )
+                didCommitAnyChange = true
+            }
+        }
         .onDisappear {
             planDebounceTask?.cancel()
             renderCoordinator.cancelPending()

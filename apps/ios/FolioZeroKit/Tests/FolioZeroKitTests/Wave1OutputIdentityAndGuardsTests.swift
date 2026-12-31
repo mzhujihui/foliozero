@@ -291,7 +291,7 @@ final class Wave1OutputIdentityAndGuardsTests: XCTestCase {
         let token20 = frames[19].assetToken
 
         var draft = RealPhotoArtboardDraft(layoutKind: .coverBleed, stylePack: .warmCotton)
-        draft.filmLUTOverride = .cinema2383TealAmber
+        draft.filmLUTOverride = .fz03SilverHalide
         draft.filmIntensityScale = 0.72
 
         env.store.snapshot = FolioSnapshot(
@@ -317,7 +317,7 @@ final class Wave1OutputIdentityAndGuardsTests: XCTestCase {
         XCTAssertEqual(env.store.resolvedEffectiveFilmSetting().intensityPercent, 0)
 
         // Restore an explicit artboard LUT override and verify Long-Form Zine preserves it when resetting to original.
-        env.store.setFilmLUTOverride(.cinema2383TealAmber)
+        env.store.setFilmLUTOverride(.fz03SilverHalide)
         env.store.setFilmIntensityScale(0.72)
         env.store.setPublishMode(.longFormZine)
         let zineApplied = env.store.applyOneTapStylePreset(.kyotoGold)
@@ -325,7 +325,7 @@ final class Wave1OutputIdentityAndGuardsTests: XCTestCase {
         XCTAssertNotNil(env.store.snapshot.frames.first(where: { $0.assetToken == token19 })?.manualGrade)
         XCTAssertNotNil(env.store.snapshot.frames.first(where: { $0.assetToken == token20 })?.manualGrade)
         _ = env.store.applyOneTapStylePreset(.original)
-        XCTAssertEqual(env.store.snapshot.resolvedArtboardDraft().filmLUTOverride, .cinema2383TealAmber)
+        XCTAssertEqual(env.store.snapshot.resolvedArtboardDraft().filmLUTOverride, .fz03SilverHalide)
         XCTAssertEqual(env.store.snapshot.resolvedArtboardDraft().filmIntensityScale ?? -1, 0.72, accuracy: 0.001)
     }
 

@@ -100,7 +100,7 @@ final class FolioSampleStyleRecipeTests: XCTestCase {
         store.openReadOnlyDemoShowcase(kind: .kyotoFullWalk)
         XCTAssertTrue(store.isReadOnlyDemoSession)
         store.setStylePack(.darkroomNoir)
-        store.setFilmLUTOverride(.kodakPortra400)
+        store.setFilmLUTOverride(.fz02WarmSkin)
         store.setFilmIntensityScale(0.72)
 
         // Inject sample private text/notes on the demo snapshot to prove they NEVER leak
@@ -114,7 +114,7 @@ final class FolioSampleStyleRecipeTests: XCTestCase {
         // 2. Capture recipe when tapping "用我的照片拍同款"
         let recipe = FolioSampleStyleRecipe.capture(from: store.snapshot)
         XCTAssertEqual(recipe.stylePack, .darkroomNoir)
-        XCTAssertEqual(recipe.filmLUTOverride, .kodakPortra400)
+        XCTAssertEqual(recipe.filmLUTOverride, .fz02WarmSkin)
         XCTAssertEqual(recipe.filmIntensityScale ?? -1, 0.72, accuracy: 0.0001)
         XCTAssertEqual(recipe.compactBadgeText, "暗房黑刊 · FZ-02 72%")
         XCTAssertEqual(FolioSampleStyleRecipe.maxRecommendedPickerCount, 18)
@@ -149,7 +149,7 @@ final class FolioSampleStyleRecipeTests: XCTestCase {
         let appliedDraft = store.snapshot.resolvedArtboardDraft()
         XCTAssertEqual(appliedDraft.stylePack, .darkroomNoir)
         XCTAssertEqual(appliedDraft.layoutKind, FolioStylePack.darkroomNoir.primaryLayout)
-        XCTAssertEqual(appliedDraft.filmLUTOverride, .kodakPortra400)
+        XCTAssertEqual(appliedDraft.filmLUTOverride, .fz02WarmSkin)
         XCTAssertEqual(appliedDraft.filmIntensityScale ?? -1, 0.72, accuracy: 0.0001)
 
         // Zero sample text carry-over
@@ -168,7 +168,7 @@ final class FolioSampleStyleRecipeTests: XCTestCase {
     func testPendingSampleRecipeLifecyclePreventsLeakOnCancelAppendFailureAndNonCloneEntry() {
         let darkRecipe = FolioSampleStyleRecipe(
             stylePack: .darkroomNoir,
-            filmLUTOverride: .kodakPortra400,
+            filmLUTOverride: .fz02WarmSkin,
             filmIntensityScale: 0.72
         )
 

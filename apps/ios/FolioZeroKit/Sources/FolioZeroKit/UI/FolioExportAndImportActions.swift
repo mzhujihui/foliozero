@@ -906,7 +906,11 @@ extension FolioZeroRootView {
                 originalIndex: idx,
                 fileExtension: ext,
                 loadItem: {
-                    await Self.loadPickerItemSafely(item, timeoutSeconds: 15.0)
+                    await Self.loadPickerItemSafely(
+                        item,
+                        stallTimeoutSeconds: StreamingImportCoordinator.defaultProgressStallTimeoutSeconds,
+                        maxTotalTimeoutSeconds: StreamingImportCoordinator.defaultMaxTotalLoadTimeoutSeconds
+                    )
                 },
                 loadFastLocalPreview: fastPreview
             )
@@ -1001,54 +1005,58 @@ extension FolioZeroRootView {
         }
     }
 
-    /// Loads a `PhotosPickerItem` via file-backed streaming (`FileRepresentation`) with a strict timeout
-    /// and honest iCloud / network failure classification so 48MP photos never spike heap and offline cloud photos never hang.
+    /// Loads a `PhotosPickerItem` via file-backed streaming (`FileRepresentation`) observing `Progress` advancement
+    /// so active 48MP iCloud ProRAW/HEIC downloads are never prematurely killed at 15s, while genuinely stalled transfers
+    /// abort after `stallTimeoutSeconds` (default 15s) of zero progress (overall ceiling `maxTotalTimeoutSeconds`, default 90s).
     static func loadPickerItemSafely(
         _ item: PhotosPickerItem,
-        timeoutSeconds: TimeInterval = 15.0
+        stallTimeoutSeconds: TimeInterval = StreamingImportCoordinator.defaultProgressStallTimeoutSeconds,
+        maxTotalTimeoutSeconds: TimeInterval = StreamingImportCoordinator.defaultMaxTotalLoadTimeoutSeconds
     ) async -> StreamingImportLoadOutcome {
-        do {
-            return try await withThrowingTaskGroup(of: StreamingImportLoadOutcome.self) { group in
-                group.addTask {
-                    do {
-                        if let importedFile = try await item.loadTransferable(type: ImportedPickerPhotoFile.self) {
-                            if Task.isCancelled {
-                                try? FileManager.default.removeItem(at: importedFile.url)
-                                return .failed
-                            }
-                            return .file(importedFile.url, removeAfterUse: true)
-                        }
-                    } catch {
-                        if Self.isCloudOrNetworkPhotoError(error) {
-                            return .cloudUnavailable
-                        }
-                        // Fall through to Data representation only for non-cloud representation mismatches
-                    }
-
-                    do {
-                        if let data = try await item.loadTransferable(type: Data.self), !data.isEmpty {
-                            return .data(data)
-                        }
-                        return .failed
-                    } catch {
-                        return Self.isCloudOrNetworkPhotoError(error) ? .cloudUnavailable : .failed
-                    }
+        let fileOutcome = await StreamingImportCoordinator.loadWithProgressStallTimeout(
+            stallTimeoutSeconds: stallTimeoutSeconds,
+            maxTotalTimeoutSeconds: maxTotalTimeoutSeconds
+        ) { complete in
+            item.loadTransferable(type: ImportedPickerPhotoFile.self) { result in
+                switch result {
+                case .success(let importedFile?):
+                    complete(.file(importedFile.url, removeAfterUse: true))
+                case .success(nil):
+                    complete(.failed)
+                case .failure(let error):
+                    complete(Self.isCloudOrNetworkPhotoError(error) ? .cloudUnavailable : .failed)
                 }
-                group.addTask {
-                    try await Task.sleep(nanoseconds: UInt64(max(1.0, timeoutSeconds) * 1_000_000_000))
-                    throw PickerLoadError.timedOut
-                }
-
-                guard let first = try await group.next() else {
-                    return .failed
-                }
-                group.cancelAll()
-                return first
             }
-        } catch PickerLoadError.timedOut {
-            return .timedOut
-        } catch {
-            return Self.isCloudOrNetworkPhotoError(error) ? .cloudUnavailable : .failed
+        }
+
+        switch fileOutcome {
+        case .file(let url, let removeAfterUse):
+            if Task.isCancelled {
+                if removeAfterUse {
+                    try? FileManager.default.removeItem(at: url)
+                }
+                return .failed
+            }
+            return fileOutcome
+        case .cloudUnavailable, .stalledTimeout, .timedOut, .data:
+            return fileOutcome
+        case .failed:
+            // Fall through to Data representation only for non-cloud representation mismatches
+            return await StreamingImportCoordinator.loadWithProgressStallTimeout(
+                stallTimeoutSeconds: stallTimeoutSeconds,
+                maxTotalTimeoutSeconds: maxTotalTimeoutSeconds
+            ) { complete in
+                item.loadTransferable(type: Data.self) { result in
+                    switch result {
+                    case .success(let data?) where !data.isEmpty:
+                        complete(.data(data))
+                    case .success:
+                        complete(.failed)
+                    case .failure(let error):
+                        complete(Self.isCloudOrNetworkPhotoError(error) ? .cloudUnavailable : .failed)
+                    }
+                }
+            }
         }
     }
 
@@ -1783,7 +1791,7 @@ extension FolioZeroRootView {
                         store.setStylePack(explicitPackArg ?? .warmCotton)
                         _ = store.setNarrativeAnchor("晴日街角")
                         store.saveFavoriteFilmSetting(
-                            SavedFavoriteFilmSetting(filmLUT: .cinema2383TealAmber, intensityPercent: 70)
+                            SavedFavoriteFilmSetting(filmLUT: .fz03SilverHalide, intensityPercent: 70)
                         )
                         if let explicitThemePref {
                             store.setThemePreference(explicitThemePref)
@@ -1893,7 +1901,7 @@ extension FolioZeroRootView {
                     try? await Task.sleep(nanoseconds: 900_000_000)
                     guard !Task.isCancelled else { return }
                     await MainActor.run {
-                        store.setFilmLUTOverride(.cinema2383TealAmber)
+                        store.setFilmLUTOverride(.fz03SilverHalide)
                         store.setFilmIntensityScale(0.70)
                     }
                     try? await Task.sleep(nanoseconds: 900_000_000)

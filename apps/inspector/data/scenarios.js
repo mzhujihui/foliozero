@@ -1355,6 +1355,14 @@ export const SCHEMAS = {
       "halftone",
       "linen"
     ],
+    "filmLUTs": [
+      "fz_01_clean_neg",
+      "fz_02_warm_skin",
+      "fz_03_silver_halide",
+      "fz_04_airy_mist",
+      "fz_05_darkroom_mono",
+      "fz_06_daylight_porcelain"
+    ],
     "bindKeys": [
       "exif.date",
       "exif.time",

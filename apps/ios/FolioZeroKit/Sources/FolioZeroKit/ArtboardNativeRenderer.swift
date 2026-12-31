@@ -52,7 +52,7 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
     private var matteNegativeCache: Set<String> = []
     private var textureTileCache: [String: CGImage] = [:]
     private var trackedGradedKeys: Set<String> = []
-    private var memoryWarningObserver: NSObjectProtocol?
+    private var memoryWarningObservers: [NSObjectProtocol] = []
 
     public init() {
         _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
@@ -75,18 +75,29 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         self.matteMaskCache.countLimit = 16
 
         #if canImport(UIKit)
-        self.memoryWarningObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification,
-            object: nil,
-            queue: nil
-        ) { [weak self] _ in
-            self?.handleMemoryWarning()
-        }
+        self.memoryWarningObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.handleMemoryWarning()
+            }
+        )
         #endif
+        self.memoryWarningObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: .folioZeroMemoryWarning,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.handleMemoryWarning()
+            }
+        )
     }
 
     deinit {
-        if let observer = memoryWarningObserver {
+        for observer in memoryWarningObservers {
             NotificationCenter.default.removeObserver(observer)
         }
     }
@@ -114,14 +125,22 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
     }
 
     private func makeCGImage(_ ciImage: CIImage, from rect: CGRect, format: CIFormat? = nil, colorSpace: CGColorSpace? = nil) -> CGImage? {
-        if let fmt = format {
-            if let gpu = ciContext.createCGImage(ciImage, from: rect, format: fmt, colorSpace: colorSpace) {
+        if FolioGPUBackgroundGate.shared.canSubmitMetalWork {
+            FolioGPUBackgroundGate.shared.recordMetalSubmission()
+            if let fmt = format {
+                if let gpu = ciContext.createCGImage(ciImage, from: rect, format: fmt, colorSpace: colorSpace) {
+                    return gpu
+                }
+                return softwareCIContext.createCGImage(ciImage, from: rect, format: fmt, colorSpace: colorSpace)
+            }
+            if let gpu = ciContext.createCGImage(ciImage, from: rect) {
                 return gpu
             }
-            return softwareCIContext.createCGImage(ciImage, from: rect, format: fmt, colorSpace: colorSpace)
+            return softwareCIContext.createCGImage(ciImage, from: rect)
         }
-        if let gpu = ciContext.createCGImage(ciImage, from: rect) {
-            return gpu
+        // Non-active / backgrounded: strictly use pure-CPU software CIContext with 0 Metal GPU submissions.
+        if let fmt = format {
+            return softwareCIContext.createCGImage(ciImage, from: rect, format: fmt, colorSpace: colorSpace)
         }
         return softwareCIContext.createCGImage(ciImage, from: rect)
     }
@@ -129,6 +148,8 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
     public func clearCaches() {
         gradedImageCache.removeAllObjects()
         matteMaskCache.removeAllObjects()
+        ciContext.clearCaches()
+        softwareCIContext.clearCaches()
         cacheLock.lock()
         trackedGradedKeys.removeAll()
         matteQualityCache.removeAll()

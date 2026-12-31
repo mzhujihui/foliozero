@@ -497,7 +497,7 @@ public struct ProjectsLibrarySheetView: View {
                 pendingRenameProject = nil
             }
         } message: {
-            Text("刊名会同步更新到书架与封面标题。")
+            Text("刊名会同步更新到书架与封面标题（限 32 字以内，当前 \(renameDraftText.count)/32）。")
         }
     }
 
@@ -679,36 +679,5 @@ private struct ProjectsRecommendationStripContainer: View {
             )
         }
     }
-}
-
-/// Real system UIActivityViewController bridge bound to exported files, reporting genuine activity type & completion.
-public struct SystemShareSheetView: UIViewControllerRepresentable {
-    public let activityItems: [Any]
-    public let onComplete: (Bool) -> Void
-    public let onCompleteWithActivity: ((UIActivity.ActivityType?, Bool) -> Void)?
-
-    public init(
-        activityItems: [Any],
-        onComplete: @escaping (Bool) -> Void = { _ in },
-        onCompleteWithActivity: ((UIActivity.ActivityType?, Bool) -> Void)? = nil
-    ) {
-        self.activityItems = activityItems
-        self.onComplete = onComplete
-        self.onCompleteWithActivity = onCompleteWithActivity
-    }
-
-    public func makeUIViewController(context: Context) -> UIActivityViewController {
-        let vc = UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
-        vc.completionWithItemsHandler = { activityType, completed, _, _ in
-            if let onCompleteWithActivity {
-                onCompleteWithActivity(activityType, completed)
-            } else {
-                onComplete(completed)
-            }
-        }
-        return vc
-    }
-
-    public func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 #endif

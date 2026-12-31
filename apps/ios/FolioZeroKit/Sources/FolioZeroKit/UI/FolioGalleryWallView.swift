@@ -159,7 +159,9 @@ public struct FolioGalleryWallView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var displayScale
-    @State private var renderedWallThumbnails: [String: (summarySig: String, coverId: String, image: UIImage)] = [:]
+    /// Lightweight cover-identity revision token per project (zero UIImage retained in `@State`;
+    /// all decoded bitmaps live strictly in bounded 12 MiB `FolioMemoryCoverCache.shared`).
+    @State private var wallCoverIdentityByProject: [String: (summarySig: String, coverId: String)] = [:]
     @State private var liveLayoutIdentityByProject: [String: (summarySig: String, layoutId: String)] = [:]
     @State private var longFormOverflowByProject: [String: Bool] = [:]
     @State private var resolvedWallPageCounts: [String: (layoutId: String, count: Int)] = [:]
@@ -462,7 +464,7 @@ public struct FolioGalleryWallView: View {
                 pendingRenameProject = nil
             }
         } message: {
-            Text("刊名会同步更新到书架与封面标题。")
+            Text("刊名会同步更新到书架与封面标题（限 32 字以内，当前 \(renameDraftText.count)/32）。")
         }
     }
 
@@ -648,22 +650,20 @@ public struct FolioGalleryWallView: View {
             return ""
         }()
         let cachedMemEntry: FolioMemoryCoverCache.Entry? = {
-            guard !expectedCoverId.isEmpty else { return nil }
-            return FolioMemoryCoverCache.shared.entry(forProjectId: project.projectId, coverIdentity: expectedCoverId)
-        }()
-        let renderedThumb: UIImage? = {
-            if let entry = cachedMemEntry {
-                return entry.image
+            if !expectedCoverId.isEmpty,
+               let exact = FolioMemoryCoverCache.shared.entry(forProjectId: project.projectId, coverIdentity: expectedCoverId)
+            {
+                return exact
             }
-            if let local = renderedWallThumbnails[project.projectId] {
-                if local.summarySig == summarySig && (expectedCoverId.isEmpty || local.coverId == expectedCoverId) {
-                    return local.image
-                }
-                // Keep previous valid cover visible while refreshed cover renders asynchronously (zero white-box flash!)
-                return local.image
+            if let recorded = wallCoverIdentityByProject[project.projectId],
+               !recorded.coverId.isEmpty,
+               let fallback = FolioMemoryCoverCache.shared.entry(forProjectId: project.projectId, coverIdentity: recorded.coverId)
+            {
+                return fallback
             }
             return nil
         }()
+        let renderedThumb: UIImage? = cachedMemEntry?.image
         let isLongFormOverflow = cachedMemEntry?.isLongFormOverflow ?? (longFormOverflowByProject[project.projectId] ?? false)
         let isLongFormMode = project.publishMode == .longFormZine
         let dateStr = Self.shortDateFormatter.string(from: project.updatedAt)
@@ -835,7 +835,12 @@ public struct FolioGalleryWallView: View {
             let neighbor = allProjects[neighborIdx]
             if visibleProjectIds.contains(neighbor.projectId) { continue }
             let nSig = "\(neighbor.outputIdentity ?? "")|\(neighbor.publishMode.rawValue)|\(neighbor.updatedAt.timeIntervalSince1970)|\(FolioOutputIdentity.currentRenderVersion)"
-            if renderedWallThumbnails[neighbor.projectId]?.summarySig == nSig { continue }
+            if let rec = wallCoverIdentityByProject[neighbor.projectId],
+               rec.summarySig == nSig,
+               FolioMemoryCoverCache.shared.entry(forProjectId: neighbor.projectId, coverIdentity: rec.coverId) != nil
+            {
+                continue
+            }
             Task {
                 await renderProjectWallThumbnailIfNeeded(
                     projectId: neighbor.projectId,
@@ -866,7 +871,7 @@ public struct FolioGalleryWallView: View {
         // Tier 1: 0ms hot hit from bounded 12 MiB root memory cache
         if let cached = FolioMemoryCoverCache.shared.entry(forProjectId: projectId, coverIdentity: coverId) {
             liveLayoutIdentityByProject[projectId] = (summarySig, identity.layoutIdentity)
-            renderedWallThumbnails[projectId] = (summarySig, coverId, cached.image)
+            wallCoverIdentityByProject[projectId] = (summarySig, coverId)
             longFormOverflowByProject[projectId] = cached.isLongFormOverflow
             if let pages = cached.resolvedPageCount, pages > 0 {
                 resolvedWallPageCounts[projectId] = (identity.layoutIdentity, pages)
@@ -909,7 +914,7 @@ public struct FolioGalleryWallView: View {
                     isLongFormOverflow: diskHit.meta.isLongFormOverflow
                 )
                 liveLayoutIdentityByProject[projectId] = (summarySig, identity.layoutIdentity)
-                renderedWallThumbnails[projectId] = (summarySig, coverId, uiImg)
+                wallCoverIdentityByProject[projectId] = (summarySig, coverId)
                 longFormOverflowByProject[projectId] = diskHit.meta.isLongFormOverflow
                 if let pages = diskHit.meta.resolvedPageCount, pages > 0 {
                     resolvedWallPageCounts[projectId] = (identity.layoutIdentity, pages)
@@ -959,7 +964,7 @@ public struct FolioGalleryWallView: View {
                 )
             }
             liveLayoutIdentityByProject[projectId] = (summarySig, result.layoutIdentity)
-            renderedWallThumbnails[projectId] = (summarySig, result.coverIdentity, uiImg)
+            wallCoverIdentityByProject[projectId] = (summarySig, result.coverIdentity)
         }
         longFormOverflowByProject[projectId] = result.isLongFormOverflow
         if let pageCount = result.resolvedPageCount, pageCount > 0 {

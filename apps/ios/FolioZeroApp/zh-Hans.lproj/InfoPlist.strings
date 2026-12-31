@@ -1,2 +1,4 @@
 "CFBundleDisplayName" = "零印";
 "CFBundleName" = "零印";
+"NSPhotoLibraryUsageDescription" = "读取你允许的照片和拍摄时间，只在本机整理并推荐适合成组的照片，原图绝不上传。";
+"NSPhotoLibraryAddUsageDescription" = "把你选择保存的照片、画报或多页画刊存到相册，不会修改原照片。";

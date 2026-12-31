@@ -99,6 +99,9 @@ public final class LocalAssetStore: @unchecked Sendable {
     private var captureTimestamps: [String: TimeInterval] = [:]
     private var registryDirty: Bool = false
     private var _registryWriteCount: Int = 0
+    private let cacheKeysLock = NSLock()
+    private var trackedCacheKeys: Set<String> = []
+    private var memoryWarningObservers: [NSObjectProtocol] = []
     private struct FileStamp: Equatable {
         let size: UInt64
         let mtimeSec: Int64
@@ -132,11 +135,15 @@ public final class LocalAssetStore: @unchecked Sendable {
     private static let allRenderTiers: [AssetRenderTier] = [.analysis, .display, .export]
 
     private func invalidateCachedImages(for assetTokens: [String]) {
+        cacheKeysLock.lock()
         for token in assetTokens {
             for tier in Self.allRenderTiers {
-                cgCache.removeObject(forKey: "\(token)#\(tier.rawValue)" as NSString)
+                let key = "\(token)#\(tier.rawValue)"
+                trackedCacheKeys.remove(key)
+                cgCache.removeObject(forKey: key as NSString)
             }
         }
+        cacheKeysLock.unlock()
     }
 
     private static func fileStamp(for url: URL) -> FileStamp? {
@@ -227,8 +234,55 @@ public final class LocalAssetStore: @unchecked Sendable {
         }
         self.counterFileURL = self.baseDirectory.appendingPathComponent("asset-registry.json")
         try? FileManager.default.createDirectory(at: self.baseDirectory, withIntermediateDirectories: true)
+        if self.baseDirectory.lastPathComponent == "Assets" {
+            Self.applyBackupExclusionPolicy(to: self.baseDirectory.deletingLastPathComponent())
+        }
         Self.applyBackupExclusionPolicy(to: self.baseDirectory)
         loadRegistryFromDisk()
+        registerMemoryWarningObservers()
+    }
+
+    deinit {
+        for observer in memoryWarningObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    private func registerMemoryWarningObservers() {
+        #if canImport(UIKit)
+        memoryWarningObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.clearMemoryCache()
+            }
+        )
+        #endif
+        memoryWarningObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: .folioZeroMemoryWarning,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.clearMemoryCache()
+            }
+        )
+    }
+
+    /// Inspection helper for regression tests verifying memory-warning eviction.
+    public var cachedMemoryByteCountForTesting: Int {
+        cacheKeysLock.lock()
+        let keys = trackedCacheKeys
+        cacheKeysLock.unlock()
+        var total = 0
+        for key in keys {
+            if let entry = cgCache.object(forKey: key as NSString) {
+                total += entry.image.bytesPerRow * entry.image.height
+            }
+        }
+        return total
     }
 
     /// Applies `NSURLIsExcludedFromBackupKey = true` explicitly to the local working-asset directory or file.
@@ -1389,12 +1443,41 @@ public final class LocalAssetStore: @unchecked Sendable {
                 forKey: cacheKey,
                 cost: estimatedCost
             )
+            cacheKeysLock.lock()
+            trackedCacheKeys.insert(cacheKey as String)
+            cacheKeysLock.unlock()
         }
         return image
     }
 
+    /// Computes dynamic working/export maxPixelSize so ultra-wide or ultra-tall panoramas (aspect > 2.2)
+    /// preserve a print-grade >= 1600px short edge (capped by <= 12MP total pixel area & <= 8192px long edge),
+    /// while normal aspect ratios stay bounded at `baseMaxPixelSize` (2048px) and extreme strips never collapse to 0px.
+    public static func resolvedWorkingMaxPixelSize(
+        width: CGFloat,
+        height: CGFloat,
+        baseMaxPixelSize: Int
+    ) -> Int {
+        let longSide = max(1, max(width, height))
+        let shortSide = max(1, min(width, height))
+        let aspectRatio = longSide / shortSide
+
+        // Never allow short side to round to 0px on extreme strips (e.g. 1:70 screenshots)
+        let minSafeLongEdge = min(Int(ceil(longSide)), min(8192, Int(ceil(2.0 * aspectRatio))))
+        var target = max(baseMaxPixelSize, minSafeLongEdge)
+
+        if baseMaxPixelSize >= AssetRenderTier.export.rawValue && aspectRatio > 2.2 {
+            let desiredShortEdge = min(shortSide, 1600.0)
+            let longForPrintShortEdge = Int(ceil(desiredShortEdge * aspectRatio))
+            let areaCapLongEdge = Int(floor(sqrt(12_000_000.0 * aspectRatio)))
+            let dynamicLong = min(8192, min(Int(ceil(longSide)), min(longForPrintShortEdge, areaCapLongEdge)))
+            target = max(target, dynamicLong)
+        }
+        return max(1, min(Int(ceil(longSide)), target))
+    }
+
     /// Lightweight integrity check verifying an asset exists on disk, has a valid unmodified file stamp,
-    /// has a complete image container, and decodes real pixel data cleanly (64px ImageIO probe)
+    /// has a complete image container, and decodes real pixel data cleanly (aspect-safe ImageIO probe)
     /// without allocating a full 2048px bitmap into heap.
     public func canDecodeAsset(for assetToken: String) -> Bool {
         guard let url = fileURL(for: assetToken),
@@ -1435,11 +1518,16 @@ public final class LocalAssetStore: @unchecked Sendable {
                 return false
             }
 
+            let longSide = max(pxW, pxH)
+            let shortSide = max(1, min(pxW, pxH))
+            let aspectRatio = longSide / shortSide
+            let probeMaxPixel = min(Int(ceil(longSide)), min(4096, max(64, Int(ceil(4.0 * aspectRatio)))))
+
             let thumbOptions: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceShouldCacheImmediately: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 64,
+                kCGImageSourceThumbnailMaxPixelSize: probeMaxPixel,
             ]
             guard let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary),
                   thumb.width > 0, thumb.height > 0,
@@ -1450,6 +1538,17 @@ public final class LocalAssetStore: @unchecked Sendable {
             }
             return true
         }
+    }
+
+    private static func effectiveDownsamplePixelSize(for source: CGImageSource, requestedMaxPixelSize: Int) -> Int {
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let pxW = props[kCGImagePropertyPixelWidth] as? CGFloat,
+              let pxH = props[kCGImagePropertyPixelHeight] as? CGFloat,
+              pxW > 0, pxH > 0
+        else {
+            return requestedMaxPixelSize
+        }
+        return resolvedWorkingMaxPixelSize(width: pxW, height: pxH, baseMaxPixelSize: requestedMaxPixelSize)
     }
 
     public static func downsampleImage(at url: URL, maxPixelSize: Int) -> CGImage? {
@@ -1468,11 +1567,12 @@ public final class LocalAssetStore: @unchecked Sendable {
         else {
             return nil
         }
+        let effectiveMax = effectiveDownsamplePixelSize(for: source, requestedMaxPixelSize: maxPixelSize)
         let thumbOptions: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceThumbnailMaxPixelSize: effectiveMax,
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary),
               image.width > 0, image.height > 0,
@@ -1490,11 +1590,12 @@ public final class LocalAssetStore: @unchecked Sendable {
         guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
             return nil
         }
+        let effectiveMax = effectiveDownsamplePixelSize(for: source, requestedMaxPixelSize: maxPixelSize)
         let thumbOptions: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceThumbnailMaxPixelSize: effectiveMax,
         ]
         return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
     }
@@ -1514,7 +1615,14 @@ public final class LocalAssetStore: @unchecked Sendable {
     #endif
 
     public func clearCache() {
+        clearMemoryCache()
+    }
+
+    public func clearMemoryCache() {
         cgCache.removeAllObjects()
+        cacheKeysLock.lock()
+        trackedCacheKeys.removeAll()
+        cacheKeysLock.unlock()
     }
 
     // MARK: - Persistence of Stable Token Registry (Atomic Tmp-Then-Replace, Throws on Failure)

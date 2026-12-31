@@ -122,8 +122,130 @@ public enum StreamingImportLoadOutcome: Sendable {
     case data(Data)
     case file(URL, removeAfterUse: Bool)
     case cloudUnavailable
+    case stalledTimeout
     case timedOut
     case failed
+}
+
+public extension StreamingImportCoordinator {
+    static let defaultProgressStallTimeoutSeconds: TimeInterval = 15.0
+    static let defaultMaxTotalLoadTimeoutSeconds: TimeInterval = 90.0
+
+    /// Observes an `NSItemProvider`/`PhotosPickerItem` `Progress` and only aborts with `.stalledTimeout`
+    /// if `Progress` makes zero advancement for `stallTimeoutSeconds` (default 15s) or exceeds `maxTotalTimeoutSeconds` (default 90s).
+    /// Active large 48MP iCloud downloads that steadily advance beyond 15s are NEVER killed prematurely.
+    static func loadWithProgressStallTimeout(
+        stallTimeoutSeconds: TimeInterval = defaultProgressStallTimeoutSeconds,
+        maxTotalTimeoutSeconds: TimeInterval = defaultMaxTotalLoadTimeoutSeconds,
+        pollIntervalNanoseconds: UInt64 = 200_000_000,
+        clock: (@Sendable () -> TimeInterval)? = nil,
+        startOperation: @escaping @Sendable (@escaping @Sendable (StreamingImportLoadOutcome) -> Void) -> Progress
+    ) async -> StreamingImportLoadOutcome {
+        final class StateBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuation: CheckedContinuation<StreamingImportLoadOutcome, Never>?
+            private var finished = false
+            private var pendingOutcome: StreamingImportLoadOutcome?
+            private var progress: Progress?
+
+            var isFinished: Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                return finished
+            }
+
+            func setProgress(_ p: Progress) {
+                lock.lock()
+                progress = p
+                let alreadyDone = finished
+                lock.unlock()
+                if alreadyDone {
+                    p.cancel()
+                }
+            }
+
+            func attach(_ cont: CheckedContinuation<StreamingImportLoadOutcome, Never>) {
+                lock.lock()
+                if finished, let outcome = pendingOutcome {
+                    pendingOutcome = nil
+                    lock.unlock()
+                    cont.resume(returning: outcome)
+                } else {
+                    continuation = cont
+                    lock.unlock()
+                }
+            }
+
+            func finish(with outcome: StreamingImportLoadOutcome) {
+                lock.lock()
+                guard !finished else {
+                    lock.unlock()
+                    return
+                }
+                finished = true
+                let cont = continuation
+                continuation = nil
+                if cont == nil {
+                    pendingOutcome = outcome
+                }
+                lock.unlock()
+                cont?.resume(returning: outcome)
+            }
+
+            func cancelProgress() {
+                lock.lock()
+                let p = progress
+                lock.unlock()
+                p?.cancel()
+            }
+        }
+
+        let box = StateBox()
+        let safeStall = max(0.05, stallTimeoutSeconds)
+        let safeCeiling = max(safeStall, maxTotalTimeoutSeconds)
+        let nowFn: @Sendable () -> TimeInterval = clock ?? { CFAbsoluteTimeGetCurrent() }
+
+        return await withTaskCancellationHandler {
+            let progress = startOperation { outcome in
+                box.finish(with: outcome)
+            }
+            box.setProgress(progress)
+
+            let watchdog = Task.detached(priority: .utility) {
+                let startTime = nowFn()
+                var lastAdvanceTime = startTime
+                var lastFraction = progress.fractionCompleted
+                var lastCompleted = progress.completedUnitCount
+
+                while !Task.isCancelled && !box.isFinished {
+                    try? await Task.sleep(nanoseconds: pollIntervalNanoseconds)
+                    if Task.isCancelled || box.isFinished { break }
+
+                    let now = nowFn()
+                    let curFraction = progress.fractionCompleted
+                    let curCompleted = progress.completedUnitCount
+                    if curFraction > lastFraction + 1e-6 || curCompleted > lastCompleted {
+                        lastFraction = curFraction
+                        lastCompleted = curCompleted
+                        lastAdvanceTime = now
+                    } else if (now - lastAdvanceTime) >= safeStall || (now - startTime) >= safeCeiling {
+                        progress.cancel()
+                        box.finish(with: .stalledTimeout)
+                        break
+                    }
+                }
+            }
+
+            defer { watchdog.cancel() }
+
+            return await withCheckedContinuation { cont in
+                box.attach(cont)
+            }
+        } onCancel: {
+            box.cancelProgress()
+            box.finish(with: .failed)
+        }
+    }
 }
 
 /// Asynchronous photo item source passed to `SurfaceStore.startStreamingImport`.
@@ -392,6 +514,21 @@ extension SurfaceStore {
                 let result: StreamingRegistrationResult?
                 let failed: Bool
                 let cloudUnavailable: Bool
+                let stalledTimeout: Bool
+
+                init(
+                    originalIndex: Int,
+                    result: StreamingRegistrationResult?,
+                    failed: Bool,
+                    cloudUnavailable: Bool,
+                    stalledTimeout: Bool = false
+                ) {
+                    self.originalIndex = originalIndex
+                    self.result = result
+                    self.failed = failed
+                    self.cloudUnavailable = cloudUnavailable
+                    self.stalledTimeout = stalledTimeout
+                }
             }
 
             var outcomesByIndex: [Int: SlotOutcome] = [:]
@@ -400,6 +537,7 @@ extension SurfaceStore {
             var loadedSoFar = 0
             var failedCount = externalFailedCount
             var cloudUnavailableCount = 0
+            var stalledTimeoutCount = 0
 
             // Sliding window of AT MOST 2 in-flight items (file/data transfer + serial background registration).
             // Temporary files and Data buffers are released immediately as each item finishes registering.
@@ -495,13 +633,17 @@ extension SurfaceStore {
                                 return SlotOutcome(originalIndex: source.originalIndex, result: nil, failed: true, cloudUnavailable: false)
                             }
 
-                        case .cloudUnavailable, .timedOut:
+                        case .cloudUnavailable:
                             fastPreviewTask?.cancel()
-                            return SlotOutcome(originalIndex: source.originalIndex, result: nil, failed: true, cloudUnavailable: true)
+                            return SlotOutcome(originalIndex: source.originalIndex, result: nil, failed: true, cloudUnavailable: true, stalledTimeout: false)
+
+                        case .stalledTimeout, .timedOut:
+                            fastPreviewTask?.cancel()
+                            return SlotOutcome(originalIndex: source.originalIndex, result: nil, failed: true, cloudUnavailable: false, stalledTimeout: true)
 
                         case .failed:
                             fastPreviewTask?.cancel()
-                            return SlotOutcome(originalIndex: source.originalIndex, result: nil, failed: true, cloudUnavailable: false)
+                            return SlotOutcome(originalIndex: source.originalIndex, result: nil, failed: true, cloudUnavailable: false, stalledTimeout: false)
                         }
                     }
                 }
@@ -531,6 +673,8 @@ extension SurfaceStore {
                         failedCount += 1
                         if outcome.cloudUnavailable {
                             cloudUnavailableCount += 1
+                        } else if outcome.stalledTimeout {
+                            stalledTimeoutCount += 1
                         }
                     } else if let reg = outcome.result {
                         loadedSoFar += 1
@@ -599,8 +743,12 @@ extension SurfaceStore {
                 if self.importEpoch == myEpoch {
                     if deduplicatedCount > 0 && failedCount == 0 {
                         self.statusBanner = "这 \(deduplicatedCount) 张照片已经在这组里了"
+                    } else if cloudUnavailableCount > 0 && stalledTimeoutCount > 0 {
+                        self.statusBanner = "有 \(cloudUnavailableCount) 张原图还在 iCloud 云端，连上网络再试就能读进来；另有 \(stalledTimeoutCount) 张高像素原片读取停滞超时，稍后重试即可"
                     } else if cloudUnavailableCount > 0 {
                         self.statusBanner = "有 \(cloudUnavailableCount) 张原图还在 iCloud 云端，连上网络再试就能读进来"
+                    } else if stalledTimeoutCount > 0 {
+                        self.statusBanner = "有 \(stalledTimeoutCount) 张高像素原片读取停滞超时，已自动中止，稍后重试或分批选图即可"
                     } else {
                         self.statusBanner = "所选的 \(cappedSources.count + externalFailedCount) 张照片都无法读取，原作品保持不变"
                     }
@@ -768,15 +916,18 @@ extension SurfaceStore {
 
             let decodedCount = analysis.frames.count
             let folded = analysis.duplicateCount + analysis.blurryCount + analysis.utilityCount
-            let otherFailedCount = max(0, failedCount - cloudUnavailableCount)
+            let otherFailedCount = max(0, failedCount - cloudUnavailableCount - stalledTimeoutCount)
             var parts: [String] = ["已读好 \(decodedCount) 张"]
             if folded > 0 { parts.append("\(folded) 张收进备选") }
             if deduplicatedCount > 0 { parts.append("\(deduplicatedCount) 张已在组里") }
             if cloudUnavailableCount > 0 {
                 parts.append("另有 \(cloudUnavailableCount) 张原图还在 iCloud 云端，连上网络再试就能读进来")
             }
+            if stalledTimeoutCount > 0 {
+                parts.append("另有 \(stalledTimeoutCount) 张高像素原片读取停滞超时，稍后可单选补导")
+            }
             if otherFailedCount > 0 { parts.append("\(otherFailedCount) 张无法读取") }
-            if let sceneBadge = importedSceneDetection?.badgeText, cloudUnavailableCount == 0 {
+            if let sceneBadge = importedSceneDetection?.badgeText, cloudUnavailableCount == 0, stalledTimeoutCount == 0 {
                 parts.append(sceneBadge)
             } else if folded == 0 && deduplicatedCount == 0 && failedCount == 0 {
                 parts.append("挑好啦，看看顺不顺眼")

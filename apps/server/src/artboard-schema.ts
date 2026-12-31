@@ -1893,15 +1893,12 @@ export function normalizeAndVerifyFreeformArtboard(
           if (node.grade && typeof node.grade === "object") {
             const rawLut = typeof node.grade.lut === "string" ? node.grade.lut.trim().toLowerCase() : "";
             const allowedLuts = new Set([
-              "fuji_classic_neg",
-              "daylight_porcelain",
-              "kodak_portra_400",
-              "cinema_2383_teal_amber",
-              "kinfolk_airy_mist",
-              "ilford_hp5_darkroom",
-              "portra_warm",
-              "fuji_clean",
-              "kodak_cinema",
+              "fz_01_clean_neg",
+              "fz_02_warm_skin",
+              "fz_03_silver_halide",
+              "fz_04_airy_mist",
+              "fz_05_darkroom_mono",
+              "fz_06_daylight_porcelain",
             ]);
             const healedLut = allowedLuts.has(rawLut) ? rawLut : undefined;
             node.grade = {

@@ -126,9 +126,12 @@ public enum FolioPrintPDFExporter {
         from snapshot: FolioSnapshot,
         outputURL: URL? = nil,
         assetStore: LocalAssetStore = .shared,
-        imageProvider: ((String) -> CGImage?)? = nil
+        imageProvider: ((String) -> CGImage?)? = nil,
+        onPageRendered: ((Int, Int) -> Void)? = nil
     ) throws -> ExportResult {
         _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
+        try Task.checkCancellation()
+        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "300dpi A5 印刷 PDF")
 
         let pageOutputs = try resolvePrintableOutputs(
             from: snapshot,
@@ -152,7 +155,8 @@ public enum FolioPrintPDFExporter {
             issueSlug: issueSlug,
             outputURL: outputURL,
             assetStore: assetStore,
-            imageProvider: imageProvider
+            imageProvider: imageProvider,
+            onPageRendered: onPageRendered
         )
     }
 
@@ -203,9 +207,12 @@ public enum FolioPrintPDFExporter {
         issueSlug: String,
         outputURL: URL? = nil,
         assetStore: LocalAssetStore = .shared,
-        imageProvider: ((String) -> CGImage?)? = nil
+        imageProvider: ((String) -> CGImage?)? = nil,
+        onPageRendered: ((Int, Int) -> Void)? = nil
     ) throws -> ExportResult {
         _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
+        try Task.checkCancellation()
+        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "300dpi A5 印刷 PDF")
         guard !pageOutputs.isEmpty else {
             throw ExportError.noRenderablePages
         }
@@ -268,6 +275,8 @@ public enum FolioPrintPDFExporter {
 
         do {
             for (pdfIdx, entry) in plan.entries.enumerated() {
+                try Task.checkCancellation()
+                try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "300dpi A5 印刷 PDF")
                 let pageNumber = pdfIdx + 1
 
                 let plateCG: CGImage = try autoreleasepool {
@@ -351,8 +360,10 @@ public enum FolioPrintPDFExporter {
                 pdfContext.interpolationQuality = .high
                 pdfContext.draw(plateCG, in: mediaBoxPoints)
                 pdfContext.endPDFPage()
+                onPageRendered?(pageNumber, plan.entries.count)
             }
 
+            try Task.checkCancellation()
             pdfContext.closePDF()
             pdfClosed = true
         } catch {
@@ -361,6 +372,11 @@ public enum FolioPrintPDFExporter {
             }
             cleanupArtifacts()
             throw error
+        }
+
+        if Task.isCancelled {
+            cleanupArtifacts()
+            throw CancellationError()
         }
 
         // Post-write readback verification via PDFKit: guarantee document opens cleanly and matches exact page count
@@ -375,6 +391,10 @@ public enum FolioPrintPDFExporter {
             throw ExportError.verificationFailed("预期 \(expectedPageCount) 页，回读得到 \(actualCount) 页")
         }
         for pageIndex in 0..<expectedPageCount {
+            if Task.isCancelled {
+                cleanupArtifacts()
+                throw CancellationError()
+            }
             guard verifiedPDF.page(at: pageIndex) != nil else {
                 cleanupArtifacts()
                 throw ExportError.verificationFailed("第 \(pageIndex + 1) 页回读损坏")

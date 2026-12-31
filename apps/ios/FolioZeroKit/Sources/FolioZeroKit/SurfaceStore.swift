@@ -157,6 +157,8 @@ public final class SurfaceStore: ObservableObject {
 
     var projectIdBeforeDemo: String?
     var wasEmptyLandingBeforeDemo: Bool = false
+    /// Optional synchronous hook invoked right before `switchToProject` mutates `snapshot` so pending debounced UI edits flush into the outgoing project.
+    public var pendingDialFlushHandler: (() -> Void)?
 
     struct UndoEntry {
         let snapshot: FolioSnapshot
@@ -250,6 +252,11 @@ public final class SurfaceStore: ObservableObject {
         self.foliosDirectoryURL = self.baseDirectory.appendingPathComponent("Folios", isDirectory: true)
         self.stylePreferencesURL = self.baseDirectory.appendingPathComponent("style-preferences.json")
         self.favoriteFilmSettingURL = ProjectArchiveStore.favoriteFilmSettingURL(in: self.baseDirectory)
+
+        try? FileManager.default.createDirectory(at: self.baseDirectory, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: self.foliosDirectoryURL, withIntermediateDirectories: true)
+        LocalAssetStore.applyBackupExclusionPolicy(to: self.baseDirectory)
+        LocalAssetStore.applyBackupExclusionPolicy(to: self.foliosDirectoryURL)
 
         self.snapshot = FolioSnapshot()
         self.lastAuditReport = Self.buildAuditReport(for: FolioSnapshot())
