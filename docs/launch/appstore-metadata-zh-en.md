@@ -11,7 +11,7 @@
 | **App 名称** | `零印：独立摄影刊与离线胶片暗房` | 15 / 30 |
 | **副标题** | `原图零上传，离线排印胶片画册` | 14 / 30 |
 | **宣传文本** | `3 张照片即可排成多页独立摄影刊。2.5D 主体穿字封面、6 款 33³ Display-P3 胶片色准、1.5 秒翻书短片与 300dpi A5 印刷 PDF，全程纯离线、原图 0 字节离机。` | 97 / 170 |
-| **关键词（ASO）** | `摄影画册,杂志排版,胶片滤镜,LUT调色,拼图,小红书配图,朋友圈九宫格,翻书视频,离线修图,隐私相册,摄影集,A5印刷,PDF排版,日系胶片,富士色,人像摄影,独立出版,手账画报` | 90 / 100 |
+| **关键词（ASO）** | `摄影画册,杂志排版,胶片滤镜,LUT调色,拼图,小红书配图,朋友圈九宫格,翻书视频,离线修图,隐私相册,摄影集,A5印刷,PDF排版,日系胶片,清负色调,人像摄影,独立出版,手账画报` | 91 / 100 |
 | **首要类别** | `摄影与录像`（Photo & Video） | — |
 | **次要类别** | `图形与设计`（Graphics & Design） | — |
 | **年龄分级** | `4+`（无暴力、无成人内容、无广告、无内购、无社交广场） | — |
@@ -91,14 +91,14 @@ Turn everyday iPhone photos into your own private photography zine — offline, 
 FolioZero is a local-first editorial darkroom designed for people who love photography and printmaking, yet refuse to upload their personal camera roll to cloud servers. No account, no full Photo Library permission required, and no internet connection needed—everything works even in Airplane Mode.
 
 FOUR PROPRIETARY PRINT EDITIONS & 2.5D DEPTH COVERS
-- Warm Cotton: Tactile warm cotton paper grain, gallery margins, and clean Classic Neg rendering (FZ-01).
+- Warm Cotton: Tactile warm cotton paper grain, gallery margins, and crisp Clean Neg rendering (FZ-01).
 - Daylight Press: Crisp porcelain editorial stock, contemporary serif titling, and natural daylight tone (FZ-06).
 - Darkroom Noir: Deep charcoal matte stock, developing copper catalog typography, and authentic EXIF-only quartz date imprints (FZ-02).
 - Silver Scope: Edge-aligned 2.35:1 widescreen film frames, cinema pacing, and silver-halide color science (FZ-03).
 - 2.5D Subject-Through-Type Covers: On-device Vision matte segmentation places hair and silhouettes cleanly in front of cover mastheads with face-safety guards—synchronized across posters, multi-page zines, flip reels, and print PDFs.
 
 SIX 33³ DISPLAY-P3 FILM LUTS & VERNIER DIAL
-- Six hand-crafted 33×33×33 Display-P3 .cube 3D LUTs (Classic Neg, Portra 400, Cinema 2383, Airy Mist, HP5 Mono, and Daylight Porcelain), paired with AgX highlight roll-off, subtle halation, and optical Pro-Mist bloom.
+- Six hand-crafted 33×33×33 Display-P3 .cube 3D LUTs (Clean Neg, Warm Skin, Silver Halide, Airy Mist, Darkroom Mono, and Daylight Porcelain), paired with AgX highlight roll-off, subtle halation, and optical Pro-Mist bloom.
 - Dial film intensity continuously from 0% to 100% on a tactile darkroom vernier ruler with unified color science across 9-grids, zines, reels, and print PDFs.
 
 MULTI-PAGE ZINES FROM 3 PHOTOS & EX LIBRIS COLOPHON

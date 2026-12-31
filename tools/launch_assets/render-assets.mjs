@@ -515,10 +515,10 @@ function buildCard01(lang) {
         { num: "04", name: "银盐宽幅", tone: "FZ-03 银盐" },
       ]
     : [
-        { num: "01", name: "Warm Cotton", tone: "FZ-01 Classic" },
-        { num: "02", name: "Daylight Press", tone: "FZ-06 Porcelain" },
-        { num: "03", name: "Darkroom Noir", tone: "FZ-02 Portra" },
-        { num: "04", name: "Silver Scope", tone: "FZ-03 2383" },
+        { num: "01", name: "Warm Cotton", tone: "FZ-01 Clean Neg" },
+        { num: "02", name: "Daylight Press", tone: "FZ-06 Daylight" },
+        { num: "03", name: "Darkroom Noir", tone: "FZ-02 Warm Skin" },
+        { num: "04", name: "Silver Scope", tone: "FZ-03 Silver" },
       ];
 
   return wrapPage(
@@ -731,15 +731,15 @@ function buildCard02(lang) {
           <div class="pillars">
             <div class="pillar">
               <div class="p-title">${isZh ? "原图零上传" : "Zero Uploads"}</div>
-              <div class="p-desc">${isZh ? "Vision / CoreImage / Metal 100% 本机运行" : "Vision, Core Image & Metal run 100% locally"}</div>
+              <div class="p-desc">${isZh ? "Vision / CoreImage<br/>100% 本机离线运行" : "Vision, Core Image &<br/>Metal run 100% locally"}</div>
             </div>
             <div class="pillar">
               <div class="p-title">${isZh ? "免全相册权限" : "Zero Full Access"}</div>
-              <div class="p-desc">${isZh ? "PhotosPicker 选几张只读几张" : "PhotosPicker reads only the shots you pick"}</div>
+              <div class="p-desc">${isZh ? "系统 PhotosPicker<br/>选几张只读几张" : "PhotosPicker reads only<br/>the shots you pick"}</div>
             </div>
             <div class="pillar">
               <div class="p-title">${isZh ? "零账号零追踪" : "Zero Tracking"}</div>
-              <div class="p-desc">${isZh ? "无登录无广告，零第三方统计" : "No login, no ads, zero analytics SDKs"}</div>
+              <div class="p-desc">${isZh ? "无登录无广告<br/>零第三方统计 SDK" : "No login, no ads,<br/>zero analytics SDKs"}</div>
             </div>
           </div>
 
@@ -851,18 +851,22 @@ function buildCard03(lang) {
       display: flex;
       justify-content: space-between;
       align-items: baseline;
+      gap: 4px;
       padding: 0 3px;
+      white-space: nowrap;
     }
     .swatch-code {
       font-family: 'FZMono', monospace;
-      font-size: 10px;
+      font-size: 9.5px;
       color: #D9A066;
       font-weight: 600;
+      white-space: nowrap;
     }
     .swatch-name {
-      font-size: 11.5px;
+      font-size: 11px;
       color: #F4F2ED;
       font-weight: 500;
+      white-space: nowrap;
     }
 
     /* Darkroom Vernier Ruler Console */
@@ -971,11 +975,11 @@ function buildCard03(lang) {
   `;
 
   const swatches = [
-    { id: "fz01", code: "FZ-01", name: isZh ? "清负" : "Classic Neg", active: true },
-    { id: "fz02", code: "FZ-02", name: isZh ? "暖肤" : "Portra 400" },
-    { id: "fz03", code: "FZ-03", name: isZh ? "银盐" : "Cinema 2383" },
+    { id: "fz01", code: "FZ-01", name: isZh ? "清负" : "Clean Neg", active: true },
+    { id: "fz02", code: "FZ-02", name: isZh ? "暖肤" : "Warm Skin" },
+    { id: "fz03", code: "FZ-03", name: isZh ? "银盐" : "Silver Halide" },
     { id: "fz04", code: "FZ-04", name: isZh ? "雾白" : "Airy Mist" },
-    { id: "fzbw", code: "FZ-BW", name: isZh ? "黑白" : "HP5 Mono" },
+    { id: "fzbw", code: "FZ-BW", name: isZh ? "黑白" : "Mono Film" },
     { id: "fz06", code: "FZ-06", name: isZh ? "日光" : "Daylight" },
   ];
 
@@ -1024,7 +1028,7 @@ function buildCard03(lang) {
 
         <div class="vernier-console">
           <div class="vernier-top">
-            <div class="vernier-readout">FZ-01 · 86%<span>${isZh ? "零印 01 · 清负" : "Classic Neg"}</span></div>
+            <div class="vernier-readout">FZ-01 · 86%<span>${isZh ? "零印 01 · 清负" : "Clean Neg"}</span></div>
             <div class="vernier-pill">33×33×33 .CUBE · DISPLAY P3</div>
           </div>
           <div class="ruler-track">
@@ -1255,12 +1259,12 @@ function buildCard04(lang) {
             <div class="label">0.4s · Glassine Unveil</div>
           </div>
           <div class="sb-step">
-            <div class="plate"><img src="${srcURI("spread-2400x1600.png")}" /></div>
+            <div class="plate"><img src="${srcURI("spread-clean-book.png")}" /></div>
             <div class="label">2.8s · Tactile Spread Flip</div>
           </div>
           <div class="sb-step">
-            <div class="plate"><img src="${srcURI("colophon-bookplate.png")}" /></div>
-            <div class="label">5.8s · Ex Libris Hold</div>
+            <div class="plate"><img src="${srcURI("page-kyoto-gallery.png")}" /></div>
+            <div class="label">5.8s · Finale Hold</div>
           </div>
         </div>
         <div class="spec-grid">
@@ -1459,7 +1463,7 @@ function buildCard05(lang) {
         <div class="prepress-box">
           <div class="crop-wrap">
             <div class="crop-tag">MEDIABOX 154×216MM · TRIMBOX 148×210MM · +3MM BLEED</div>
-            <div class="plate"><img src="${srcURI("spread-2400x1600.png")}" /></div>
+            <div class="plate"><img src="${srcURI("spread-clean-book.png")}" /></div>
           </div>
           <div class="endpoints-4">
             ${endpoints.map((ep) => `<div class="ep"><div class="t">${ep.t}</div><div class="s">${ep.s}</div></div>`).join("")}

@@ -29,12 +29,12 @@ Every edition pairs a distinct physical paper stock, typographic hierarchy, and 
 
 | Edition | Paper & Aesthetic | Default 33³ P3 Film Stock |
 | :--- | :--- | :--- |
-| **Warm Cotton (`素棉日刊`)** | Tactile warm cotton grain, gallery margins, quiet book pacing | `FZ-01` Classic Neg |
+| **Warm Cotton (`素棉日刊`)** | Tactile warm cotton grain, gallery margins, quiet book pacing | `FZ-01` Clean Neg |
 | **Daylight Press (`日光画报`)** | Crisp porcelain stock, contemporary serif mastheads, 3+ photo zines | `FZ-06` Daylight Porcelain |
-| **Darkroom Noir (`暗房黑刊`)** | Deep charcoal matte paper, developing copper catalog labels, EXIF quartz date | `FZ-02` Kodak Portra 400 |
-| **Silver Scope (`银盐宽幅`)** | Edge-aligned `2.35:1` / breathing `16:9` widescreen frames with portrait headroom protection | `FZ-03` Cinema 2383 |
+| **Darkroom Noir (`暗房黑刊`)** | Deep charcoal matte paper, developing copper catalog labels, EXIF quartz date | `FZ-02` Warm Skin |
+| **Silver Scope (`银盐宽幅`)** | Edge-aligned `2.35:1` / breathing `16:9` widescreen frames with portrait headroom protection | `FZ-03` Silver Halide |
 
-Additional built-in 33³ Display-P3 stocks (`FZ-04` Airy Mist, `FZ-BW` Ilford HP5 Darkroom) and a **0%–100% tactile Vernier intensity dial** apply the exact same color science across **9-grids, single posters, multi-page zines, reveal reels, and print PDFs**.
+Additional built-in 33³ Display-P3 stocks (`FZ-04` Airy Mist, `FZ-BW` Darkroom Mono) and a **0%–100% tactile Vernier intensity dial** apply the exact same color science across **9-grids, single posters, multi-page zines, reveal reels, and print PDFs**.
 
 - **2.5D Subject-Through-Type Covers**: On-device Vision person/subject matting places hair and silhouettes cleanly in front of cover titles under four deterministic safety guards (per-glyph occlusion `<= 36%`, zero face collision, low-halo edge gating, and 896px print-grade PDF masks) — synchronized identically across all four export endpoints.
 - **Ex Libris Bookplate Colophon**: Multi-page issues close with a letterpress sequential issue number (`No.001`, `No.002`…), optional local-only personal dedication and author signature (strictly isolated from any outbound payload), and a native vector copper bookplate seal — with zero banner ads.
