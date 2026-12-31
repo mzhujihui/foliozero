@@ -133,12 +133,12 @@ public enum GradingEngine {
             }
 
             if options.excludeCulledFrames && frame.isCulled {
-                let detail = frame.cullReason.map { "（\($0)）" } ?? ""
+                let detail = frame.cullReason.map { FolioL10n.isEnglish ? " (\($0))" : "（\($0)）" } ?? ""
                 excluded.append(GroupGradeExcluded(
                     assetToken: frame.assetToken,
                     sceneCategory: frame.sceneCategory,
                     reasonCode: .culled,
-                    reason: "已在端侧预筛淘汰\(detail)"
+                    reason: fzL("grading_engine.culled", detail)
                 ))
                 continue
             }
@@ -148,7 +148,7 @@ public enum GradingEngine {
                     assetToken: frame.assetToken,
                     sceneCategory: frame.sceneCategory,
                     reasonCode: .userLocked,
-                    reason: "用户已锁定该照片参数，自动排除以避免覆盖手调效果"
+                    reason: fzL("grading_engine.locked")
                 ))
                 continue
             }
@@ -158,7 +158,7 @@ public enum GradingEngine {
                     assetToken: frame.assetToken,
                     sceneCategory: frame.sceneCategory,
                     reasonCode: .userExcluded,
-                    reason: "用户已手动取消该照片的同组调色同步"
+                    reason: fzL("grading_engine.user_excluded")
                 ))
                 continue
             }
@@ -168,7 +168,7 @@ public enum GradingEngine {
                     assetToken: frame.assetToken,
                     sceneCategory: frame.sceneCategory,
                     reasonCode: .autoExcludedNightScene,
-                    reason: "夜景高光与暗部色温特征不同，自动排除以保护夜景氛围"
+                    reason: fzL("grading_engine.night")
                 ))
                 continue
             }
@@ -178,7 +178,7 @@ public enum GradingEngine {
                     assetToken: frame.assetToken,
                     sceneCategory: frame.sceneCategory,
                     reasonCode: .autoExcludedPortrait,
-                    reason: "人像肤色对白平衡偏移敏感，自动排除以保护自然肤色"
+                    reason: fzL("grading_engine.portrait")
                 ))
                 continue
             }
@@ -188,7 +188,7 @@ public enum GradingEngine {
                     assetToken: frame.assetToken,
                     sceneCategory: frame.sceneCategory,
                     reasonCode: .autoExcludedIndoor,
-                    reason: "室内混合光源易偏色，默认排除自动同步"
+                    reason: fzL("grading_engine.indoor")
                 ))
                 continue
             }

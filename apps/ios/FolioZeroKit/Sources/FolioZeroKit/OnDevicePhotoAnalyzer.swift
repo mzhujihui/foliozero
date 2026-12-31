@@ -190,8 +190,8 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         // 1. Utility images (screenshots / documents / QR) go straight to "暂未选中" with clear reason
         for idx in rawEntries.indices where rawEntries[idx].metadata.isUtility {
             rawEntries[idx].frame.isCulled = true
-            rawEntries[idx].frame.cullReason = "是截图 / 文档"
-            rawEntries[idx].metadata.cullReasonTag = "是截图 / 文档"
+            rawEntries[idx].frame.cullReason = fzL("cull.screenshot")
+            rawEntries[idx].metadata.cullReasonTag = fzL("cull.screenshot")
             utilityCount += 1
         }
 
@@ -213,11 +213,11 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             for idx in nonUtilityIndices where idx != bestIdx {
                 rawEntries[idx].frame.isCulled = true
                 if rawEntries[idx].metadata.eyesOpenDetected == false {
-                    rawEntries[idx].frame.cullReason = "眼睛闭了"
-                    rawEntries[idx].metadata.cullReasonTag = "眼睛闭了"
+                    rawEntries[idx].frame.cullReason = fzL("cull.eyes_closed")
+                    rawEntries[idx].metadata.cullReasonTag = fzL("cull.eyes_closed")
                 } else {
-                    rawEntries[idx].frame.cullReason = "和旁边那张很像"
-                    rawEntries[idx].metadata.cullReasonTag = "和旁边那张很像"
+                    rawEntries[idx].frame.cullReason = fzL("cull.duplicate")
+                    rawEntries[idx].metadata.cullReasonTag = fzL("cull.duplicate")
                 }
                 duplicateCount += 1
             }
@@ -230,9 +230,9 @@ public final class OnDevicePhotoAnalyzer: Sendable {
                 if rawEntries[bestIdx].frame.containsPortrait == true,
                    rawEntries[bestIdx].metadata.eyesOpenDetected == true
                 {
-                    rawEntries[bestIdx].metadata.selectionReason = "眼睛都睁着"
+                    rawEntries[bestIdx].metadata.selectionReason = fzL("select.eyes_open")
                 } else if bestHasSharpEdge {
-                    rawEntries[bestIdx].metadata.selectionReason = "这张最清楚"
+                    rawEntries[bestIdx].metadata.selectionReason = fzL("select.sharpest")
                 }
             }
         }
@@ -241,8 +241,8 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         for idx in rawEntries.indices where !rawEntries[idx].frame.isCulled {
             if rawEntries[idx].frame.sharpnessScore < 0.22 {
                 rawEntries[idx].frame.isCulled = true
-                rawEntries[idx].frame.cullReason = "有点糊"
-                rawEntries[idx].metadata.cullReasonTag = "有点糊"
+                rawEntries[idx].frame.cullReason = fzL("cull.blurry")
+                rawEntries[idx].metadata.cullReasonTag = fzL("cull.blurry")
                 blurryCount += 1
             } else if Self.shouldAutoCullForClosedEyes(
                 frame: rawEntries[idx].frame,
@@ -250,8 +250,8 @@ public final class OnDevicePhotoAnalyzer: Sendable {
                 remainingSelectedCount: rawEntries.filter({ !$0.frame.isCulled }).count
             ) {
                 rawEntries[idx].frame.isCulled = true
-                rawEntries[idx].frame.cullReason = "眼睛闭了"
-                rawEntries[idx].metadata.cullReasonTag = "眼睛闭了"
+                rawEntries[idx].frame.cullReason = fzL("cull.eyes_closed")
+                rawEntries[idx].metadata.cullReasonTag = fzL("cull.eyes_closed")
             }
         }
 
@@ -278,13 +278,13 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             let frame = rawEntries[idx].frame
             let meta = rawEntries[idx].metadata
             if frame.containsPortrait == true && meta.eyesOpenDetected == true {
-                rawEntries[idx].metadata.selectionReason = "眼睛都睁着"
+                rawEntries[idx].metadata.selectionReason = fzL("select.eyes_open")
             } else if (meta.primaryFaceAreaRatio ?? 0) >= 0.05 || (frame.subjectCoverage ?? 0) >= 0.28 {
-                rawEntries[idx].metadata.selectionReason = "主角更大"
+                rawEntries[idx].metadata.selectionReason = fzL("select.larger_subject")
             } else if (clusterCounts[frame.clusterId] ?? 1) == 1 {
-                rawEntries[idx].metadata.selectionReason = "这一段只有这张"
+                rawEntries[idx].metadata.selectionReason = fzL("select.only_in_moment")
             } else {
-                rawEntries[idx].metadata.selectionReason = "这张最清楚"
+                rawEntries[idx].metadata.selectionReason = fzL("select.sharpest")
             }
         }
 
@@ -419,7 +419,7 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         // 7. Real EXIF capture time only — NEVER fabricate a time bucket from scene category
         let hasReliableCaptureTime = (captureDate != nil)
         let timeBucket: String = captureDate.map { Self.coarseTimeBucket(from: $0) } ?? Self.unknownTimeBucket
-        let stopLabel = String(format: "第 %02d 张 · %@", stopNumber, sceneCategory.displayName)
+        let stopLabel = fzL("select.stop_label", stopNumber, sceneCategory.displayName)
         let peopleBucket = PeopleCountBucket(faceCount: visionOutput.detectedFaceCount)
 
         let sceneBrief = FrameSceneBrief(
@@ -446,7 +446,7 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             saliencyBox: visionOutput.saliencyBox,
             clusterId: String(format: "cluster_%02d", stopNumber),
             isCulled: isUtility,
-            cullReason: isUtility ? "是截图 / 文档" : nil,
+            cullReason: isUtility ? fzL("cull.screenshot") : nil,
             relativeStopLabel: stopLabel,
             capturedTimeBucket: timeBucket,
             locked: false,
@@ -472,7 +472,7 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             primaryFaceAreaRatio: visionOutput.primaryFaceAreaRatio,
             eyesOpenDetected: visionOutput.eyesOpenDetected,
             selectionReason: nil,
-            cullReasonTag: isUtility ? "是截图 / 文档" : nil,
+            cullReasonTag: isUtility ? fzL("cull.screenshot") : nil,
             classifiedTags: visionOutput.classifiedTags,
             detectedFaceCount: visionOutput.detectedFaceCount,
             peopleCountBucket: peopleBucket,
@@ -650,7 +650,7 @@ public final class OnDevicePhotoAnalyzer: Sendable {
             } else {
                 let month = calendar.component(.month, from: start)
                 let day = calendar.component(.day, from: start)
-                title = "\(month)月\(day)日 · \(dayPart)"
+                title = fzL("time.date_period", FolioL10n.monthDay(month: month, day: day), dayPart)
             }
             let startBucket = coarseTimeBucket(from: start, calendar: calendar)
             let endBucket = coarseTimeBucket(from: end, calendar: calendar)
@@ -667,12 +667,12 @@ public final class OnDevicePhotoAnalyzer: Sendable {
     private static func timeOfDayTitle(for date: Date, calendar: Calendar) -> String {
         let hour = calendar.component(.hour, from: date)
         switch hour {
-        case 5..<9: return "清晨"
-        case 9..<12: return "上午"
-        case 12..<14: return "午间"
-        case 14..<17: return "午后"
-        case 17..<20: return "傍晚"
-        default: return "夜晚"
+        case 5..<9: return fzL("time.dawn")
+        case 9..<12: return fzL("time.morning")
+        case 12..<14: return fzL("time.noon")
+        case 14..<17: return fzL("time.afternoon")
+        case 17..<20: return fzL("time.dusk")
+        default: return fzL("time.night")
         }
     }
 

@@ -25,11 +25,11 @@ public enum AssetStoreError: Error, LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .decodeFailed:
-            return "无法解码这张照片"
+            return fzL("local_store.error.decode")
         case .workingCopyEncodingFailed:
-            return "生成本机工作副本失败"
+            return fzL("local_store.error.working_copy")
         case .registryPersistenceFailed(let detail):
-            return "保存本机照片索引失败：\(detail)"
+            return fzL("local_store.error.registry", detail)
         }
     }
 }
@@ -55,12 +55,14 @@ public struct LocalAssetBackupPolicy: Sendable, Equatable {
     public let headline: String
     public let plainLanguageExplanation: String
 
-    public static let current = LocalAssetBackupPolicy(
-        excludesWorkingCopiesFromSystemBackup: true,
-        shortBadge: "不入云备份",
-        headline: "本地工作图不参与 iCloud 整机备份",
-        plainLanguageExplanation: "导入时生成的 2048px 本地工作图目录已显式标记为不参与系统云端备份，避免照片副本随整机备份上传；换机或卸载重装后，可从系统相册重新导入原片。"
-    )
+    public static var current: LocalAssetBackupPolicy {
+        LocalAssetBackupPolicy(
+            excludesWorkingCopiesFromSystemBackup: true,
+            shortBadge: fzL("privacy.backup.badge"),
+            headline: fzL("privacy.backup.headline"),
+            plainLanguageExplanation: fzL("privacy.backup.explanation")
+        )
+    }
 }
 
 /// Manages local-only photo assets, stable opaque asset:// tokens, and memory-safe ImageIO downsampling.
@@ -69,7 +71,7 @@ public final class LocalAssetStore: @unchecked Sendable {
     public static let shared = LocalAssetStore()
 
     /// Explicit, inspectable system backup policy surfaced to the Privacy Audit sheet.
-    public static let backupPolicy: LocalAssetBackupPolicy = .current
+    public static var backupPolicy: LocalAssetBackupPolicy { .current }
 
     public static let builtInTripId = "kyoto_citywalk_01"
 

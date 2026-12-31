@@ -51,7 +51,7 @@ public struct HonestFlagshipSampleDetailView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("返回书架")
+                    .accessibilityLabel(fzL("sample.back_a11y"))
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(sample.styleTag)
@@ -96,10 +96,10 @@ public struct HonestFlagshipSampleDetailView: View {
                                         Image(systemName: "photo.badge.exclamationmark")
                                             .font(.system(size: 24, weight: .light))
                                             .foregroundStyle(palette.secondaryText)
-                                        Text("样片暂时未能加载")
+                                        Text(fzL("sample.load_failed"))
                                             .font(FolioType.label)
                                             .foregroundStyle(palette.secondaryText)
-                                        Button("重新生成") {
+                                        Button(fzL("sample.regenerate")) {
                                             loadFailed = false
                                             retryNonce &+= 1
                                         }
@@ -118,7 +118,7 @@ public struct HonestFlagshipSampleDetailView: View {
                                 .overlay(
                                     VStack(spacing: 10) {
                                         FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
-                                        Text("正在生成高清样片…")
+                                        Text(fzL("sample.rendering"))
                                             .font(FolioType.mono)
                                             .foregroundStyle(palette.secondaryText)
                                     }
@@ -168,8 +168,10 @@ public struct HonestFlagshipSampleDetailView: View {
                         HStack(spacing: 7) {
                             Image(systemName: "photo.on.rectangle.angled")
                                 .font(.system(size: 14, weight: .semibold))
-                            Text("用「\(sample.styleTag)」排我的照片")
+                            Text(fzL("sample.shoot_with_style", sample.styleTag))
                                 .font(FolioType.bodySemibold)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.84)
                         }
                         .frame(maxWidth: .infinity, minHeight: 50)
                         .background(palette.primaryButtonBg)

@@ -110,12 +110,12 @@ public struct FolioZeroRootView: View {
     @State var isRelayoutRunning: Bool = false
     @State var activeRelayoutTask: Task<Void, Never>?
     @State var relayoutGeneration: UInt64 = 0
-    @State var relayoutStatusMessage: String = "正在重新编排版面…"
+    @State var relayoutStatusMessage: String = fzL("stage.relayout.running")
 
     // Direct Save / Completion UI state (authoritative binding lives on SurfaceStore!)
     @State var isSavingExport: Bool = false
     @State var activeExportTask: Task<Void, Never>?
-    @State var exportProgressMessage: String = "正在帮你整理图片…"
+    @State var exportProgressMessage: String = fzL("stage.export.preparing")
     @State var exportProgressFraction: Double? = nil
     @State var isExportProgressRailVisible: Bool = false
     @State var exportRailDelayTask: Task<Void, Never>?
@@ -672,7 +672,7 @@ public struct FolioZeroRootView: View {
                             .foregroundStyle(palette.studioPrimaryInk)
                             .lineLimit(1)
                         Spacer(minLength: 4)
-                        Button("取消") {
+                        Button(fzL("common.cancel")) {
                             cancelOngoingRelayout(showBanner: true)
                         }
                         .font(FolioType.labelSemibold)
@@ -979,7 +979,7 @@ public struct FolioZeroRootView: View {
                     Task {
                         let status = await recommendationController.requestAuthorizationAndEnable()
                         if status == .denied {
-                            presentToast("没关系，随时直接挑照片一样好用")
+                            presentToast(fzL("stage.toast.pick_anytime"))
                         }
                     }
                 },
@@ -1084,7 +1084,7 @@ public struct FolioZeroRootView: View {
                 .folioSheetChrome(palette: palette, detents: [.height(340), .medium, .large])
         }
         .confirmationDialog(
-            "这张照片上写了旁注，换图后怎么处理？",
+            fzL("stage.note_swap.title"),
             isPresented: Binding(
                 get: { pendingNoteSwap != nil },
                 set: { if !$0 { pendingNoteSwap = nil } }
@@ -1092,19 +1092,19 @@ public struct FolioZeroRootView: View {
             titleVisibility: .visible
         ) {
             if let pending = pendingNoteSwap {
-                Button("留给新照片：「\(pending.existingNote)」") {
+                Button(fzL("stage.note_swap.keep", pending.existingNote)) {
                     store.replaceArtboardPhoto(oldToken: pending.oldToken, with: pending.newToken, keepNote: true)
                     selectedAssetToken = pending.newToken
                     pendingNoteSwap = nil
-                    presentToast("已换好图，并保留旁注")
+                    presentToast(fzL("stage.photo_swapped_keep_note"))
                 }
-                Button("换图并清空这句旁注", role: .destructive) {
+                Button(fzL("stage.note_swap.clear"), role: .destructive) {
                     store.replaceArtboardPhoto(oldToken: pending.oldToken, with: pending.newToken, keepNote: false)
                     selectedAssetToken = pending.newToken
                     pendingNoteSwap = nil
-                    presentToast("已换好图")
+                    presentToast(fzL("stage.photo_swapped_short"))
                 }
-                Button("取消", role: .cancel) {
+                Button(fzL("common.cancel"), role: .cancel) {
                     pendingNoteSwap = nil
                 }
             }
@@ -1114,26 +1114,26 @@ public struct FolioZeroRootView: View {
                 .preferredColorScheme(preferredScheme)
                 .folioSheetChrome(palette: palette, detents: [.medium, .large])
         }
-        .alert("长图超出清晰度上限", isPresented: $showLongFormOverflowAlert) {
+        .alert(fzL("stage.overflow.alert_title"), isPresented: $showLongFormOverflowAlert) {
             if let wallProjectId = pendingLongFormOverflowProjectId {
-                Button("打开作品查看") {
+                Button(fzL("stage.overflow.alert_open")) {
                     let target = wallProjectId
                     pendingLongFormOverflowProjectId = nil
                     isShowingContactSheet = false
                     _ = store.switchToProject(projectId: target)
                 }
-                Button("取消", role: .cancel) {
+                Button(fzL("common.cancel"), role: .cancel) {
                     pendingLongFormOverflowProjectId = nil
                 }
             } else {
-                Button("改用多页刊") {
+                Button(fzL("stage.overflow.alert_use_zine")) {
                     store.setPublishMode(.xiaohongshuCarousel)
-                    presentToast("已切换为多页刊")
+                    presentToast(fzL("stage.overflow.switched_toast"))
                 }
-                Button("取消", role: .cancel) {}
+                Button(fzL("common.cancel"), role: .cancel) {}
             }
         } message: {
-            Text(pendingLongFormOverflowMessage.isEmpty ? "当前照片数量超出单张长图清晰度上限，可改用多页刊导出更清晰。" : pendingLongFormOverflowMessage)
+            Text(pendingLongFormOverflowMessage.isEmpty ? fzL("stage.overflow.default_msg") : pendingLongFormOverflowMessage)
         }
         .fullScreenCover(item: $activeExportPreview) { payload in
             FolioExportPreviewStageView(
@@ -1161,21 +1161,21 @@ public struct FolioZeroRootView: View {
     }
 
     static func honestShareCompletionToast(for activityType: UIActivity.ActivityType?) -> String {
-        guard let activityType else { return "已完成操作" }
+        guard let activityType else { return fzL("stage.share.done") }
         if activityType == .saveToCameraRoll {
-            return "已存入系统相册"
+            return fzL("stage.share.saved_photos")
         }
         if activityType == .copyToPasteboard {
-            return "已复制成片"
+            return fzL("stage.share.copied")
         }
         if activityType == .airDrop {
-            return "已通过隔空投送分享"
+            return fzL("stage.share.airdrop")
         }
         let raw = activityType.rawValue.lowercased()
         if raw.contains("savetofiles") || raw.contains("documentmanager") || raw.contains("files") {
-            return "已存到「文件」"
+            return fzL("stage.share.saved_files")
         }
-        return "已交由系统完成分享"
+        return fzL("stage.share.system_done")
     }
 
     func preferredStylePack(forShowcasePackId packId: String) -> FolioStylePack {

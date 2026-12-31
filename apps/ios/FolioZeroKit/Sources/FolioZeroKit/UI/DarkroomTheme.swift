@@ -847,7 +847,7 @@ public struct StrategyPreviewRow: View {
                                 HStack(spacing: 2) {
                                     Image(systemName: "person.fill")
                                         .font(.system(size: 8, weight: .semibold))
-                                    Text("原样")
+                                    Text(fzL("theme_strip.orig_short"))
                                         .font(.system(size: 9, weight: .semibold))
                                 }
                                 .padding(.horizontal, 5)
@@ -860,7 +860,7 @@ public struct StrategyPreviewRow: View {
                                 HStack(spacing: 2) {
                                     Image(systemName: "moon.fill")
                                         .font(.system(size: 8, weight: .semibold))
-                                    Text("原样")
+                                    Text(fzL("theme_strip.orig_short"))
                                         .font(.system(size: 9, weight: .semibold))
                                 }
                                 .padding(.horizontal, 5)
@@ -915,7 +915,7 @@ public struct StrategyPreviewRow: View {
         if let ref = frameByToken[referenceToken] {
             appendUnique(Slot(
                 frame: ref,
-                roleLabel: "当前这张",
+                roleLabel: fzL("theme_strip.current_photo"),
                 isExcluded: false,
                 isNightProtected: false,
                 isPortraitProtected: false,
@@ -948,11 +948,11 @@ public struct StrategyPreviewRow: View {
             let enabled = !disabledTargetTokens.contains(target.assetToken)
             let label: String
             if !enabled {
-                label = "保持原样"
+                label = fzL("theme_strip.keep_orig")
             } else if abs(target.dampingFactor - 1.0) < 0.01 {
-                label = "跟随统一"
+                label = fzL("theme_strip.follow_sync")
             } else {
-                label = "柔和跟随"
+                label = fzL("theme_strip.soft_follow")
             }
             appendUnique(Slot(
                 frame: f,
@@ -972,7 +972,7 @@ public struct StrategyPreviewRow: View {
         if let portrait = portraitExcluded, let f = frameByToken[portrait.assetToken] {
             appendUnique(Slot(
                 frame: f,
-                roleLabel: "人像原样",
+                roleLabel: fzL("exclusion.portrait"),
                 isExcluded: true,
                 isNightProtected: false,
                 isPortraitProtected: true,
@@ -988,7 +988,7 @@ public struct StrategyPreviewRow: View {
         if let night = nightExcluded, let f = frameByToken[night.assetToken] {
             appendUnique(Slot(
                 frame: f,
-                roleLabel: "夜景原样",
+                roleLabel: fzL("exclusion.night"),
                 isExcluded: true,
                 isNightProtected: true,
                 isPortraitProtected: false,
@@ -1006,7 +1006,7 @@ public struct StrategyPreviewRow: View {
             let enabled = !disabledTargetTokens.contains(target.assetToken)
             appendUnique(Slot(
                 frame: f,
-                roleLabel: enabled ? "跟随统一" : "保持原样",
+                roleLabel: enabled ? fzL("theme_strip.follow_sync") : fzL("theme_strip.keep_orig"),
                 isExcluded: false,
                 isNightProtected: false,
                 isPortraitProtected: false,
@@ -1246,7 +1246,7 @@ public struct FolioTopBarBackCapsule: View {
     public let title: String
     public let palette: DarkroomPalette
 
-    public init(title: String = "书架", palette: DarkroomPalette) {
+    public init(title: String = FolioL10n.string("stage.back_shelf"), palette: DarkroomPalette) {
         self.title = title
         self.palette = palette
     }
@@ -1329,7 +1329,7 @@ public struct FolioSheetHeader: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("关闭")
+                .accessibilityLabel(fzL("common.close"))
                 .accessibilityIdentifier("folio_sheet_close_button")
             }
             .padding(.horizontal, FolioChromeLayout.horizontalPadding)

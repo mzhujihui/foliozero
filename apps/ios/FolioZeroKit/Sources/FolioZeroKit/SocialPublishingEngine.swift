@@ -55,7 +55,7 @@ public enum MomentsGridLayoutSpec {
     }
 
     public static func displayFormatName(for count: Int) -> String {
-        count >= 9 ? "九宫格" : "\(max(1, count)) 张单图"
+        count >= 9 ? fzL("grid.label_full") : fzL("grid.label_single", max(1, count))
     }
 
     /// Exact geometry for the Moments grid plate so Polaroid inner frame padding never pushes
@@ -635,12 +635,12 @@ public enum EditorialCarouselPlanner {
             return isDemo ? BuiltInFixtures.defaultDemoTitle : defaultUserTitle(for: eligible, localMetadata: localMetadata)
         }()
 
-        let countLabel = "\(eligible.count) 张精选"
+        let countLabel = fzL("social.count_curated", eligible.count)
 
         // Archetype ①: Minimalist Gallery Triptych / Diptych Single Plate (2-4 frames -> 1 museum 1200x1600 composite!)
         if archetype == .galleryTriptychPlate && (2...4).contains(eligible.count) {
             let plateFrames = Array(([coverFrame] + remaining).prefix(3))
-            let plateSub = plateFrames.count == 2 ? "2 张双联展板" : "\(plateFrames.count) 张三联展板"
+            let plateSub = plateFrames.count == 2 ? fzL("social.plate_two") : fzL("social.plate_multi", plateFrames.count)
             return [
                 EditorialCarouselSlide(
                     id: "slide_1_triptych_\(coverFrame.assetToken)",
@@ -670,7 +670,7 @@ public enum EditorialCarouselPlanner {
                 let isFirst = (offset == 0)
                 let slideTitle = isFirst ? resolvedTitle : slideHeading(for: frame, isDemo: isDemo)
                 let slideSub: String? = isFirst
-                    ? ([timeText, "\(total) 张宽银幕"].compactMap { $0 }.joined(separator: " · "))
+                    ? ([timeText, fzL("social.widescreen_count", total)].compactMap { $0 }.joined(separator: " · "))
                     : timeText
                 return EditorialCarouselSlide(
                     id: "slide_cinema_\(offset + 1)_\(frame.assetToken)",
@@ -681,7 +681,7 @@ public enum EditorialCarouselPlanner {
                     title: slideTitle,
                     subtitle: slideSub,
                     caption: shortCaption(for: frame, metadata: localMetadata[frame.assetToken], isDemo: isDemo),
-                    issueLabel: "\(total) 张宽银幕",
+                    issueLabel: fzL("social.widescreen_count", total),
                     paletteHexes: swatches
                 )
             }
@@ -821,9 +821,9 @@ public enum EditorialCarouselPlanner {
     ) -> String {
         let chapters = OnDevicePhotoAnalyzer.buildRealTimeChapters(frames: eligible, metadataByToken: localMetadata)
         if let first = chapters.first {
-            return "\(first.title) · \(eligible.count) 张精选"
+            return "\(first.title) · \(fzL("social.count_curated", eligible.count))"
         }
-        return "这组照片 · \(eligible.count) 张精选"
+        return fzL("social.group_curated", eligible.count)
     }
 
     private static func slideHeading(for frame: SemanticFrame, isDemo: Bool) -> String {
@@ -898,9 +898,9 @@ public enum EditorialCarouselPlanner {
             if let time = FrameLocalMetadata.displayTimeText(for: left, metadata: leftMeta, isBuiltInDemo: false) {
                 return "\(left.sceneCategory.displayName) · \(time)"
             }
-            return "同一组光线下的两张\(left.sceneCategory.displayName)"
+            return fzL("social.pair_same_scene", left.sceneCategory.displayName)
         }
-        return "\(left.sceneCategory.displayName)与\(right.sceneCategory.displayName)的画面呼应"
+        return fzL("social.pair_two_scenes", left.sceneCategory.displayName, right.sceneCategory.displayName)
     }
 }
 
@@ -947,23 +947,22 @@ public enum SocialCopyGenerator {
             return Date(timeIntervalSince1970: ts)
         }.sorted()
         guard let earliest = dates.first else { return nil }
-        let weekdays = ["", "周日", "周一", "周二", "周三", "周四", "周五", "周六"]
-        let wd = weekdays[max(1, min(7, calendar.component(.weekday, from: earliest)))]
+        let wd = FolioL10n.weekday(max(1, min(7, calendar.component(.weekday, from: earliest)))) ?? ""
         let hour = calendar.component(.hour, from: earliest)
         let period: String = {
             switch hour {
-            case 5..<9: return "清晨"
-            case 9..<12: return "上午"
-            case 12..<14: return "午间"
-            case 14..<17: return "午后"
-            case 17..<20: return "傍晚"
-            case 20..<24: return "夜里"
-            default: return "深夜"
+            case 5..<9: return fzL("time.dawn")
+            case 9..<12: return fzL("time.morning")
+            case 12..<14: return fzL("time.noon")
+            case 14..<17: return fzL("time.afternoon")
+            case 17..<20: return fzL("time.dusk")
+            case 20..<24: return fzL("time.evening")
+            default: return fzL("time.late_night")
             }
         }()
         let m = calendar.component(.month, from: earliest)
         let d = calendar.component(.day, from: earliest)
-        return (wd, period, "\(m)月\(d)日")
+        return (wd, period, FolioL10n.monthDay(month: m, day: d))
     }
 
     private static func containsSemanticToken(
@@ -996,24 +995,24 @@ public enum SocialCopyGenerator {
         hasPet: Bool
     ) -> String {
         if hasPortrait && hasNight {
-            return "天黑后灯亮起来，刚好留了几张合影。"
+            return fzL("social.sent.night_group")
         }
         if hasPet {
-            return "跟着毛孩子慢慢晃完这一段路，怎么拍都觉得可爱。"
+            return fzL("social.sent.pet")
         }
         if hasFood {
-            return "好好吃了一顿，热腾腾的烟火气最解乏。"
+            return fzL("social.sent.food")
         }
         if hasNight {
-            return "入夜后的灯光慢慢亮起来，比白天更耐看。"
+            return fzL("social.sent.night")
         }
         if hasGolden {
-            return "傍晚的斜阳落下来，整条街都慢了半拍。"
+            return fzL("social.sent.golden")
         }
         if hasPortrait {
-            return "有人在镜头里笑着，这一趟才算完整。"
+            return fzL("social.sent.portrait")
         }
-        return "把今天顺眼的光线和角落记下来，留着以后慢慢翻。"
+        return fzL("social.sent.general")
     }
 
     private static func minimalFallbackPhrase(
@@ -1023,12 +1022,12 @@ public enum SocialCopyGenerator {
         hasFood: Bool,
         hasPet: Bool
     ) -> String {
-        if hasPet { return "毛孩子日常" }
-        if hasFood { return "今日餐桌" }
-        if hasNight { return "夜色微光" }
-        if hasGolden { return "日落时分" }
-        if hasPortrait { return "人像随记" }
-        return "日常随记"
+        if hasPet { return fzL("social.topic.pet") }
+        if hasFood { return fzL("social.topic.food") }
+        if hasNight { return fzL("social.topic.night") }
+        if hasGolden { return fzL("social.topic.golden") }
+        if hasPortrait { return fzL("social.topic.portrait") }
+        return fzL("social.topic.general")
     }
 
     /// Only treats a roll as authentic golden-hour / sunset when verified EXIF timestamps fall in late afternoon (16:00–19:59)
@@ -1089,10 +1088,10 @@ public enum SocialCopyGenerator {
         let timeText: String? = {
             guard !isDemo else { return nil }
             if let authentic {
-                return "\(authentic.weekday)\(authentic.period)"
+                return FolioL10n.isEnglish ? "\(authentic.weekday) \(authentic.period)" : "\(authentic.weekday)\(authentic.period)"
             }
             if chapters.count >= 2, let first = chapters.first?.title, let last = chapters.last?.title, first != last {
-                return "从\(first)到\(last)"
+                return fzL("time.from_to", first, last)
             }
             return chapters.first?.title
         }()
@@ -1105,9 +1104,9 @@ public enum SocialCopyGenerator {
                 return demoAnchor
             case .atmosphere:
                 if hasNight && hasGolden {
-                    return "\(demoAnchor)，从午后斜阳一路走到街灯亮起。"
+                    return fzL("social.demo.walk_night", demoAnchor)
                 }
-                return "\(demoAnchor)，把一路顺眼的光影和安静角落记下来。"
+                return fzL("social.demo.walk_light", demoAnchor)
             case .whitespace:
                 return ""
             }
@@ -1125,7 +1124,8 @@ public enum SocialCopyGenerator {
                 return anchor
             }
             if let authentic {
-                return "\(authentic.monthDay) · \(authentic.weekday)\(authentic.period)"
+                let dayPeriod = FolioL10n.isEnglish ? "\(authentic.weekday) \(authentic.period)" : "\(authentic.weekday)\(authentic.period)"
+                return "\(authentic.monthDay) · \(dayPeriod)"
             }
             if let timeText {
                 return timeText
@@ -1147,13 +1147,13 @@ public enum SocialCopyGenerator {
                 hasPet: hasPet
             )
             if let timeText, let anchor {
-                return "\(timeText)的\(anchor)。\(sentence)"
+                return fzL("social.body.time_anchor", timeText, anchor, sentence)
             }
             if let anchor {
-                return "\(anchor)。\(sentence)"
+                return FolioL10n.isEnglish ? "\(anchor). \(sentence)" : "\(anchor)。\(sentence)"
             }
             if let timeText {
-                return "\(timeText)随手拍了点东西。\(sentence)"
+                return fzL("social.body.time_casual", timeText, sentence)
             }
             return sentence
         }
@@ -1223,20 +1223,22 @@ public enum SocialCopyGenerator {
 
         let anchor = normalizedAnchor(narrativeAnchor: narrativeAnchor, fallbackTitle: title, isDemo: isDemo)
         let authentic = isDemo ? nil : authenticDayAndPeriod(frames: eligible, localMetadata: localMetadata)
-        let timeLabel: String? = authentic.map { "\($0.weekday)\($0.period)" }
+        let timeLabel: String? = authentic.map {
+            FolioL10n.isEnglish ? "\($0.weekday) \($0.period)" : "\($0.weekday)\($0.period)"
+        }
 
         let postTitle: String
         let body: String
 
         if isDemo {
-            let demoAnchor = anchor ?? "午后杉木与斜阳"
+            let demoAnchor = anchor ?? fzL("social.demo.anchor")
             switch style {
             case .minimal:
                 postTitle = demoAnchor
                 body = ""
             case .atmosphere:
                 postTitle = demoAnchor
-                body = "从午后的木檐光影一路走到街灯亮起，顺手记下这半天的节奏。"
+                body = fzL("social.xhs.demo_body")
             case .whitespace:
                 return XiaohongshuPostCopy(title: "", body: "", hashtags: [])
             }
@@ -1255,7 +1257,8 @@ public enum SocialCopyGenerator {
                 } else if let anchor {
                     postTitle = anchor
                 } else if let authentic {
-                    postTitle = "\(authentic.monthDay) · \(authentic.weekday)\(authentic.period)"
+                    let dp = FolioL10n.isEnglish ? "\(authentic.weekday) \(authentic.period)" : "\(authentic.weekday)\(authentic.period)"
+                    postTitle = "\(authentic.monthDay) · \(dp)"
                 } else {
                     postTitle = minimalFallbackPhrase(
                         hasPortrait: portraitCount > 0,
@@ -1273,7 +1276,7 @@ public enum SocialCopyGenerator {
                 } else if let anchor {
                     postTitle = anchor
                 } else if let timeLabel {
-                    postTitle = "\(timeLabel)的日常片段"
+                    postTitle = fzL("social.xhs.time_fallback", timeLabel)
                 } else {
                     postTitle = minimalFallbackPhrase(
                         hasPortrait: portraitCount > 0,
@@ -1284,7 +1287,9 @@ public enum SocialCopyGenerator {
                     )
                 }
                 if let authentic {
-                    body = "\(authentic.monthDay)\(authentic.weekday)\(authentic.period)，\(sentence)"
+                    body = FolioL10n.isEnglish
+                        ? "\(authentic.monthDay), \(authentic.weekday) \(authentic.period) — \(sentence)"
+                        : "\(authentic.monthDay)\(authentic.weekday)\(authentic.period)，\(sentence)"
                 } else {
                     body = sentence
                 }
@@ -1296,21 +1301,21 @@ public enum SocialCopyGenerator {
 
         var tags: [String]
         if isDemo {
-            tags = ["#日常记录", "#京都漫步", "#生活碎片"]
+            tags = [fzL("social.tag.daily"), fzL("social.tag.kyoto"), fzL("social.tag.life")]
         } else {
-            tags = ["#日常记录", "#生活碎片"]
+            tags = [fzL("social.tag.daily"), fzL("social.tag.life")]
             if hasFood {
-                tags.append("#好好吃饭")
+                tags.append(fzL("social.tag.food"))
             } else if hasPet {
-                tags.append("#毛孩子日常")
+                tags.append(fzL("social.tag.pet"))
             } else if portraitCount > 0 {
-                tags.append("#人像记录")
+                tags.append(fzL("social.tag.portrait"))
             } else if nightCount > 0 {
-                tags.append("#夜色记录")
+                tags.append(fzL("social.tag.night"))
             } else if hasVerifiedGolden {
-                tags.append("#日落时分")
+                tags.append(fzL("social.tag.golden"))
             } else {
-                tags.append("#随手拍")
+                tags.append(fzL("social.tag.snap"))
             }
         }
 
@@ -1329,9 +1334,9 @@ public enum SocialCopyGenerator {
         let a = narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !a.isEmpty { return a }
         let t = fallbackTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return isDemo ? "午后杉木与斜阳" : nil }
+        guard !t.isEmpty else { return isDemo ? fzL("social.demo.anchor") : nil }
         if !isDemo {
-            let legacyMarkers = ["午后杉木与斜阳", "京都", "35mm", "精选摄影集", "光影留白选集", "建筑与光线", "接触印相", "这组照片"]
+            let legacyMarkers = ["午后杉木与斜阳", "京都", "35mm", "精选摄影集", "光影留白选集", "建筑与光线", "接触印相", "这组照片", "Untitled Issue"]
             if legacyMarkers.contains(where: { t.contains($0) }) {
                 return nil
             }

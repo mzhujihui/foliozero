@@ -135,7 +135,7 @@ public struct EditorialPageSpecCardView: View {
                             photoView
                         }
                         .buttonStyle(FolioPhotoPressStyle())
-                        .accessibilityLabel("\(frame.sceneCategory.displayName)，轻点可换图或调整")
+                        .accessibilityLabel(fzL("carousel.frame_a11y", frame.sceneCategory.displayName))
                     } else {
                         photoView
                     }
@@ -1185,10 +1185,10 @@ public struct EditorialCarouselView: View {
                     Image(systemName: "photo.badge.exclamationmark")
                         .font(.system(size: 26, weight: .light))
                         .foregroundStyle(palette.secondaryText)
-                    Text("多页画刊暂时未能编排完成")
+                    Text(fzL("carousel.build_failed"))
                         .font(FolioType.bodySemibold)
                         .foregroundStyle(palette.primaryText)
-                    Button("重新编排") {
+                    Button(fzL("carousel.rebuild")) {
                         deckStageCache.buffer.invalidateSignatureKeepingFrontBuffer()
                         refreshCuratedDeckIfNeeded()
                     }
@@ -1227,7 +1227,7 @@ public struct EditorialCarouselView: View {
 
                             HStack(spacing: cardW < 170 ? 6 : 8) {
                                 FolioDarkroomDevelopingIndicator(color: palette.studioCopperInk, style: .compact)
-                                Text(cardW < 170 ? "编排中…" : "正在编排画刊…")
+                                Text(cardW < 170 ? fzL("carousel.building_short") : fzL("carousel.building_long"))
                                     .font(FolioType.mono)
                                     .foregroundStyle(palette.studioPrimaryInk)
                                     .lineLimit(1)
@@ -1252,7 +1252,7 @@ public struct EditorialCarouselView: View {
                 } else {
                     VStack(spacing: 10) {
                         FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
-                        Text("编排中…")
+                        Text(fzL("carousel.building_short"))
                             .font(FolioType.mono)
                             .foregroundStyle(palette.secondaryText)
                     }
@@ -1427,11 +1427,11 @@ public struct EditorialCarouselView: View {
                 activeSlideIndex = firstBad
                 showContactSheet = false
             case .refreshing:
-                onShowToast("正在更新版面，稍候即可试翻")
+                onShowToast(fzL("carousel.toast.updating"))
             case .preparing(let done, let total):
-                onShowToast("页面准备中 \(done)/\(total)，请稍候")
+                onShowToast(fzL("carousel.toast.preparing", done, total))
             case .blockedByFraming:
-                onShowToast("请先完成当前构图或文字编辑")
+                onShowToast(fzL("carousel.toast.finish_edit"))
             case .hidden:
                 break
             }
@@ -1726,14 +1726,14 @@ public struct EditorialCarouselView: View {
                     .fill(pinnedToken != nil ? palette.copperAccent : palette.secondaryText.opacity(0.45))
                     .frame(width: 5, height: 5)
 
-                Text("本刊主角")
+                Text(fzL("carousel.hero.header"))
                     .font(FolioType.micro)
                     .tracking(0.6)
                     .foregroundStyle(palette.primaryText)
                     .lineLimit(1)
 
                 if pinnedToken == nil {
-                    Text("· 轻点钉选")
+                    Text(fzL("carousel.hero.tap_hint"))
                         .font(FolioType.micro)
                         .foregroundStyle(palette.secondaryText)
                         .lineLimit(1)
@@ -1746,19 +1746,19 @@ public struct EditorialCarouselView: View {
                         FolioHaptics.trigger(.detent)
                         triggerHeroPinImmediateFeedback()
                         store.unpinArtboardHero()
-                        onShowToast("已取消钉选，恢复自动选片")
+                        onShowToast(fzL("carousel.hero.unpinned_toast"))
                     } label: {
-                        Text("恢复自动")
+                        Text(fzL("carousel.hero.restore_auto"))
                             .font(FolioType.micro)
                             .foregroundStyle(palette.copperAccent)
                             .frame(minHeight: 28)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("取消钉选主角照，恢复自动选片")
+                    .accessibilityLabel(fzL("carousel.hero.restore_auto_a11y"))
                     .accessibilityIdentifier("contact_sheet_unpin_hero_button")
                 } else {
-                    Text("自动选片")
+                    Text(fzL("carousel.hero.auto_label"))
                         .font(FolioType.mono)
                         .foregroundStyle(palette.secondaryText)
                         .lineLimit(1)
@@ -1777,11 +1777,11 @@ public struct EditorialCarouselView: View {
                             triggerHeroPinImmediateFeedback()
                             if isPinned {
                                 store.unpinArtboardHero()
-                                onShowToast("已取消钉选，恢复自动选片")
+                                onShowToast(fzL("carousel.hero.unpinned_toast"))
                             } else {
                                 store.pinArtboardHero(assetToken: token)
                                 activeSlideIndex = 0
-                                onShowToast("已钉选为本刊主角")
+                                onShowToast(fzL("carousel.hero.pinned_toast"))
                             }
                         } label: {
                             ZStack(alignment: .topTrailing) {
@@ -1818,8 +1818,8 @@ public struct EditorialCarouselView: View {
                         .buttonStyle(FolioPhotoPressStyle())
                         .accessibilityLabel(
                             isPinned
-                                ? "第 \(idx + 1) 张，已钉选为主角，轻点取消钉选"
-                                : "第 \(idx + 1) 张，轻点钉选为本刊主角"
+                                ? fzL("carousel.hero.thumb_pinned_a11y", idx + 1)
+                                : fzL("carousel.hero.thumb_unpinned_a11y", idx + 1)
                         )
                         .accessibilityIdentifier("contact_sheet_hero_strip_\(idx)")
                     }
@@ -1845,13 +1845,12 @@ public struct EditorialCarouselView: View {
             if attentionPages.count == 1 {
                 let audit = deckBufferMatchesCurrentProject ? deckStageCache.buffer.committedAudits[firstBad] : nil
                 if audit?.missingImage == true {
-                    return "第 \(firstBad + 1) 页缺图待补"
+                    return fzL("carousel.attention.missing_single", firstBad + 1)
                 }
-                return "第 \(firstBad + 1) 页待核对"
+                return fzL("carousel.attention.check_single", firstBad + 1)
             }
             let pageList = attentionPages.prefix(3).map { "\($0 + 1)" }.joined(separator: "、")
-            let suffix = attentionPages.count > 3 ? " 等 \(attentionPages.count) 页" : " 页"
-            return "第 \(pageList)\(suffix)待核对"
+            return attentionPages.count > 3 ? fzL("carousel.attention.check_many", pageList, attentionPages.count) : fzL("carousel.attention.check_multi", pageList)
         }()
 
         return Button {
@@ -1869,7 +1868,7 @@ public struct EditorialCarouselView: View {
                     .foregroundStyle(palette.dangerText)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                Text("回该页检查 ›")
+                Text(fzL("carousel.attention.jump"))
                     .font(FolioType.micro)
                     .foregroundStyle(palette.dangerText)
                     .lineLimit(1)
@@ -1902,12 +1901,12 @@ public struct EditorialCarouselView: View {
             let isClosingLocked = primaryToken != nil && store.snapshot.userLockedClosingToken == primaryToken
             let pageAudit = deckBufferMatchesCurrentProject ? deckStageCache.buffer.committedAudits[idx] : nil
             let isAttention = (pageAudit?.needsAttention == true) || failedDeckPageIndices.contains(idx)
-            let attentionBadge = pageAudit?.badgeTitle ?? (failedDeckPageIndices.contains(idx) ? "缺图待补" : nil)
+            let attentionBadge = pageAudit?.badgeTitle ?? (failedDeckPageIndices.contains(idx) ? fzL("carousel.role.missing") : nil)
             let roleTag: String = {
-                if isColophon { return "版权页" }
-                if isCover { return isCoverLocked ? "主角" : "封面" }
-                if isClosing { return "尾页" }
-                return "内页"
+                if isColophon { return fzL("carousel.role.colophon") }
+                if isCover { return isCoverLocked ? fzL("carousel.role.hero") : fzL("carousel.role.cover") }
+                if isClosing { return fzL("carousel.role.closing") }
+                return fzL("carousel.role.interior")
             }()
 
             VStack(alignment: .leading, spacing: 2) {
@@ -1985,7 +1984,7 @@ public struct EditorialCarouselView: View {
                             .frame(width: 4.5, height: 4.5)
                     }
 
-                    Text(isAttention ? "待核对" : roleTag)
+                    Text(isAttention ? fzL("carousel.role.attention") : roleTag)
                         .font(FolioType.mono)
                         .lineLimit(1)
                         .foregroundStyle(
@@ -2003,9 +2002,9 @@ public struct EditorialCarouselView: View {
                                     FolioHaptics.trigger(.detent)
                                     triggerHeroPinImmediateFeedback()
                                     store.unpinArtboardHero()
-                                    onShowToast("已取消钉选，恢复自动选片")
+                                    onShowToast(fzL("carousel.hero.unpinned_toast"))
                                 } label: {
-                                    Label("取消钉选主角", systemImage: "pin.slash")
+                                    Label(fzL("carousel.menu.unpin_hero"), systemImage: "pin.slash")
                                 }
                             } else {
                                 Button {
@@ -2013,26 +2012,26 @@ public struct EditorialCarouselView: View {
                                     triggerHeroPinImmediateFeedback()
                                     store.pinArtboardHero(assetToken: token)
                                     activeSlideIndex = 0
-                                    onShowToast("已钉选为本刊主角")
+                                    onShowToast(fzL("carousel.hero.pinned_toast"))
                                 } label: {
-                                    Label("钉选为本刊主角", systemImage: "pin.fill")
+                                    Label(fzL("carousel.menu.pin_hero"), systemImage: "pin.fill")
                                 }
                             }
 
                             if isClosingLocked {
                                 Button {
                                     store.unpinClosingAsset()
-                                    onShowToast("已恢复自动尾页")
+                                    onShowToast(fzL("carousel.toast.auto_closing"))
                                 } label: {
-                                    Label("恢复自动尾页", systemImage: "bookmark.slash")
+                                    Label(fzL("carousel.menu.auto_closing"), systemImage: "bookmark.slash")
                                 }
                             } else if !isClosing {
                                 Button {
                                     store.setClosingAsset(assetToken: token)
                                     activeSlideIndex = max(0, totalPageCount - 1)
-                                    onShowToast("已设为尾页")
+                                    onShowToast(fzL("carousel.toast.set_closing"))
                                 } label: {
-                                    Label("设为尾页", systemImage: "bookmark.fill")
+                                    Label(fzL("carousel.menu.set_closing"), systemImage: "bookmark.fill")
                                 }
                             }
                         } label: {
@@ -2042,7 +2041,7 @@ public struct EditorialCarouselView: View {
                                 .frame(width: 32, height: 32, alignment: .trailing)
                                 .contentShape(Rectangle())
                         }
-                        .accessibilityLabel("第 \(idx + 1) 页更多操作")
+                        .accessibilityLabel(fzL("carousel.menu.page_more_a11y", idx + 1))
                         .accessibilityIdentifier("contact_sheet_page_more_\(idx)")
                     }
                 }
@@ -2056,35 +2055,35 @@ public struct EditorialCarouselView: View {
                         Button {
                             FolioHaptics.trigger(.detent)
                             store.unpinArtboardHero()
-                            onShowToast("已取消钉选，恢复自动选片")
+                            onShowToast(fzL("carousel.hero.unpinned_toast"))
                         } label: {
-                            Label("取消钉选主角", systemImage: "pin.slash")
+                            Label(fzL("carousel.menu.unpin_hero"), systemImage: "pin.slash")
                         }
                     } else {
                         Button {
                             FolioHaptics.trigger(.detent)
                             store.pinArtboardHero(assetToken: token)
                             activeSlideIndex = 0
-                            onShowToast("已钉选为本刊主角")
+                            onShowToast(fzL("carousel.hero.pinned_toast"))
                         } label: {
-                            Label("钉选为本刊主角", systemImage: "pin.fill")
+                            Label(fzL("carousel.menu.pin_hero"), systemImage: "pin.fill")
                         }
                     }
 
                     if isClosingLocked {
                         Button {
                             store.unpinClosingAsset()
-                            onShowToast("已恢复自动尾页")
+                            onShowToast(fzL("carousel.toast.auto_closing"))
                         } label: {
-                            Label("恢复自动尾页", systemImage: "bookmark.slash")
+                            Label(fzL("carousel.menu.auto_closing"), systemImage: "bookmark.slash")
                         }
                     } else if !isClosing {
                         Button {
                             store.setClosingAsset(assetToken: token)
                             activeSlideIndex = max(0, totalPageCount - 1)
-                            onShowToast("已设为尾页")
+                            onShowToast(fzL("carousel.toast.set_closing"))
                         } label: {
-                            Label("设为尾页", systemImage: "bookmark.fill")
+                            Label(fzL("carousel.menu.set_closing"), systemImage: "bookmark.fill")
                         }
                     }
                 }
@@ -2095,10 +2094,10 @@ public struct EditorialCarouselView: View {
                         showContactSheet = false
                     }
                 } label: {
-                    Label("回到第 \(idx + 1) 页", systemImage: "arrow.up.left.and.arrow.down.right")
+                    Label(fzL("carousel.menu.jump_page", idx + 1), systemImage: "arrow.up.left.and.arrow.down.right")
                 }
             }
-            .accessibilityLabel("第 \(idx + 1) 页，\(roleTag)，轻点直回该页")
+            .accessibilityLabel(fzL("carousel.card.a11y", idx + 1, roleTag))
             .accessibilityIdentifier("contact_sheet_page_\(idx)")
         }
     }
@@ -2138,7 +2137,7 @@ public struct EditorialCarouselView: View {
                             .matchedGeometryEffect(id: "zine_page_\(leftIdx)", in: contactSheetNamespace)
                     }
                     .buttonStyle(FolioPhotoPressStyle())
-                    .accessibilityLabel("第 \(leftIdx + 1) 页，跨页左半，轻点直回该页")
+                    .accessibilityLabel(fzL("carousel.spread.left_a11y", leftIdx + 1))
 
                     Button {
                         activeSlideIndex = hasSpreadAttention ? targetReturnIdx : rightIdx
@@ -2152,7 +2151,7 @@ public struct EditorialCarouselView: View {
                             .matchedGeometryEffect(id: "zine_page_\(rightIdx)", in: contactSheetNamespace)
                     }
                     .buttonStyle(FolioPhotoPressStyle())
-                    .accessibilityLabel("第 \(rightIdx + 1) 页，跨页右半，轻点直回该页")
+                    .accessibilityLabel(fzL("carousel.spread.right_a11y", rightIdx + 1))
                 }
 
                 // Tactile 1px book-spine gutter crease (Contact Sheet ONLY; forbidden in Flip Preview!)
@@ -2181,7 +2180,7 @@ public struct EditorialCarouselView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 9, weight: .bold))
-                        Text("第 \(targetReturnIdx + 1) 页待核对")
+                        Text(fzL("carousel.attention.check_single", targetReturnIdx + 1))
                             .font(FolioType.micro)
                     }
                     .foregroundStyle(palette.dangerText)
@@ -2219,7 +2218,7 @@ public struct EditorialCarouselView: View {
                     .font(FolioType.mono)
                     .foregroundStyle(palette.secondaryText.opacity(0.65))
 
-                Text(hasSpreadAttention ? "第 \(targetReturnIdx + 1) 页待核对" : "跨页")
+                Text(hasSpreadAttention ? fzL("carousel.attention.check_single", targetReturnIdx + 1) : fzL("carousel.role.spread"))
                     .font(FolioType.mono)
                     .foregroundStyle(hasSpreadAttention ? palette.dangerText : palette.copperAccent)
                     .lineLimit(1)
@@ -2231,18 +2230,18 @@ public struct EditorialCarouselView: View {
                         Button {
                             FolioHaptics.trigger(.detent)
                             store.unpinArtboardHero()
-                            onShowToast("已取消钉选，恢复自动选片")
+                            onShowToast(fzL("carousel.hero.unpinned_toast"))
                         } label: {
-                            Label("取消钉选主角", systemImage: "pin.slash")
+                            Label(fzL("carousel.menu.unpin_hero"), systemImage: "pin.slash")
                         }
                     } else {
                         Button {
                             FolioHaptics.trigger(.detent)
                             store.pinArtboardHero(assetToken: assetToken)
                             activeSlideIndex = 0
-                            onShowToast("已钉选为本刊主角")
+                            onShowToast(fzL("carousel.hero.pinned_toast"))
                         } label: {
-                            Label("钉选为本刊主角", systemImage: "pin.fill")
+                            Label(fzL("carousel.menu.pin_hero"), systemImage: "pin.fill")
                         }
                     }
                 } label: {
@@ -2252,7 +2251,7 @@ public struct EditorialCarouselView: View {
                         .frame(width: 32, height: 32, alignment: .trailing)
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel("跨页更多操作")
+                .accessibilityLabel(fzL("carousel.spread.more_a11y"))
                 .accessibilityIdentifier("contact_sheet_spread_more_\(leftIdx)_\(rightIdx)")
             }
             .frame(height: 32, alignment: .center)
@@ -2263,18 +2262,18 @@ public struct EditorialCarouselView: View {
                 Button {
                     FolioHaptics.trigger(.detent)
                     store.unpinArtboardHero()
-                    onShowToast("已取消钉选，恢复自动选片")
+                    onShowToast(fzL("carousel.hero.unpinned_toast"))
                 } label: {
-                    Label("取消钉选主角", systemImage: "pin.slash")
+                    Label(fzL("carousel.menu.unpin_hero"), systemImage: "pin.slash")
                 }
             } else {
                 Button {
                     FolioHaptics.trigger(.detent)
                     store.pinArtboardHero(assetToken: assetToken)
                     activeSlideIndex = 0
-                    onShowToast("已钉选为本刊主角")
+                    onShowToast(fzL("carousel.hero.pinned_toast"))
                 } label: {
-                    Label("钉选为本刊主角", systemImage: "pin.fill")
+                    Label(fzL("carousel.menu.pin_hero"), systemImage: "pin.fill")
                 }
             }
         }
@@ -2342,7 +2341,7 @@ public struct EditorialCarouselView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 0) {
                         ForEach(0..<renderCount, id: \.self) { idx in
-                            let pageTitle = idx < pageDocs.count ? pageDocs[idx].direction.title : "第 \(idx + 1) 页"
+                            let pageTitle = idx < pageDocs.count ? pageDocs[idx].direction.title : fzL("common.page_index", idx + 1)
                             HStack {
                                 Spacer(minLength: 0)
                                 deckPageCard(idx: idx, pageTitle: pageTitle, cardWidth: cardWidth, cardH: cardH)
@@ -2504,7 +2503,7 @@ public struct EditorialCarouselView: View {
                     .transition(.opacity)
 
                     VStack {
-                        Text("原片对照 · 松手恢复")
+                        Text(fzL("stage.compare_hold"))
                             .font(FolioType.micro)
                             .tracking(FolioType.microTracking)
                             .foregroundStyle(palette.studioPrimaryInk)
@@ -2623,7 +2622,7 @@ public struct EditorialCarouselView: View {
                             let willExitSpread = isCrossSpreadPage && abs(fx - 0.5) > RealPhotoArtboardEngine.crossSpreadHorizontalFocusTolerance
                             if willExitSpread {
                                 pendingLocatePhotoToken = sel
-                                onShowToast("已退出跨页并重排，正在定位该照片")
+                                onShowToast(fzL("carousel.spread.split_toast"))
                             }
                             store.setPhotoFraming(.customFocus(x: fx, y: fy), forAssetToken: sel)
                         }
@@ -2654,10 +2653,10 @@ public struct EditorialCarouselView: View {
                         Image(systemName: "photo.badge.exclamationmark")
                             .font(.system(size: 20, weight: .light))
                             .foregroundStyle(palette.secondaryText)
-                        Text("第 \(idx + 1) 页预览未加载成功")
+                        Text(fzL("carousel.page.load_failed", idx + 1))
                             .font(FolioType.label)
                             .foregroundStyle(palette.secondaryText)
-                        Button("重试") {
+                        Button(fzL("common.retry")) {
                             deckStageCache.buffer.invalidateSignatureKeepingFrontBuffer()
                             refreshCuratedDeckIfNeeded()
                         }
@@ -2690,7 +2689,7 @@ public struct EditorialCarouselView: View {
             if totalPageCount > 0 {
                 return String(format: "%02d/%02d", currentDisplayPage, totalPageCount)
             }
-            return "编排中"
+            return fzL("carousel.building_plain")
         }()
 
         return HStack(spacing: 4) {
@@ -2725,7 +2724,7 @@ public struct EditorialCarouselView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(currentDisplayPage <= 1 || isFramingPhoto)
-                    .accessibilityLabel("上一页")
+                    .accessibilityLabel(fzL("common.previous_page"))
                     .accessibilityIdentifier("multipage_footer_prev_button")
 
                     Button {
@@ -2743,7 +2742,7 @@ public struct EditorialCarouselView: View {
                             Image(systemName: "square.grid.2x2")
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(palette.secondaryText)
-                            Text("总览")
+                            Text(fzL("carousel.overview_btn"))
                                 .font(FolioType.labelSemibold)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.85)
@@ -2756,7 +2755,7 @@ public struct EditorialCarouselView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(isFramingPhoto || isInlineTextActive)
-                    .accessibilityLabel("第 \(currentDisplayPage) 共 \(totalPageCount) 页，轻点查看全刊总览")
+                    .accessibilityLabel(fzL("carousel.page_counter_a11y", currentDisplayPage, totalPageCount))
                     .accessibilityIdentifier("multipage_footer_contact_sheet_button")
 
                     Button {
@@ -2770,7 +2769,7 @@ public struct EditorialCarouselView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(currentDisplayPage >= totalPageCount || isFramingPhoto)
-                    .accessibilityLabel("下一页")
+                    .accessibilityLabel(fzL("common.next_page"))
                     .accessibilityIdentifier("multipage_footer_next_button")
                 }
             }
@@ -2789,17 +2788,17 @@ public struct EditorialCarouselView: View {
                             .frame(width: 4.5, height: 4.5)
                         Image(systemName: "book.pages")
                             .font(.system(size: 13, weight: .medium))
-                        Text("试翻")
+                        Text(fzL("stage.flip_cta"))
                             .font(FolioType.labelSemibold)
                             .lineLimit(1)
                             .minimumScaleFactor(0.84)
                     }
                     .foregroundStyle(palette.secondaryText.opacity(0.55))
-                    .accessibilityLabel("正在准备试翻页面")
+                    .accessibilityLabel(fzL("stage.flip_preparing_a11y"))
                     .accessibilityIdentifier("multipage_footer_flip_preparing")
                 case .refreshing:
                     Button {
-                        onShowToast("正在更新版面，稍候即可试翻")
+                        onShowToast(fzL("carousel.toast.updating"))
                     } label: {
                         HStack(spacing: 4) {
                             Circle()
@@ -2807,7 +2806,7 @@ public struct EditorialCarouselView: View {
                                 .frame(width: 4.5, height: 4.5)
                             Image(systemName: "book.pages")
                                 .font(.system(size: 13, weight: .medium))
-                            Text("试翻")
+                            Text(fzL("stage.flip_cta"))
                                 .font(FolioType.labelSemibold)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.84)
@@ -2817,7 +2816,7 @@ public struct EditorialCarouselView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("正在更新版面，稍候即可试翻")
+                    .accessibilityLabel(fzL("stage.flip_updating_a11y"))
                     .accessibilityIdentifier("multipage_footer_flip_refreshing")
                 case .attention(let badIdx):
                     Button {
@@ -2826,7 +2825,7 @@ public struct EditorialCarouselView: View {
                         HStack(spacing: 3) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 10, weight: .semibold))
-                            Text("第 \(badIdx + 1) 页")
+                            Text(fzL("common.page_index", badIdx + 1))
                                 .font(FolioType.labelSemibold)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.82)
@@ -2844,7 +2843,7 @@ public struct EditorialCarouselView: View {
                         HStack(spacing: 4) {
                             Image(systemName: "book.pages")
                                 .font(.system(size: 13, weight: .medium))
-                            Text("试翻")
+                            Text(fzL("stage.flip_cta"))
                                 .font(FolioType.labelSemibold)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.84)
@@ -2854,7 +2853,7 @@ public struct EditorialCarouselView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("打开整本只读横滑试翻")
+                    .accessibilityLabel(fzL("stage.flip_open_book_a11y"))
                     .accessibilityIdentifier("multipage_footer_flip_button")
                 }
             }
@@ -2870,11 +2869,11 @@ public struct EditorialCarouselView: View {
             Image(systemName: "rectangle.portrait.on.rectangle.portrait")
                 .font(.system(size: 28, weight: .light))
                 .foregroundStyle(palette.secondaryText)
-            Text("当前画布里的照片都已收起")
+            Text(fzL("stage.all_hidden_canvas"))
                 .font(FolioType.bodySemibold)
                 .foregroundStyle(palette.primaryText)
             if !store.snapshot.culledFrames.isEmpty {
-                Button("找回照片（\(store.snapshot.culledFrames.count)）") {
+                Button(fzL("stage.restore_photos_count", store.snapshot.culledFrames.count)) {
                     onOpenUnselectedPool()
                 }
                 .font(FolioType.labelSemibold)

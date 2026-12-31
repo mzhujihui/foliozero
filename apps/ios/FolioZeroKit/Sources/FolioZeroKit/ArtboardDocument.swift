@@ -1074,12 +1074,12 @@ public enum ArtboardFilmLUT: String, Codable, Sendable, CaseIterable {
 
     public var displayName: String {
         switch self {
-        case .fz01CleanNeg: return "零印 01 · 清负"
-        case .fz06DaylightPorcelain: return "零印 06 · 日光"
-        case .fz02WarmSkin: return "零印 02 · 暖肤"
-        case .fz03SilverHalide: return "零印 03 · 银盐"
-        case .fz04AiryMist: return "零印 04 · 雾白"
-        case .fz05DarkroomMono: return "零印 05 · 黑白"
+        case .fz01CleanNeg: return fzL("film.fz01.full")
+        case .fz06DaylightPorcelain: return fzL("film.fz06.full")
+        case .fz02WarmSkin: return fzL("film.fz02.full")
+        case .fz03SilverHalide: return fzL("film.fz03.full")
+        case .fz04AiryMist: return fzL("film.fz04.full")
+        case .fz05DarkroomMono: return fzL("film.fz05.full")
         }
     }
 
@@ -1542,7 +1542,7 @@ public struct ArtboardBindContext: Sendable, Equatable {
             return title
         case .peopleCount:
             guard let count = peopleCount, count > 0 else { return node.text }
-            return "\(count)人"
+            return fzL("group.count_short", count)
         }
     }
 }

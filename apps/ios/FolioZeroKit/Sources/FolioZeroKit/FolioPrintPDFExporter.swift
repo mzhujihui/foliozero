@@ -95,15 +95,15 @@ public enum FolioPrintPDFExporter {
         public var errorDescription: String? {
             switch self {
             case .noRenderablePages:
-                return "当前作品没有可排印的页面，请确认照片已就绪。"
+                return fzL("pdf.error.no_pages")
             case .contextCreationFailed:
-                return "无法创建 A5 印刷 PDF 文档上下文，请重试。"
+                return fzL("pdf.error.context")
             case .missingPhotoAsset(let pageNumber):
-                return "第 \(pageNumber) 页存在缺失或无法解码的原图，已中止导出 A5 印刷 PDF。"
+                return fzL("pdf.error.missing_image", pageNumber)
             case .pageRenderFailed(let pageNumber):
-                return "第 \(pageNumber) 页在 300dpi 严格排版时渲染失败，已中止导出。"
+                return fzL("pdf.error.render_failed", pageNumber)
             case .verificationFailed(let reason):
-                return "A5 印刷 PDF 写盘回读校验失败：\(reason)"
+                return fzL("pdf.error.verify_failed", reason)
             }
         }
     }
@@ -131,7 +131,7 @@ public enum FolioPrintPDFExporter {
     ) throws -> ExportResult {
         _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
         try Task.checkCancellation()
-        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "300dpi A5 印刷 PDF")
+        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: fzL("gpu.stage.pdf"))
 
         let pageOutputs = try resolvePrintableOutputs(
             from: snapshot,
@@ -212,7 +212,7 @@ public enum FolioPrintPDFExporter {
     ) throws -> ExportResult {
         _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
         try Task.checkCancellation()
-        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "300dpi A5 印刷 PDF")
+        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: fzL("gpu.stage.pdf"))
         guard !pageOutputs.isEmpty else {
             throw ExportError.noRenderablePages
         }
@@ -276,7 +276,7 @@ public enum FolioPrintPDFExporter {
         do {
             for (pdfIdx, entry) in plan.entries.enumerated() {
                 try Task.checkCancellation()
-                try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "300dpi A5 印刷 PDF")
+                try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: fzL("gpu.stage.pdf"))
                 let pageNumber = pdfIdx + 1
 
                 let plateCG: CGImage = try autoreleasepool {
@@ -383,12 +383,12 @@ public enum FolioPrintPDFExporter {
         let expectedPageCount = plan.entries.count
         guard let verifiedPDF = PDFDocument(url: destinationURL) else {
             cleanupArtifacts()
-            throw ExportError.verificationFailed("生成的 PDF 文件无法被 PDFKit 正常读取")
+            throw ExportError.verificationFailed(fzL("pdf.error.unreadable"))
         }
         guard verifiedPDF.pageCount == expectedPageCount else {
             let actualCount = verifiedPDF.pageCount
             cleanupArtifacts()
-            throw ExportError.verificationFailed("预期 \(expectedPageCount) 页，回读得到 \(actualCount) 页")
+            throw ExportError.verificationFailed(fzL("pdf.error.page_mismatch", expectedPageCount, actualCount))
         }
         for pageIndex in 0..<expectedPageCount {
             if Task.isCancelled {
@@ -397,7 +397,7 @@ public enum FolioPrintPDFExporter {
             }
             guard verifiedPDF.page(at: pageIndex) != nil else {
                 cleanupArtifacts()
-                throw ExportError.verificationFailed("第 \(pageIndex + 1) 页回读损坏")
+                throw ExportError.verificationFailed(fzL("pdf.error.page_corrupted", pageIndex + 1))
             }
         }
 
@@ -405,7 +405,7 @@ public enum FolioPrintPDFExporter {
         let sizeBytes = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
         guard sizeBytes > 0 else {
             cleanupArtifacts()
-            throw ExportError.verificationFailed("PDF 文件大小为 0 字节")
+            throw ExportError.verificationFailed(fzL("pdf.error.empty_file"))
         }
 
         return ExportResult(

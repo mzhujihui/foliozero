@@ -103,15 +103,15 @@ public final class DarkroomRenderer: @unchecked Sendable {
         public var errorDescription: String? {
             switch self {
             case .noEligibleFrames:
-                return "当前没有可导出的精选照片，请先选照片或从暂未选中里放回。"
+                return fzL("renderer.error.no_frames")
             case .missingAsset(let token):
-                return "无法读取入选照片的原图文件（\(token)），请重新导入后再试。"
+                return fzL("renderer.error.missing_file", token)
             case .canvasTooTall(let height):
-                return "当前长图估算高度（\(height) px）超出设备安全内存上限，请减少选片数量后重试。"
+                return fzL("renderer.error.too_tall", height)
             case .contextAllocationFailed:
-                return "创建 2048 像素画布失败，请稍后重试。"
+                return fzL("renderer.error.canvas")
             case .pngEncodingFailed:
-                return "图片保存编码失败，请稍后重试。"
+                return fzL("renderer.error.encode")
             }
         }
     }
@@ -537,7 +537,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
             var blocks: [PrintBlock] = []
             var visited = Set<String>()
             var uniqueTokens = Set<String>()
-            var resolvedIssueLabel = "\(eligible.count) 张精选"
+            var resolvedIssueLabel = fzL("social.count_curated", eligible.count)
 
             func makeItem(_ token: String, caption: String? = nil) -> PrintFrameItem? {
                 guard let frame = frameMap[token] else { return nil }
@@ -574,7 +574,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
                     let title = sanitizeTitleForPrint(rawTitle, eligibleCount: eligible.count, isDemo: snapshot.isBuiltInDemo)
                     let rawSubtitle = node.props["subtitle"]?.stringValue
                     let cleanSubtitle = sanitizeSubtitleForPrint(rawSubtitle)
-                    let issue = "\(eligible.count) 张精选"
+                    let issue = fzL("social.count_curated", eligible.count)
                     resolvedIssueLabel = issue
                     if let item = makeItem(token) {
                         blocks.append(.hero(frame: item, title: title, subtitle: cleanSubtitle, issueLabel: issue))
@@ -681,12 +681,12 @@ public final class DarkroomRenderer: @unchecked Sendable {
 
         private static func sanitizeTitleForPrint(_ raw: String, eligibleCount: Int, isDemo: Bool) -> String {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { return isDemo ? BuiltInFixtures.defaultDemoTitle : "这组照片" }
+            if trimmed.isEmpty { return isDemo ? BuiltInFixtures.defaultDemoTitle : fzL("store.default.issue_title") }
             if trimmed == "35mm 接触印相" {
-                return isDemo ? BuiltInFixtures.defaultDemoTitle : "这组照片 · \(eligibleCount) 张"
+                return isDemo ? BuiltInFixtures.defaultDemoTitle : fzL("social.group_curated", eligibleCount)
             }
             if !isDemo && (trimmed == "午后杉木与斜阳" || trimmed == BuiltInFixtures.defaultDemoTitle || trimmed == "精选摄影集") {
-                return "这组照片"
+                return fzL("store.default.issue_title")
             }
             return trimmed
         }
@@ -700,9 +700,9 @@ public final class DarkroomRenderer: @unchecked Sendable {
         }
 
         private static func sanitizeDividerLabelForPrint(_ raw: String, isDemo: Bool) -> String {
-            if raw.contains("接触印相") { return "精选细节" }
-            if raw == "01 / 留白序章" { return isDemo ? "清晨到夜色" : "这组精选" }
-            if raw.uppercased().contains("ACT II") { return "雨后夜色" }
+            if raw.contains("接触印相") { return fzL("canvas.section.details") }
+            if raw == "01 / 留白序章" { return isDemo ? fzL("canvas.section.dawn_to_night") : fzL("canvas.section.curated") }
+            if raw.uppercased().contains("ACT II") { return fzL("canvas.section.rainy_night") }
             return raw
         }
 
@@ -893,13 +893,13 @@ public final class DarkroomRenderer: @unchecked Sendable {
         onBlockRendered: ((Int, Int) -> Void)? = nil
     ) throws -> ExportResult {
         try Task.checkCancellation()
-        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "2048px 长图")
+        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: fzL("gpu.stage.strip"))
 
         exportLock.lock()
         defer { exportLock.unlock() }
 
         try Task.checkCancellation()
-        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "2048px 长图")
+        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: fzL("gpu.stage.strip"))
 
         let plan = config.printPlan ?? fallbackPrintPlan(from: config)
         guard plan.totalEligibleCount > 0, !plan.blocks.isEmpty else {
@@ -1339,7 +1339,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
         let totalOps = drawOps.count
         for (opIdx, op) in drawOps.enumerated() {
             try Task.checkCancellation()
-            try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "2048px 长图")
+            try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: fzL("gpu.stage.strip"))
             switch op {
             case .hero(let hero):
                 try drawPrintImage(
@@ -1384,7 +1384,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
             case .splitPairs(let pairs):
                 for pair in pairs {
                     try Task.checkCancellation()
-                    try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "2048px 长图")
+                    try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: fzL("gpu.stage.strip"))
                     try drawPrintImage(
                         in: ctx,
                         rect: pair.leftRect,
@@ -1438,7 +1438,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
                     let rowY = sheet.originY + CGFloat(rowIdx) * (sheet.rowHeight + sheet.rowSpacing)
                     for (colIdx, item) in row.enumerated() {
                         try Task.checkCancellation()
-                        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "2048px 长图")
+                        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: fzL("gpu.stage.strip"))
                         let cellX = margin + CGFloat(colIdx) * (sheet.cellWidth + sheet.gap)
                         let imgRect = CGRect(x: cellX, y: rowY, width: sheet.cellWidth, height: sheet.imageHeight)
                         try drawPrintImage(
@@ -1613,7 +1613,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
         assetStore: LocalAssetStore = .shared
     ) throws -> MomentsGridExportResult {
         try Task.checkCancellation()
-        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "九宫格导出")
+        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: fzL("gpu.stage.grid"))
 
         exportLock.lock()
         defer { exportLock.unlock() }
@@ -1641,7 +1641,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
         // Render and flush each tile page-by-page immediately to disk in Display P3 JPEG (0 multi-page bitmap retention)
         for (idx, cell) in limitedCells.enumerated() {
             try Task.checkCancellation()
-            try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "九宫格导出")
+            try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: fzL("gpu.stage.grid"))
             var writtenByteCount = 0
             var writtenURL: URL?
             var outW = tilePixelSize
@@ -1719,7 +1719,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
             if let caughtError { throw caughtError }
             guard let url = writtenURL else { throw ExportError.contextAllocationFailed }
 
-            let roleSuffix = cell.isCenterHero ? " · 主图" : (cell.isPortraitProtected ? " · 人像原样" : (cell.isNightProtected ? " · 夜景原样" : ""))
+            let roleSuffix = cell.isCenterHero ? " · \(fzL("grid.role.hero"))" : (cell.isPortraitProtected ? " · \(fzL("exclusion.portrait"))" : (cell.isNightProtected ? " · \(fzL("exclusion.night"))" : ""))
             tiles.append(BatchRenderedTile(
                 id: "\(idx)_\(cell.frame.assetToken)",
                 index: idx + 1,
@@ -2099,7 +2099,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
         assetStore: LocalAssetStore = .shared
     ) throws -> CarouselExportResult {
         try Task.checkCancellation()
-        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "多页画刊导出")
+        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: fzL("gpu.stage.zine"))
 
         exportLock.lock()
         defer { exportLock.unlock() }
@@ -2147,7 +2147,7 @@ public final class DarkroomRenderer: @unchecked Sendable {
         // flush Display P3 JPEG immediately, and release bitmap inside autoreleasepool.
         for (slideIdx, slide) in slides.enumerated() {
             try Task.checkCancellation()
-            try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "多页画刊导出")
+            try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: fzL("gpu.stage.zine"))
             if slideIdx == 0, let overrideCG = coverOverrideCGImage {
                 let fileName = String(format: "FolioZero-Carousel-3x4-%02d.jpg", slide.pageIndex)
                 let fileURL = exportDir.appendingPathComponent(fileName)

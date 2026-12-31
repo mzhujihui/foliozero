@@ -245,9 +245,9 @@ struct Folio35mmFilmTongueEntryView: View {
 
     init(
         palette: DarkroomPalette,
-        headline: String = "开启本机相册扫描，自动挑最近一组",
-        edgeLeftCode: String = "AUTO PICK · 本机挑片",
-        edgeRightCode: String = "0 B 离机",
+        headline: String = fzL("rec.card.enable_headline"),
+        edgeLeftCode: String = fzL("rec.card.edge_left"),
+        edgeRightCode: String = fzL("rec.card.edge_right"),
         onTap: @escaping () -> Void
     ) {
         self.palette = palette
@@ -355,7 +355,7 @@ struct Folio35mmScanningStripView: View {
             .animation(reduceMotion ? .none : .easeOut(duration: 0.35), value: litFrameIndex)
 
             HStack {
-                Text("FOLIO 400 · 正在整理近期底片")
+                Text(fzL("rec.card.scanning"))
                     .font(FolioType.monoSemibold)
                     .tracking(0.6)
                     .foregroundStyle(palette.studioCopperInk)
@@ -423,7 +423,7 @@ struct Folio35mmRollCardView: View {
                     Button(role: .destructive) {
                         onDismissCard()
                     } label: {
-                        Label("忽略这卷", systemImage: "eye.slash")
+                        Label(fzL("rec.card.dismiss"), systemImage: "eye.slash")
                     }
                 } label: {
                     Image(systemName: "ellipsis")
@@ -432,7 +432,7 @@ struct Folio35mmRollCardView: View {
                         .frame(width: 24, height: 22)
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel("更多操作")
+                .accessibilityLabel(fzL("common.more_actions"))
             }
 
             Folio35mmSprocketTrack(color: palette.filmSprocket, holeCount: stripWidth >= 290 ? 12 : 10)
@@ -470,7 +470,7 @@ struct Folio35mmRollCardView: View {
 
                 Spacer(minLength: 4)
 
-                Text("打开 ›")
+                Text(fzL("rec.card.open"))
                     .font(FolioType.mono)
                     .foregroundStyle(palette.studioCopperInk.opacity(0.86))
                     .lineLimit(1)
@@ -494,8 +494,8 @@ struct Folio35mmRollCardView: View {
             onTap()
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("推荐照片组 \(card.title)，\(edgeCode)")
-        .accessibilityHint("轻点打开排版")
+        .accessibilityLabel(fzL("rec.card.a11y", card.title, edgeCode))
+        .accessibilityHint(fzL("rec.card.hint"))
     }
 }
 
@@ -512,7 +512,7 @@ struct RecommendationOptInBannerCard: View {
     var body: some View {
         Folio35mmFilmTongueEntryView(
             palette: palette,
-            headline: "开启本机相册扫描，自动挑最近一组",
+            headline: fzL("rec.card.enable_headline"),
             onTap: onTapAction
         )
     }
@@ -544,7 +544,7 @@ struct RecommendationConsentExplainerSheet: View {
                 VStack(alignment: .leading, spacing: 14) {
                     // Eyebrow kicker + quiet frameless close button
                     HStack(alignment: .center, spacing: 8) {
-                        Text("AUTO PICK · 本机自动挑片")
+                        Text(fzL("rec.sheet.kicker"))
                             .font(FolioType.monoSemibold)
                             .tracking(1.0)
                             .foregroundStyle(palette.copperAccent)
@@ -562,18 +562,18 @@ struct RecommendationConsentExplainerSheet: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("关闭")
+                        .accessibilityLabel(fzL("common.close"))
                         .accessibilityIdentifier("folio_sheet_close_button")
                     }
 
                     // Songti editorial headline + concise 1-line lead
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("自动挑出最近拍好的一组")
+                        Text(fzL("rec.sheet.headline"))
                             .font(FolioType.editorialTitle)
                             .foregroundStyle(palette.primaryText)
                             .fixedSize(horizontal: false, vertical: true)
 
-                        Text("按时间与场景整理好，点开就能直接排版")
+                        Text(fzL("rec.sheet.sub"))
                             .font(FolioType.label)
                             .foregroundStyle(palette.secondaryText)
                             .lineLimit(1)
@@ -593,9 +593,9 @@ struct RecommendationConsentExplainerSheet: View {
                             .fill(palette.copperStroke.opacity(0.55))
                             .frame(height: hairline)
 
-                        slipCheckRow(left: "仅打开时整理", right: "无后台扫描")
-                        slipCheckRow(left: "原图不出手机", right: "不改动相册")
-                        slipCheckRow(left: "随时一键停用", right: "作品不受影响")
+                        slipCheckRow(left: fzL("rec.sheet.row1_l"), right: fzL("rec.sheet.row1_r"))
+                        slipCheckRow(left: fzL("rec.sheet.row2_l"), right: fzL("rec.sheet.row2_r"))
+                        slipCheckRow(left: fzL("rec.sheet.row3_l"), right: fzL("rec.sheet.row3_r"))
 
                         Rectangle()
                             .fill(palette.copperStroke.opacity(0.55))
@@ -609,7 +609,7 @@ struct RecommendationConsentExplainerSheet: View {
                             dismiss()
                             onConfirmAuthorize()
                         } label: {
-                            Text("开启本机相册扫描")
+                            Text(fzL("rec.sheet.enable_cta"))
                                 .font(FolioType.bodySemibold)
                                 .frame(maxWidth: .infinity, minHeight: 50)
                                 .background(palette.primaryButtonBg)
@@ -623,7 +623,7 @@ struct RecommendationConsentExplainerSheet: View {
                             dismiss()
                             onChooseManuallyInstead()
                         } label: {
-                            Text("我自己挑照片")
+                            Text(fzL("rec.sheet.manual_cta"))
                                 .font(FolioType.label)
                                 .foregroundStyle(palette.secondaryText)
                                 .frame(maxWidth: .infinity, minHeight: 40)
@@ -702,8 +702,8 @@ struct RecommendedAlbumCarouselSection: View {
             HStack(spacing: 8) {
                 Text(
                     controller.accessStatus == .limited
-                        ? "仅看允许的照片 · \(controller.cards.count) 组"
-                        : (controller.cards.isEmpty ? "最近好照片" : "最近 · \(controller.cards.count) 组可排版")
+                        ? fzL("rec.strip.limited_count", controller.cards.count)
+                        : (controller.cards.isEmpty ? fzL("rec.strip.recent_empty") : fzL("rec.strip.recent_count", controller.cards.count))
                 )
                 .font(FolioType.monoSemibold)
                 .tracking(0.8)
@@ -718,7 +718,7 @@ struct RecommendedAlbumCarouselSection: View {
                     Button {
                         controller.presentLimitedLibraryPicker()
                     } label: {
-                        Text("管理可见 ›")
+                        Text(fzL("gallery.roll.manage_short"))
                             .font(FolioType.labelSemibold)
                             .foregroundStyle(palette.copperAccent)
                             .frame(minHeight: 30)
@@ -736,7 +736,7 @@ struct RecommendedAlbumCarouselSection: View {
                             .frame(width: 30, height: 30)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("刷新最近推荐")
+                    .accessibilityLabel(fzL("rec.strip.refresh_a11y"))
                 }
             }
             .padding(.horizontal, horizontalMargin)
@@ -746,7 +746,7 @@ struct RecommendedAlbumCarouselSection: View {
                     Image(systemName: "lock.shield")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(palette.secondaryText)
-                    Text("已自动遮蔽私人底片预览")
+                    Text(fzL("rec.strip.masked"))
                         .font(FolioType.label)
                         .foregroundStyle(palette.secondaryText)
                     Spacer()
@@ -762,7 +762,7 @@ struct RecommendedAlbumCarouselSection: View {
                     .padding(.horizontal, horizontalMargin)
             } else if controller.cards.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(controller.emptyStateMessage ?? "最近没找到适合成卷的照片，随时手动选几张")
+                    Text(controller.emptyStateMessage ?? fzL("rec.strip.empty"))
                         .font(FolioType.label)
                         .foregroundStyle(palette.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
@@ -771,7 +771,7 @@ struct RecommendedAlbumCarouselSection: View {
                         Button {
                             onManualPickFallback()
                         } label: {
-                            Text("手动选几张")
+                            Text(fzL("rec.strip.pick_manual"))
                                 .font(FolioType.labelSemibold)
                                 .padding(.horizontal, 14)
                                 .frame(minHeight: 34)
@@ -785,7 +785,7 @@ struct RecommendedAlbumCarouselSection: View {
                             Button {
                                 controller.presentLimitedLibraryPicker()
                             } label: {
-                                Text("管理可见照片 ›")
+                                Text(fzL("gallery.empty.manage_visible"))
                                     .font(FolioType.labelSemibold)
                                     .foregroundStyle(palette.copperAccent)
                                     .frame(minHeight: 34)
@@ -839,8 +839,8 @@ struct InlineZeroPermissionPickerSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             FolioSheetHeader(
-                title: createNewProject ? "挑几张照片" : "再加几张照片",
-                subtitle: "只读你选的照片 · 自动跳过截图",
+                title: createNewProject ? fzL("rec.picker.title_new") : fzL("rec.picker.title_add"),
+                subtitle: fzL("rec.picker.sub"),
                 palette: palette,
                 onDismiss: {
                     if selection.isEmpty {
@@ -871,10 +871,10 @@ struct InlineZeroPermissionPickerSheet: View {
 
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(selection.isEmpty ? "点选 2–36 张照片" : "已选 \(selection.count) 张")
+                    Text(selection.isEmpty ? fzL("rec.picker.prompt_range") : fzL("rec.picker.selected_count", selection.count))
                         .font(FolioType.bodySemibold)
                         .foregroundStyle(palette.primaryText)
-                    Text("原图不出手机 · 选好即排版")
+                    Text(fzL("rec.picker.privacy_note"))
                         .font(FolioType.micro)
                         .foregroundStyle(palette.secondaryText)
                 }
@@ -885,7 +885,7 @@ struct InlineZeroPermissionPickerSheet: View {
                     dismiss()
                     onConfirmItems(chosen)
                 } label: {
-                    Text(selection.isEmpty ? "请先点选" : "生成画刊（\(selection.count)）")
+                    Text(selection.isEmpty ? fzL("rec.picker.select_first") : fzL("rec.picker.create_count", selection.count))
                         .font(FolioType.bodySemibold)
                         .padding(.horizontal, 18)
                         .frame(minHeight: 46)
@@ -903,15 +903,15 @@ struct InlineZeroPermissionPickerSheet: View {
         .background(palette.canvas.ignoresSafeArea())
         .interactiveDismissDisabled(!selection.isEmpty)
         .confirmationDialog(
-            "已挑选 \(selection.count) 张照片",
+            fzL("rec.picker.discard_title", selection.count),
             isPresented: $showDiscardSelectionConfirm,
             titleVisibility: .visible
         ) {
-            Button("放弃已选并关闭", role: .destructive) {
+            Button(fzL("rec.picker.discard_confirm"), role: .destructive) {
                 selection = []
                 dismiss()
             }
-            Button("继续挑选", role: .cancel) {}
+            Button(fzL("rec.picker.discard_keep"), role: .cancel) {}
         }
     }
 }
@@ -934,12 +934,12 @@ struct RecommendationImportProgressOverlay: View {
 
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 8) {
-                        Text("ICLOUD · 原图确认")
+                        Text(fzL("rec.icloud.kicker"))
                             .font(FolioType.monoSemibold)
                             .tracking(1.1)
                             .foregroundStyle(studio.studioCopperInk)
                         Spacer()
-                        Button("取消") { onCancel() }
+                        Button(fzL("common.cancel")) { onCancel() }
                             .font(FolioType.label)
                             .foregroundStyle(studio.studioSecondaryInk)
                     }
@@ -958,7 +958,7 @@ struct RecommendationImportProgressOverlay: View {
                             Button {
                                 onChooseLocalOnly()
                             } label: {
-                                Text("只用本机可用的 \(progress.localReadyCount) 张")
+                                Text(fzL("rec.icloud.use_local", progress.localReadyCount))
                                     .font(FolioType.bodySemibold)
                                     .frame(maxWidth: .infinity, minHeight: 46)
                                     .background(studio.studioButtonBg)
@@ -971,7 +971,7 @@ struct RecommendationImportProgressOverlay: View {
                         Button {
                             onChooseDownloadCloud()
                         } label: {
-                            Text("从 iCloud 下载其余 \(progress.pendingCloudCount) 张")
+                            Text(fzL("rec.icloud.download_rest", progress.pendingCloudCount))
                                 .font(FolioType.labelSemibold)
                                 .frame(maxWidth: .infinity, minHeight: 44)
                                 .background(Color.white.opacity(0.10))
@@ -1018,7 +1018,7 @@ struct RecommendationImportProgressOverlay: View {
                         .foregroundStyle(studio.studioPrimaryInk)
                         .lineLimit(1)
                     Spacer(minLength: 6)
-                    Button("取消") {
+                    Button(fzL("common.cancel")) {
                         onCancel()
                     }
                     .font(FolioType.label)
@@ -1054,34 +1054,34 @@ struct RecommendationPrivacyStatusCardView: View {
     private var statusBadgeText: String {
         switch controller.accessStatus {
         case .notDetermined:
-            return "未开启"
+            return fzL("rec.status.not_determined")
         case .denied:
-            return "未授权"
+            return fzL("rec.status.denied")
         case .restricted:
-            return "系统受限"
+            return fzL("rec.status.restricted")
         case .limited:
-            return controller.isFeatureEnabled ? "部分可见" : "部分可见 · 已暂停"
+            return controller.isFeatureEnabled ? fzL("rec.status.limited") : fzL("rec.status.limited_paused")
         case .authorized:
-            return controller.isFeatureEnabled ? "已开启" : "已暂停"
+            return controller.isFeatureEnabled ? fzL("rec.status.authorized") : fzL("rec.status.paused")
         }
     }
 
     private var statusDetailText: String {
         switch controller.accessStatus {
         case .notDetermined:
-            return "仅打开时在本机找卷，绝不后台扫描"
+            return fzL("rec.settings.desc.not_determined")
         case .limited:
             return controller.isFeatureEnabled
-                ? "仅整理你允许的几张，随时可增减"
-                : "已暂停自动找卷，临时缓存已清空"
+                ? fzL("rec.settings.desc.limited_on")
+                : fzL("rec.settings.desc.limited_off")
         case .authorized:
             return controller.isFeatureEnabled
-                ? "仅在本机整理近期照片，原图零上传"
-                : "已暂停自动找卷，已有作品不受影响"
+                ? fzL("rec.settings.desc.auth_on")
+                : fzL("rec.settings.desc.auth_off")
         case .denied:
-            return "系统未授权相册，随时可直接手动挑图"
+            return fzL("rec.settings.desc.denied")
         case .restricted:
-            return "系统受限，随时可直接手动挑图"
+            return fzL("rec.settings.desc.restricted")
         }
     }
 
@@ -1093,7 +1093,7 @@ struct RecommendationPrivacyStatusCardView: View {
                 Image(systemName: "film.stack")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(palette.copperAccent)
-                Text("本机相册扫描")
+                Text(fzL("rec.settings.title"))
                     .font(FolioType.bodySemibold)
                     .foregroundStyle(palette.primaryText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1128,7 +1128,7 @@ struct RecommendationPrivacyStatusCardView: View {
                 Button {
                     onRequestEnableRecommendation()
                 } label: {
-                    Text("开启本机相册扫描")
+                    Text(fzL("rec.sheet.enable_cta"))
                         .font(FolioType.labelSemibold)
                         .frame(maxWidth: .infinity, minHeight: 42)
                         .background(palette.primaryButtonBg)
@@ -1140,7 +1140,7 @@ struct RecommendationPrivacyStatusCardView: View {
                 Button {
                     onOpenSettings()
                 } label: {
-                    Text("去系统设置开启")
+                    Text(fzL("common.open_system_settings"))
                         .font(FolioType.labelSemibold)
                         .frame(maxWidth: .infinity, minHeight: 42)
                         .background(palette.ghostButtonBg)
@@ -1154,7 +1154,7 @@ struct RecommendationPrivacyStatusCardView: View {
                         Button {
                             controller.presentLimitedLibraryPicker()
                         } label: {
-                            Text("管理可见照片")
+                            Text(fzL("gallery.menu.manage_visible"))
                                 .font(FolioType.labelSemibold)
                                 .frame(maxWidth: .infinity, minHeight: 42)
                                 .background(palette.ghostButtonBg)
@@ -1167,9 +1167,9 @@ struct RecommendationPrivacyStatusCardView: View {
                     if controller.isFeatureEnabled {
                         Button {
                             controller.stopRecommendationsAndClearCache()
-                            actionBanner = "已暂停自动扫描并清空临时缓存，已有作品不受影响"
+                            actionBanner = fzL("rec.settings.paused_banner")
                         } label: {
-                            Text(controller.accessStatus == .limited ? "暂停并清缓存" : "暂停扫描并清缓存")
+                            Text(controller.accessStatus == .limited ? fzL("rec.settings.pause_short") : fzL("rec.settings.pause_full"))
                                 .font(FolioType.labelSemibold)
                                 .frame(maxWidth: .infinity, minHeight: 42)
                                 .background(palette.dangerBg)
@@ -1186,7 +1186,7 @@ struct RecommendationPrivacyStatusCardView: View {
                             actionBanner = nil
                             controller.enableRecommendationsIfAuthorized()
                         } label: {
-                            Text("重新开启扫描")
+                            Text(fzL("rec.settings.resume"))
                                 .font(FolioType.labelSemibold)
                                 .frame(maxWidth: .infinity, minHeight: 42)
                                 .background(palette.primaryButtonBg)

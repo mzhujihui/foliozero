@@ -12,6 +12,7 @@
 		FZ0000010000000000000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = FZ0000020000000000000004 /* Assets.xcassets */; };
 		FZ0000010000000000000004 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = FZ00000D0000000000000001 /* InfoPlist.strings */; };
 		FZ0000010000000000000005 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = FZ0000020000000000000008 /* PrivacyInfo.xcprivacy */; };
+		FZ0000010000000000000006 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = FZ00000D0000000000000002 /* Localizable.strings */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -22,6 +23,8 @@
 		FZ0000020000000000000005 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		FZ0000020000000000000006 /* zh_CN */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = zh_CN; path = zh_CN.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		FZ000002000000000000000A /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		FZ000002000000000000000B /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		FZ000002000000000000000C /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
 		FZ0000020000000000000008 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		FZ0000020000000000000009 /* Info-Debug.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-Debug.plist"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -46,6 +49,7 @@
 				FZ0000020000000000000009 /* Info-Debug.plist */,
 				FZ0000020000000000000008 /* PrivacyInfo.xcprivacy */,
 				FZ00000D0000000000000001 /* InfoPlist.strings */,
+				FZ00000D0000000000000002 /* Localizable.strings */,
 				FZ0000020000000000000004 /* Assets.xcassets */,
 				FZ0000040000000000000002 /* Products */,
 			);
@@ -128,6 +132,7 @@
 				FZ0000010000000000000003 /* Assets.xcassets in Resources */,
 				FZ0000010000000000000004 /* InfoPlist.strings in Resources */,
 				FZ0000010000000000000005 /* PrivacyInfo.xcprivacy in Resources */,
+				FZ0000010000000000000006 /* Localizable.strings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -153,6 +158,15 @@
 				FZ000002000000000000000A /* en */,
 			);
 			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+		FZ00000D0000000000000002 /* Localizable.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				FZ000002000000000000000B /* zh-Hans */,
+				FZ000002000000000000000C /* en */,
+			);
+			name = Localizable.strings;
 			sourceTree = "<group>";
 		};
 /* End PBXVariantGroup section */

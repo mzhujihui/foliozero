@@ -91,9 +91,9 @@ public struct StreamingImportPreviewState: Sendable {
     public var progressCounterText: String {
         let m = analyzableTotal > 0 ? analyzableTotal : totalCount
         if analyzedCount > 0 {
-            return "已读好 \(loadedCount)/\(totalCount) 张 · 挑选中 \(analyzedCount)/\(m)"
+            return fzL("import.progress.analyzing", loadedCount, totalCount, analyzedCount, m)
         }
-        return "正在读取照片 \(loadedCount)/\(totalCount)"
+        return fzL("import.progress.loading", loadedCount, totalCount)
     }
 
     public var hasAnyPreviewImage: Bool {
@@ -364,7 +364,7 @@ extension SurfaceStore {
         latestImportedPreviewSeed = nil
         isBusy = false
         busyMessage = nil
-        statusBanner = "已取消导入，当前作品保持原样"
+        statusBanner = fzL("import.cancelled")
     }
 
     /// Loads an evicted preview slot on demand from its registered working copy (for large batches > 9 items).
@@ -473,7 +473,7 @@ extension SurfaceStore {
             phase: .loading
         )
         isBusy = true
-        busyMessage = "正在读取照片 0/\(cappedSources.count)"
+        busyMessage = fzL("import.progress.loading", 0, cappedSources.count)
 
         let writer = self.registrationWriter
         let analyzerRef = self.analyzer
@@ -726,7 +726,7 @@ extension SurfaceStore {
                 } catch {
                     await self.rollbackUnreferencedAssets(newlyCreatedTokens, epoch: myEpoch)
                     if self.importEpoch == myEpoch {
-                        self.statusBanner = "暂时没存上照片记录，当前作品保持不变"
+                        self.statusBanner = fzL("import.save_record_failed")
                     }
                     self.finishImportSessionIfCurrent(epoch: myEpoch)
                     return
@@ -742,15 +742,15 @@ extension SurfaceStore {
             guard !newTokens.isEmpty else {
                 if self.importEpoch == myEpoch {
                     if deduplicatedCount > 0 && failedCount == 0 {
-                        self.statusBanner = "这 \(deduplicatedCount) 张照片已经在这组里了"
+                        self.statusBanner = fzL("import.all_duplicates", deduplicatedCount)
                     } else if cloudUnavailableCount > 0 && stalledTimeoutCount > 0 {
-                        self.statusBanner = "有 \(cloudUnavailableCount) 张原图还在 iCloud 云端，连上网络再试就能读进来；另有 \(stalledTimeoutCount) 张高像素原片读取停滞超时，稍后重试即可"
+                        self.statusBanner = fzL("import.cloud_and_timeout", cloudUnavailableCount, stalledTimeoutCount)
                     } else if cloudUnavailableCount > 0 {
-                        self.statusBanner = "有 \(cloudUnavailableCount) 张原图还在 iCloud 云端，连上网络再试就能读进来"
+                        self.statusBanner = fzL("import.cloud_only", cloudUnavailableCount)
                     } else if stalledTimeoutCount > 0 {
-                        self.statusBanner = "有 \(stalledTimeoutCount) 张高像素原片读取停滞超时，已自动中止，稍后重试或分批选图即可"
+                        self.statusBanner = fzL("import.timeout_only", stalledTimeoutCount)
                     } else {
-                        self.statusBanner = "所选的 \(cappedSources.count + externalFailedCount) 张照片都无法读取，原作品保持不变"
+                        self.statusBanner = fzL("import.all_failed", cappedSources.count + externalFailedCount)
                     }
                 }
                 self.finishImportSessionIfCurrent(epoch: myEpoch)
@@ -822,7 +822,7 @@ extension SurfaceStore {
             }
 
             if !shouldStartFreshProject {
-                self.pushUndoSnapshot(kind: .importBatch, label: "撤销加照片")
+                self.pushUndoSnapshot(kind: .importBatch, label: fzL("undo.add_photos"))
             } else {
                 self.undoStack.removeAll()
             }
@@ -868,7 +868,7 @@ extension SurfaceStore {
                     tripId: targetTripId,
                     threadId: "thread_\(targetTripId)",
                     surfaceId: "surf_\(targetTripId)",
-                    title: "这组照片",
+                    title: fzL("store.default.issue_title"),
                     narrativeAnchor: nil,
                     narrativeStyle: .editorialClassic,
                     publishMode: initialPublishMode,
@@ -917,20 +917,20 @@ extension SurfaceStore {
             let decodedCount = analysis.frames.count
             let folded = analysis.duplicateCount + analysis.blurryCount + analysis.utilityCount
             let otherFailedCount = max(0, failedCount - cloudUnavailableCount - stalledTimeoutCount)
-            var parts: [String] = ["已读好 \(decodedCount) 张"]
-            if folded > 0 { parts.append("\(folded) 张收进备选") }
-            if deduplicatedCount > 0 { parts.append("\(deduplicatedCount) 张已在组里") }
+            var parts: [String] = [fzL("import.done.loaded", decodedCount)]
+            if folded > 0 { parts.append(fzL("import.done.folded", folded)) }
+            if deduplicatedCount > 0 { parts.append(fzL("import.done.dup", deduplicatedCount)) }
             if cloudUnavailableCount > 0 {
-                parts.append("另有 \(cloudUnavailableCount) 张原图还在 iCloud 云端，连上网络再试就能读进来")
+                parts.append(fzL("import.done.cloud", cloudUnavailableCount))
             }
             if stalledTimeoutCount > 0 {
-                parts.append("另有 \(stalledTimeoutCount) 张高像素原片读取停滞超时，稍后可单选补导")
+                parts.append(fzL("import.done.timeout", stalledTimeoutCount))
             }
-            if otherFailedCount > 0 { parts.append("\(otherFailedCount) 张无法读取") }
+            if otherFailedCount > 0 { parts.append(fzL("import.done.failed", otherFailedCount)) }
             if let sceneBadge = importedSceneDetection?.badgeText, cloudUnavailableCount == 0, stalledTimeoutCount == 0 {
                 parts.append(sceneBadge)
             } else if folded == 0 && deduplicatedCount == 0 && failedCount == 0 {
-                parts.append("挑好啦，看看顺不顺眼")
+                parts.append(fzL("import.done.ready"))
             }
             self.statusBanner = parts.joined(separator: " · ")
 

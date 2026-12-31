@@ -14,7 +14,7 @@ extension FolioZeroRootView {
             Image(systemName: "doc.badge.exclamationmark")
                 .font(.system(size: 34, weight: .light))
                 .foregroundStyle(palette.copperAccent)
-            Text("上次的草稿暂时打不开")
+            Text(fzL("stage.corrupted.title"))
                 .font(FolioFonts.chapterTitle())
                 .foregroundStyle(palette.primaryText)
             Text(message)
@@ -27,7 +27,7 @@ extension FolioZeroRootView {
                 Button {
                     _ = store.retryLoadCorruptedArchive()
                 } label: {
-                    Text("重试读取")
+                    Text(fzL("stage.corrupted.retry"))
                         .font(FolioType.bodySemibold)
                         .frame(maxWidth: .infinity, minHeight: 50)
                         .background(palette.copperFill)
@@ -43,7 +43,7 @@ extension FolioZeroRootView {
                 Button {
                     openPhotoPicker(createNewProject: true)
                 } label: {
-                    Text("选照片新建一组")
+                    Text(fzL("stage.corrupted.new"))
                         .font(FolioType.body)
                         .frame(maxWidth: .infinity, minHeight: 46)
                         .background(palette.ghostButtonBg)
@@ -465,20 +465,20 @@ extension FolioZeroRootView {
                                 if let verifiedURLs = store.validatedShareableFileURLs(deckShareMode: targetDeckShareMode) {
                                     sharePayload = SharePayloadItem(fileURLs: verifiedURLs)
                                 } else {
-                                    presentToast("成片已更新，请重新保存")
+                                    presentToast(fzL("stage.updated_resave"))
                                 }
                             },
                             onOpenSavedReceiptShareSheet: {
                                 if let verifiedURLs = store.validatedSavedPhotosShareFileURLs() {
                                     sharePayload = SharePayloadItem(fileURLs: verifiedURLs)
                                 } else {
-                                    presentToast("成片已更新，请重新保存")
+                                    presentToast(fzL("stage.updated_resave"))
                                 }
                             },
                             onCopyCaption: {
                                 UIPasteboard.general.string = currentPreparedCaption
                                 copiedCaptionRecently = true
-                                presentToast("配文已复制")
+                                presentToast(fzL("stage.caption_copied"))
                             },
                             onEditPostCaption: {
                                 let existingCustom = store.snapshot.resolvedArtboardDraft().customPostCaption?
@@ -593,7 +593,7 @@ extension FolioZeroRootView {
     private func performUnifiedExitStep() {
         switch FolioGesturePolicy.resolveExitAction(for: currentNavigationSnapshot) {
         case .blockedByBusyTask:
-            presentToast("正在生成成片，点底部「取消」即可返回")
+            presentToast(fzL("stage.export.cancel_hint"))
             return
         case .noneOnRoot:
             return
@@ -647,7 +647,7 @@ extension FolioZeroRootView {
                 activeDialTab = nil
             }
         case .blockedByBusyTask:
-            presentToast("正在生成成片，点底部「取消」即可返回")
+            presentToast(fzL("stage.export.cancel_hint"))
         case .exitContactSheetToStage, .returnToGalleryWall, .noneOnRoot:
             break
         }
@@ -694,12 +694,12 @@ extension FolioZeroRootView {
             } else {
                 store.replaceArtboardPhoto(oldToken: oldToken, with: newToken, keepNote: false)
                 selectedAssetToken = newToken
-                presentToast("已换好照片")
+                presentToast(fzL("stage.photo_swapped"))
             }
         } else {
             if store.swapFrameInGrid(replacing: oldToken, with: newToken) {
                 selectedAssetToken = newToken
-                presentToast("已换好照片")
+                presentToast(fzL("stage.photo_swapped"))
             }
         }
     }
@@ -721,26 +721,26 @@ extension FolioZeroRootView {
         switch slot {
         case .posterTitle:
             store.setArtboardCustomTitle(trimmed.isEmpty ? nil : trimmed)
-            presentToast(trimmed.isEmpty ? "已收起标题" : "标题已更新")
+            presentToast(trimmed.isEmpty ? fzL("stage.toast.title_hidden") : fzL("stage.toast.title_updated"))
         case .photoNote(let token):
             store.setArtboardNote(trimmed.isEmpty ? nil : trimmed, forAssetToken: token)
-            presentToast(trimmed.isEmpty ? "已收起旁注" : "旁注已更新")
+            presentToast(trimmed.isEmpty ? fzL("stage.toast.note_hidden") : fzL("stage.toast.note_updated"))
         case .footNote:
             store.setArtboardCustomFootNote(trimmed.isEmpty ? nil : trimmed)
-            presentToast(trimmed.isEmpty ? "已收起落款" : "落款已更新")
+            presentToast(trimmed.isEmpty ? fzL("stage.toast.footnote_hidden") : fzL("stage.toast.footnote_updated"))
         case .postCaption:
             store.setCustomPostCaption(trimmed.isEmpty ? nil : trimmed)
             copiedCaptionRecently = false
             if !trimmed.isEmpty && activeCopyStyle == .whitespace {
                 copyStyleIndex = 0
             }
-            presentToast(trimmed.isEmpty ? "已恢复自动配文" : "发帖配文已保存")
+            presentToast(trimmed.isEmpty ? fzL("stage.toast.caption_auto") : fzL("stage.toast.caption_saved"))
         case .colophonDedication:
             store.setArtboardColophonDedication(trimmed.isEmpty ? nil : trimmed)
-            presentToast(trimmed.isEmpty ? "已收起献词" : "献词已更新")
+            presentToast(trimmed.isEmpty ? fzL("stage.toast.dedication_hidden") : fzL("stage.toast.dedication_updated"))
         case .colophonAuthor:
             store.setArtboardColophonAuthor(trimmed.isEmpty ? nil : trimmed)
-            presentToast(trimmed.isEmpty ? "已清除署名" : "署名已更新")
+            presentToast(trimmed.isEmpty ? fzL("stage.toast.author_cleared") : fzL("stage.toast.author_updated"))
         }
     }
 
@@ -803,7 +803,7 @@ extension FolioZeroRootView {
            preflight.exceedsHardCeiling
         {
             pendingLongFormOverflowProjectId = nil
-            pendingLongFormOverflowMessage = "当前有 \(store.snapshot.eligibleFrames.count) 张照片，做成长图会超出清晰度上限，改用多页刊会更清楚。"
+            pendingLongFormOverflowMessage = fzL("stage.overflow.save_msg", store.snapshot.eligibleFrames.count)
             showLongFormOverflowAlert = true
             return
         }
@@ -823,7 +823,7 @@ extension FolioZeroRootView {
            preflight.exceedsHardCeiling
         {
             pendingLongFormOverflowProjectId = nil
-            pendingLongFormOverflowMessage = "当前有 \(store.snapshot.eligibleFrames.count) 张照片，直接分享长图会超出清晰度上限，改用多页刊会更清楚。"
+            pendingLongFormOverflowMessage = fzL("stage.overflow.share_msg", store.snapshot.eligibleFrames.count)
             showLongFormOverflowAlert = true
             return
         }
@@ -872,7 +872,7 @@ extension FolioZeroRootView {
             ? deckStageCache.buffer.committedPageCount
             : nil
         let total = resolvedCurrentMultiPageTotal ?? frontBufferFallback
-        let titleText = total.map { "总览 · \($0) 页" } ?? "总览 · 编排中"
+        let titleText = total.map { fzL("stage.overview_pages", $0) } ?? fzL("stage.overview_building")
 
         return ZStack {
             // Center title area doubles as pull-down handle returning to stage
@@ -911,10 +911,10 @@ extension FolioZeroRootView {
                         isShowingContactSheet = false
                     }
                 } label: {
-                    FolioTopBarBackCapsule(title: "返回", palette: chromePalette)
+                    FolioTopBarBackCapsule(title: fzL("common.back"), palette: chromePalette)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("返回多页舞台")
+                .accessibilityLabel(fzL("stage.back_multi_a11y"))
                 .accessibilityIdentifier("contact_sheet_close_button")
 
                 Spacer(minLength: 8)
@@ -931,7 +931,7 @@ extension FolioZeroRootView {
                                 .frame(width: 4.5, height: 4.5)
                             Image(systemName: "book.pages")
                                 .font(.system(size: 13, weight: .medium))
-                            Text("试翻")
+                            Text(fzL("stage.flip_cta"))
                                 .font(FolioType.labelSemibold)
                                 .lineLimit(1)
                         }
@@ -944,18 +944,18 @@ extension FolioZeroRootView {
                                 .frame(width: 4.5, height: 4.5)
                             Image(systemName: "book.pages")
                                 .font(.system(size: 13, weight: .medium))
-                            Text("试翻")
+                            Text(fzL("stage.flip_cta"))
                                 .font(FolioType.labelSemibold)
                                 .lineLimit(1)
                         }
                         .foregroundStyle(chromePalette.copperAccent.opacity(0.48))
-                        .accessibilityLabel("正在更新版面，稍候即可试翻")
+                        .accessibilityLabel(fzL("stage.flip_updating_a11y"))
                         .accessibilityIdentifier("contact_sheet_flip_preview_button")
                     case .attention(let firstBad):
                         Button {
                             jumpToDeckPageRequest = firstBad
                         } label: {
-                            Text("第 \(firstBad + 1) 页")
+                            Text(fzL("common.page_index", firstBad + 1))
                                 .font(FolioType.labelSemibold)
                                 .foregroundStyle(chromePalette.dangerText)
                                 .lineLimit(1)
@@ -971,7 +971,7 @@ extension FolioZeroRootView {
                             HStack(spacing: 4) {
                                 Image(systemName: "book.pages")
                                     .font(.system(size: 13, weight: .medium))
-                                Text("试翻")
+                                Text(fzL("stage.flip_cta"))
                                     .font(FolioType.labelSemibold)
                                     .lineLimit(1)
                             }
@@ -980,7 +980,7 @@ extension FolioZeroRootView {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("打开全屏只读横滑试翻")
+                        .accessibilityLabel(fzL("stage.flip_open_a11y"))
                         .accessibilityIdentifier("contact_sheet_flip_preview_button")
                     }
                 }
@@ -1029,7 +1029,7 @@ extension FolioZeroRootView {
                             isFramingSelectedPhoto = false
                         }
                     } label: {
-                        Text("完成构图")
+                        Text(fzL("stage.finish_framing"))
                             .font(FolioType.labelSemibold)
                             .foregroundStyle(chromePalette.copperAccent)
                             .padding(.horizontal, 13)
@@ -1041,7 +1041,7 @@ extension FolioZeroRootView {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("完成构图并返回照片工具")
+                    .accessibilityLabel(fzL("stage.finish_framing_a11y"))
                     .accessibilityIdentifier("stage_topbar_finish_framing")
                 } else {
                     Button {
@@ -1052,12 +1052,12 @@ extension FolioZeroRootView {
                         }
                         exitToGalleryWall()
                     } label: {
-                        FolioTopBarBackCapsule(title: "书架", palette: chromePalette)
+                        FolioTopBarBackCapsule(title: fzL("stage.back_shelf"), palette: chromePalette)
                     }
                     .buttonStyle(.plain)
                     .disabled(isImportInProgress)
                     .opacity(isImportInProgress ? 0.42 : 1.0)
-                    .accessibilityLabel("返回作品画廊墙")
+                    .accessibilityLabel(fzL("stage.back_shelf_a11y"))
                     .accessibilityIdentifier("stage_topbar_gallery_back")
                 }
             }
@@ -1135,8 +1135,8 @@ extension FolioZeroRootView {
                             .buttonStyle(.plain)
                             .accessibilityLabel(
                                 isSelected
-                                    ? "当前形态 \(candidateMode.shortTitle)"
-                                    : "切换为\(candidateMode.shortTitle)"
+                                    ? fzL("stage.mode_current_a11y", candidateMode.shortTitle)
+                                    : fzL("stage.mode_switch_a11y", candidateMode.shortTitle)
                             )
                             .accessibilityAddTraits(isSelected ? [.isSelected] : [])
                             .accessibilityIdentifier("stage_mode_segment_\(candidateMode.rawValue)")
@@ -1194,7 +1194,7 @@ extension FolioZeroRootView {
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                     }
-                    .accessibilityLabel("当前形态 \(mode.shortTitle)，轻点切换作品形态")
+                    .accessibilityLabel(fzL("stage.mode_menu_a11y", mode.shortTitle))
                     .accessibilityIdentifier("stage_topbar_mode_compact_menu")
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
@@ -1209,13 +1209,13 @@ extension FolioZeroRootView {
                 Button {
                     openPhotoPicker(createNewProject: false)
                 } label: {
-                    Label("加照片到这组", systemImage: "photo.badge.plus")
+                    Label(fzL("stage.menu.add_photos"), systemImage: "photo.badge.plus")
                 }
 
                 Button {
                     openPhotoPicker(createNewProject: true)
                 } label: {
-                    Label("新建一组照片", systemImage: "plus.rectangle.on.folder")
+                    Label(fzL("stage.menu.new_project"), systemImage: "plus.rectangle.on.folder")
                 }
 
                 Divider()
@@ -1225,7 +1225,7 @@ extension FolioZeroRootView {
                     showUnselectedPoolSheet = true
                 } label: {
                     Label(
-                        unselectedCount > 0 ? "备选照片（\(unselectedCount)）" : "备选照片",
+                        unselectedCount > 0 ? fzL("stage.menu.pool_count", unselectedCount) : fzL("stage.menu.pool"),
                         systemImage: "photo.stack"
                     )
                 }
@@ -1234,9 +1234,9 @@ extension FolioZeroRootView {
                     requestPublishModeSwitch(to: .longFormZine)
                 } label: {
                     if mode == .longFormZine {
-                        Label("长图", systemImage: "checkmark")
+                        Label(fzL("mode.strip"), systemImage: "checkmark")
                     } else {
-                        Label("长图", systemImage: "doc.richtext")
+                        Label(fzL("mode.strip"), systemImage: "doc.richtext")
                     }
                 }
 
@@ -1247,13 +1247,13 @@ extension FolioZeroRootView {
                         draftError = nil
                         showLayoutStyleSheet = true
                     } label: {
-                        Label("换长图版式", systemImage: "rectangle.grid.1x2")
+                        Label(fzL("stage.menu.long_layout"), systemImage: "rectangle.grid.1x2")
                     }
                 }
 
                 Divider()
 
-                Menu("外观", systemImage: "circle.lefthalf.filled") {
+                Menu(fzL("common.appearance"), systemImage: "circle.lefthalf.filled") {
                     ForEach(FolioThemePreference.allCases, id: \.self) { pref in
                         Button {
                             store.setThemePreference(pref)
@@ -1271,27 +1271,27 @@ extension FolioZeroRootView {
                     Button {
                         store.clearSavedStylePreferences()
                     } label: {
-                        Label("重置常用风格", systemImage: "arrow.counterclockwise")
+                        Label(fzL("gallery.menu.reset_style"), systemImage: "arrow.counterclockwise")
                     }
                 }
 
                 Button {
                     showPrivacySheet = true
                 } label: {
-                    Label("隐私与安心", systemImage: "checkmark.shield")
+                    Label(fzL("gallery.menu.privacy"), systemImage: "checkmark.shield")
                 }
 
                 if !store.isReadOnlyDemoSession {
                     Button {
                         store.openReadOnlyDemoShowcase(kind: .concreteAndSun)
                     } label: {
-                        Label("翻看官方样册", systemImage: "sparkles.rectangle.stack")
+                        Label(fzL("gallery.menu.samples"), systemImage: "sparkles.rectangle.stack")
                     }
                 } else {
                     Button {
                         exitToGalleryWall()
                     } label: {
-                        Label("退出小样", systemImage: "xmark.circle")
+                        Label(fzL("stage.menu.exit_sample"), systemImage: "xmark.circle")
                     }
                 }
             } label: {
@@ -1306,7 +1306,7 @@ extension FolioZeroRootView {
             .frame(minWidth: isFramingSelectedPhoto ? 44 : sideSlotMinWidth, alignment: .trailing)
             .disabled(isFramingSelectedPhoto || inlineTextSlot != nil || isImportInProgress)
             .opacity(isImportInProgress ? 0.42 : 1.0)
-            .accessibilityLabel("更多选项")
+            .accessibilityLabel(fzL("common.more_options"))
             .accessibilityIdentifier("stage_topbar_more_menu")
         }
     }
@@ -1320,28 +1320,28 @@ extension FolioZeroRootView {
         return Button {
             triggerSampleCloneWithMyPhotos()
         } label: {
-            HStack(spacing: isCompactWidth ? 6 : 8) {
+            HStack(spacing: isCompactWidth ? 5 : 8) {
                 Image(systemName: "photo.on.rectangle.angled")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: isCompactWidth ? 12 : 13, weight: .semibold))
                     .foregroundStyle(chromePalette.copperAccent)
 
-                Text("用我的照片拍同款")
-                    .font(FolioType.labelSemibold)
+                Text(fzL("sample.clone_pill"))
+                    .font(isCompactWidth ? .system(size: 12, weight: .semibold) : FolioType.labelSemibold)
                     .foregroundStyle(chromePalette.primaryText)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.86)
+                    .minimumScaleFactor(0.72)
 
                 Rectangle()
                     .fill(chromePalette.copperStroke.opacity(0.65))
                     .frame(width: hairline, height: 12)
 
                 Text(recipe.compactBadgeText)
-                    .font(FolioType.mono)
+                    .font(isCompactWidth ? .system(size: 11, weight: .medium, design: .monospaced) : FolioType.mono)
                     .foregroundStyle(chromePalette.copperAccent)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.80)
+                    .minimumScaleFactor(0.72)
             }
-            .padding(.horizontal, isCompactWidth ? 12 : 15)
+            .padding(.horizontal, isCompactWidth ? 10 : 15)
             .frame(minHeight: 38)
             .background(
                 Capsule(style: .continuous)
@@ -1359,7 +1359,7 @@ extension FolioZeroRootView {
             )
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("用我的照片拍同款，保留当前\(recipe.compactBadgeText)配方并选取 1 至 18 张照片")
+        .accessibilityLabel(fzL("sample.clone_pill_a11y", recipe.compactBadgeText))
         .accessibilityIdentifier("sample_workspace_clone_pill")
     }
 
@@ -1378,7 +1378,9 @@ extension FolioZeroRootView {
                     Text(kind.shortChipTitle)
                         .font(FolioType.micro)
                         .foregroundStyle(isSelected ? chromePalette.copperAccent : chromePalette.secondaryText)
-                        .padding(.horizontal, 10)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.70)
+                        .padding(.horizontal, 6)
                         .frame(maxWidth: .infinity, minHeight: 28)
                         .background(isSelected ? chromePalette.copperFill : chromePalette.ghostButtonBg.opacity(0.6))
                         .clipShape(Capsule())
@@ -1401,15 +1403,15 @@ extension FolioZeroRootView {
                 .font(.system(size: 14))
                 .foregroundStyle(chromePalette.copperAccent)
             VStack(alignment: .leading, spacing: 2) {
-                Text("照片比较多，做成长图可能会有点糊")
+                Text(fzL("stage.overflow.banner_title"))
                     .font(FolioType.labelSemibold)
                     .foregroundStyle(chromePalette.primaryText)
-                Text("改存 \(preflight.recommendedSlideCount) 页多页刊会更清楚")
+                Text(fzL("stage.overflow.banner_sub", preflight.recommendedSlideCount))
                     .font(FolioType.micro)
                     .foregroundStyle(chromePalette.secondaryText)
             }
             Spacer(minLength: 4)
-            Button("切多页刊") {
+            Button(fzL("stage.overflow.switch_cta")) {
                 store.setPublishMode(.xiaohongshuCarousel)
             }
             .font(FolioType.labelSemibold)
@@ -1432,16 +1434,16 @@ extension FolioZeroRootView {
 
     var customComposePromptSheet: some View {
         let inspirationChips: [String] = [
-            "暗房黑刊 · 极简竖排",
-            "素棉日刊 · 大留白单页",
-            "日光画报 · 明朗清透",
-            "银盐宽幅 · 电影分镜",
+            fzL("stage.custom_compose.chip_noir"),
+            fzL("stage.custom_compose.chip_cotton"),
+            fzL("stage.custom_compose.chip_daylight"),
+            fzL("stage.custom_compose.chip_silver"),
         ]
         let hasCustomComposeDraft = !customComposePromptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(spacing: 0) {
             FolioSheetHeader(
-                title: "自由构图重排",
-                subtitle: "保留已钉主角 · 其余自动重排",
+                title: fzL("stage.custom_compose.title"),
+                subtitle: fzL("stage.custom_compose.sub"),
                 palette: palette,
                 onDismiss: {
                     if hasCustomComposeDraft {
@@ -1458,7 +1460,7 @@ extension FolioZeroRootView {
                         VStack(alignment: .trailing, spacing: 4) {
                             FolioIMESafeTextField(
                                 text: $customComposePromptDraft,
-                                placeholder: "写下想要的氛围（留空则自动重排）",
+                                placeholder: fzL("stage.custom_compose.placeholder"),
                                 isFocused: isCustomComposeFieldFocused,
                                 textColor: UIColor(palette.primaryText),
                                 placeholderColor: UIColor(palette.secondaryText),
@@ -1492,7 +1494,7 @@ extension FolioZeroRootView {
                         }
 
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("灵感方向")
+                            Text(fzL("stage.custom_compose.inspirations"))
                                 .font(FolioType.micro)
                                 .tracking(FolioType.microTracking)
                                 .foregroundStyle(palette.secondaryText)
@@ -1533,7 +1535,7 @@ extension FolioZeroRootView {
                         Button {
                             submitCustomComposePrompt()
                         } label: {
-                            Text(customComposePromptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "自动读图重新编排" : "按这个想法重排")
+                            Text(customComposePromptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fzL("stage.custom_compose.cta_auto") : fzL("stage.custom_compose.cta_prompt"))
                                 .font(FolioType.bodySemibold)
                                 .frame(maxWidth: .infinity, minHeight: 48)
                                 .background(palette.copperFill)
@@ -1565,16 +1567,16 @@ extension FolioZeroRootView {
         .background(palette.canvas.ignoresSafeArea())
         .interactiveDismissDisabled(hasCustomComposeDraft)
         .confirmationDialog(
-            "放弃这条构图想法？",
+            fzL("stage.custom_compose.discard_title"),
             isPresented: $showDiscardCustomComposeConfirm,
             titleVisibility: .visible
         ) {
-            Button("放弃并关闭", role: .destructive) {
+            Button(fzL("stage.custom_compose.discard_confirm"), role: .destructive) {
                 customComposePromptDraft = ""
                 customComposePromptError = nil
                 showCustomComposeSheet = false
             }
-            Button("继续输入", role: .cancel) {}
+            Button(fzL("stage.custom_compose.discard_keep"), role: .cancel) {}
         }
     }
 
@@ -1583,7 +1585,7 @@ extension FolioZeroRootView {
         if !trimmed.isEmpty {
             let errs = PrivacyFirewall.validateSensitiveText(trimmed, fieldLabel: "prompt", maxLength: 160)
             if !errs.isEmpty {
-                customComposePromptError = "想法限 160 字以内，且请勿输入手机号、邮箱、链接或经纬度"
+                customComposePromptError = fzL("stage.custom_compose.error_pii")
                 FolioHaptics.notifyError()
                 return
             }
@@ -1602,8 +1604,8 @@ extension FolioZeroRootView {
     var simplifiedLayoutStyleSheet: some View {
         VStack(spacing: 0) {
             FolioSheetHeader(
-                title: "换长图版式",
-                subtitle: "已固定的照片永远保留",
+                title: fzL("stage.long_layout.title"),
+                subtitle: fzL("stage.long_layout.sub"),
                 palette: palette,
                 onDismiss: { showLayoutStyleSheet = false }
             )
@@ -1650,7 +1652,7 @@ extension FolioZeroRootView {
                         VStack(alignment: .trailing, spacing: 4) {
                             FolioIMESafeTextField(
                                 text: $draftAnchor,
-                                placeholder: "标题（选填，留空按拍摄日期命名）",
+                                placeholder: fzL("stage.long_layout.anchor_placeholder"),
                                 isFocused: isLayoutAnchorFieldFocused,
                                 textColor: UIColor(palette.primaryText),
                                 placeholderColor: UIColor(palette.secondaryText),
@@ -1692,7 +1694,7 @@ extension FolioZeroRootView {
                         Button {
                             applyLayoutStyleSelection()
                         } label: {
-                            Text("应用版式")
+                            Text(fzL("stage.long_layout.apply"))
                                 .font(FolioType.bodySemibold)
                                 .frame(maxWidth: .infinity, minHeight: 48)
                                 .background(palette.copperFill)
@@ -1731,7 +1733,7 @@ extension FolioZeroRootView {
         let studio = DarkroomPalette(isDark: true)
         let message = isSavingExport
             ? exportProgressMessage
-            : (store.busyMessage ?? "正在挑出最清楚的几张…")
+            : (store.busyMessage ?? fzL("stage.busy.default"))
         let progressFrac = isSavingExport ? exportProgressFraction : nil
 
         return VStack {
@@ -1769,7 +1771,7 @@ extension FolioZeroRootView {
                     Spacer(minLength: 6)
 
                     if isSavingExport {
-                        Button("取消") {
+                        Button(fzL("common.cancel")) {
                             cancelOngoingExport(showToast: true)
                         }
                         .font(FolioType.labelSemibold)
@@ -1780,7 +1782,7 @@ extension FolioZeroRootView {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("busy_overlay_cancel_export_button")
                     } else if store.isBusy {
-                        Button("取消") {
+                        Button(fzL("common.cancel")) {
                             cancelAllOngoingImports()
                         }
                         .font(FolioType.labelSemibold)

@@ -67,12 +67,12 @@ public enum ExportArtifactKind: String, Sendable, Equatable, Hashable {
 
     public var unitLabel: String {
         switch self {
-        case .carouselSplitPages: return "页画刊"
-        case .spreadMergedPlates: return "张整图"
-        case .singlePlate: return "张高清画报"
-        case .momentsGridTiles: return "张九宫格"
-        case .longFormPoster: return "张高清长图"
-        case .desktopMockupImage: return "张桌面样机图"
+        case .carouselSplitPages: return fzL("export.unit.zine_page")
+        case .spreadMergedPlates: return fzL("export.unit.spread")
+        case .singlePlate: return fzL("export.unit.poster_hd")
+        case .momentsGridTiles: return fzL("export.unit.grid")
+        case .longFormPoster: return fzL("export.unit.strip_hd")
+        case .desktopMockupImage: return fzL("export.unit.mockup")
         }
     }
 }
@@ -287,12 +287,12 @@ public enum OutboundTransmissionState: Sendable, Equatable {
 
     public var statusTitle: String {
         switch self {
-        case .localPreflight: return "本机运行 · 尚未联网"
-        case .blocked: return "已拦下发送"
-        case .healthCheckUnreachable: return "未连通服务（尚未发送摘要）"
-        case .sending: return "正在发送文字信息…"
-        case .unconfirmedTimeout: return "未收到响应"
-        case .serverConfirmed: return "服务已响应"
+        case .localPreflight: return fzL("outbound.local_preflight")
+        case .blocked: return fzL("outbound.blocked")
+        case .healthCheckUnreachable: return fzL("outbound.unreachable")
+        case .sending: return fzL("outbound.sending")
+        case .unconfirmedTimeout: return fzL("outbound.timeout")
+        case .serverConfirmed: return fzL("outbound.confirmed")
         }
     }
 }
@@ -730,7 +730,7 @@ extension SurfaceStore {
                 paperThemeHash: binding.paperThemeHash,
                 outputIdentity: binding.outputIdentity,
                 artifactKind: binding.artifactKind,
-                unitLabel: "条翻书短片",
+                unitLabel: fzL("export.unit.reel"),
                 fileURLs: [fileURL],
                 savedCount: 1,
                 savedAt: now
@@ -942,7 +942,7 @@ extension SurfaceStore {
                 paperThemeHash: binding.paperThemeHash,
                 outputIdentity: binding.outputIdentity,
                 artifactKind: .desktopMockupImage,
-                unitLabel: "张桌面样机图",
+                unitLabel: fzL("export.unit.mockup"),
                 fileURLs: [fileURL],
                 savedCount: 1,
                 savedAt: now

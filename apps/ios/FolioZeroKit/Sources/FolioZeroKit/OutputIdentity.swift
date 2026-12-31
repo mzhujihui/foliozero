@@ -707,7 +707,7 @@ public enum FolioWallCoverRenderer {
 
         // Bottom subtle mode caption
         drawText(
-            "九宫格 · \(cells.count) 张",
+            fzL("grid.identity_label", cells.count),
             in: ctx,
             rect: CGRect(x: pad, y: h - pad - 18, width: contentW, height: 18),
             fontSize: 11,
@@ -746,7 +746,7 @@ public enum FolioWallCoverRenderer {
                 frame: heroItem,
                 title: resolvedCoverTitle(from: snapshot),
                 subtitle: nil,
-                issueLabel: "\(snapshot.eligibleFrames.count) 张精选"
+                issueLabel: fzL("social.count_curated", snapshot.eligibleFrames.count)
             ))
             let rest = Array(snapshot.eligibleFrames.dropFirst().prefix(2)).enumerated().map { idx, f in
                 DarkroomRenderer.PrintFrameItem(
@@ -1072,7 +1072,7 @@ public enum FolioWallCoverRenderer {
         if let anchor = snapshot.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty {
             return anchor
         }
-        return snapshot.title.isEmpty ? "这组照片" : snapshot.title
+        return snapshot.title.isEmpty ? fzL("store.default.issue_title") : snapshot.title
     }
 
     private static func cgColor(fromHex hex: String) -> CGColor {
@@ -1109,9 +1109,9 @@ extension FolioSnapshot {
             let cal = Calendar.current
             let m = cal.component(.month, from: firstDate)
             let d = cal.component(.day, from: firstDate)
-            return "\(m)月\(d)日"
+            return FolioL10n.monthDay(month: m, day: d)
         }
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (trimmed.isEmpty || trimmed == "这组照片") ? "未命名卷" : trimmed
+        return (trimmed.isEmpty || trimmed == "这组照片" || trimmed == "Untitled Issue") ? fzL("store.default.unnamed_roll") : trimmed
     }
 }

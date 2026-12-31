@@ -6,7 +6,7 @@ public enum BuiltInFixtures {
     public static let tripId = "kyoto_citywalk_01"
     public static let surfaceId = "surf_kyoto_citywalk_01"
     public static let threadId = "thread_kyoto_citywalk_01"
-    public static let defaultDemoTitle = "京都 · 清晨到雨夜"
+    public static var defaultDemoTitle: String { fzL("fixture.demo_title") }
 
     /// Three high-contrast curated showcase collections reusing the bundled 12 real 35mm assets (0 byte bundle increase).
     public enum DemoShowcaseKind: String, CaseIterable, Identifiable, Sendable {
@@ -18,25 +18,25 @@ public enum BuiltInFixtures {
 
         public var shortChipTitle: String {
             switch self {
-            case .concreteAndSun: return "清水与斜阳"
-            case .rainyNightCinema: return "雨夜与电车"
-            case .kyotoFullWalk: return "京都漫游"
+            case .concreteAndSun: return fzL("fixture.showcase.concrete.title")
+            case .rainyNightCinema: return fzL("fixture.showcase.rain.chip")
+            case .kyotoFullWalk: return fzL("fixture.showcase.kyoto.title")
             }
         }
 
         public var fullTitle: String {
             switch self {
-            case .concreteAndSun: return "清水与斜阳"
-            case .rainyNightCinema: return "雨夜与电车"
+            case .concreteAndSun: return fzL("fixture.showcase.concrete.title")
+            case .rainyNightCinema: return fzL("fixture.showcase.rain.title")
             case .kyotoFullWalk: return BuiltInFixtures.defaultDemoTitle
             }
         }
 
         public var gallerySubtitle: String {
             switch self {
-            case .concreteAndSun: return "3 张合一张 · 午后光影小展板"
-            case .rainyNightCinema: return "4 张电影帧 · 雨夜和电车"
-            case .kyotoFullWalk: return "9 张散步记 · 从清晨到雨夜"
+            case .concreteAndSun: return fzL("fixture.showcase.concrete.sub")
+            case .rainyNightCinema: return fzL("fixture.showcase.rain.sub")
+            case .kyotoFullWalk: return fzL("fixture.showcase.kyoto.sub")
             }
         }
 
@@ -658,21 +658,21 @@ public enum BuiltInFixtures {
 
         public var title: String {
             switch self {
-            case .hostChromeHijack: return "拦截越权接管界面"
-            case .unknownComponent: return "拦截未知版面组件"
-            case .seqGapAttack: return "拦截乱序跳号更新"
-            case .overwriteLockedCover: return "拦截替换已钉住封面"
-            case .privacyBase64AndGpsLeak: return "拦截夹带原图与位置"
+            case .hostChromeHijack: return fzL("fixture.chaos.chrome.title")
+            case .unknownComponent: return fzL("fixture.chaos.component.title")
+            case .seqGapAttack: return fzL("fixture.chaos.seq.title")
+            case .overwriteLockedCover: return fzL("fixture.chaos.locked.title")
+            case .privacyBase64AndGpsLeak: return fzL("fixture.chaos.privacy.title")
             }
         }
 
         public var subtitle: String {
             switch self {
-            case .hostChromeHijack: return "尝试篡改调色或隐私面板时自动拦下"
-            case .unknownComponent: return "尝试插入未允许的网页或未知组件时拦下"
-            case .seqGapAttack: return "检测到更新顺序缺失时中止并保持原样"
-            case .overwriteLockedCover: return "重排试图替换你钉住的封面和调色时拦下"
-            case .privacyBase64AndGpsLeak: return "尝试夹带原图数据或经纬度时在手机端拦下"
+            case .hostChromeHijack: return fzL("fixture.chaos.chrome.desc")
+            case .unknownComponent: return fzL("fixture.chaos.component.desc")
+            case .seqGapAttack: return fzL("fixture.chaos.seq.desc")
+            case .overwriteLockedCover: return fzL("fixture.chaos.locked.desc")
+            case .privacyBase64AndGpsLeak: return fzL("fixture.chaos.privacy.desc")
             }
         }
 
@@ -831,69 +831,71 @@ public struct FolioHonestFirstLaunchSample: Identifiable, Sendable, Equatable {
     public let customTitle: String
 
     /// Unified photo count rule surfaced before entering the system photo picker.
-    public static let photoCountRuleHint: String = "1–2 张单页画报 · 3 张起多页画刊"
-    public static let photoCountRuleFootnote: String = "以可用清晰照片为准 · 原图不出手机"
+    public static var photoCountRuleHint: String { fzL("fixture.rule_hint") }
+    public static var photoCountRuleFootnote: String { fzL("fixture.rule_footnote") }
 
     /// The 4 proprietary FolioZero editions shown on the First-Launch Bookshelf:
     /// 1) 素棉日刊  2) 日光画报  3) 暗房黑刊  4) 银盐宽幅
-    public static let flagshipSamples: [FolioHonestFirstLaunchSample] = [
-        FolioHonestFirstLaunchSample(
-            id: "honest_warm_cotton",
-            stylePack: .warmCotton,
-            title: "午后杉木",
-            styleTag: "素棉日刊",
-            subtitle: "暖棉纸肌理 · 呼吸留白 · 清透日间影调",
-            demoKind: .kyotoFullWalk,
-            sampleFrameTokens: [
-                BuiltInFixtures.heroToken,
-                BuiltInFixtures.coffeeToken,
-                BuiltInFixtures.matchaToken,
-            ],
-            customTitle: "午后杉木"
-        ),
-        FolioHonestFirstLaunchSample(
-            id: "honest_daylight_press",
-            stylePack: .daylightPress,
-            title: "白川日光",
-            styleTag: "日光画报",
-            subtitle: "白瓷画报纸 · 自然清透 · 现代衬线大标",
-            demoKind: .kyotoFullWalk,
-            sampleFrameTokens: [
-                BuiltInFixtures.portraitToken,
-                BuiltInFixtures.matchaToken,
-                BuiltInFixtures.coffeeToken,
-            ],
-            customTitle: "白川日光"
-        ),
-        FolioHonestFirstLaunchSample(
-            id: "honest_darkroom_noir",
-            stylePack: .darkroomNoir,
-            title: "清水与斜阳",
-            styleTag: "暗房黑刊",
-            subtitle: "深炭雾面纸 · 暖铜编目 · 柔和暖调肤色",
-            demoKind: .concreteAndSun,
-            sampleFrameTokens: [
-                BuiltInFixtures.archToken,
-                BuiltInFixtures.coffeeToken,
-                BuiltInFixtures.bambooToken,
-            ],
-            customTitle: "清水与斜阳"
-        ),
-        FolioHonestFirstLaunchSample(
-            id: "honest_silver_scope",
-            stylePack: .silverScope,
-            title: "雨夜电车",
-            styleTag: "银盐宽幅",
-            subtitle: "2.35:1 宽银幕 · 电影字幕 · 银盐夜色",
-            demoKind: .rainyNightCinema,
-            sampleFrameTokens: [
-                BuiltInFixtures.nightToken,
-                BuiltInFixtures.tramToken,
-                BuiltInFixtures.rainWindowToken,
-            ],
-            customTitle: "雨夜电车"
-        ),
-    ]
+    public static var flagshipSamples: [FolioHonestFirstLaunchSample] {
+        [
+            FolioHonestFirstLaunchSample(
+                id: "honest_warm_cotton",
+                stylePack: .warmCotton,
+                title: fzL("fixture.sample.cedar.title"),
+                styleTag: FolioStylePack.warmCotton.displayName,
+                subtitle: fzL("fixture.sample.cedar.sub"),
+                demoKind: .kyotoFullWalk,
+                sampleFrameTokens: [
+                    BuiltInFixtures.heroToken,
+                    BuiltInFixtures.coffeeToken,
+                    BuiltInFixtures.matchaToken,
+                ],
+                customTitle: fzL("fixture.sample.cedar.title")
+            ),
+            FolioHonestFirstLaunchSample(
+                id: "honest_daylight_press",
+                stylePack: .daylightPress,
+                title: fzL("fixture.sample.shirakawa.title"),
+                styleTag: FolioStylePack.daylightPress.displayName,
+                subtitle: fzL("fixture.sample.shirakawa.sub"),
+                demoKind: .kyotoFullWalk,
+                sampleFrameTokens: [
+                    BuiltInFixtures.portraitToken,
+                    BuiltInFixtures.matchaToken,
+                    BuiltInFixtures.coffeeToken,
+                ],
+                customTitle: fzL("fixture.sample.shirakawa.title")
+            ),
+            FolioHonestFirstLaunchSample(
+                id: "honest_darkroom_noir",
+                stylePack: .darkroomNoir,
+                title: fzL("fixture.sample.concrete.title"),
+                styleTag: FolioStylePack.darkroomNoir.displayName,
+                subtitle: fzL("fixture.sample.concrete.sub"),
+                demoKind: .concreteAndSun,
+                sampleFrameTokens: [
+                    BuiltInFixtures.archToken,
+                    BuiltInFixtures.coffeeToken,
+                    BuiltInFixtures.bambooToken,
+                ],
+                customTitle: fzL("fixture.sample.concrete.title")
+            ),
+            FolioHonestFirstLaunchSample(
+                id: "honest_silver_scope",
+                stylePack: .silverScope,
+                title: fzL("fixture.sample.tram.title"),
+                styleTag: FolioStylePack.silverScope.displayName,
+                subtitle: fzL("fixture.sample.tram.sub"),
+                demoKind: .rainyNightCinema,
+                sampleFrameTokens: [
+                    BuiltInFixtures.nightToken,
+                    BuiltInFixtures.tramToken,
+                    BuiltInFixtures.rainWindowToken,
+                ],
+                customTitle: fzL("fixture.sample.tram.title")
+            ),
+        ]
+    }
 
     /// Single source of truth ensuring the gallery card CTA and sample detail sheet CTA
     /// ALWAYS pass the exact same `FolioStylePack` into the photo picker flow.

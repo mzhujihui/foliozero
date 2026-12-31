@@ -59,7 +59,7 @@ public enum IssueCounterError: LocalizedError, Sendable, Equatable {
     public var errorDescription: String? {
         switch self {
         case .persistenceFailed(let reason):
-            return "刊号计数器写入失败，已中止发号以避免刊号重复：\(reason)"
+            return fzL("store.archive.counter_failed", reason)
         }
     }
 }
@@ -108,7 +108,7 @@ public enum ProjectArchiveStore {
                 let state = try JSONDecoder().decode(IssueCounterState.self, from: data)
                 currentNext = max(1, state.nextIssueNumber)
             } catch {
-                throw IssueCounterError.persistenceFailed("无法读取现有刊号文件（\(error.localizedDescription)）")
+                throw IssueCounterError.persistenceFailed(fzL("store.archive.counter_read_failed", error.localizedDescription))
             }
         } else {
             currentNext = 1
@@ -729,7 +729,7 @@ extension SurfaceStore {
                     isViewingEmptyLanding = true
                     isViewingGalleryWall = true
                     isReadOnlyDemoSession = false
-                    snapshot = FolioSnapshot(tripId: "empty_landing", title: "选照片开始")
+                    snapshot = FolioSnapshot(tripId: "empty_landing", title: fzL("store.default.empty_title"))
                     lastAuditReport = Self.buildAuditReport(for: snapshot)
                     return
                 }
@@ -767,8 +767,8 @@ extension SurfaceStore {
                     case .corrupted(let fileURL, let detail):
                         // CRITICAL: Preserve corrupt file untouched on disk; never overwrite with demo!
                         corruptedArchiveURL = fileURL
-                        corruptedArchiveError = "上次的作品存档读取失败（\(detail)），原文件已原样保留，可点重试或新建一组照片。"
-                        snapshot = FolioSnapshot(tripId: candidateId, title: "未恢复的草稿")
+                        corruptedArchiveError = fzL("store.archive.load_failed", detail)
+                        snapshot = FolioSnapshot(tripId: candidateId, title: fzL("store.default.unrecovered_draft"))
                         isViewingEmptyLanding = false
                         isReadOnlyDemoSession = false
                         lastAuditReport = Self.buildAuditReport(for: snapshot)
@@ -783,13 +783,13 @@ extension SurfaceStore {
                 isViewingEmptyLanding = true
                 isViewingGalleryWall = true
                 isReadOnlyDemoSession = false
-                snapshot = FolioSnapshot(tripId: "empty_landing", title: "选照片开始")
+                snapshot = FolioSnapshot(tripId: "empty_landing", title: fzL("store.default.empty_title"))
                 lastAuditReport = Self.buildAuditReport(for: snapshot)
                 return
             } catch {
                 corruptedArchiveURL = projectsIndexURL
-                corruptedArchiveError = "作品列表文件暂时无法读取，原文件已保留，未覆盖任何数据。"
-                snapshot = FolioSnapshot(tripId: "corrupted_index", title: "未恢复的作品")
+                corruptedArchiveError = fzL("store.archive.index_failed")
+                snapshot = FolioSnapshot(tripId: "corrupted_index", title: fzL("store.default.unrecovered_issue"))
                 isViewingEmptyLanding = false
                 isReadOnlyDemoSession = false
                 lastAuditReport = Self.buildAuditReport(for: snapshot)
@@ -815,7 +815,7 @@ extension SurfaceStore {
                     isReadOnlyDemoSession = false
                     snapshot = FolioSnapshot(
                         tripId: "empty_landing",
-                        title: "选照片开始",
+                        title: fzL("store.default.empty_title"),
                         themePreference: legacy.themePreference,
                         serverBaseURL: legacy.serverBaseURL
                     )
@@ -854,8 +854,8 @@ extension SurfaceStore {
             case .corrupted(let fileURL, let detail):
                 // CRITICAL: NEVER overwrite a corrupted user file or substitute Kyoto demo!
                 corruptedArchiveURL = fileURL
-                corruptedArchiveError = "作品存档已损坏（\(detail)），原文件已原样保留，未用示例覆盖。"
-                snapshot = FolioSnapshot(tripId: "corrupted_draft", title: "无法读取的作品")
+                corruptedArchiveError = fzL("store.archive.corrupted", detail)
+                snapshot = FolioSnapshot(tripId: "corrupted_draft", title: fzL("store.default.unreadable_issue"))
                 isViewingEmptyLanding = false
                 isReadOnlyDemoSession = false
                 lastAuditReport = Self.buildAuditReport(for: snapshot)
@@ -871,7 +871,7 @@ extension SurfaceStore {
             isViewingEmptyLanding = true
             isViewingGalleryWall = true
             isReadOnlyDemoSession = false
-            snapshot = FolioSnapshot(tripId: "empty_landing", title: "选照片开始")
+            snapshot = FolioSnapshot(tripId: "empty_landing", title: fzL("store.default.empty_title"))
             lastAuditReport = Self.buildAuditReport(for: snapshot)
             return
         }
@@ -879,7 +879,7 @@ extension SurfaceStore {
         if autoLoadBuiltInIfEmpty {
             loadSeededBuiltInDemo(readOnly: false, persistToLegacyPath: true)
         } else {
-            snapshot = FolioSnapshot(tripId: "empty_draft", title: "这组照片")
+            snapshot = FolioSnapshot(tripId: "empty_draft", title: fzL("store.default.issue_title"))
             lastAuditReport = Self.buildAuditReport(for: snapshot)
         }
     }
@@ -963,13 +963,13 @@ extension SurfaceStore {
             isViewingEmptyLanding = false
             isReadOnlyDemoSession = false
             refreshAuditReport()
-            statusBanner = "已恢复作品草稿"
+            statusBanner = fzL("store.banner.draft_restored")
             return true
         case .corrupted(_, let detail):
-            corruptedArchiveError = "重试仍无法读取（\(detail)），原文件继续保留。"
+            corruptedArchiveError = fzL("store.archive.retry_failed", detail)
             return false
         case .notFound:
-            corruptedArchiveError = "原存档文件已不存在"
+            corruptedArchiveError = fzL("store.archive.not_found")
             return false
         }
     }
@@ -1287,11 +1287,11 @@ extension SurfaceStore {
                 return detected.kind.shortLabel
             }
             if isVerifiedNightCollection {
-                return "夜色留影"
+                return fzL("store.wall.night")
             }
             let goldenCount = eligible.filter { $0.sceneCategory == .goldenHour }.count
             if goldenCount >= 2 && goldenCount * 2 >= max(1, eligible.count) {
-                return "暮色光影"
+                return fzL("store.wall.dusk")
             }
             let chapters = RealPhotoArtboardEngine.buildNarrativeChapters(
                 frames: eligible,
@@ -1304,22 +1304,22 @@ extension SurfaceStore {
                     if !acc.contains(item) { acc.append(item) }
                 }
                 if unique.count >= 2 {
-                    return "\(unique[0])与\(unique[1])"
+                    return fzL("store.wall.pair", unique[0], unique[1])
                 }
             }
             if let primaryTopic = chapters.first?.sceneDomain.conciseDeckTitle {
                 return primaryTopic
             }
-            return "日常画刊"
+            return fzL("store.wall.daily")
         }()
 
         if let firstDate = reliableDates.min() {
             let m = cal.component(.month, from: firstDate)
             let d = cal.component(.day, from: firstDate)
-            return "\(m)月\(d)日 · \(subjectTag)"
+            return fzL("time.date_period", FolioL10n.monthDay(month: m, day: d), subjectTag)
         }
         let trimmed = snap.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty && trimmed != "午后杉木与斜阳" && trimmed != "这组照片" {
+        if !trimmed.isEmpty && trimmed != "午后杉木与斜阳" && trimmed != "这组照片" && trimmed != "Untitled Issue" {
             return trimmed
         }
         return subjectTag
@@ -1441,7 +1441,7 @@ extension SurfaceStore {
             return true
         case .corrupted(let fileURL, let detail):
             corruptedArchiveURL = fileURL
-            corruptedArchiveError = "该作品存档无法读取（\(detail)），原文件已保留。"
+            corruptedArchiveError = fzL("store.archive.switch_failed", detail)
             return false
         case .notFound:
             return false
@@ -1467,7 +1467,7 @@ extension SurfaceStore {
                 isViewingEmptyLanding = true
                 snapshot = FolioSnapshot(
                     tripId: "empty_landing",
-                    title: "选照片开始",
+                    title: fzL("store.default.empty_title"),
                     themePreference: snapshot.themePreference,
                     serverBaseURL: snapshot.serverBaseURL
                 )
@@ -1618,7 +1618,7 @@ extension SurfaceStore {
         let highestIssue = projectSummaries.compactMap(\.issueNumber).max() ?? 0
         let nextIssue = (try? allocateNextIssueNumber()) ?? (highestIssue + 1)
         let baseDisplayTitle = displayTitleForProjectSummary(sourceSnap)
-        let copyTitle = baseDisplayTitle.hasSuffix("副本") ? baseDisplayTitle : String("\(baseDisplayTitle) 副本".prefix(32))
+        let copyTitle = (baseDisplayTitle.hasSuffix("副本") || baseDisplayTitle.hasSuffix("Copy")) ? baseDisplayTitle : String(fzL("common.copy_suffix", baseDisplayTitle).prefix(32))
 
         var copiedSnap = sourceSnap
         copiedSnap.tripId = newId
@@ -2051,7 +2051,7 @@ extension SurfaceStore {
             isReadOnlyDemoSession = false
             snapshot = FolioSnapshot(
                 tripId: "empty_landing",
-                title: "选照片开始",
+                title: fzL("store.default.empty_title"),
                 themePreference: snapshot.themePreference,
                 serverBaseURL: snapshot.serverBaseURL
             )
@@ -2087,7 +2087,7 @@ extension SurfaceStore {
                 isReadOnlyDemoSession = false
                 snapshot = FolioSnapshot(
                     tripId: "empty_landing",
-                    title: "选照片开始",
+                    title: fzL("store.default.empty_title"),
                     themePreference: snapshot.themePreference,
                     serverBaseURL: snapshot.serverBaseURL
                 )
@@ -2116,7 +2116,7 @@ extension SurfaceStore {
             isViewingEmptyLanding = true
             isViewingGalleryWall = true
             isReadOnlyDemoSession = false
-            snapshot = FolioSnapshot(tripId: "empty_landing", title: "选照片开始", themePreference: snapshot.themePreference)
+            snapshot = FolioSnapshot(tripId: "empty_landing", title: fzL("store.default.empty_title"), themePreference: snapshot.themePreference)
             refreshAuditReport()
         } else if let latest = projectSummaries.first {
             _ = switchToProject(projectId: latest.projectId)
@@ -2140,7 +2140,7 @@ extension SurfaceStore {
     @discardableResult
     public func setAdaptiveArchetype(_ archetype: AdaptivePresentationArchetype) -> CollectionStyleDNA {
         if snapshot.curatedArtboardDeck != nil {
-            pushUndoSnapshot(kind: .relayout, label: "撤回切换多页版式")
+            pushUndoSnapshot(kind: .relayout, label: fzL("undo.deck_layout"))
             snapshot.curatedArtboardDeck = nil
         }
         snapshot.preferredAdaptiveArchetype = archetype
@@ -2176,7 +2176,7 @@ extension SurfaceStore {
     public func clearSavedStylePreferences() {
         savedSceneStylePreferences.removeAll()
         try? FileManager.default.removeItem(at: stylePreferencesURL)
-        statusBanner = "已清空常用风格记忆"
+        statusBanner = fzL("store.banner.styles_cleared")
     }
 
     static func dominantSceneCategory(in frames: [SemanticFrame]) -> SceneCategory? {
@@ -2264,7 +2264,7 @@ extension SurfaceStore {
         previousFavoriteFilmSettingForUndo = existing
         savedFavoriteFilmSetting = nil
         ProjectArchiveStore.clearFavoriteFilmSetting(in: baseDirectory)
-        statusBanner = "已清除常用胶片"
+        statusBanner = fzL("dial.fav_film.cleared")
     }
 
     /// Reverts the most recent favorite-film overwrite or clear without touching the project's edit undo stack.
@@ -2274,7 +2274,7 @@ extension SurfaceStore {
         previousFavoriteFilmSettingForUndo = nil
         savedFavoriteFilmSetting = previous
         ProjectArchiveStore.saveFavoriteFilmSetting(previous, to: baseDirectory)
-        statusBanner = "已恢复常用胶片 · \(previous.shortSummary)"
+        statusBanner = fzL("store.banner.fav_restored", previous.shortSummary)
         return true
     }
 
@@ -2298,8 +2298,8 @@ extension SurfaceStore {
         } ?? false
         saveFavoriteFilmSetting(next)
         statusBanner = hadDifferentExisting
-            ? "已更新常用胶片 · \(next.shortSummary)"
-            : "已记住常用胶片 · \(next.shortSummary)"
+            ? fzL("store.banner.fav_updated", next.shortSummary)
+            : fzL("store.banner.fav_saved", next.shortSummary)
         return next
     }
 
@@ -2322,7 +2322,7 @@ extension SurfaceStore {
         {
             return false
         }
-        pushUndoSnapshot(kind: .groupGrade, label: "撤回套用常用胶片")
+        pushUndoSnapshot(kind: .groupGrade, label: fzL("undo.fav_film"))
         draft.filmLUTOverride = targetLUT
         draft.filmIntensityScale = targetScale
         snapshot.artboardDraft = draft
@@ -2331,7 +2331,7 @@ extension SurfaceStore {
         invalidateTransientExportState()
         clearSavedExportRecord()
         persistToDisk()
-        statusBanner = "已套用常用 · \(favorite.shortSummary)"
+        statusBanner = fzL("dial.fav_film.applied", favorite.shortSummary)
         return true
     }
 

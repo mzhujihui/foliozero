@@ -10,9 +10,9 @@ public enum FolioThemePreference: String, Codable, Sendable, CaseIterable {
 
     public var label: String {
         switch self {
-        case .dark: return "深色"
-        case .light: return "浅色"
-        case .system: return "跟随系统"
+        case .dark: return fzL("common.theme.dark")
+        case .light: return fzL("common.theme.light")
+        case .system: return fzL("common.theme.system")
         }
     }
 }
@@ -32,17 +32,17 @@ public enum UndoActionKind: String, Sendable, Equatable {
 
     public var undoTitle: String {
         switch self {
-        case .relayout: return "撤销重排"
-        case .framing: return "撤销构图"
-        case .lock: return "撤销固定"
-        case .cull: return "撤销收起"
-        case .restore: return "撤销找回"
-        case .swap: return "撤销换图"
-        case .reorder: return "撤销换位"
-        case .groupGrade: return "撤销整组效果"
-        case .singleGrade: return "撤销调色"
-        case .importBatch: return "撤销导入"
-        case .reset: return "撤销恢复示例"
+        case .relayout: return fzL("undo.relayout")
+        case .framing: return fzL("undo.framing")
+        case .lock: return fzL("undo.lock")
+        case .cull: return fzL("undo.cull")
+        case .restore: return fzL("undo.restore")
+        case .swap: return fzL("undo.swap")
+        case .reorder: return fzL("undo.reorder")
+        case .groupGrade: return fzL("undo.group_grade")
+        case .singleGrade: return fzL("undo.single_grade")
+        case .importBatch: return fzL("undo.import")
+        case .reset: return fzL("undo.reset")
         }
     }
 }
@@ -288,7 +288,7 @@ public final class SurfaceStore: ObservableObject {
     }
 
     public func setFrameLocked(assetToken: String, locked: Bool, isCover: Bool = false) {
-        pushUndoSnapshot(kind: .lock, label: locked ? "撤销固定" : "撤销取消固定")
+        pushUndoSnapshot(kind: .lock, label: locked ? fzL("undo.lock") : fzL("undo.unlock"))
         var updated = snapshot
         guard let idx = updated.frames.firstIndex(where: { $0.assetToken == assetToken }) else { return }
         updated.frames[idx].locked = locked
@@ -362,7 +362,7 @@ public final class SurfaceStore: ObservableObject {
         }
 
         if recordUndo {
-            pushUndoSnapshot(kind: .singleGrade, label: "撤销调色")
+            pushUndoSnapshot(kind: .singleGrade, label: fzL("undo.single_grade"))
         }
         var updated = snapshot
         updated.frames[idx].manualGrade = normalizedGrade
@@ -403,7 +403,7 @@ public final class SurfaceStore: ObservableObject {
         let activeTokens = Set(activeFrames.map(\.assetToken))
         let refToken = (snapshot.coverAssetToken.flatMap { activeTokens.contains($0) ? $0 : nil }) ?? activeFrames[0].assetToken
 
-        pushUndoSnapshot(kind: .groupGrade, label: "撤销整组效果")
+        pushUndoSnapshot(kind: .groupGrade, label: fzL("undo.group_grade"))
         gradeUndoStack.removeAll()
 
         var working = snapshot
@@ -441,7 +441,7 @@ public final class SurfaceStore: ObservableObject {
             invalidateSessionConsent()
             refreshAuditReport()
             persistToDisk()
-            statusBanner = "已恢复原本的色彩"
+            statusBanner = fzL("store.banner.restored_orig")
             return clearedCount
         }
 
@@ -496,9 +496,9 @@ public final class SurfaceStore: ObservableObject {
         persistToDisk()
 
         if skinProtectedCount > 0 {
-            statusBanner = "整组 \(appliedCount) 张换成了「\(preset.displayName)」· 肤色柔和保护"
+            statusBanner = fzL("store.banner.group_preset_skin", appliedCount, preset.displayName)
         } else {
-            statusBanner = "整组 \(appliedCount) 张换成了「\(preset.displayName)」"
+            statusBanner = fzL("store.banner.group_preset", appliedCount, preset.displayName)
         }
         return appliedCount
     }
@@ -516,7 +516,7 @@ public final class SurfaceStore: ObservableObject {
         invalidateSessionConsent()
         refreshAuditReport()
         persistToDisk()
-        statusBanner = "已\(entry.label)"
+        statusBanner = fzL("store.banner.undone", entry.label)
         return true
     }
 
@@ -633,7 +633,7 @@ public final class SurfaceStore: ObservableObject {
                 )
             )
         } catch {
-            statusBanner = "整组调色计算失败，原照片未改动"
+            statusBanner = fzL("store.banner.group_calc_failed")
             return 0
         }
 
@@ -677,7 +677,7 @@ public final class SurfaceStore: ObservableObject {
             working.dataModel = working.dataModel.setting(value: encoded, atPointer: "/gradeStrategy")
         }
 
-        pushUndoSnapshot(kind: .groupGrade, label: "撤销整组调色")
+        pushUndoSnapshot(kind: .groupGrade, label: fzL("undo.group_color"))
         working.projectRevision &+= 1
         snapshot = working
         mutationGeneration += 1
@@ -734,12 +734,13 @@ public final class SurfaceStore: ObservableObject {
             $0.reasonCode == .autoExcludedNightScene && !(frameMap[$0.assetToken]?.isCulled ?? true)
         }.count
         var protectedParts: [String] = []
-        if portraitCount > 0 { protectedParts.append("\(portraitCount) 张人像保持原样") }
-        if nightCount > 0 { protectedParts.append("\(nightCount) 张夜景保持原样") }
+        if portraitCount > 0 { protectedParts.append(fzL("store.banner.protected_portraits", portraitCount)) }
+        if nightCount > 0 { protectedParts.append(fzL("store.banner.protected_nights", nightCount)) }
         if protectedParts.isEmpty {
-            return "已统一 \(plan.targets.count) 张照片的颜色"
+            return fzL("store.banner.synced_simple", plan.targets.count)
         }
-        return "已统一 \(plan.targets.count) 张照片颜色，\(protectedParts.joined(separator: "，"))"
+        let sep = FolioL10n.isEnglish ? ", " : "，"
+        return fzL("store.banner.synced_protected", plan.targets.count, protectedParts.joined(separator: sep))
     }
 
     @discardableResult
@@ -763,7 +764,7 @@ public final class SurfaceStore: ObservableObject {
         invalidateSessionConsent()
         refreshAuditReport()
         persistToDisk()
-        statusBanner = "已撤回整组调色，这一张还留着"
+        statusBanner = fzL("store.banner.group_undone")
         return true
     }
 
@@ -774,22 +775,23 @@ public final class SurfaceStore: ObservableObject {
 
     // MARK: - Unselected Pool ("备选照片"), In-Place Swap & Dual-Format Ordering
 
-    public func cullFrame(assetToken: String, reason: String = "先收起") {
+    public func cullFrame(assetToken: String, reason: String? = nil) {
+        let resolvedReason = reason ?? fzL("cull.hide_for_now")
         guard snapshot.lockedAssets[assetToken]?.locked != true,
               snapshot.frames.first(where: { $0.assetToken == assetToken })?.locked != true
         else {
             _ = triggerRollback(
                 errors: ["LOCKED_FRAME_OVERWRITE_FORBIDDEN:\(assetToken)"],
-                title: "这张已固定，先取消固定才可收起"
+                title: fzL("style_strip.locked_hint")
             )
             return
         }
-        pushUndoSnapshot(kind: .cull, label: "撤销收起")
+        pushUndoSnapshot(kind: .cull, label: fzL("undo.cull"))
         guard let idx = snapshot.frames.firstIndex(where: { $0.assetToken == assetToken }) else { return }
         snapshot.frames[idx].isCulled = true
-        snapshot.frames[idx].cullReason = reason
+        snapshot.frames[idx].cullReason = resolvedReason
         var meta = snapshot.frameLocalMetadata[assetToken] ?? FrameLocalMetadata()
-        meta.cullReasonTag = reason
+        meta.cullReasonTag = resolvedReason
         snapshot.frameLocalMetadata[assetToken] = meta
         if snapshot.userLockedCoverToken == assetToken {
             snapshot.userLockedCoverToken = nil
@@ -804,17 +806,17 @@ public final class SurfaceStore: ObservableObject {
         invalidateSessionConsent()
         rebuildEditorialSurfaceFromFrames(narrativeStyle: snapshot.narrativeStyle)
         persistToDisk()
-        statusBanner = "先收起来啦，原图还稳稳在相册里"
+        statusBanner = fzL("store.banner.hidden_safe")
     }
 
     @discardableResult
     public func restoreCulledFrame(assetToken: String) -> Bool {
         guard let idx = snapshot.frames.firstIndex(where: { $0.assetToken == assetToken }) else { return false }
         guard assetStore.hasAsset(for: assetToken) else {
-            statusBanner = "这张照片缺少本机文件，请重新选择原片"
+            statusBanner = fzL("store.banner.missing_local")
             return false
         }
-        pushUndoSnapshot(kind: .restore, label: "撤销找回")
+        pushUndoSnapshot(kind: .restore, label: fzL("undo.restore"))
         snapshot.frames[idx].isCulled = false
         snapshot.frames[idx].cullReason = nil
         if var meta = snapshot.frameLocalMetadata[assetToken] {
@@ -838,7 +840,7 @@ public final class SurfaceStore: ObservableObject {
         invalidateSessionConsent()
         rebuildEditorialSurfaceFromFrames(narrativeStyle: snapshot.narrativeStyle)
         persistToDisk()
-        statusBanner = "这张又放回来啦"
+        statusBanner = fzL("store.banner.restored_photo")
         return true
     }
 
@@ -852,7 +854,7 @@ public final class SurfaceStore: ObservableObject {
         else {
             return false
         }
-        pushUndoSnapshot(kind: .swap, label: "撤销换图")
+        pushUndoSnapshot(kind: .swap, label: fzL("undo.swap"))
         var working = snapshot
         let wasCover = (working.coverAssetToken == oldToken) || (working.userLockedCoverToken == oldToken)
 
@@ -900,9 +902,9 @@ public final class SurfaceStore: ObservableObject {
         working.frames[oldIdx].locked = false
         working.lockedAssets.removeValue(forKey: oldToken)
         working.frames[oldIdx].isCulled = true
-        working.frames[oldIdx].cullReason = "手动替换"
+        working.frames[oldIdx].cullReason = fzL("cull.manual_swap")
         var oldMeta = working.frameLocalMetadata[oldToken] ?? FrameLocalMetadata()
-        oldMeta.cullReasonTag = "手动替换"
+        oldMeta.cullReasonTag = fzL("cull.manual_swap")
         working.frameLocalMetadata[oldToken] = oldMeta
 
         if wasCover {
@@ -949,7 +951,7 @@ public final class SurfaceStore: ObservableObject {
         invalidateSessionConsent()
         rebuildEditorialSurfaceFromFrames(narrativeStyle: snapshot.narrativeStyle)
         persistToDisk()
-        statusBanner = wasCover ? "换好主图啦" : "这张换好啦"
+        statusBanner = wasCover ? fzL("store.banner.swapped_hero") : fzL("store.banner.swapped_photo")
         return true
     }
 
@@ -963,7 +965,7 @@ public final class SurfaceStore: ObservableObject {
         else {
             return false
         }
-        pushUndoSnapshot(kind: .reorder, label: "撤销换位")
+        pushUndoSnapshot(kind: .reorder, label: fzL("undo.reorder"))
         var working = snapshot
         var order = currentCells.map(\.frame.assetToken)
         order.swapAt(fromIndex, toIndex)
@@ -983,7 +985,7 @@ public final class SurfaceStore: ObservableObject {
         invalidateSessionConsent()
         refreshAuditReport()
         persistToDisk()
-        statusBanner = "顺序调好啦"
+        statusBanner = fzL("store.banner.reordered")
         return true
     }
 
@@ -992,7 +994,7 @@ public final class SurfaceStore: ObservableObject {
         let eligibleSet = Set(snapshot.eligibleFrames.map(\.assetToken))
         let filtered = newOrder.filter { eligibleSet.contains($0) }
         guard !filtered.isEmpty else { return }
-        pushUndoSnapshot(kind: .reorder, label: "撤销调整页序")
+        pushUndoSnapshot(kind: .reorder, label: fzL("undo.page_order"))
         var working = snapshot
         // Freeze Moments order first if not yet explicit so Moments stays completely independent
         if working.activeMomentsOrder.isEmpty {
@@ -1005,7 +1007,7 @@ public final class SurfaceStore: ObservableObject {
         invalidateSessionConsent()
         refreshAuditReport()
         persistToDisk()
-        statusBanner = "页序调好啦"
+        statusBanner = fzL("store.banner.page_reordered")
     }
 
 
@@ -1128,7 +1130,7 @@ public final class SurfaceStore: ObservableObject {
     public func setArtboardLayoutKind(_ kind: RealPhotoArtboardLayoutKind) {
         var draft = snapshot.resolvedArtboardDraft()
         guard draft.layoutKind != kind || draft.stylePack != nil || snapshot.curatedArtboardDocument != nil else { return }
-        pushUndoSnapshot(kind: .relayout, label: "撤回换讲法")
+        pushUndoSnapshot(kind: .relayout, label: fzL("undo.narrative"))
         draft.layoutKind = kind
         draft.stylePack = nil
         snapshot.artboardDraft = draft
@@ -1146,7 +1148,7 @@ public final class SurfaceStore: ObservableObject {
         guard draft.stylePack != pack || draft.layoutKind != pack.primaryLayout || snapshot.curatedArtboardDocument != nil || snapshot.curatedArtboardDeck != nil else {
             return
         }
-        pushUndoSnapshot(kind: .relayout, label: "撤回切换版式")
+        pushUndoSnapshot(kind: .relayout, label: fzL("undo.layout"))
         draft.stylePack = pack
         draft.layoutKind = pack.primaryLayout
         draft.toneVariantIndex = pack.defaultToneVariant
@@ -1164,7 +1166,7 @@ public final class SurfaceStore: ObservableObject {
     public func setArtboardLayoutDensity(_ density: ArtboardDensity) {
         var draft = snapshot.resolvedArtboardDraft()
         guard draft.resolvedLayoutDensity != density else { return }
-        pushUndoSnapshot(kind: .relayout, label: "撤回调整留白")
+        pushUndoSnapshot(kind: .relayout, label: fzL("undo.density"))
         draft.layoutDensity = density
         snapshot.artboardDraft = draft
         snapshot.curatedArtboardDocument = nil
@@ -1179,7 +1181,7 @@ public final class SurfaceStore: ObservableObject {
     public func setPreferVerticalTitle(_ enabled: Bool) {
         var draft = snapshot.resolvedArtboardDraft()
         guard draft.isVerticalTitlePreferred != enabled else { return }
-        pushUndoSnapshot(kind: .relayout, label: enabled ? "撤回竖排标题" : "撤回横排标题")
+        pushUndoSnapshot(kind: .relayout, label: enabled ? fzL("undo.vertical_on") : fzL("undo.vertical_off"))
         draft.preferVerticalTitle = enabled
         snapshot.artboardDraft = draft
         snapshot.curatedArtboardDocument = nil
@@ -1218,7 +1220,7 @@ public final class SurfaceStore: ObservableObject {
     public func setFilmLUTOverride(_ lut: ArtboardFilmLUT?) {
         var draft = snapshot.resolvedArtboardDraft()
         guard draft.filmLUTOverride != lut else { return }
-        pushUndoSnapshot(kind: .groupGrade, label: "撤回换胶片")
+        pushUndoSnapshot(kind: .groupGrade, label: fzL("undo.film"))
         draft.filmLUTOverride = lut
         snapshot.artboardDraft = draft
         snapshot.projectRevision &+= 1
@@ -1263,7 +1265,7 @@ public final class SurfaceStore: ObservableObject {
     public func setQuartzDateImprintEnabled(_ enabled: Bool) {
         var draft = snapshot.resolvedArtboardDraft()
         guard draft.isQuartzDateImprintEnabled != enabled else { return }
-        pushUndoSnapshot(kind: .groupGrade, label: enabled ? "撤回开启日期背印" : "撤回关闭日期背印")
+        pushUndoSnapshot(kind: .groupGrade, label: enabled ? fzL("undo.date_on") : fzL("undo.date_off"))
         draft.enableQuartzDateImprint = enabled
         snapshot.artboardDraft = draft
         snapshot.projectRevision &+= 1
@@ -1277,7 +1279,7 @@ public final class SurfaceStore: ObservableObject {
         let normalized = ((variant % 3) + 3) % 3
         var draft = snapshot.resolvedArtboardDraft()
         guard draft.toneVariantIndex != normalized else { return }
-        pushUndoSnapshot(kind: .relayout, label: "撤回换纸感")
+        pushUndoSnapshot(kind: .relayout, label: fzL("undo.paper"))
         draft.toneVariantIndex = normalized
         snapshot.artboardDraft = draft
         if var curated = snapshot.curatedArtboardDocument {
@@ -1313,7 +1315,7 @@ public final class SurfaceStore: ObservableObject {
 
     public func cycleArtboardToneVariant() {
         var draft = snapshot.resolvedArtboardDraft()
-        pushUndoSnapshot(kind: .relayout, label: "撤回换纸感")
+        pushUndoSnapshot(kind: .relayout, label: fzL("undo.paper"))
         draft.toneVariantIndex = (draft.toneVariantIndex + 1) % 3
         snapshot.artboardDraft = draft
         if var curated = snapshot.curatedArtboardDocument {
@@ -1339,7 +1341,7 @@ public final class SurfaceStore: ObservableObject {
         var draft = snapshot.resolvedArtboardDraft()
         let prev = draft.notesByAssetToken[token] ?? ""
         guard prev != trimmed else { return }
-        pushUndoSnapshot(kind: .relayout, label: "撤回改旁注")
+        pushUndoSnapshot(kind: .relayout, label: fzL("undo.note"))
         if trimmed.isEmpty {
             draft.notesByAssetToken.removeValue(forKey: token)
         } else {
@@ -1358,7 +1360,7 @@ public final class SurfaceStore: ObservableObject {
         let prev = draft.customTitle ?? ""
         let nextHide = trimmed.isEmpty
         guard prev != trimmed || draft.hideAutoTitle != nextHide else { return }
-        pushUndoSnapshot(kind: .relayout, label: "撤回改标题")
+        pushUndoSnapshot(kind: .relayout, label: fzL("undo.title"))
         draft.customTitle = trimmed.isEmpty ? nil : String(trimmed.prefix(32))
         draft.hideAutoTitle = nextHide
         snapshot.artboardDraft = draft
@@ -1373,7 +1375,7 @@ public final class SurfaceStore: ObservableObject {
         var draft = snapshot.resolvedArtboardDraft()
         let prev = draft.customFootNote ?? ""
         guard prev != trimmed else { return }
-        pushUndoSnapshot(kind: .relayout, label: "撤回改落款")
+        pushUndoSnapshot(kind: .relayout, label: fzL("undo.footnote"))
         draft.customFootNote = trimmed.isEmpty ? nil : String(trimmed.prefix(36))
         snapshot.artboardDraft = draft
         snapshot.projectRevision &+= 1
@@ -1410,7 +1412,7 @@ public final class SurfaceStore: ObservableObject {
         var draft = snapshot.resolvedArtboardDraft()
         let prev = draft.colophonDedication ?? ""
         guard prev != (bounded ?? "") else { return }
-        pushUndoSnapshot(kind: .relayout, label: "撤回改献词")
+        pushUndoSnapshot(kind: .relayout, label: fzL("undo.dedication"))
         draft.colophonDedication = bounded
         snapshot.artboardDraft = draft
         snapshot.projectRevision &+= 1
@@ -1425,7 +1427,7 @@ public final class SurfaceStore: ObservableObject {
         var draft = snapshot.resolvedArtboardDraft()
         let prev = draft.colophonAuthor ?? ""
         guard prev != (bounded ?? "") else { return }
-        pushUndoSnapshot(kind: .relayout, label: "撤回改署名")
+        pushUndoSnapshot(kind: .relayout, label: fzL("undo.author"))
         draft.colophonAuthor = bounded
         if persistAsDefault {
             Self.persistDefaultColophonAuthor(bounded)
@@ -1439,7 +1441,7 @@ public final class SurfaceStore: ObservableObject {
 
     public func clearCuratedArtboardDocument() {
         guard snapshot.curatedArtboardDocument != nil else { return }
-        pushUndoSnapshot(kind: .relayout, label: "撤回恢复导演画报")
+        pushUndoSnapshot(kind: .relayout, label: fzL("undo.director_poster"))
         snapshot.curatedArtboardDocument = nil
         snapshot.projectRevision &+= 1
         mutationGeneration += 1
@@ -1449,7 +1451,7 @@ public final class SurfaceStore: ObservableObject {
 
     public func clearCuratedArtboardDeck() {
         guard snapshot.curatedArtboardDeck != nil else { return }
-        pushUndoSnapshot(kind: .relayout, label: "撤回恢复导演多页刊")
+        pushUndoSnapshot(kind: .relayout, label: fzL("undo.director_deck"))
         snapshot.curatedArtboardDeck = nil
         snapshot.projectRevision &+= 1
         mutationGeneration += 1
@@ -1486,7 +1488,7 @@ public final class SurfaceStore: ObservableObject {
             snapshot.curatedArtboardDeck = deck
         }
         setCoverAsset(assetToken: assetToken)
-        statusBanner = "已钉选为本刊主角"
+        statusBanner = fzL("carousel.hero.pinned_toast")
     }
 
     /// Releases the pinned hero lock so automatic hero selection can resume if desired,
@@ -1494,7 +1496,7 @@ public final class SurfaceStore: ObservableObject {
     /// so the restored old cover returns cleanly and the new automatic hero is never duplicated.
     public func unpinArtboardHero() {
         guard let pinned = snapshot.userLockedCoverToken else { return }
-        pushUndoSnapshot(kind: .relayout, label: "撤回取消钉选主角")
+        pushUndoSnapshot(kind: .relayout, label: fzL("undo.unpin_hero"))
         var updated = snapshot
         updated.userLockedCoverToken = nil
         if let idx = updated.frames.firstIndex(where: { $0.assetToken == pinned }) {
@@ -1567,7 +1569,7 @@ public final class SurfaceStore: ObservableObject {
         recomputeGradeStrategy(referenceToken: autoCover)
         refreshAuditReport()
         persistToDisk()
-        statusBanner = "已取消钉选，恢复自动选片"
+        statusBanner = fzL("carousel.hero.unpinned_toast")
     }
 
     /// Replaces a photo slot inside the real-photo artboard in-place (preserving free-form AI layouts & optional notes).
@@ -1575,7 +1577,7 @@ public final class SurfaceStore: ObservableObject {
         guard oldToken != newToken,
               snapshot.frames.contains(where: { $0.assetToken == newToken })
         else { return }
-        pushUndoSnapshot(kind: .swap, label: "撤回换图")
+        pushUndoSnapshot(kind: .swap, label: fzL("undo.swap_short"))
         var updated = snapshot
 
         if let newIdx = updated.frames.firstIndex(where: { $0.assetToken == newToken }), updated.frames[newIdx].isCulled {
@@ -1640,7 +1642,7 @@ public final class SurfaceStore: ObservableObject {
         mutationGeneration += 1
         invalidateTransientExportState()
         persistToDisk()
-        statusBanner = "已换好照片"
+        statusBanner = fzL("stage.photo_swapped")
     }
 
     private static func swapPhotoAssetInNodes(
@@ -1837,9 +1839,9 @@ public final class SurfaceStore: ObservableObject {
         if recordUndo {
             let undoLabel: String = {
                 switch override.mode {
-                case .auto: return "撤销恢复自动构图"
-                case .fitWhole: return "撤销保全图"
-                case .customFocus: return "撤销调整构图"
+                case .auto: return fzL("undo.framing_auto")
+                case .fitWhole: return fzL("undo.framing_fit")
+                case .customFocus: return fzL("undo.framing_focus")
                 }
             }()
             pushUndoSnapshot(kind: .framing, label: undoLabel)
@@ -1862,7 +1864,7 @@ public final class SurfaceStore: ObservableObject {
               snapshot.eligibleFrames.count >= 2
         else { return }
         guard snapshot.userLockedClosingToken != assetToken else { return }
-        pushUndoSnapshot(kind: .lock, label: "撤销设为尾页")
+        pushUndoSnapshot(kind: .lock, label: fzL("undo.set_closing"))
         var updated = snapshot
         if updated.userLockedCoverToken == assetToken {
             if let idx = updated.frames.firstIndex(where: { $0.assetToken == assetToken }) {
@@ -1878,13 +1880,13 @@ public final class SurfaceStore: ObservableObject {
         mutationGeneration += 1
         invalidateTransientExportState()
         persistToDisk()
-        statusBanner = "已设为尾页"
+        statusBanner = fzL("carousel.toast.set_closing")
     }
 
     /// Releases the pinned closing page lock so automatic finale selection resumes.
     public func unpinClosingAsset() {
         guard snapshot.userLockedClosingToken != nil else { return }
-        pushUndoSnapshot(kind: .lock, label: "撤销恢复自动尾页")
+        pushUndoSnapshot(kind: .lock, label: fzL("undo.auto_closing"))
         var updated = snapshot
         updated.userLockedClosingToken = nil
         updated.curatedArtboardDeck = nil
@@ -1893,12 +1895,12 @@ public final class SurfaceStore: ObservableObject {
         mutationGeneration += 1
         invalidateTransientExportState()
         persistToDisk()
-        statusBanner = "已恢复自动尾页"
+        statusBanner = fzL("carousel.toast.auto_closing")
     }
 
     public func setCoverAsset(assetToken: String) {
         guard snapshot.frames.contains(where: { $0.assetToken == assetToken && !$0.isCulled }) else { return }
-        pushUndoSnapshot(kind: .relayout, label: "撤回更换封面")
+        pushUndoSnapshot(kind: .relayout, label: fzL("undo.cover_swap"))
         var updated = snapshot
         if updated.userLockedClosingToken == assetToken {
             updated.userLockedClosingToken = nil
@@ -1921,7 +1923,7 @@ public final class SurfaceStore: ObservableObject {
         recomputeGradeStrategy(referenceToken: assetToken)
         refreshAuditReport()
         persistToDisk()
-        statusBanner = updated.plannedMomentsCells().count >= 9 ? "已设为主图，九宫格居中显示" : "已设为主图"
+        statusBanner = updated.plannedMomentsCells().count >= 9 ? fzL("store.banner.hero_grid_center") : fzL("store.banner.hero_set")
     }
 
     /// Sets or clears the optional 3-second thematic anchor (≤ 64 chars) after PrivacyFirewall PII/GPS/Base64 auditing.
@@ -1934,7 +1936,7 @@ public final class SurfaceStore: ObservableObject {
             invalidateSessionConsent()
             refreshAuditReport()
             persistToDisk()
-            statusBanner = "已清除主题"
+            statusBanner = fzL("store.banner.anchor_cleared")
             return []
         }
 
@@ -1942,7 +1944,7 @@ public final class SurfaceStore: ObservableObject {
         if !violations.isEmpty {
             _ = triggerRollback(
                 errors: violations,
-                title: "主题包含敏感信息，已拦下"
+                title: fzL("store.banner.anchor_blocked")
             )
             return violations
         }
@@ -1967,7 +1969,7 @@ public final class SurfaceStore: ObservableObject {
         invalidateSessionConsent()
         refreshAuditReport()
         persistToDisk()
-        statusBanner = "已更新主题「\(trimmed)」"
+        statusBanner = fzL("store.banner.anchor_updated", trimmed)
         return []
     }
 

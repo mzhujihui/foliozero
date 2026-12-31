@@ -41,20 +41,20 @@ public struct FolioPrivacySealPresentation: Equatable, Sendable {
             FolioPrivacyPillar(
                 id: "zero_raw_upload",
                 iconName: "wifi.slash",
-                title: "原图零上传",
-                caption: hasRemoteTransmissionActivity ? "仅发脱敏摘要" : "断网也能做"
+                title: fzL("privacy.pillar.zero_upload"),
+                caption: hasRemoteTransmissionActivity ? fzL("privacy.pillar.summary_only") : fzL("privacy.pillar.offline_ready")
             ),
             FolioPrivacyPillar(
                 id: "zero_account",
                 iconName: "person.slash",
-                title: "零账号",
-                caption: "免登录即用"
+                title: fzL("privacy.pillar.no_account"),
+                caption: fzL("privacy.pillar.no_login")
             ),
             FolioPrivacyPillar(
                 id: "untouched_originals",
                 iconName: "photo.badge.checkmark",
-                title: "不改原片",
-                caption: "工作图不备份"
+                title: fzL("privacy.pillar.non_destructive"),
+                caption: fzL("privacy.pillar.no_cloud_backup")
             ),
         ]
     }
@@ -85,14 +85,14 @@ public struct FolioPrivacySealPresentation: Equatable, Sendable {
         if report.hasContentPrivacyViolation {
             return FolioPrivacySealPresentation(
                 heroCounter: "0 B",
-                heroHeadline: "原图不出手机",
-                signalLabel: "已拦截不合规内容",
+                heroHeadline: fzL("privacy.hero.on_device"),
+                signalLabel: fzL("privacy.signal.blocked"),
                 signalIcon: "exclamationmark.shield.fill",
                 signalTone: .blocked,
-                liveStatusNote: "检测到敏感字段，已自动中止发送",
-                footerModeLabel: "已拦截发送 · 原图 0 B",
+                liveStatusNote: fzL("privacy.note.sensitive_blocked"),
+                footerModeLabel: fzL("privacy.footer.blocked"),
                 showsRemoteDisclosureInDetails: isRemoteServerConfigured || hasPendingRemotePrompt || hasActiveRemoteActivity,
-                networkBoundarySummary: "安全防火墙检测到敏感或非法字段，已阻止本次外发；所有照片原图均留在手机本地，0 字节出站。",
+                networkBoundarySummary: fzL("privacy.summary.blocked_sensitive"),
                 pillars: pillars
             )
         }
@@ -101,14 +101,14 @@ public struct FolioPrivacySealPresentation: Equatable, Sendable {
         case .blocked(let reasons):
             return FolioPrivacySealPresentation(
                 heroCounter: "0 B",
-                heroHeadline: "原图不出手机",
-                signalLabel: "已拦截不合规内容",
+                heroHeadline: fzL("privacy.hero.on_device"),
+                signalLabel: fzL("privacy.signal.blocked"),
                 signalIcon: "xmark.shield.fill",
                 signalTone: .blocked,
-                liveStatusNote: reasons.first ?? "未通过安全检查，已中止发送",
-                footerModeLabel: "已拦截发送 · 原图 0 B",
+                liveStatusNote: reasons.first ?? fzL("privacy.note.check_failed"),
+                footerModeLabel: fzL("privacy.footer.blocked"),
                 showsRemoteDisclosureInDetails: isRemoteServerConfigured || hasPendingRemotePrompt || hasActiveRemoteActivity,
-                networkBoundarySummary: "安全检查未通过，已自动拦截本次外发请求；原图字节始终 0 出站。",
+                networkBoundarySummary: fzL("privacy.summary.blocked_check"),
                 pillars: pillars
             )
         case .healthCheckUnreachable(let host, _):
@@ -118,71 +118,71 @@ public struct FolioPrivacySealPresentation: Equatable, Sendable {
                     return b < 1024 ? "（\(b) B）" : String(format: "（%.1f KB）", Double(b) / 1024.0)
                 }()
                 let signal = history.confirmedDelivery
-                    ? "本会话曾发脱敏摘要 · 原图 0 B 离机"
-                    : "本会话曾尝试外发 · 原图 0 B 离机"
+                    ? fzL("privacy.signal.session_sent")
+                    : fzL("privacy.signal.session_tried")
                 return FolioPrivacySealPresentation(
                     heroCounter: "0 B",
-                    heroHeadline: "原图不出手机",
+                    heroHeadline: fzL("privacy.hero.on_device"),
                     signalLabel: signal,
                     signalIcon: "checkmark.shield.fill",
                     signalTone: history.confirmedDelivery ? .verifiedOffline : .pendingRemote,
-                    liveStatusNote: "本次探活未连通 \(host)，未发送新摘要；此前曾发过脱敏摘要\(histBytes)",
-                    footerModeLabel: history.confirmedDelivery ? "曾发脱敏摘要 · 原图 0 B" : "曾尝试外发 · 原图 0 B",
+                    liveStatusNote: fzL("privacy.note.probe_failed_hist", host, histBytes),
+                    footerModeLabel: history.confirmedDelivery ? fzL("privacy.footer.sent") : fzL("privacy.footer.tried"),
                     showsRemoteDisclosureInDetails: true,
-                    networkBoundarySummary: "本次连接检测未连通 \(host)，未发出新摘要；本会话此前曾向 \(history.host) 发起过不含原图的脱敏摘要请求，照片原图始终 0 字节离机。",
+                    networkBoundarySummary: fzL("privacy.summary.probe_hist", host, history.host),
                     pillars: pillars
                 )
             }
             return FolioPrivacySealPresentation(
                 heroCounter: "0 B",
-                heroHeadline: "原图不出手机",
-                signalLabel: "纯离线暗房 · 断网可用",
+                heroHeadline: fzL("privacy.hero.on_device"),
+                signalLabel: fzL("privacy.signal.offline"),
                 signalIcon: "checkmark.shield.fill",
                 signalTone: .verifiedOffline,
-                liveStatusNote: "未连通 \(host)，尚未发送任何摘要",
-                footerModeLabel: "纯离线暗房",
+                liveStatusNote: fzL("privacy.note.probe_failed", host),
+                footerModeLabel: fzL("privacy.footer.offline"),
                 showsRemoteDisclosureInDetails: true,
-                networkBoundarySummary: "仅执行了服务连通性检测且未连通 \(host)，未发送任何照片摘要；当前继续在手机本机离线运行，原图字节零出站。",
+                networkBoundarySummary: fzL("privacy.summary.probe_offline", host),
                 pillars: pillars
             )
         case .sending(let host):
             return FolioPrivacySealPresentation(
                 heroCounter: "0 B",
-                heroHeadline: "原图不出手机",
-                signalLabel: "发送脱敏摘要 · 原图 0 B 离机",
+                heroHeadline: fzL("privacy.hero.on_device"),
+                signalLabel: fzL("privacy.signal.sending"),
                 signalIcon: "arrow.up.circle",
                 signalTone: .pendingRemote,
-                liveStatusNote: "正在向 \(host) 发送不含原图的文字摘要",
-                footerModeLabel: "发送脱敏摘要 · 原图 0 B",
+                liveStatusNote: fzL("privacy.note.sending_to", host),
+                footerModeLabel: fzL("privacy.footer.sending"),
                 showsRemoteDisclosureInDetails: true,
-                networkBoundarySummary: "正在向已配置的外部排版服务发送不含原图的文字摘要；照片原图与像素始终 0 字节离机。",
+                networkBoundarySummary: fzL("privacy.summary.sending"),
                 pillars: pillars
             )
         case .unconfirmedTimeout(let host, _):
             return FolioPrivacySealPresentation(
                 heroCounter: "0 B",
-                heroHeadline: "原图不出手机",
-                signalLabel: "请求未确认 · 原图 0 B 离机",
+                heroHeadline: fzL("privacy.hero.on_device"),
+                signalLabel: fzL("privacy.signal.unconfirmed"),
                 signalIcon: "clock.badge.exclamationmark",
                 signalTone: .pendingRemote,
-                liveStatusNote: "\(host) · 未收到响应，无法确认送达",
-                footerModeLabel: "请求未确认 · 原图 0 B",
+                liveStatusNote: fzL("privacy.note.unconfirmed_to", host),
+                footerModeLabel: fzL("privacy.footer.unconfirmed"),
                 showsRemoteDisclosureInDetails: true,
-                networkBoundarySummary: "最近一次发往 \(host) 的脱敏文字摘要未收到响应，无法确认服务端是否已收到；原图字节始终 0 出站。",
+                networkBoundarySummary: fzL("privacy.summary.unconfirmed", host),
                 pillars: pillars
             )
         case .serverConfirmed(let host, let sentBytes, let count, _):
             let kb = sentBytes < 1024 ? "\(sentBytes) B" : String(format: "%.1f KB", Double(sentBytes) / 1024.0)
             return FolioPrivacySealPresentation(
                 heroCounter: "0 B",
-                heroHeadline: "原图不出手机",
-                signalLabel: "已发脱敏摘要 · 原图 0 B 离机",
+                heroHeadline: fzL("privacy.hero.on_device"),
+                signalLabel: fzL("privacy.signal.confirmed"),
                 signalIcon: "checkmark.shield.fill",
                 signalTone: .verifiedOffline,
-                liveStatusNote: "\(host) · 已发 \(count) 条脱敏摘要（\(kb)）",
-                footerModeLabel: "已发脱敏摘要 · 原图 0 B",
+                liveStatusNote: fzL("privacy.note.confirmed_to", host, count, kb),
+                footerModeLabel: fzL("privacy.footer.confirmed"),
                 showsRemoteDisclosureInDetails: true,
-                networkBoundarySummary: "本次会话仅向 \(host) 发送过不含原图的脱敏文字摘要（\(kb)）；所有原图像素始终留在手机本地，0 字节离机。",
+                networkBoundarySummary: fzL("privacy.summary.confirmed", host, kb),
                 pillars: pillars
             )
         case .localPreflight:
@@ -191,20 +191,20 @@ public struct FolioPrivacySealPresentation: Equatable, Sendable {
                 let hasHistory = sessionTransmissionHistory != nil
                 let fallbackFooter: String = {
                     if let history = sessionTransmissionHistory {
-                        return history.confirmedDelivery ? "曾发脱敏摘要 · 原图 0 B" : "曾尝试外发 · 原图 0 B"
+                        return history.confirmedDelivery ? fzL("privacy.footer.sent") : fzL("privacy.footer.tried")
                     }
-                    return overCap ? "纯离线暗房" : "待确认发送 · 原图 0 B"
+                    return overCap ? fzL("privacy.footer.offline") : fzL("privacy.footer.pending")
                 }()
                 return FolioPrivacySealPresentation(
                     heroCounter: "0 B",
-                    heroHeadline: "原图不出手机",
-                    signalLabel: overCap ? "仅本机排版 · 原图 0 B 离机" : "待确认 · 尚未发送",
+                    heroHeadline: fzL("privacy.hero.on_device"),
+                    signalLabel: overCap ? fzL("privacy.signal.local_only") : fzL("privacy.signal.pending"),
                     signalIcon: "checkmark.shield",
                     signalTone: overCap && !hasHistory ? .verifiedOffline : .pendingRemote,
-                    liveStatusNote: overCap ? "当前 \(eligibleFrameCount) 张，超出远端 60 张上限，仅在本机离线排版" : nil,
+                    liveStatusNote: overCap ? fzL("privacy.note.over_cap", eligibleFrameCount) : nil,
                     footerModeLabel: fallbackFooter,
                     showsRemoteDisclosureInDetails: true,
-                    networkBoundarySummary: "排版、调色与导出均在手机离线完成；仅当你点击确认后，才会发送不含原图的文字摘要。",
+                    networkBoundarySummary: fzL("privacy.summary.pending"),
                     pillars: pillars
                 )
             }
@@ -217,47 +217,47 @@ public struct FolioPrivacySealPresentation: Equatable, Sendable {
                 if history.confirmedDelivery {
                     return FolioPrivacySealPresentation(
                         heroCounter: "0 B",
-                        heroHeadline: "原图不出手机",
-                        signalLabel: "本会话曾发脱敏摘要 · 原图 0 B 离机",
+                        heroHeadline: fzL("privacy.hero.on_device"),
+                        signalLabel: fzL("privacy.signal.session_sent"),
                         signalIcon: "checkmark.shield.fill",
                         signalTone: .verifiedOffline,
-                        liveStatusNote: "曾向 \(history.host) 发送脱敏摘要\(sizeLabel)，当前仅本机编辑",
-                        footerModeLabel: "曾发脱敏摘要 · 原图 0 B",
+                        liveStatusNote: fzL("privacy.note.hist_sent", history.host, sizeLabel),
+                        footerModeLabel: fzL("privacy.footer.sent"),
                         showsRemoteDisclosureInDetails: true,
-                        networkBoundarySummary: "本会话此前向 \(history.host) 发送过不含原图的脱敏文字摘要\(sizeLabel)；后续本地调色与排版均未重新联网，照片原图始终 0 字节离机。",
+                        networkBoundarySummary: fzL("privacy.summary.hist_sent", history.host, sizeLabel),
                         pillars: pillars
                     )
                 }
                 return FolioPrivacySealPresentation(
                     heroCounter: "0 B",
-                    heroHeadline: "原图不出手机",
-                    signalLabel: "本会话曾尝试外发 · 原图 0 B 离机",
+                    heroHeadline: fzL("privacy.hero.on_device"),
+                    signalLabel: fzL("privacy.signal.session_tried"),
                     signalIcon: "clock.badge.exclamationmark",
                     signalTone: .pendingRemote,
-                    liveStatusNote: "曾向 \(history.host) 发起摘要请求未确认送达，当前仅本机编辑",
-                    footerModeLabel: "曾尝试外发 · 原图 0 B",
+                    liveStatusNote: fzL("privacy.note.hist_tried", history.host),
+                    footerModeLabel: fzL("privacy.footer.tried"),
                     showsRemoteDisclosureInDetails: true,
-                    networkBoundarySummary: "本会话此前向 \(history.host) 发起过不含原图的脱敏摘要请求但未收到响应；后续本地操作均未联网，照片原图始终 0 字节离机。",
+                    networkBoundarySummary: fzL("privacy.summary.hist_tried", history.host),
                     pillars: pillars
                 )
             }
 
             let overCapCount = max(eligibleFrameCount, totalFrameCount)
             let statusNote: String? = (eligibleFrameCount > 60 || totalFrameCount > 60)
-                ? "当前 \(overCapCount) 张 · 仅在本机离线排版"
+                ? fzL("privacy.note.over_cap_short", overCapCount)
                 : nil
             let detailSummary = isRemoteServerConfigured
-                ? "当前尚未发起任何外发请求；仅当你主动发起外部重排并逐次确认时，才会发送不含原图的文字摘要。"
-                : "当前处于纯离线模式，未连接任何外部服务器；选片、调色、成片与翻书短片均在手机本地完成，原图字节零出站。"
+                ? fzL("privacy.summary.offline_idle_remote")
+                : fzL("privacy.summary.offline_pure")
 
             return FolioPrivacySealPresentation(
                 heroCounter: "0 B",
-                heroHeadline: "原图不出手机",
-                signalLabel: "纯离线暗房 · 断网可用",
+                heroHeadline: fzL("privacy.hero.on_device"),
+                signalLabel: fzL("privacy.signal.offline"),
                 signalIcon: "checkmark.shield.fill",
                 signalTone: .verifiedOffline,
                 liveStatusNote: statusNote,
-                footerModeLabel: "纯离线暗房",
+                footerModeLabel: fzL("privacy.footer.offline"),
                 showsRemoteDisclosureInDetails: isRemoteServerConfigured,
                 networkBoundarySummary: detailSummary,
                 pillars: pillars
@@ -358,7 +358,7 @@ public struct PrivacyAuditSheetView: View {
     public var body: some View {
         VStack(spacing: 0) {
             FolioSheetHeader(
-                title: "隐私与安心",
+                title: fzL("privacy.title"),
                 palette: palette,
                 onDismiss: { dismiss() }
             )
@@ -404,8 +404,8 @@ public struct PrivacyAuditSheetView: View {
     private var segmentedBar: some View {
         let culledCount = store.snapshot.culledFrames.count
         return HStack(spacing: 6) {
-            segmentButton(title: "本机隐私", tab: .summary)
-            segmentButton(title: culledCount > 0 ? "暂未选中 \(culledCount)" : "暂未选中", tab: .cullBasket)
+            segmentButton(title: fzL("privacy.tab.summary"), tab: .summary)
+            segmentButton(title: culledCount > 0 ? fzL("privacy.tab.culled_count", culledCount) : fzL("privacy.tab.culled"), tab: .cullBasket)
         }
         .padding(4)
         .background(palette.ghostButtonBg)
@@ -486,7 +486,7 @@ public struct PrivacyAuditSheetView: View {
     private func appVersionFooterLabel(modeLabel: String) -> String {
         let shortVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
         let buildVersion = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
-        return "零印 v\(shortVersion) (\(buildVersion)) · \(modeLabel)"
+        return fzL("brand.version_footer", shortVersion, buildVersion, modeLabel)
     }
 
     // MARK: - 0 B Darkroom Copper Seal Hero Card (Zero Dense Paragraphs, Visual-First)
@@ -634,7 +634,7 @@ public struct PrivacyAuditSheetView: View {
         encodedData: Data?
     ) -> some View {
         let totalCount = store.snapshot.frames.count
-        let countSuffix = totalCount == 0 ? nil : "\(totalCount) 张"
+        let countSuffix = totalCount == 0 ? nil : fzL("common.photo_count", totalCount)
 
         return VStack(alignment: .leading, spacing: 0) {
             Button {
@@ -643,7 +643,7 @@ public struct PrivacyAuditSheetView: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    Text("离线技术依据与本组明细")
+                    Text(fzL("privacy.section.evidence"))
                         .font(FolioType.labelSemibold)
                         .foregroundStyle(palette.primaryText)
                         .lineLimit(1)
@@ -689,7 +689,7 @@ public struct PrivacyAuditSheetView: View {
 
                     // 2. Honest boundary on network & optional remote relayout (only detailed here, zero clutter on hero)
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("离线运行与网络边界")
+                        Text(fzL("privacy.section.boundary"))
                             .font(FolioType.labelSemibold)
                             .foregroundStyle(palette.primaryText)
                         Text(seal.networkBoundarySummary)
@@ -701,7 +701,7 @@ public struct PrivacyAuditSheetView: View {
 
                     if let anchor = store.snapshot.narrativeAnchor, !anchor.isEmpty {
                         HStack(spacing: 6) {
-                            Text("当前作品")
+                            Text(fzL("privacy.section.current_issue"))
                                 .font(FolioType.micro)
                                 .foregroundStyle(palette.secondaryText)
                             Text("「\(anchor)」")
@@ -737,7 +737,7 @@ public struct PrivacyAuditSheetView: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    Text("开发者调试与安全自检（DEBUG）")
+                    Text(fzL("privacy.section.debug"))
                         .font(FolioType.label)
                         .foregroundStyle(palette.secondaryText)
                         .lineLimit(1)
@@ -829,7 +829,7 @@ public struct PrivacyAuditSheetView: View {
         let actualBytes = isRelayoutAction
             ? (actionValidation.data?.count ?? 0)
             : confirmedInspection.report.structuredPayloadBytes
-        let byteDesc = actualBytes < 1024 ? "\(actualBytes) 字节" : String(format: "%.2f KB", Double(actualBytes) / 1024.0)
+        let byteDesc = actualBytes < 1024 ? fzL("common.bytes", actualBytes) : String(format: "%.2f KB", Double(actualBytes) / 1024.0)
         let eligibleCount = store.snapshot.eligibleFrames.count
         let blocked = isRelayoutAction
             ? !actionValidation.violations.isEmpty
@@ -848,28 +848,28 @@ public struct PrivacyAuditSheetView: View {
         return VStack(alignment: .leading, spacing: 12) {
             Text(
                 isArtboardMode
-                    ? (isRelayoutAction ? "即将发送自由画报改稿指令" : "即将向大模型发送零原图摘要 · 自由现画画报")
+                    ? (isRelayoutAction ? fzL("privacy.consent.poster_relayout") : fzL("privacy.consent.poster_new"))
                     : (isDeckMode
-                        ? (isRelayoutAction ? "即将发送多页刊自由改稿指令" : "即将向大模型发送零原图摘要 · 自由现画多页刊")
-                        : (isRelayoutAction ? "即将发送本次排版指令" : "即将向远端排版服务发送文字描述"))
+                        ? (isRelayoutAction ? fzL("privacy.consent.deck_relayout") : fzL("privacy.consent.deck_new"))
+                        : (isRelayoutAction ? fzL("privacy.consent.layout_relayout") : fzL("privacy.consent.layout_new")))
             )
             .font(FolioFonts.action())
             .foregroundStyle(palette.primaryText)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("目标地址：\(store.normalizedServerHost)")
-                Text("你的要求：「\(prompt)」")
+                Text(fzL("privacy.consent.target_host", store.normalizedServerHost))
+                Text(fzL("privacy.consent.your_prompt", prompt))
                 Text(
                     isRelayoutAction
-                        ? "本次仅发文字指令（约 \(byteDesc)），不含原图"
-                        : "本次仅发 \(eligibleCount) 张有效照片的文字描述（约 \(byteDesc)），默认不含图片内文字识别词，不含原图"
+                        ? fzL("privacy.consent.bytes_instruction", byteDesc)
+                        : fzL("privacy.consent.bytes_summary", eligibleCount, byteDesc)
                 )
                 if let digestPreview {
-                    Text("单次内容校验码：\(digestPreview)…（任何本地修改将自动作废）")
+                    Text(fzL("privacy.consent.digest", digestPreview))
                         .font(.system(size: 11, design: .monospaced))
                 }
                 if eligibleCount > 60 {
-                    Text("当前照片超过 60 张，已直接在你手机里完成排版。")
+                    Text(fzL("privacy.consent.over_60"))
                         .foregroundStyle(palette.copperAccent)
                 }
             }
@@ -881,7 +881,7 @@ public struct PrivacyAuditSheetView: View {
                     dismiss()
                     onUseLocalRelayoutOnly?(prompt)
                 } label: {
-                    Text("仅在手机排版")
+                    Text(fzL("privacy.consent.local_only"))
                         .font(.system(size: 14, weight: .semibold))
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .background(palette.ghostButtonBg)
@@ -894,7 +894,7 @@ public struct PrivacyAuditSheetView: View {
                     dismiss()
                     onApproveRemoteSend?(prompt)
                 } label: {
-                    Text("确认并允许本次发送")
+                    Text(fzL("privacy.consent.approve_once"))
                         .font(.system(size: 14, weight: .semibold))
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .background(blocked ? palette.ghostButtonBg : palette.primaryButtonBg)
@@ -921,7 +921,7 @@ public struct PrivacyAuditSheetView: View {
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("留在手机里的原图  /  提取出的画面摘要")
+                Text(fzL("privacy.inspect.header"))
                     .font(FolioFonts.action())
                     .foregroundStyle(palette.primaryText)
                 Spacer()
@@ -943,11 +943,11 @@ public struct PrivacyAuditSheetView: View {
                         }
                     } label: {
                         HStack {
-                            Text("还有 \(culled.count) 张暂未选中的照片信息")
+                            Text(fzL("privacy.inspect.more_culled", culled.count))
                                 .font(FolioFonts.secondary())
                                 .foregroundStyle(palette.primaryText)
                             Spacer()
-                            Text(showCulledDescriptions ? "收起" : "查看")
+                            Text(showCulledDescriptions ? fzL("common.collapse") : fzL("common.view"))
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(palette.copperAccent)
                         }
@@ -975,7 +975,7 @@ public struct PrivacyAuditSheetView: View {
                     }
                 } label: {
                     HStack(spacing: 6) {
-                        Text(showAllSerializedFields ? "收起完整文字记录" : "查看完整文字记录（\(report.formattedPayloadSize)）")
+                        Text(showAllSerializedFields ? fzL("privacy.inspect.hide_raw") : fzL("privacy.inspect.show_raw", report.formattedPayloadSize))
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.secondaryText)
                         Image(systemName: showAllSerializedFields ? "chevron.up" : "chevron.down")
@@ -1034,7 +1034,7 @@ public struct PrivacyAuditSheetView: View {
                             Image(systemName: "doc.text")
                                 .font(.system(size: 16, weight: .light))
                                 .foregroundStyle(palette.secondaryText)
-                            Text("无原片")
+                            Text(fzL("privacy.inspect.no_raw"))
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(palette.secondaryText)
                         }
@@ -1043,7 +1043,7 @@ public struct PrivacyAuditSheetView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                 }
 
-                Text(hasLocalFile ? "仅在本机" : "示例记录")
+                Text(hasLocalFile ? fzL("privacy.inspect.on_device_only") : fzL("privacy.inspect.sample_record"))
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(palette.secondaryText)
             }
@@ -1064,12 +1064,12 @@ public struct PrivacyAuditSheetView: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(palette.primaryText)
                     if frame.locked {
-                        Text("已钉住")
+                        Text(fzL("canvas.pin.pinned"))
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(palette.copperAccent)
                     }
                     if isCulled {
-                        Text("暂未选中")
+                        Text(fzL("cull.default"))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(palette.secondaryText)
                     }
@@ -1079,14 +1079,14 @@ public struct PrivacyAuditSheetView: View {
                 if let tone = frame.toneProfile {
                     ToneRatioBarView(tone: tone, palette: palette)
                 } else {
-                    Text("影调：未分析")
+                    Text(fzL("privacy.inspect.tone_unanalyzed"))
                         .font(.system(size: 12))
                         .foregroundStyle(palette.secondaryText)
                 }
 
                 // Subject saliency coverage
                 if let cov = frame.subjectCoverage, cov.isFinite, cov > 0 {
-                    Text(isDefaultBox ? "主体框估算约 \(Int((cov * 100).rounded()))%" : "主体框约 \(Int((cov * 100).rounded()))%")
+                    Text(isDefaultBox ? fzL("privacy.inspect.box_est", Int((cov * 100).rounded())) : fzL("privacy.inspect.box_exact", Int((cov * 100).rounded())))
                         .font(.system(size: 12))
                         .foregroundStyle(palette.secondaryText)
                 }
@@ -1113,7 +1113,7 @@ public struct PrivacyAuditSheetView: View {
         let eligible = store.snapshot.eligibleFrames
 
         return VStack(alignment: .leading, spacing: 16) {
-            Text("重复、偏糊或截图照片会暂存于此，随时可一键放回。")
+            Text(fzL("privacy.cull.desc"))
                 .font(FolioType.label)
                 .foregroundStyle(palette.secondaryText)
                 .lineLimit(1)
@@ -1124,7 +1124,7 @@ public struct PrivacyAuditSheetView: View {
                     Image(systemName: "tray")
                         .font(.system(size: 28, weight: .light))
                         .foregroundStyle(palette.secondaryText)
-                    Text("目前所有照片都已选中")
+                    Text(fzL("privacy.cull.all_selected"))
                         .font(FolioFonts.action())
                         .foregroundStyle(palette.primaryText)
                 }
@@ -1160,7 +1160,7 @@ public struct PrivacyAuditSheetView: View {
                                         Image(systemName: "photo.badge.exclamationmark")
                                             .font(.system(size: 16, weight: .light))
                                             .foregroundStyle(palette.secondaryText)
-                                        Text("无原图")
+                                        Text(fzL("privacy.inspect.no_raw_photo"))
                                             .font(.system(size: 10, weight: .medium))
                                             .foregroundStyle(palette.secondaryText)
                                     }
@@ -1200,7 +1200,7 @@ public struct PrivacyAuditSheetView: View {
 
                             Spacer(minLength: 4)
 
-                            Button("放回") {
+                            Button(fzL("privacy.cull.restore")) {
                                 withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.28)) {
                                     _ = store.restoreCulledFrame(assetToken: frame.assetToken)
                                 }
@@ -1235,11 +1235,11 @@ public struct PrivacyAuditSheetView: View {
                         }
                     } label: {
                         HStack {
-                            Text("已选中的照片（\(eligible.count) 张 · 可移到暂未选中）")
+                            Text(fzL("privacy.cull.included_header", eligible.count))
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(palette.primaryText)
                             Spacer()
-                            Text(showEligibleCullManager ? "收起" : "展开")
+                            Text(showEligibleCullManager ? fzL("common.collapse") : fzL("common.expand"))
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(palette.copperAccent)
                         }
@@ -1276,8 +1276,8 @@ public struct PrivacyAuditSheetView: View {
                                             .lineLimit(1)
                                         Text(
                                             frame.locked
-                                                ? "封面已钉住"
-                                                : (meta?.selectionReason ?? timeText ?? "已选中")
+                                                ? fzL("privacy.cull.cover_pinned")
+                                                : (meta?.selectionReason ?? timeText ?? fzL("privacy.cull.selected"))
                                         )
                                         .font(.system(size: 11))
                                         .foregroundStyle(palette.secondaryText)
@@ -1286,14 +1286,14 @@ public struct PrivacyAuditSheetView: View {
                                     Spacer()
 
                                     if frame.locked {
-                                        Text("已钉住")
+                                        Text(fzL("canvas.pin.pinned"))
                                             .font(.system(size: 12, weight: .medium))
                                             .foregroundStyle(palette.copperAccent)
                                             .padding(.horizontal, 10)
                                     } else {
-                                        Button("暂不选") {
+                                        Button(fzL("privacy.cull.set_aside")) {
                                             withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.24)) {
-                                                store.cullFrame(assetToken: frame.assetToken, reason: "手动移至暂未选中")
+                                                store.cullFrame(assetToken: frame.assetToken, reason: fzL("cull.manual_moved"))
                                             }
                                         }
                                         .font(.system(size: 13, weight: .semibold))
@@ -1324,7 +1324,7 @@ public struct PrivacyAuditSheetView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "square.and.arrow.up")
-                        Text("导出当前成片（\(store.snapshot.publishMode.shortTitle)）")
+                        Text(fzL("privacy.cull.export_mode", store.snapshot.publishMode.shortTitle))
                             .font(FolioFonts.action())
                     }
                     .frame(maxWidth: .infinity, minHeight: 48)
@@ -1340,7 +1340,7 @@ public struct PrivacyAuditSheetView: View {
                 Image(systemName: "checkmark.shield")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(palette.secondaryText)
-                Text("都还在你的相册里，零印不会删除任何照片")
+                Text(fzL("privacy.cull.safe_footer"))
                     .font(FolioType.label)
                     .foregroundStyle(palette.secondaryText)
             }
@@ -1350,17 +1350,17 @@ public struct PrivacyAuditSheetView: View {
     }
 
     private func cullReasonBadge(_ reason: String) -> (label: String, icon: String, isWarning: Bool) {
-        if reason.contains("截图") || reason.contains("文档") {
-            return ("是截图 / 文档", "doc.text.viewfinder", false)
+        if reason.contains("截图") || reason.contains("文档") || reason.lowercased().contains("screenshot") || reason.lowercased().contains("doc") {
+            return (fzL("cull.screenshot"), "doc.text.viewfinder", false)
         }
-        if reason.contains("眼睛闭") || reason.contains("闭眼") {
-            return ("眼睛闭了", "eye.slash", true)
+        if reason.contains("眼睛闭") || reason.contains("闭眼") || reason.lowercased().contains("closed") || reason.lowercased().contains("blink") {
+            return (fzL("cull.eyes_closed"), "eye.slash", true)
         }
-        if reason.contains("糊") {
-            return ("有点糊", "camera.metering.unknown", true)
+        if reason.contains("糊") || reason.lowercased().contains("blur") {
+            return (fzL("cull.blurry"), "camera.metering.unknown", true)
         }
-        if reason.contains("很像") || reason.contains("连拍") || reason.contains("重复") {
-            return ("和旁边那张很像", "square.on.square", false)
+        if reason.contains("很像") || reason.contains("连拍") || reason.contains("重复") || reason.lowercased().contains("duplicate") || reason.lowercased().contains("similar") {
+            return (fzL("cull.duplicate"), "square.on.square", false)
         }
         return (reason, "tray.and.arrow.down", false)
     }
@@ -1374,10 +1374,10 @@ public struct PrivacyAuditSheetView: View {
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("本机安全拦截自测")
+                    Text(fzL("privacy.chaos.title"))
                         .font(FolioFonts.action())
                         .foregroundStyle(palette.primaryText)
-                    Text("在隔离样片副本上验证 5 项恶意载荷，不触碰当前画册与相册。")
+                    Text(fzL("privacy.chaos.desc"))
                         .font(FolioFonts.secondary())
                         .foregroundStyle(palette.secondaryText)
                 }
@@ -1437,7 +1437,7 @@ public struct PrivacyAuditSheetView: View {
                     } else {
                         Image(systemName: "shield.checkered")
                     }
-                    Text(isRunningChaos ? "正在隔离校验 5 项防线…" : "运行 5 项本机自测")
+                    Text(isRunningChaos ? fzL("privacy.chaos.running") : fzL("privacy.chaos.run"))
                         .font(FolioFonts.action())
                 }
                 .frame(maxWidth: .infinity, minHeight: 44)
@@ -1452,11 +1452,11 @@ public struct PrivacyAuditSheetView: View {
                     HStack {
                         Image(systemName: allPassed ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
                             .foregroundStyle(allPassed ? palette.emeraldText : palette.dangerText)
-                        Text(allPassed ? "\(passedCount)/\(chaosResults.count) 已拦截 · 样片保持原样" : "\(passedCount)/\(chaosResults.count) 通过 · 存在异常项")
+                        Text(allPassed ? fzL("privacy.chaos.passed", passedCount, chaosResults.count) : fzL("privacy.chaos.failed", passedCount, chaosResults.count))
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(allPassed ? palette.emeraldText : palette.dangerText)
                         Spacer()
-                        Button(showChaosDetails ? "收起" : "查看详情") {
+                        Button(showChaosDetails ? fzL("common.collapse") : fzL("privacy.chaos.details")) {
                             showChaosDetails.toggle()
                         }
                         .font(.system(size: 13, weight: .semibold))
@@ -1526,56 +1526,57 @@ public struct PrivacyAuditSheetView: View {
 
     private func humanReadableTag(_ raw: String) -> String {
         let map: [String: String] = [
-            "stone_alley": "石巷",
-            "cedar_eaves": "杉木檐",
-            "sunlight": "斜阳",
-            "morning_mist": "晨雾",
-            "concrete_architecture": "清水建筑",
-            "geometric_shadow": "几何投影",
-            "clear_sky": "晴空",
-            "minimal": "极简",
-            "travertine_table": "洞石桌",
-            "sunbeam": "光束",
-            "pour_over_coffee": "手冲咖啡",
-            "warm_window": "暖窗",
-            "paper_lantern": "纸灯笼",
-            "rain_reflection": "雨夜倒影",
-            "night_street": "夜街",
-            "amber_glow": "琥珀微光",
-            "riverside_portrait": "河畔人像",
-            "natural_skin": "自然肤色",
-            "canal_bridge": "白川木桥",
-            "linen_coat": "亚麻风衣",
-            "matcha_bowl": "抹茶茶碗",
-            "wagashi": "和菓子",
-            "wood_counter": "木质茶台",
-            "sunlight_slash": "斜阳切光",
-            "plaster_wall": "灰泥素墙",
-            "bamboo_shadow": "竹影",
-            "minimal_texture": "极简肌理",
-            "afternoon_sun": "午后晴光",
-            "vintage_tram": "有轨电车",
-            "river_bridge": "跨河长桥",
-            "dusk_glow": "黄昏余晖",
-            "amber_sky": "琥珀暮色",
-            "rain_window": "雨滴玻璃窗",
-            "night_bokeh": "夜景散景",
-            "blue_hour": "蓝调时刻",
-            "warm_lights": "暖光街灯",
-            "cafe_table": "咖啡桌面",
-            "burst_duplicate": "连拍重复",
-            "motion_blur": "运动模糊",
+            "stone_alley": fzL("kw.stone_alley"),
+            "cedar_eaves": fzL("kw.cedar_eaves"),
+            "sunlight": fzL("kw.sunlight"),
+            "morning_mist": fzL("kw.morning_mist"),
+            "concrete_architecture": fzL("kw.concrete_architecture"),
+            "geometric_shadow": fzL("kw.geometric_shadow"),
+            "clear_sky": fzL("kw.clear_sky"),
+            "minimal": fzL("kw.minimal"),
+            "travertine_table": fzL("kw.travertine_table"),
+            "sunbeam": fzL("kw.sunbeam"),
+            "pour_over_coffee": fzL("kw.pour_over_coffee"),
+            "warm_window": fzL("kw.warm_window"),
+            "paper_lantern": fzL("kw.paper_lantern"),
+            "rain_reflection": fzL("kw.rain_reflection"),
+            "night_street": fzL("kw.night_street"),
+            "amber_glow": fzL("kw.amber_glow"),
+            "riverside_portrait": fzL("kw.riverside_portrait"),
+            "natural_skin": fzL("kw.natural_skin"),
+            "canal_bridge": fzL("kw.canal_bridge"),
+            "linen_coat": fzL("kw.linen_coat"),
+            "matcha_bowl": fzL("kw.matcha_bowl"),
+            "wagashi": fzL("kw.wagashi"),
+            "wood_counter": fzL("kw.wood_counter"),
+            "sunlight_slash": fzL("kw.sunlight_slash"),
+            "plaster_wall": fzL("kw.plaster_wall"),
+            "bamboo_shadow": fzL("kw.bamboo_shadow"),
+            "minimal_texture": fzL("kw.minimal_texture"),
+            "afternoon_sun": fzL("kw.afternoon_sun"),
+            "vintage_tram": fzL("kw.vintage_tram"),
+            "river_bridge": fzL("kw.river_bridge"),
+            "dusk_glow": fzL("kw.dusk_glow"),
+            "amber_sky": fzL("kw.amber_sky"),
+            "rain_window": fzL("kw.rain_window"),
+            "night_bokeh": fzL("kw.night_bokeh"),
+            "blue_hour": fzL("kw.blue_hour"),
+            "warm_lights": fzL("kw.warm_lights"),
+            "cafe_table": fzL("kw.cafe_table"),
+            "burst_duplicate": fzL("kw.burst_duplicate"),
+            "motion_blur": fzL("kw.motion_blur"),
         ]
         return map[raw] ?? raw.replacingOccurrences(of: "_", with: " ")
     }
 
     private func humanReadableCullReason(_ raw: String?) -> String {
-        guard let raw, !raw.isEmpty else { return "暂未选中" }
-        if raw.contains("截图") || raw.contains("文档") { return "是截图 / 文档" }
-        if raw.contains("眼睛闭") || raw.contains("闭眼") { return "眼睛闭了" }
-        if raw.contains("连拍") || raw.contains("重复") || raw.contains("很像") { return "和旁边那张很像" }
-        if raw.contains("模糊") || raw.contains("糊") { return "有点糊" }
-        if raw.contains("手动") || raw.contains("用户") { return "手动移至暂未选中" }
+        guard let raw, !raw.isEmpty else { return fzL("cull.default") }
+        let low = raw.lowercased()
+        if raw.contains("截图") || raw.contains("文档") || low.contains("screenshot") || low.contains("doc") { return fzL("cull.screenshot") }
+        if raw.contains("眼睛闭") || raw.contains("闭眼") || low.contains("closed") || low.contains("blink") { return fzL("cull.eyes_closed") }
+        if raw.contains("连拍") || raw.contains("重复") || raw.contains("很像") || low.contains("duplicate") || low.contains("similar") { return fzL("cull.duplicate") }
+        if raw.contains("模糊") || raw.contains("糊") || low.contains("blur") { return fzL("cull.blurry") }
+        if raw.contains("手动") || raw.contains("用户") || low.contains("manual") || low.contains("set aside") { return fzL("cull.manual_moved") }
         return raw
     }
 
@@ -1697,16 +1698,16 @@ private struct ToneRatioBarView: View {
 
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) {
-                        Text("暗部 \(pct.shadow)%")
-                        Text("中间调 \(pct.midtone)%")
-                        Text("高光 \(pct.highlight)%")
+                        Text(fzL("privacy.inspect.shadow", pct.shadow))
+                        Text(fzL("privacy.inspect.midtone", pct.midtone))
+                        Text(fzL("privacy.inspect.highlight", pct.highlight))
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 10) {
-                            Text("暗部 \(pct.shadow)%")
-                            Text("中间调 \(pct.midtone)%")
+                            Text(fzL("privacy.inspect.shadow", pct.shadow))
+                            Text(fzL("privacy.inspect.midtone", pct.midtone))
                         }
-                        Text("高光 \(pct.highlight)%")
+                        Text(fzL("privacy.inspect.highlight", pct.highlight))
                     }
                 }
                 .font(.system(size: 11, design: .monospaced))
@@ -1714,7 +1715,7 @@ private struct ToneRatioBarView: View {
                 .foregroundStyle(palette.secondaryText)
             }
         } else {
-            Text("影调：未分析")
+            Text(fzL("privacy.inspect.tone_unanalyzed"))
                 .font(.system(size: 12))
                 .foregroundStyle(palette.secondaryText)
         }
@@ -1763,7 +1764,7 @@ private struct FlowTagRow: View {
             }
 
             if !ambientKeywords.isEmpty {
-                Text("环境词：\(ambientKeywords.joined(separator: " · "))")
+                Text(fzL("privacy.inspect.ambient", ambientKeywords.joined(separator: " · ")))
                     .font(.system(size: 11))
                     .foregroundStyle(palette.secondaryText)
             }

@@ -12,7 +12,7 @@ public enum FolioBackgroundGPUError: LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .backgroundInterrupted(let stage):
-            return "应用切到后台时已暂停「\(stage)」的显卡渲染以防闪退，回到前台点击重试即可继续。"
+            return fzL("gpu.bg_interrupted", stage)
         }
     }
 }

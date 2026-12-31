@@ -809,7 +809,21 @@ final class V1Wave2HomeAndExportTests: XCTestCase {
             encoding: .utf8
         )
         XCTAssertTrue(privacySource.contains("LocalAssetStore.backupPolicy.plainLanguageExplanation"))
-        XCTAssertTrue(privacySource.contains("离线技术依据与本组明细"))
+        XCTAssertTrue(privacySource.contains("privacy.section.evidence"))
+        XCTAssertEqual(
+            FolioL10n.string("privacy.section.evidence", language: .zhHans),
+            "离线技术依据与本组明细"
+        )
+        let zhStringsURL = uiDir
+            .deletingLastPathComponent()
+            .appendingPathComponent("Resources/zh-Hans.lproj/Localizable.strings")
+        let zhStringsSource = try String(contentsOf: zhStringsURL, encoding: .utf8)
+        for term in bannedUIJargon {
+            XCTAssertFalse(
+                zhStringsSource.contains(term),
+                "zh-Hans Localizable.strings must not regress into jargon or confusing privacy copy: \(term)"
+            )
+        }
 
         // Official sample detail CTA & hint stay plain-language
         XCTAssertFalse(FolioHonestFirstLaunchSample.photoCountRuleHint.contains("付印"))

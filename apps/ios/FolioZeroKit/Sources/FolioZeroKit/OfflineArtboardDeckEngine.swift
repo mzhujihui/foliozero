@@ -56,13 +56,13 @@ public enum NarrativeSceneDomain: String, Sendable, Equatable, Hashable {
     /// Concise 2-char verifiable topic word for chapter corner badges (nil when weak signal).
     public var shortTopicWord: String? {
         switch self {
-        case .outdoorStreet: return "街景"
-        case .outdoorNature: return "自然"
-        case .dining: return "食记"
-        case .indoor: return "室内"
-        case .portrait: return "人像"
-        case .pet: return "毛孩"
-        case .nightUrban: return "夜色"
+        case .outdoorStreet: return fzL("deck.domain.street.short")
+        case .outdoorNature: return fzL("deck.domain.nature.short")
+        case .dining: return fzL("deck.domain.dining.short")
+        case .indoor: return fzL("deck.domain.indoor.short")
+        case .portrait: return fzL("deck.domain.portrait.short")
+        case .pet: return fzL("deck.domain.pet.short")
+        case .nightUrban: return fzL("deck.domain.night.short")
         case .general: return nil
         }
     }
@@ -70,13 +70,13 @@ public enum NarrativeSceneDomain: String, Sendable, Equatable, Hashable {
     /// Clean bookshelf/deck summary label (never appends redundant photo counts).
     public var conciseDeckTitle: String? {
         switch self {
-        case .outdoorStreet: return "日光街景"
-        case .outdoorNature: return "自然拾光"
-        case .dining: return "餐桌小记"
-        case .indoor: return "室内光影"
-        case .portrait: return "人像留影"
-        case .pet: return "毛孩日常"
-        case .nightUrban: return "夜色留影"
+        case .outdoorStreet: return fzL("deck.domain.street.title")
+        case .outdoorNature: return fzL("deck.domain.nature.title")
+        case .dining: return fzL("deck.domain.dining.title")
+        case .indoor: return fzL("deck.domain.indoor.title")
+        case .portrait: return fzL("deck.domain.portrait.title")
+        case .pet: return fzL("deck.domain.pet.title")
+        case .nightUrban: return fzL("deck.domain.night.title")
         case .general: return nil
         }
     }
@@ -200,8 +200,8 @@ public struct DeckPageRenderAudit: Sendable, Equatable {
     }
 
     public var badgeTitle: String? {
-        if missingImage { return "缺图待补" }
-        if needsAttention { return "待核对" }
+        if missingImage { return fzL("carousel.role.missing") }
+        if needsAttention { return fzL("carousel.role.attention") }
         return nil
     }
 
@@ -264,9 +264,9 @@ public enum DeckSeamlessFlipAnchorPosition: String, Equatable, Hashable, Sendabl
     public var shortSuffix: String? {
         switch self {
         case .single: return nil
-        case .spreadLeft: return "左"
-        case .spreadSeam: return "跨页"
-        case .spreadRight: return "右"
+        case .spreadLeft: return fzL("flip.anchor.left")
+        case .spreadSeam: return fzL("flip.anchor.seam")
+        case .spreadRight: return fzL("flip.anchor.right")
         }
     }
 }
@@ -357,7 +357,7 @@ public enum DeckFlipShareValidator {
               !request.outputIdentity.isEmpty,
               request.outputIdentity == currentOutputIdentity
         else {
-            return .stale(message: "作品已更新，请重新试翻")
+            return .stale(message: fzL("flip.stale"))
         }
         return .valid
     }
@@ -826,7 +826,7 @@ public struct DeckSeamlessFlipLayout: Equatable, Sendable {
         case .single(let idx):
             return String(format: "%02d / %02d", idx + 1, totalPages)
         case .crossSpread(let l, let r, _):
-            return String(format: "%02d–%02d / %02d · 跨页", l + 1, r + 1, totalPages)
+            return fzL("flip.readout_spread", l + 1, r + 1, totalPages)
         }
     }
 
@@ -837,7 +837,7 @@ public struct DeckSeamlessFlipLayout: Equatable, Sendable {
             case .single(let idx) where idx == pageIndex:
                 return String(format: "%02d / %02d", idx + 1, totalPages)
             case .crossSpread(let l, let r, _) where l == pageIndex || r == pageIndex:
-                return String(format: "%02d–%02d / %02d · 跨页", l + 1, r + 1, totalPages)
+                return fzL("flip.readout_spread", l + 1, r + 1, totalPages)
             default:
                 break
             }
@@ -2666,7 +2666,7 @@ extension RealPhotoArtboardEngine {
             pageLayouts.append(plan.layout)
         }
 
-        let deckTitle = coverTitle ?? deckSuggestedTitles.first ?? "这组画刊"
+        let deckTitle = coverTitle ?? deckSuggestedTitles.first ?? fzL("deck.default_title")
         let deck = ArtboardDeck(
             id: "\(snapshot.tripId)_offline_native_deck_r\(snapshot.projectRevision)",
             title: deckTitle,
@@ -2824,12 +2824,12 @@ extension RealPhotoArtboardEngine {
     private static func honestTimePart(for date: Date, calendar: Calendar) -> String {
         let hour = calendar.component(.hour, from: date)
         switch hour {
-        case 5..<9: return "清晨"
-        case 9..<12: return "上午"
-        case 12..<14: return "午间"
-        case 14..<17: return "午后"
-        case 17..<20: return "傍晚"
-        default: return "夜晚"
+        case 5..<9: return fzL("time.dawn")
+        case 9..<12: return fzL("time.morning")
+        case 12..<14: return fzL("time.noon")
+        case 14..<17: return fzL("time.afternoon")
+        case 17..<20: return fzL("time.dusk")
+        default: return fzL("time.night")
         }
     }
 
@@ -2973,7 +2973,7 @@ extension RealPhotoArtboardEngine {
                 let medianDate = dates[dates.count / 2]
                 return honestTimePart(for: medianDate, calendar: calendar)
             }()
-            let isDaytimePart = (timePart == "清晨" || timePart == "上午" || timePart == "午间" || timePart == "午后")
+            let isDaytimePart = (timePart == fzL("time.dawn") || timePart == fzL("time.morning") || timePart == fzL("time.noon") || timePart == fzL("time.afternoon"))
 
             var effectiveDomain = raw.domain
             if effectiveDomain == .nightUrban {
@@ -2986,10 +2986,10 @@ extension RealPhotoArtboardEngine {
             let topicWord = effectiveDomain.shortTopicWord
             let badge: String = {
                 if let tp = timePart, let tw = topicWord {
-                    if tp == "夜晚" && tw == "夜色" {
-                        return "\(ord) · 夜晚"
+                    if tp == fzL("time.night") && tw == fzL("deck.domain.night.short") {
+                        return "\(ord) · \(tp)"
                     }
-                    return "\(ord) · \(tp)\(tw)"
+                    return FolioL10n.isEnglish ? "\(ord) · \(tp) \(tw)" : "\(ord) · \(tp)\(tw)"
                 }
                 if let tp = timePart {
                     return "\(ord) · \(tp)"
@@ -3472,19 +3472,19 @@ extension RealPhotoArtboardEngine {
         switch chapterDomain {
         case .dining:
             let hasDrink = allTags.contains(where: { $0.contains("coffee") || $0.contains("tea") || $0.contains("matcha") || $0.contains("cup") || $0.contains("cafe") })
-            candidates = hasDrink ? ["慢饮。", "食记。"] : ["食记。", "味觉。"]
+            candidates = hasDrink ? [fzL("artboard.mark.cup"), fzL("deck.mark.table")] : [fzL("deck.mark.table"), fzL("deck.mark.flavor")]
         case .outdoorStreet:
-            candidates = ["街景。", "行旅。"]
+            candidates = [fzL("deck.mark.street"), fzL("deck.mark.journey")]
         case .outdoorNature:
-            candidates = ["风物。", "晴日。"]
+            candidates = [fzL("deck.mark.nature"), fzL("artboard.mark.daylight")]
         case .portrait:
-            candidates = ["此刻。", "肖像。"]
+            candidates = [fzL("deck.mark.now"), fzL("deck.mark.portrait")]
         case .pet:
-            candidates = ["同行。", "日常。"]
+            candidates = [fzL("deck.mark.companion"), fzL("deck.mark.daily")]
         case .indoor:
-            candidates = ["静室。", "光影。"]
+            candidates = [fzL("deck.mark.room"), fzL("deck.mark.shadow")]
         case .nightUrban:
-            candidates = ["夜色。", "微光。"]
+            candidates = [fzL("artboard.mark.night"), fzL("deck.mark.glow")]
         case .general:
             candidates = []
         }
@@ -3940,13 +3940,13 @@ extension RealPhotoArtboardEngine {
             let cal = Calendar(identifier: .gregorian)
             let h = cal.component(.hour, from: date)
             let period: String = switch h {
-            case 5..<9: "清晨"
-            case 9..<12: "上午"
-            case 12..<14: "午间"
-            case 14..<17: "午后"
-            case 17..<20: "傍晚"
-            case 20..<24: "夜里"
-            default: "深夜"
+            case 5..<9: fzL("time.dawn")
+            case 9..<12: fzL("time.morning")
+            case 12..<14: fzL("time.noon")
+            case 14..<17: fzL("time.afternoon")
+            case 17..<20: fzL("time.dusk")
+            case 20..<24: fzL("time.evening")
+            default: fzL("time.late_night")
             }
             return "\(formatAuthenticDate(date)) · \(period)"
         }()
@@ -4144,9 +4144,9 @@ extension RealPhotoArtboardEngine {
 
         var cursorY: Double = dividerY + 38.0
         if hasAuthor, let authorText = trimmedAuthor {
-            let formattedAuthor = authorText.contains("·") || authorText.hasPrefix("摄影") || authorText.hasPrefix("By")
+            let formattedAuthor = authorText.contains("·") || authorText.hasPrefix("摄影") || authorText.hasPrefix("By") || authorText.hasPrefix("Photo by")
                 ? authorText
-                : "摄影  ·  \(authorText)"
+                : fzL("brand.colophon_author_prefix", authorText)
             nodes.append(.text(ArtboardTextNode(
                 id: "colophon::author",
                 role: .label,
@@ -4210,7 +4210,7 @@ extension RealPhotoArtboardEngine {
         )))
 
         // Single restrained darkroom archival colophon micro-line (zero software slogans / zero ad boxes)
-        let microMeta = "\(editionName)  ·  \(filmName)  ·  收录 \(photoCount) 帧  ·  零印"
+        let microMeta = fzL("brand.colophon_micro", editionName, filmName, photoCount)
         nodes.append(.text(ArtboardTextNode(
             id: "colophon::micro_meta",
             role: .label,
@@ -4241,7 +4241,7 @@ extension RealPhotoArtboardEngine {
         return ArtboardDeckPost(
             title: trimmedTitle.isEmpty ? nil : trimmedTitle,
             caption: caption,
-            hashtags: ["#日常记录", "#生活碎片"]
+            hashtags: [fzL("social.tag.daily"), fzL("social.tag.life")]
         )
     }
 }

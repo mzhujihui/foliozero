@@ -23,8 +23,8 @@ public enum FolioEditorialDeskSurface: String, Equatable, Sendable, CaseIterable
 
     public var displayName: String {
         switch self {
-        case .warmLinen: return "暖光亚麻桌面"
-        case .darkroomCharcoal: return "暗房黑卡纸"
+        case .warmLinen: return fzL("mockup.desk.warm_linen")
+        case .darkroomCharcoal: return fzL("mockup.desk.darkroom_charcoal")
         }
     }
 }
@@ -40,9 +40,9 @@ public enum FolioEditorialMockupPresentation: String, Equatable, Sendable {
 
     public var displayName: String {
         switch self {
-        case .openMagazineSpread: return "摊开双页刊"
-        case .triptychAccordionSpread: return "三联折页刊"
-        case .mountedEditorialPlate: return "装裱单张画报"
+        case .openMagazineSpread: return fzL("mockup.form.open_spread")
+        case .triptychAccordionSpread: return fzL("mockup.form.triptych")
+        case .mountedEditorialPlate: return fzL("mockup.form.mounted_plate")
         }
     }
 }
@@ -104,13 +104,13 @@ public enum FolioEditorialMockupRenderer {
         public var errorDescription: String? {
             switch self {
             case .noRenderablePages:
-                return "当前作品没有可排印的页面，请确认照片已就绪。"
+                return fzL("mockup.error.no_pages")
             case .pageRenderFailed:
-                return "生成实体样机图的高清内页失败，请重试。"
+                return fzL("mockup.error.page_render")
             case .contextAllocationFailed:
-                return "无法创建 4:5 样机画布，请稍后重试。"
+                return fzL("mockup.error.canvas")
             case .pngEncodingFailed:
-                return "无法保存 4:5 实体样机图，请检查存储空间后重试。"
+                return fzL("mockup.error.save")
             }
         }
     }
@@ -127,7 +127,7 @@ public enum FolioEditorialMockupRenderer {
     ) throws -> ExportResult {
         _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
         try Task.checkCancellation()
-        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "桌面实体样机图")
+        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: fzL("gpu.stage.mockup"))
 
         let resolvedScope = RealPhotoArtboardEngine.resolvePublishScopedOutputs(
             from: snapshot,
@@ -158,7 +158,7 @@ public enum FolioEditorialMockupRenderer {
         renderedPages.reserveCapacity(selected.outputs.count)
         for out in selected.outputs {
             try Task.checkCancellation()
-            try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "桌面实体样机图")
+            try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: fzL("gpu.stage.mockup"))
             let pageCG: CGImage? = autoreleasepool {
                 let (cg, _) = RealPhotoArtboardEngine.render(
                     output: out,

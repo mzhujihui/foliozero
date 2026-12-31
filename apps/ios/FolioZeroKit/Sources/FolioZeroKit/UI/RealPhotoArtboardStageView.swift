@@ -303,7 +303,7 @@ public struct RealPhotoArtboardStageView: View {
                     HStack(spacing: 10) {
                         FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .compact)
 
-                        Text("暗房显影 · \(streamingPreview.progressCounterText)")
+                        Text(fzL("stage.developing_counter", streamingPreview.progressCounterText))
                             .font(FolioType.mono)
                             .monospacedDigit()
                             .foregroundStyle(palette.primaryText)
@@ -313,7 +313,7 @@ public struct RealPhotoArtboardStageView: View {
                         Spacer(minLength: 6)
 
                         if let onCancelStreamingImport {
-                            Button("取消") {
+                            Button(fzL("common.cancel")) {
                                 onCancelStreamingImport()
                             }
                             .font(FolioType.labelSemibold)
@@ -321,7 +321,7 @@ public struct RealPhotoArtboardStageView: View {
                             .frame(minWidth: 40, minHeight: 32, alignment: .trailing)
                             .contentShape(Rectangle())
                             .buttonStyle(.plain)
-                            .accessibilityLabel("取消导入")
+                            .accessibilityLabel(fzL("stage.cancel_import_a11y"))
                         }
                     }
                     .padding(.horizontal, 14)
@@ -601,7 +601,7 @@ public struct RealPhotoArtboardStageView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("上一套版式风格")
+                .accessibilityLabel(fzL("stage.prev_pack_a11y"))
 
                 HStack(spacing: 6) {
                     Text(currentPack.displayName)
@@ -631,7 +631,7 @@ public struct RealPhotoArtboardStageView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("下一套版式风格")
+                .accessibilityLabel(fzL("stage.next_pack_a11y"))
             } else {
                 Text(store.snapshot.curatedArtboardDocument?.direction.concept ?? draft.layoutKind.displayTitle)
                     .font(FolioType.micro)
@@ -701,7 +701,7 @@ public struct RealPhotoArtboardStageView: View {
             } else {
                 VStack(spacing: 10) {
                     FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
-                    Text("正在准备照片…")
+                    Text(fzL("stage.preparing_photos"))
                         .font(FolioType.mono)
                         .foregroundStyle(palette.secondaryText)
                 }
@@ -817,7 +817,7 @@ public struct RealPhotoArtboardStageView: View {
                                     .foregroundStyle(palette.secondaryText)
                                     .multilineTextAlignment(.center)
                                     .padding(.horizontal, 20)
-                                Button("重新排版") {
+                                Button(fzL("stage.relayout_btn")) {
                                     packCacheSignature = nil
                                     singleRenderedKey = nil
                                     renderFailedMessage = nil
@@ -947,7 +947,7 @@ public struct RealPhotoArtboardStageView: View {
                 .scaleEffect(pinPulseScale)
                 .position(x: vx, y: vy)
                 .allowsHitTesting(false)
-                .accessibilityLabel("已钉住为主角")
+                .accessibilityLabel(fzL("stage.hero_pinned_a11y"))
             }
 
             // 7. Interactive gesture layer (Tap text / Tap photo / Long-press anywhere for original X-Ray)
@@ -1017,7 +1017,7 @@ public struct RealPhotoArtboardStageView: View {
             // 8. Quiet ephemeral badges (ONLY visible while long-pressing original or for 2s after face/pin guard)
             VStack {
                 if isXRayActive {
-                    Text("原片对照 · 松手恢复")
+                    Text(fzL("stage.compare_hold"))
                         .font(FolioType.micro)
                         .tracking(FolioType.microTracking)
                         .foregroundStyle(palette.studioPrimaryInk)
@@ -1082,11 +1082,11 @@ public struct RealPhotoArtboardStageView: View {
             Image(systemName: "rectangle.portrait.inset.filled")
                 .font(.system(size: 28, weight: .light))
                 .foregroundStyle(palette.secondaryText)
-            Text("当前画报里的照片都已收起")
+            Text(fzL("stage.all_hidden_poster"))
                 .font(FolioType.bodySemibold)
                 .foregroundStyle(palette.primaryText)
             if !store.snapshot.culledFrames.isEmpty {
-                Button("找回照片（\(store.snapshot.culledFrames.count)）") {
+                Button(fzL("stage.restore_photos_count", store.snapshot.culledFrames.count)) {
                     onOpenUnselectedPool()
                 }
                 .font(FolioType.labelSemibold)
@@ -1439,7 +1439,7 @@ public struct RealPhotoArtboardStageView: View {
                 await MainActor.run {
                     guard self.singleRenderGeneration == myGen else { return }
                     self.isRenderingSingle = false
-                    self.renderFailedMessage = "暂时无法生成画报预览，点下方重试"
+                    self.renderFailedMessage = fzL("stage.render_failed")
                 }
                 return
             }
@@ -1531,7 +1531,7 @@ public struct RealPhotoArtboardStageView: View {
                         }
                     }
                 } else if self.singleRenderedImage == nil {
-                    self.renderFailedMessage = "预览读取失败，点下方重试"
+                    self.renderFailedMessage = fzL("stage.preview_load_failed")
                 }
                 if report.protectedFaceCount > 0 && self.lastFaceHaloSignature != sig {
                     self.lastFaceHaloSignature = sig
@@ -1622,11 +1622,11 @@ public struct RealPhotoArtboardStageView: View {
 
         let message: String
         if humanCount > 0 && petCount > 0 {
-            message = "已自动避让笑脸与萌宠"
+            message = fzL("stage.guard.faces_and_pets")
         } else if petCount > 0 {
-            message = "已自动避让毛孩子的脸"
+            message = fzL("stage.guard.pets")
         } else {
-            message = "已自动避让 \(humanCount) 张笑脸"
+            message = fzL("stage.guard.faces", humanCount)
         }
 
         faceHaloTask?.cancel()
@@ -1648,7 +1648,8 @@ public struct RealPhotoArtboardStageView: View {
         }
     }
 
-    private func triggerHeroGuardPulse(customMessage: String = "守住了你定的主角") {
+    private func triggerHeroGuardPulse(customMessage: String? = nil) {
+        let resolvedMessage = customMessage ?? fzL("stage.guard.hero")
         heroGuardTask?.cancel()
         heroGuardTask = Task { @MainActor in
             if !reduceMotion {
@@ -1657,7 +1658,7 @@ public struct RealPhotoArtboardStageView: View {
                 }
             }
             withAnimation(.easeOut(duration: 0.18)) {
-                heroGuardBanner = customMessage
+                heroGuardBanner = resolvedMessage
             }
             try? await Task.sleep(nanoseconds: 240_000_000)
             guard !Task.isCancelled else { return }
@@ -1898,7 +1899,7 @@ struct ArtboardInFrameFocusOverlay: View {
             // Ephemeral single-line micro-cue ONLY on active exception (splitting cross-spread) or snap detent
             if isExceedingCrossSpreadSplit || (liveFocus != nil && isSnappedToAuto) {
                 VStack {
-                    Text(isExceedingCrossSpreadSplit ? "松手将拆开跨页" : "已对齐中心")
+                    Text(isExceedingCrossSpreadSplit ? fzL("stage.framing.split_spread") : fzL("stage.framing.centered"))
                         .font(FolioType.micro)
                         .foregroundStyle(palette.studioPrimaryInk)
                         .padding(.horizontal, 9)

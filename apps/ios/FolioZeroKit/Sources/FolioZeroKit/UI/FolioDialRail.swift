@@ -12,10 +12,10 @@ public enum FolioDialTab: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .style: return "版式"
-        case .film: return "胶片"
-        case .text: return "文字"
-        case .export: return "导出"
+        case .style: return fzL("dial.tab.style")
+        case .film: return fzL("dial.tab.film")
+        case .text: return fzL("dial.tab.text")
+        case .export: return fzL("dial.tab.export")
         }
     }
 
@@ -186,23 +186,23 @@ public enum FolioInlineTextSlot: Equatable, Identifiable, Sendable {
 
     public var placeholder: String {
         switch self {
-        case .posterTitle: return "写一句简洁标题（留空则收起）"
-        case .photoNote: return "给这张照片写一句小旁注"
-        case .footNote: return "写一句时间或地点落款"
-        case .postCaption: return "写一句发帖配文（留空则恢复自动配文）"
-        case .colophonDedication: return "写一句私人献词（最多 60 字，留空则纯粹留白）"
-        case .colophonAuthor: return "写下摄影署名（最多 24 字，本机自动记住）"
+        case .posterTitle: return fzL("dial.text.placeholder.title")
+        case .photoNote: return fzL("dial.text.placeholder.note")
+        case .footNote: return fzL("dial.text.placeholder.footnote")
+        case .postCaption: return fzL("dial.text.placeholder.caption")
+        case .colophonDedication: return fzL("dial.text.placeholder.dedication")
+        case .colophonAuthor: return fzL("dial.text.placeholder.author")
         }
     }
 
     public var label: String {
         switch self {
-        case .posterTitle: return "主标题"
-        case .photoNote: return "照片旁注"
-        case .footNote: return "落款"
-        case .postCaption: return "发帖配文"
-        case .colophonDedication: return "献词"
-        case .colophonAuthor: return "署名"
+        case .posterTitle: return fzL("dial.text.slot.title")
+        case .photoNote: return fzL("dial.text.slot.note")
+        case .footNote: return fzL("dial.text.slot.footnote")
+        case .postCaption: return fzL("dial.text.slot.caption")
+        case .colophonDedication: return fzL("dial.text.slot.dedication")
+        case .colophonAuthor: return fzL("dial.text.slot.author")
         }
     }
 }
@@ -222,23 +222,34 @@ public extension ArtboardFilmLUT {
 
     var dialBaseName: String {
         switch self {
-        case .fz01CleanNeg: return "清负"
-        case .fz06DaylightPorcelain: return "日光"
-        case .fz02WarmSkin: return "暖肤"
-        case .fz03SilverHalide: return "银盐"
-        case .fz04AiryMist: return "雾白"
-        case .fz05DarkroomMono: return "黑白"
+        case .fz01CleanNeg: return fzL("film.fz01.short")
+        case .fz06DaylightPorcelain: return fzL("film.fz06.short")
+        case .fz02WarmSkin: return fzL("film.fz02.short")
+        case .fz03SilverHalide: return fzL("film.fz03.short")
+        case .fz04AiryMist: return fzL("film.fz04.short")
+        case .fz05DarkroomMono: return fzL("film.fz05.short")
         }
     }
 
     var dialShortName: String {
         switch self {
-        case .fz01CleanNeg: return "清负 01"
-        case .fz06DaylightPorcelain: return "日光 06"
-        case .fz02WarmSkin: return "暖肤 02"
-        case .fz03SilverHalide: return "银盐 03"
-        case .fz04AiryMist: return "雾白 04"
-        case .fz05DarkroomMono: return "黑白 05"
+        case .fz01CleanNeg: return fzL("film.fz01.numbered")
+        case .fz06DaylightPorcelain: return fzL("film.fz06.numbered")
+        case .fz02WarmSkin: return fzL("film.fz02.numbered")
+        case .fz03SilverHalide: return fzL("film.fz03.numbered")
+        case .fz04AiryMist: return fzL("film.fz04.numbered")
+        case .fz05DarkroomMono: return fzL("film.fz05.numbered")
+        }
+    }
+
+    var dialSwatchLabel: String {
+        switch self {
+        case .fz01CleanNeg: return fzL("film.fz01.swatch")
+        case .fz06DaylightPorcelain: return fzL("film.fz06.swatch")
+        case .fz02WarmSkin: return fzL("film.fz02.swatch")
+        case .fz03SilverHalide: return fzL("film.fz03.swatch")
+        case .fz04AiryMist: return fzL("film.fz04.swatch")
+        case .fz05DarkroomMono: return fzL("film.fz05.swatch")
         }
     }
 
@@ -516,9 +527,9 @@ public struct FolioDialRail: View {
 
     private func displayTitle(for tab: FolioDialTab) -> String {
         switch (store.snapshot.publishMode, tab) {
-        case (.longFormZine, .style): return "版式"
-        case (.momentsGrid, .film), (.longFormZine, .film): return "调色"
-        case (.xiaohongshuCarousel, .film) where !usesNativeArtboardFilmDial: return "调色"
+        case (.longFormZine, .style): return fzL("dial.tab.style")
+        case (.momentsGrid, .film), (.longFormZine, .film): return fzL("dial.tab.grade")
+        case (.xiaohongshuCarousel, .film) where !usesNativeArtboardFilmDial: return fzL("dial.tab.grade")
         default: return tab.title
         }
     }
@@ -616,7 +627,7 @@ public struct FolioDialRail: View {
                     }
                 }
         )
-        .accessibilityLabel("向下轻扫收起当前面板")
+        .accessibilityLabel(fzL("dial.dismiss_a11y"))
     }
 
     public var body: some View {
@@ -822,24 +833,24 @@ public struct FolioDialRail: View {
     private var styleDialPanel: some View {
         let isPackMode = (draft.stylePack != nil) || FolioStylePack.allCases.contains(where: { $0.primaryLayout == draft.layoutKind })
         let toneOptions: [(index: Int, name: String, color: Color)] = [
-            (0, "暖棉", palette.paperSwatchWarm),
-            (1, "素白", palette.paperSwatchAiry),
-            (2, "暗房", palette.paperSwatchDarkroom),
+            (0, fzL("dial.paper.warm"), palette.paperSwatchWarm),
+            (1, fzL("dial.paper.airy"), palette.paperSwatchAiry),
+            (2, fzL("dial.paper.dark"), palette.paperSwatchDarkroom),
         ]
 
         let densityOptions: [(density: ArtboardDensity, label: String)] = [
-            (.dense, "更满"),
-            (.balanced, "适中"),
-            (.airy, "更呼吸"),
+            (.dense, fzL("dial.density.dense")),
+            (.balanced, fzL("dial.density.balanced")),
+            (.airy, fzL("dial.density.airy")),
         ]
         let currentDensity = draft.resolvedLayoutDensity
 
         let currentShortMaterial: String = {
             switch activeStylePack {
-            case .warmCotton: return "暖棉纸"
-            case .daylightPress: return "白瓷画报纸"
-            case .darkroomNoir: return "深炭雾面"
-            case .silverScope: return "2.35:1 宽幅"
+            case .warmCotton: return fzL("pack.warm_cotton.paper")
+            case .daylightPress: return fzL("pack.daylight_press.paper")
+            case .darkroomNoir: return fzL("pack.darkroom_noir.paper")
+            case .silverScope: return fzL("pack.silver_scope.paper")
             }
         }()
 
@@ -964,7 +975,7 @@ public struct FolioDialRail: View {
                         .frame(width: 42, height: 58)
 
                         VStack(spacing: 3) {
-                            Text("重排")
+                            Text(fzL("dial.reflow"))
                                 .font(FolioType.label)
                                 .foregroundStyle(palette.secondaryText)
                                 .lineLimit(1)
@@ -999,10 +1010,10 @@ public struct FolioDialRail: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Text("整组调色")
+                Text(fzL("dial.group_grade"))
                     .font(FolioType.labelSemibold)
                     .foregroundStyle(palette.primaryText)
-                Text("影响当前 \(scopeCount) 张")
+                Text(fzL("dial.group_grade_scope", scopeCount))
                     .font(FolioType.mono)
                     .monospacedDigit()
                     .foregroundStyle(palette.secondaryText)
@@ -1012,7 +1023,7 @@ public struct FolioDialRail: View {
                         onOpenDarkroom(target)
                     }
                 } label: {
-                    Text("微调 ›")
+                    Text(fzL("dial.fine_tune_chevron"))
                         .font(FolioType.labelSemibold)
                         .foregroundStyle(palette.copperAccent)
                         .padding(.horizontal, 4)
@@ -1061,7 +1072,7 @@ public struct FolioDialRail: View {
                     .accessibilityIdentifier("dial_film_readout")
 
                 if !isCompactLayout && isOriginalFilmSelected {
-                    Text("数码原片")
+                    Text(fzL("dial.digital_raw"))
                         .font(FolioType.micro)
                         .foregroundStyle(palette.secondaryText)
                         .lineLimit(1)
@@ -1070,7 +1081,7 @@ public struct FolioDialRail: View {
                 Spacer(minLength: 4)
 
                 if filmThumbLoadFailed {
-                    Button("重试缩略图") {
+                    Button(fzL("dial.retry_thumbs")) {
                         filmThumbLoadKey = nil
                         filmThumbLoadFailed = false
                         Task { await loadFilmStockThumbnails() }
@@ -1087,7 +1098,7 @@ public struct FolioDialRail: View {
                             Button {
                                 store.setQuartzDateImprintEnabled(!isDateOn)
                             } label: {
-                                Label(isDateOn ? "关闭角落印日期" : "开启角落印日期", systemImage: isDateOn ? "calendar.badge.checkmark" : "calendar")
+                                Label(isDateOn ? fzL("dial.date_stamp.turn_off") : fzL("dial.date_stamp.turn_on"), systemImage: isDateOn ? "calendar.badge.checkmark" : "calendar")
                             }
                         }
 
@@ -1096,44 +1107,44 @@ public struct FolioDialRail: View {
                                 Button {
                                     _ = consumePendingFilmIntensityForSave()
                                     if store.applySavedFavoriteFilm() {
-                                        onShowToast("已套用常用 · \(fav.shortSummary)")
+                                        onShowToast(fzL("dial.fav_film.applied", fav.shortSummary))
                                     } else {
-                                        onShowToast("当前已是常用胶片")
+                                        onShowToast(fzL("dial.fav_film.already"))
                                     }
                                 } label: {
-                                    Label("套用常用 · \(fav.shortSummary)", systemImage: "bookmark.fill")
+                                    Label(fzL("dial.fav_film.apply_menu", fav.shortSummary), systemImage: "bookmark.fill")
                                 }
                                 Button {
                                     let pending = consumePendingFilmIntensityForSave()
                                     if let saved = store.saveCurrentFilmAsFavorite(pendingIntensityPercent: pending) {
-                                        onShowToast("已更新常用 · \(saved.shortSummary)")
+                                        onShowToast(fzL("dial.fav_film.updated", saved.shortSummary))
                                     }
                                 } label: {
-                                    Label("更新常用胶片", systemImage: "arrow.triangle.2.circlepath")
+                                    Label(fzL("dial.fav_film.update_menu"), systemImage: "arrow.triangle.2.circlepath")
                                 }
                                 Button(role: .destructive) {
                                     store.clearFavoriteFilmSetting()
-                                    onShowToast("已清除常用胶片")
+                                    onShowToast(fzL("dial.fav_film.cleared"))
                                 } label: {
-                                    Label("清除常用胶片", systemImage: "trash")
+                                    Label(fzL("dial.fav_film.clear_menu"), systemImage: "trash")
                                 }
                             } else {
                                 Button {
                                     let pending = consumePendingFilmIntensityForSave()
                                     if let saved = store.saveCurrentFilmAsFavorite(pendingIntensityPercent: pending) {
-                                        onShowToast("已记住常用 · \(saved.shortSummary)")
+                                        onShowToast(fzL("dial.fav_film.saved", saved.shortSummary))
                                     }
                                 } label: {
-                                    Label("记住这卷为常用", systemImage: "bookmark")
+                                    Label(fzL("dial.fav_film.save_menu"), systemImage: "bookmark")
                                 }
                             }
                             if store.canUndoFavoriteFilmOverwrite {
                                 Button {
                                     if store.undoFavoriteFilmOverwrite(), let restored = store.savedFavoriteFilmSetting {
-                                        onShowToast("已恢复常用 · \(restored.shortSummary)")
+                                        onShowToast(fzL("dial.fav_film.restored", restored.shortSummary))
                                     }
                                 } label: {
-                                    Label("撤回常用更改", systemImage: "arrow.uturn.backward")
+                                    Label(fzL("dial.fav_film.undo_change"), systemImage: "arrow.uturn.backward")
                                 }
                             }
                         }
@@ -1141,7 +1152,7 @@ public struct FolioDialRail: View {
                         HStack(spacing: 4) {
                             Image(systemName: "bookmark")
                                 .font(.system(size: 10, weight: .semibold))
-                            Text("常用与日期")
+                            Text(fzL("dial.fav_film.menu_title"))
                                 .font(FolioType.micro)
                                 .lineLimit(1)
                         }
@@ -1158,7 +1169,7 @@ public struct FolioDialRail: View {
                         HStack(spacing: 4) {
                             Text(isDateOn ? "☑" : "☐")
                                 .font(FolioType.monoSemibold)
-                            Text("印日期")
+                            Text(fzL("dial.date_stamp.short"))
                                 .font(FolioType.label)
                         }
                         .foregroundStyle(isDateOn ? palette.copperAccent : palette.secondaryText)
@@ -1168,7 +1179,7 @@ public struct FolioDialRail: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("dial_film_quartz_date_toggle")
-                    .accessibilityValue(isDateOn ? "已开启" : "已关闭")
+                    .accessibilityValue(isDateOn ? fzL("common.enabled") : fzL("common.disabled"))
                 }
 
                 if onOriginalComparePressingChanged != nil {
@@ -1199,7 +1210,7 @@ public struct FolioDialRail: View {
                             }
                         }
                         .accessibilityElement()
-                        .accessibilityLabel("按住对比原图")
+                        .accessibilityLabel(fzL("dial.compare_a11y"))
                         .accessibilityAddTraits(.isButton)
                         .accessibilityIdentifier("dial_film_compare_original_eye")
                 }
@@ -1210,7 +1221,7 @@ public struct FolioDialRail: View {
                         onOpenDarkroom(target)
                     }
                 } label: {
-                    Text("微调 ›")
+                    Text(fzL("dial.fine_tune_chevron"))
                         .font(FolioType.labelSemibold)
                         .foregroundStyle(palette.copperAccent)
                         .padding(.horizontal, 4)
@@ -1226,7 +1237,7 @@ public struct FolioDialRail: View {
                 HStack(spacing: 6) {
                     filmStockCell(
                         id: "raw",
-                        title: "原图",
+                        title: fzL("common.original"),
                         isSelected: isOriginalFilmSelected,
                         thumb: filmThumbnails["raw"],
                         flexibleWidth: true
@@ -1241,7 +1252,7 @@ public struct FolioDialRail: View {
                         let isSelected = !isOriginalFilmSelected && (activeFilmLUT == lut)
                         filmStockCell(
                             id: lut.rawValue,
-                            title: lut.dialShortName,
+                            title: lut.dialSwatchLabel,
                             isSelected: isSelected,
                             thumb: filmThumbnails[lut.rawValue],
                             flexibleWidth: true
@@ -1262,7 +1273,7 @@ public struct FolioDialRail: View {
                     HStack(spacing: 8) {
                         filmStockCell(
                             id: "raw",
-                            title: "原图",
+                            title: fzL("common.original"),
                             isSelected: isOriginalFilmSelected,
                             thumb: filmThumbnails["raw"]
                         ) {
@@ -1276,7 +1287,7 @@ public struct FolioDialRail: View {
                             let isSelected = !isOriginalFilmSelected && (activeFilmLUT == lut)
                             filmStockCell(
                                 id: lut.rawValue,
-                                title: lut.dialShortName,
+                                title: lut.dialSwatchLabel,
                                 isSelected: isSelected,
                                 thumb: filmThumbnails[lut.rawValue]
                             ) {
@@ -1305,7 +1316,7 @@ public struct FolioDialRail: View {
                 tintMode: .monochrome,
                 inkColor: palette.primaryText,
                 needleColor: palette.copperAccent,
-                accessibilityLabelText: "胶片浓度刻度尺",
+                accessibilityLabelText: fzL("dial.vernier_a11y"),
                 accessibilityValueText: "\(displayedFilmStrengthPercent)%",
                 onDragStart: {
                     let targetTrip = store.snapshot.tripId
@@ -1379,9 +1390,9 @@ public struct FolioDialRail: View {
                 Button {
                     _ = consumePendingFilmIntensityForSave()
                     if store.applySavedFavoriteFilm() {
-                        onShowToast("已套用常用 · \(fav.shortSummary)")
+                        onShowToast(fzL("dial.fav_film.applied", fav.shortSummary))
                     } else {
-                        onShowToast("当前已是常用胶片")
+                        onShowToast(fzL("dial.fav_film.already"))
                     }
                 } label: {
                     HStack(spacing: 5) {
@@ -1389,8 +1400,8 @@ public struct FolioDialRail: View {
                             .font(.system(size: 10, weight: .semibold))
                         Text(
                             isAlreadyUsingFavorite
-                                ? "已用常用 · \(fav.filmLUT.dialShortName) \(fav.intensityPercent)%"
-                                : "套用常用 · \(fav.filmLUT.dialShortName) \(fav.intensityPercent)%"
+                                ? fzL("dial.fav_film.using_pill", fav.filmLUT.dialShortName, fav.intensityPercent)
+                                : fzL("dial.fav_film.apply_pill", fav.filmLUT.dialShortName, fav.intensityPercent)
                         )
                         .font(FolioType.label)
                         .monospacedDigit()
@@ -1406,16 +1417,16 @@ public struct FolioDialRail: View {
                     Button {
                         let pending = consumePendingFilmIntensityForSave()
                         if let saved = store.saveCurrentFilmAsFavorite(pendingIntensityPercent: pending) {
-                            onShowToast("已更新常用 · \(saved.shortSummary)")
+                            onShowToast(fzL("dial.fav_film.updated", saved.shortSummary))
                         }
                     } label: {
-                        Label("更新为当前胶片", systemImage: "arrow.triangle.2.circlepath")
+                        Label(fzL("dial.fav_film.update_current"), systemImage: "arrow.triangle.2.circlepath")
                     }
                     Button(role: .destructive) {
                         store.clearFavoriteFilmSetting()
-                        onShowToast("已清除常用胶片")
+                        onShowToast(fzL("dial.fav_film.cleared"))
                     } label: {
-                        Label("清除常用胶片", systemImage: "trash")
+                        Label(fzL("dial.fav_film.clear_menu"), systemImage: "trash")
                     }
                 }
                 .accessibilityIdentifier("dial_film_favorite_apply")
@@ -1425,10 +1436,10 @@ public struct FolioDialRail: View {
                 if store.canUndoFavoriteFilmOverwrite {
                     Button {
                         if store.undoFavoriteFilmOverwrite(), let restored = store.savedFavoriteFilmSetting {
-                            onShowToast("已恢复常用 · \(restored.shortSummary)")
+                            onShowToast(fzL("dial.fav_film.restored", restored.shortSummary))
                         }
                     } label: {
-                        Text("撤回")
+                        Text(fzL("common.undo"))
                             .font(FolioType.labelSemibold)
                             .foregroundStyle(palette.copperAccent)
                             .padding(.horizontal, 6)
@@ -1441,10 +1452,10 @@ public struct FolioDialRail: View {
                     Button {
                         let pending = consumePendingFilmIntensityForSave()
                         if let saved = store.saveCurrentFilmAsFavorite(pendingIntensityPercent: pending) {
-                            onShowToast("已更新常用 · \(saved.shortSummary)")
+                            onShowToast(fzL("dial.fav_film.updated", saved.shortSummary))
                         }
                     } label: {
-                        Text("更新常用")
+                        Text(fzL("dial.fav_film.update_short"))
                             .font(FolioType.label)
                             .foregroundStyle(palette.secondaryText)
                             .padding(.horizontal, 6)
@@ -1457,7 +1468,7 @@ public struct FolioDialRail: View {
 
                 Button {
                     store.clearFavoriteFilmSetting()
-                    onShowToast("已清除常用胶片")
+                    onShowToast(fzL("dial.fav_film.cleared"))
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 11, weight: .medium))
@@ -1466,14 +1477,14 @@ public struct FolioDialRail: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("清除常用胶片")
+                .accessibilityLabel(fzL("dial.fav_film.clear_menu"))
                 .accessibilityIdentifier("dial_film_favorite_clear")
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("dial_film_favorite_bar")
         } else {
             HStack(spacing: 8) {
-                Text("本机常用胶片")
+                Text(fzL("dial.fav_film.label"))
                     .font(FolioType.mono)
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)
@@ -1483,10 +1494,10 @@ public struct FolioDialRail: View {
                 if store.canUndoFavoriteFilmOverwrite {
                     Button {
                         if store.undoFavoriteFilmOverwrite(), let restored = store.savedFavoriteFilmSetting {
-                            onShowToast("已恢复常用 · \(restored.shortSummary)")
+                            onShowToast(fzL("dial.fav_film.restored", restored.shortSummary))
                         }
                     } label: {
-                        Text("撤回清除")
+                        Text(fzL("dial.fav_film.undo_clear"))
                             .font(FolioType.label)
                             .foregroundStyle(palette.secondaryText)
                             .padding(.horizontal, 6)
@@ -1500,13 +1511,13 @@ public struct FolioDialRail: View {
                 Button {
                     let pending = consumePendingFilmIntensityForSave()
                     if let saved = store.saveCurrentFilmAsFavorite(pendingIntensityPercent: pending) {
-                        onShowToast("已记住常用 · \(saved.shortSummary)")
+                        onShowToast(fzL("dial.fav_film.saved", saved.shortSummary))
                     }
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "bookmark")
                             .font(.system(size: 11, weight: .medium))
-                        Text("记住这卷")
+                        Text(fzL("dial.fav_film.save_short"))
                             .font(FolioType.labelSemibold)
                     }
                     .foregroundStyle(palette.copperAccent)
@@ -1554,13 +1565,13 @@ public struct FolioDialRail: View {
                         .font(FolioType.micro)
                         .foregroundStyle(isSelected ? palette.copperAccent : palette.secondaryText)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.82)
+                        .minimumScaleFactor(0.72)
                     Rectangle()
                         .fill(isSelected ? palette.copperAccent : Color.clear)
                         .frame(width: 12, height: 1.5)
                 }
             }
-            .frame(width: flexibleWidth ? nil : 52)
+            .frame(width: flexibleWidth ? nil : 54)
             .frame(maxWidth: flexibleWidth ? .infinity : nil)
         }
         .buttonStyle(.plain)
@@ -1595,7 +1606,7 @@ public struct FolioDialRail: View {
                             store.setArtboardCustomTitle(nil)
                         } label: {
                             VStack(spacing: 3) {
-                                Text("无大字纯图")
+                                Text(fzL("dial.text.no_title"))
                                     .font(isPureNoTitle ? FolioType.labelSemibold : FolioType.label)
                                     .foregroundStyle(isPureNoTitle ? palette.copperAccent : palette.primaryText)
                                 Rectangle()
@@ -1631,7 +1642,7 @@ public struct FolioDialRail: View {
                             store.setPreferVerticalTitle(!isVerticalOn)
                         } label: {
                             VStack(spacing: 3) {
-                                Text(isVerticalOn ? "☑ 竖排" : "竖排")
+                                Text(isVerticalOn ? fzL("dial.text.vertical_on") : fzL("dial.text.vertical_off"))
                                     .font(isVerticalOn ? FolioType.labelSemibold : FolioType.label)
                                     .foregroundStyle(isVerticalOn ? palette.copperAccent : palette.secondaryText)
                                 Rectangle()
@@ -1662,7 +1673,7 @@ public struct FolioDialRail: View {
                     HStack(spacing: 4) {
                         Image(systemName: "pencil")
                             .font(.system(size: 11, weight: .medium))
-                        Text("自己写")
+                        Text(fzL("dial.text.custom"))
                             .font(FolioType.labelSemibold)
                             .lineLimit(1)
                     }
@@ -1680,8 +1691,8 @@ public struct FolioDialRail: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         textSlotChip(
-                            title: "标题",
-                            preview: activeTitle ?? "未显示",
+                            title: fzL("dial.text.slot.title_short"),
+                            preview: activeTitle ?? fzL("dial.text.not_shown"),
                             accessibilityId: "dial_text_slot_title"
                         ) {
                             inlineTextDraft = activeTitle ?? ""
@@ -1690,8 +1701,8 @@ public struct FolioDialRail: View {
                         .frame(minWidth: 96)
 
                         textSlotChip(
-                            title: "献词",
-                            preview: colophonDedication.isEmpty ? "添加" : colophonDedication,
+                            title: fzL("dial.text.slot.dedication"),
+                            preview: colophonDedication.isEmpty ? fzL("common.add") : colophonDedication,
                             accessibilityId: "dial_text_slot_dedication"
                         ) {
                             inlineTextDraft = colophonDedication
@@ -1700,8 +1711,8 @@ public struct FolioDialRail: View {
                         .frame(minWidth: 96)
 
                         textSlotChip(
-                            title: "署名",
-                            preview: colophonAuthor.isEmpty ? "添加" : colophonAuthor,
+                            title: fzL("dial.text.slot.author"),
+                            preview: colophonAuthor.isEmpty ? fzL("common.add") : colophonAuthor,
                             accessibilityId: "dial_text_slot_author"
                         ) {
                             inlineTextDraft = colophonAuthor
@@ -1710,8 +1721,8 @@ public struct FolioDialRail: View {
                         .frame(minWidth: 96)
 
                         textSlotChip(
-                            title: "落款",
-                            preview: footNote.isEmpty ? "添加" : footNote,
+                            title: fzL("dial.text.slot.footnote"),
+                            preview: footNote.isEmpty ? fzL("common.add") : footNote,
                             accessibilityId: "dial_text_slot_footnote"
                         ) {
                             inlineTextDraft = footNote
@@ -1721,8 +1732,8 @@ public struct FolioDialRail: View {
 
                         if let heroToken {
                             textSlotChip(
-                                title: "主角旁注",
-                                preview: heroNote.isEmpty ? "添加" : heroNote,
+                                title: fzL("dial.text.slot.hero_note"),
+                                preview: heroNote.isEmpty ? fzL("common.add") : heroNote,
                                 accessibilityId: "dial_text_slot_note"
                             ) {
                                 inlineTextDraft = heroNote
@@ -1737,8 +1748,8 @@ public struct FolioDialRail: View {
             } else {
                 HStack(spacing: 8) {
                     textSlotChip(
-                        title: "标题",
-                        preview: activeTitle ?? "未显示",
+                        title: fzL("dial.text.slot.title_short"),
+                        preview: activeTitle ?? fzL("dial.text.not_shown"),
                         accessibilityId: "dial_text_slot_title"
                     ) {
                         inlineTextDraft = activeTitle ?? ""
@@ -1747,8 +1758,8 @@ public struct FolioDialRail: View {
 
                     if let heroToken {
                         textSlotChip(
-                            title: "主角旁注",
-                            preview: heroNote.isEmpty ? "添加" : heroNote,
+                            title: fzL("dial.text.slot.hero_note"),
+                            preview: heroNote.isEmpty ? fzL("common.add") : heroNote,
                             accessibilityId: "dial_text_slot_note"
                         ) {
                             inlineTextDraft = heroNote
@@ -1757,8 +1768,8 @@ public struct FolioDialRail: View {
                     }
 
                     textSlotChip(
-                        title: "落款",
-                        preview: footNote.isEmpty ? "添加" : footNote,
+                        title: fzL("dial.text.slot.footnote"),
+                        preview: footNote.isEmpty ? fzL("common.add") : footNote,
                         accessibilityId: "dial_text_slot_footnote"
                     ) {
                         inlineTextDraft = footNote
@@ -1839,7 +1850,7 @@ public struct FolioDialRail: View {
                         Text(
                             store.exportPermissionRestrictedMessage
                                 ?? store.exportFailureMessage
-                                ?? "未开启相册写入权限，可直接分享成片或去设置开启。"
+                                ?? fzL("export.perm.denied_default")
                         )
                         .font(FolioType.label)
                         .foregroundStyle(palette.primaryText)
@@ -1859,7 +1870,7 @@ public struct FolioDialRail: View {
                         Button {
                             onRetryExport()
                         } label: {
-                            Label("原地重试", systemImage: "arrow.clockwise")
+                            Label(fzL("export.retry_inplace"), systemImage: "arrow.clockwise")
                                 .font(FolioType.labelSemibold)
                                 .frame(maxWidth: .infinity, minHeight: 44)
                                 .background(palette.primaryButtonBg)
@@ -1876,7 +1887,7 @@ public struct FolioDialRail: View {
                             Button {
                                 onOpenShareSheet()
                             } label: {
-                                Label("直接分享", systemImage: "square.and.arrow.up")
+                                Label(fzL("export.direct_share"), systemImage: "square.and.arrow.up")
                                     .font(FolioType.labelSemibold)
                                     .padding(.horizontal, 14)
                                     .frame(minHeight: 44)
@@ -1891,7 +1902,7 @@ public struct FolioDialRail: View {
                             .buttonStyle(.plain)
                         }
                         if store.exportPermissionDenied {
-                            Button("去设置") {
+                            Button(fzL("common.open_settings")) {
                                 onOpenSystemSettings()
                             }
                             .font(FolioType.labelSemibold)
@@ -1933,13 +1944,13 @@ public struct FolioDialRail: View {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(palette.emeraldText)
-                            Text("已存 \(receipt.savedCount) \(receipt.unitLabel)到相册")
+                            Text(fzL("export.saved_receipt", receipt.savedCount, receipt.unitLabel))
                                 .font(FolioType.labelSemibold)
                                 .monospacedDigit()
                                 .foregroundStyle(palette.emeraldText)
                                 .lineLimit(1)
                             Spacer(minLength: 4)
-                            Button("分享") {
+                            Button(fzL("common.share")) {
                                 if let shareSaved = onOpenSavedReceiptShareSheet {
                                     shareSaved()
                                 } else {
@@ -1956,7 +1967,7 @@ public struct FolioDialRail: View {
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("dial_export_receipt_share_button")
 
-                            Button("再存一份") {
+                            Button(fzL("export.save_again")) {
                                 onTriggerRepeatSave()
                             }
                             .font(FolioType.micro)
@@ -1985,13 +1996,13 @@ public struct FolioDialRail: View {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(palette.copperAccent)
-                            Text("5.8 秒翻书短片已就绪")
+                            Text(fzL("export.reel.ready"))
                                 .font(FolioType.labelSemibold)
                                 .foregroundStyle(palette.primaryText)
                                 .lineLimit(1)
                             Spacer(minLength: 4)
                             if let saveVideo = onTriggerSaveRevealVideoToPhotos {
-                                Button("存相册") {
+                                Button(fzL("export.save_photos")) {
                                     saveVideo()
                                 }
                                 .font(FolioType.micro)
@@ -2004,7 +2015,7 @@ public struct FolioDialRail: View {
                                 .accessibilityIdentifier("dial_export_video_save_photos")
                             }
                             if let exportVideo = onTriggerRevealVideoExport {
-                                Button("预览 / 分享") {
+                                Button(fzL("export.preview_share")) {
                                     exportVideo()
                                 }
                                 .font(FolioType.micro)
@@ -2041,12 +2052,12 @@ public struct FolioDialRail: View {
                                         Image(systemName: "film")
                                             .font(.system(size: 13, weight: .semibold))
                                             .foregroundStyle(palette.isDark ? palette.copperAccent : heroCardFg)
-                                        Text("生成翻书开箱短片")
+                                        Text(fzL("export.reel.title"))
                                             .font(FolioType.bodySemibold)
                                             .foregroundStyle(heroCardFg)
                                             .lineLimit(1)
                                     }
-                                    Text("5.8 秒竖屏 · 硫酸纸轻启")
+                                    Text(fzL("export.reel.sub"))
                                         .font(FolioType.micro)
                                         .foregroundStyle(heroCardFg.opacity(0.76))
                                         .lineLimit(1)
@@ -2055,7 +2066,7 @@ public struct FolioDialRail: View {
 
                                 Spacer(minLength: 4)
 
-                                Text("推荐发帖")
+                                Text(fzL("export.reel.badge"))
                                     .font(FolioType.micro)
                                     .foregroundStyle(palette.heroPinFg)
                                     .padding(.horizontal, 9)
@@ -2079,7 +2090,7 @@ public struct FolioDialRail: View {
                         // Quiet toggle strip wired directly to Wave 1 includePaperAudio / includeMicroStamp
                         HStack(spacing: 10) {
                             revealOptionTogglePill(
-                                title: revealVideoIncludePaperAudio ? "纸声 开" : "纸声 静音",
+                                title: revealVideoIncludePaperAudio ? fzL("export.reel.audio_on") : fzL("export.reel.audio_muted"),
                                 iconName: revealVideoIncludePaperAudio ? "speaker.wave.2.fill" : "speaker.slash",
                                 isOn: revealVideoIncludePaperAudio,
                                 foregroundColor: heroCardFg,
@@ -2089,7 +2100,7 @@ public struct FolioDialRail: View {
                             }
 
                             revealOptionTogglePill(
-                                title: revealVideoIncludeMicroStamp ? "微戳 开" : "微戳 隐藏",
+                                title: revealVideoIncludeMicroStamp ? fzL("export.reel.stamp_on") : fzL("export.reel.stamp_hidden"),
                                 iconName: revealVideoIncludeMicroStamp ? "seal.fill" : "seal",
                                 isOn: revealVideoIncludeMicroStamp,
                                 foregroundColor: heroCardFg,
@@ -2114,23 +2125,23 @@ public struct FolioDialRail: View {
                     let pageSubtitle: String = {
                         if isCarousel {
                             if let total = resolvedMultiPageTotal, total > 0 {
-                                return "共 \(total) 页高清 · 存相册"
+                                return fzL("export.tile.pages_sub", total)
                             }
-                            return "逐页单图 · 存相册"
+                            return fzL("export.tile.split_sub")
                         }
                         switch store.snapshot.publishMode {
-                        case .artboardPoster: return "高清单页 · 存相册"
-                        case .momentsGrid: return "共 \(max(1, store.snapshot.plannedMomentsCells().count)) 张九宫格 · 存相册"
-                        case .longFormZine: return "完整长图 · 存相册"
-                        case .xiaohongshuCarousel: return "逐页单图 · 存相册"
+                        case .artboardPoster: return fzL("export.tile.poster_sub")
+                        case .momentsGrid: return fzL("export.tile.grid_sub", max(1, store.snapshot.plannedMomentsCells().count))
+                        case .longFormZine: return fzL("export.tile.strip_sub")
+                        case .xiaohongshuCarousel: return fzL("export.tile.split_sub")
                         }
                     }()
 
                     // 2) Twin High-Frequency Cards: WeChat Cross-Spread + Xiaohongshu Split Save
                     HStack(spacing: 8) {
                         publishEndpointTile(
-                            title: isCarousel ? "微信跨页整图" : "直接分享成片",
-                            subtitle: isCarousel ? "双页连看 · 适合发微信" : "高清原彩 · 直接发送",
+                            title: isCarousel ? fzL("export.tile.spread_title") : fzL("export.tile.direct_title"),
+                            subtitle: isCarousel ? fzL("export.tile.spread_sub") : fzL("export.tile.direct_sub"),
                             iconName: isCarousel ? "rectangle.split.2x1" : "square.and.arrow.up",
                             emphasized: false,
                             identifier: "dial_export_direct_share_button"
@@ -2143,7 +2154,7 @@ public struct FolioDialRail: View {
                         }
 
                         publishEndpointTile(
-                            title: isCarousel ? "小红书逐页存图" : "存到系统相册",
+                            title: isCarousel ? fzL("export.tile.split_title") : fzL("export.tile.save_title"),
                             subtitle: pageSubtitle,
                             iconName: isCarousel ? "rectangle.portrait.on.rectangle.portrait" : "arrow.down.to.line.compact",
                             emphasized: false,
@@ -2163,13 +2174,13 @@ public struct FolioDialRail: View {
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(palette.copperAccent)
                                 VStack(alignment: .leading, spacing: 1) {
-                                    Text("桌面实体刊样机图")
+                                    Text(fzL("export.tile.mockup_title"))
                                         .font(FolioType.micro)
                                         .fontWeight(.semibold)
                                         .foregroundStyle(palette.primaryText)
                                         .lineLimit(1)
                                         .minimumScaleFactor(0.80)
-                                    Text("4:5 小红书实拍感")
+                                    Text(fzL("export.tile.mockup_sub"))
                                         .font(.system(size: 10, weight: .regular))
                                         .foregroundStyle(palette.secondaryText)
                                         .lineLimit(1)
@@ -2200,13 +2211,13 @@ public struct FolioDialRail: View {
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(palette.secondaryText)
                                 VStack(alignment: .leading, spacing: 1) {
-                                    Text("A5 印刷 PDF")
+                                    Text(fzL("export.tile.pdf_title"))
                                         .font(FolioType.micro)
                                         .fontWeight(.medium)
                                         .foregroundStyle(palette.primaryText)
                                         .lineLimit(1)
                                         .minimumScaleFactor(0.80)
-                                    Text("300dpi 出血版")
+                                    Text(fzL("export.tile.pdf_sub"))
                                         .font(.system(size: 10, weight: .regular))
                                         .foregroundStyle(palette.secondaryText)
                                         .lineLimit(1)
@@ -2279,7 +2290,7 @@ public struct FolioDialRail: View {
                         HStack(spacing: 3) {
                             Image(systemName: "pencil")
                                 .font(.system(size: 11, weight: .medium))
-                            Text(captionPresentation.preservesUserCustomCaption ? "改配文" : "自写")
+                            Text(captionPresentation.preservesUserCustomCaption ? fzL("export.caption.edit") : fzL("export.caption.custom"))
                                 .font(FolioType.labelSemibold)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
@@ -2298,7 +2309,7 @@ public struct FolioDialRail: View {
                             HStack(spacing: 4) {
                                 Image(systemName: copiedCaptionRecently ? "checkmark" : "doc.on.doc")
                                     .font(.system(size: 11, weight: .medium))
-                                Text(copiedCaptionRecently ? "已复制" : "复制")
+                                Text(copiedCaptionRecently ? fzL("common.copied") : fzL("common.copy"))
                                     .font(FolioType.labelSemibold)
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
@@ -2314,7 +2325,7 @@ public struct FolioDialRail: View {
 
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
-                        Text("发帖配文")
+                        Text(fzL("export.caption.title"))
                             .font(FolioType.labelSemibold)
                             .foregroundStyle(palette.primaryText)
                             .lineLimit(1)
@@ -2329,7 +2340,7 @@ public struct FolioDialRail: View {
 
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
-                            Text("发帖配文")
+                            Text(fzL("export.caption.title"))
                                 .font(FolioType.labelSemibold)
                                 .foregroundStyle(palette.primaryText)
                                 .lineLimit(1)
@@ -2347,7 +2358,7 @@ public struct FolioDialRail: View {
                 }
 
                 if captionPresentation.showsNoneCaptionHint {
-                    Text("纯图 / 纯视频直接发，不附带文案")
+                    Text(fzL("export.caption.empty_note"))
                         .font(FolioType.micro)
                         .foregroundStyle(palette.secondaryText)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2404,7 +2415,7 @@ public struct FolioDialRail: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(identifier)
-        .accessibilityValue(isOn ? "开启" : "关闭")
+        .accessibilityValue(isOn ? fzL("common.on") : fzL("common.off"))
     }
 
     private func publishEndpointTile(
@@ -2458,30 +2469,30 @@ public struct FolioDialRail: View {
 
     private var exportUnitLabel: String {
         switch store.snapshot.publishMode {
-        case .artboardPoster: return "张画报"
-        case .xiaohongshuCarousel: return "页画刊"
-        case .momentsGrid: return "张"
-        case .longFormZine: return "张长图"
+        case .artboardPoster: return fzL("export.unit.poster")
+        case .xiaohongshuCarousel: return fzL("export.unit.zine_page")
+        case .momentsGrid: return fzL("export.unit.photo")
+        case .longFormZine: return fzL("export.unit.strip")
         }
     }
 
     private var exportActionTitle: String {
         if store.isReadOnlyDemoSession {
-            return "用我的照片生成画刊"
+            return fzL("export.cta.sample")
         }
         switch store.snapshot.publishMode {
         case .artboardPoster:
-            return "存到相册 · 1 张画报"
+            return fzL("export.cta.poster")
         case .xiaohongshuCarousel:
             if let total = resolvedMultiPageTotal, total > 0 {
-                return "存到相册 · \(total) 页画刊"
+                return fzL("export.cta.zine_pages", total)
             }
-            return "存到相册 · 编排中"
+            return fzL("export.cta.zine_building")
         case .momentsGrid:
             let count = max(1, store.snapshot.plannedMomentsCells().count)
-            return "存到相册 · \(count) 张九宫格"
+            return fzL("export.cta.grid", count)
         case .longFormZine:
-            return "存到相册 · 1 张长图"
+            return fzL("export.cta.strip")
         }
     }
 
@@ -2501,7 +2512,7 @@ public struct FolioDialRail: View {
                 let useHorizontalScroll = dynamicTypeSize >= .accessibility1
                 let actionButtonsRow = HStack(spacing: 6) {
                     photoActionButton(
-                        title: isPinned ? "取消钉选" : "钉主角",
+                        title: isPinned ? fzL("dial.photo_bar.unpin") : fzL("dial.photo_bar.pin_hero"),
                         icon: isPinned ? "pin.slash.fill" : "pin.fill",
                         highlighted: isPinned,
                         minItemWidth: useHorizontalScroll ? 68 : nil
@@ -2509,17 +2520,17 @@ public struct FolioDialRail: View {
                         if isPinned {
                             FolioHaptics.trigger(.detent)
                             store.unpinArtboardHero()
-                            onShowToast("已取消钉选，恢复自动选片")
+                            onShowToast(fzL("carousel.hero.unpinned_toast"))
                         } else {
                             FolioHaptics.trigger(.detent)
                             store.pinArtboardHero(assetToken: token)
-                            onShowToast("已钉选为本刊主角")
+                            onShowToast(fzL("carousel.hero.pinned_toast"))
                         }
                     }
                     .accessibilityIdentifier("photo_context_pin_hero_button")
 
                     photoActionButton(
-                        title: "换一张",
+                        title: fzL("dial.photo_bar.swap"),
                         icon: "arrow.left.arrow.right",
                         highlighted: isShowingPhotoSwapStrip,
                         minItemWidth: useHorizontalScroll ? 62 : nil
@@ -2535,7 +2546,7 @@ public struct FolioDialRail: View {
 
                     if supportsInFrameFraming {
                         photoActionButton(
-                            title: framing.mode == .fitWhole ? "全图" : "构图",
+                            title: framing.mode == .fitWhole ? fzL("dial.photo_bar.fit_whole") : fzL("dial.photo_bar.framing"),
                             icon: "crop",
                             highlighted: framing.mode != .auto,
                             minItemWidth: useHorizontalScroll ? 58 : nil
@@ -2550,7 +2561,7 @@ public struct FolioDialRail: View {
 
                     if usesNativeArtboardFilmDial && store.snapshot.publishMode != .momentsGrid {
                         photoActionButton(
-                            title: currentNote.isEmpty ? "旁注" : "改旁注",
+                            title: currentNote.isEmpty ? fzL("dial.photo_bar.note") : fzL("dial.photo_bar.edit_note"),
                             icon: "text.bubble",
                             highlighted: !currentNote.isEmpty,
                             minItemWidth: useHorizontalScroll ? 62 : nil
@@ -2563,7 +2574,7 @@ public struct FolioDialRail: View {
                     }
 
                     photoActionButton(
-                        title: "微调",
+                        title: fzL("dial.photo_bar.tune"),
                         icon: "slider.horizontal.3",
                         highlighted: false,
                         minItemWidth: useHorizontalScroll ? 58 : nil
@@ -2601,7 +2612,7 @@ public struct FolioDialRail: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("退出照片选中态")
+                        .accessibilityLabel(fzL("dial.photo_bar.exit_a11y"))
                     }
 
                     if isShowingPhotoSwapStrip && !replacementCandidates.isEmpty {
@@ -2641,7 +2652,7 @@ public struct FolioDialRail: View {
         // P1-3: Zero redundant instructional prose — restrained 3-pill darkroom framing console only.
         HStack(spacing: 10) {
             framingModeCapsule(
-                title: "自动",
+                title: fzL("common.auto"),
                 isSelected: framing.mode == .auto,
                 identifier: "framing_pill_auto"
             ) {
@@ -2649,7 +2660,7 @@ public struct FolioDialRail: View {
             }
 
             framingModeCapsule(
-                title: "保全图",
+                title: fzL("dial.photo_bar.fit_whole_btn"),
                 isSelected: framing.mode == .fitWhole,
                 identifier: "framing_pill_fit_whole"
             ) {
@@ -2661,7 +2672,7 @@ public struct FolioDialRail: View {
                     isFramingPhoto = false
                 }
             } label: {
-                Text("完成")
+                Text(fzL("common.done"))
                     .font(FolioType.labelSemibold)
                     .foregroundStyle(palette.primaryButtonFg)
                     .frame(maxWidth: .infinity, minHeight: 44)
@@ -2761,7 +2772,7 @@ public struct FolioDialRail: View {
             }
 
             HStack(spacing: 6) {
-                Button("取消") {
+                Button(fzL("common.cancel")) {
                     onCancelInlineText()
                 }
                 .font(FolioType.label)
@@ -2825,10 +2836,10 @@ public struct FolioDialRail: View {
                     }
                     .buttonStyle(.plain)
                     .fixedSize(horizontal: true, vertical: false)
-                    .accessibilityLabel("清空并移除文字")
+                    .accessibilityLabel(fzL("dial.text.clear_a11y"))
                 }
 
-                Button("完成") {
+                Button(fzL("common.done")) {
                     // Unified single-source commit via UITextField state machine:
                     // if IME composition (`markedTextRange != nil`) is active, unmarks in-place and keeps focus;
                     // otherwise reads authoritative live text and commits exactly once.
@@ -2990,8 +3001,8 @@ public struct FolioMoreLayoutsSheet: View {
     public var body: some View {
         VStack(spacing: 0) {
             FolioSheetHeader(
-                title: "更多版式与相纸",
-                subtitle: "挑选相纸底色或特色构图",
+                title: fzL("dial.more_layouts.title"),
+                subtitle: fzL("dial.more_layouts.sub"),
                 palette: palette,
                 onDismiss: { dismiss() }
             )
@@ -3000,15 +3011,15 @@ public struct FolioMoreLayoutsSheet: View {
                 VStack(alignment: .leading, spacing: 22) {
                     // Section 1: 3 Tactile Rounded Paper Swatch Cards
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("相纸底色")
+                        Text(fzL("dial.more_layouts.paper_section"))
                             .font(FolioType.micro)
                             .tracking(FolioType.microTracking)
                             .foregroundStyle(palette.secondaryText)
 
                         let moods: [(idx: Int, name: String, desc: String, color: Color, isDarkSwatch: Bool)] = [
-                            (0, "温润棉纸", "自然暖白", palette.paperSwatchWarm, false),
-                            (1, "画廊素白", "清透留白", palette.paperSwatchAiry, false),
-                            (2, "深邃暗房", "低明高对比", palette.paperSwatchDarkroom, true),
+                            (0, fzL("dial.more_layouts.paper_warm_title"), fzL("dial.more_layouts.paper_warm_sub"), palette.paperSwatchWarm, false),
+                            (1, fzL("dial.more_layouts.paper_airy_title"), fzL("dial.more_layouts.paper_airy_sub"), palette.paperSwatchAiry, false),
+                            (2, fzL("dial.more_layouts.paper_dark_title"), fzL("dial.more_layouts.paper_dark_sub"), palette.paperSwatchDarkroom, true),
                         ]
                         HStack(spacing: 10) {
                             ForEach(moods, id: \.idx) { mood in
@@ -3066,12 +3077,12 @@ public struct FolioMoreLayoutsSheet: View {
                     // Section 2: Clean 2-Column Gallery Layout Grid
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("更多特色版式")
+                            Text(fzL("dial.more_layouts.section"))
                                 .font(FolioType.micro)
                                 .tracking(FolioType.microTracking)
                                 .foregroundStyle(palette.secondaryText)
                             Spacer()
-                            Text("共 \(longTailLayouts.count) 款")
+                            Text(fzL("common.style_count", longTailLayouts.count))
                                 .font(FolioType.mono)
                                 .monospacedDigit()
                                 .foregroundStyle(palette.secondaryText)
@@ -3137,10 +3148,10 @@ public struct FolioMoreLayoutsSheet: View {
                                         .foregroundStyle(palette.copperAccent)
                                 }
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("自由构图重排")
+                                    Text(fzL("stage.custom_compose.title"))
                                         .font(FolioType.bodySemibold)
                                         .foregroundStyle(palette.primaryText)
-                                    Text("写一句想要的画面感觉，保留已钉主角")
+                                    Text(fzL("dial.more_layouts.custom_sub"))
                                         .font(FolioType.micro)
                                         .foregroundStyle(palette.secondaryText)
                                 }

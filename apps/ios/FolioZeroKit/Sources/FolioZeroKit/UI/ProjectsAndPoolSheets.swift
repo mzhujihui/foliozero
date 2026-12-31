@@ -53,8 +53,8 @@ public struct UnselectedPoolSheetView: View {
     public var body: some View {
         VStack(spacing: 0) {
             FolioSheetHeader(
-                title: "备选照片",
-                subtitle: "轻点即可换入当前作品",
+                title: fzL("pool.title"),
+                subtitle: fzL("pool.sub"),
                 palette: palette,
                 onDismiss: { dismiss() }
             )
@@ -66,7 +66,7 @@ public struct UnselectedPoolSheetView: View {
                             Image(systemName: "checkmark.circle")
                                 .font(.system(size: 28, weight: .light))
                                 .foregroundStyle(palette.secondaryText)
-                            Text("当前所有照片都已放进画布里")
+                            Text(fzL("pool.all_placed"))
                                 .font(FolioType.bodySemibold)
                                 .foregroundStyle(palette.primaryText)
                         }
@@ -77,20 +77,20 @@ public struct UnselectedPoolSheetView: View {
                     if !overflowEligible.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
-                                Text("其余可用照片")
+                                Text(fzL("pool.other_available"))
                                     .font(FolioType.micro)
                                     .tracking(FolioType.microTracking)
                                     .foregroundStyle(palette.secondaryText)
                                 Spacer()
-                                Text("已用 \(activeGridTokens.count) · 可换 \(overflowEligible.count)")
+                                Text(fzL("pool.used_available", activeGridTokens.count, overflowEligible.count))
                                     .font(FolioType.mono)
                                     .monospacedDigit()
                                     .foregroundStyle(palette.secondaryText)
                             }
                             Text(
                                 store.snapshot.publishMode == .xiaohongshuCarousel
-                                    ? "轻点换入封面，或在画布点选某格替换"
-                                    : "轻点换入主图，或在画布点选某格替换"
+                                    ? fzL("pool.hint_cover")
+                                    : fzL("pool.hint_hero")
                             )
                             .font(FolioType.label)
                             .foregroundStyle(palette.secondaryText)
@@ -104,12 +104,12 @@ public struct UnselectedPoolSheetView: View {
                     if !culledFrames.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
-                                Text("已收起的备选")
+                                Text(fzL("pool.culled_section"))
                                     .font(FolioType.micro)
                                     .tracking(FolioType.microTracking)
                                     .foregroundStyle(palette.secondaryText)
                                 Spacer()
-                                Text(String(format: "%02d 张", culledFrames.count))
+                                Text(fzL("common.photo_count_padded", culledFrames.count))
                                     .font(FolioType.mono)
                                     .monospacedDigit()
                                     .foregroundStyle(palette.secondaryText)
@@ -122,7 +122,7 @@ public struct UnselectedPoolSheetView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "checkmark.shield")
                             .font(.system(size: 11, weight: .medium))
-                        Text("相册原图始终保留，永不修改或删除")
+                        Text(fzL("pool.safe_note"))
                             .font(FolioType.micro)
                     }
                     .foregroundStyle(palette.secondaryText)
@@ -172,7 +172,7 @@ public struct UnselectedPoolSheetView: View {
                                     Image(systemName: "photo.badge.exclamationmark")
                                         .font(.system(size: 18))
                                         .foregroundStyle(palette.secondaryText)
-                                    Text("缺少原件")
+                                    Text(fzL("pool.missing_raw"))
                                         .font(FolioType.micro)
                                         .foregroundStyle(palette.secondaryText)
                                 }
@@ -185,7 +185,7 @@ public struct UnselectedPoolSheetView: View {
                         .lineLimit(1)
 
                     if !hasLocalFile {
-                        Button("重新选原片") {
+                        Button(fzL("pool.repick")) {
                             dismiss()
                             onRequestRepickPhotos()
                         }
@@ -195,7 +195,7 @@ public struct UnselectedPoolSheetView: View {
                         .foregroundStyle(palette.primaryText)
                         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                     } else if isCulledSection {
-                        Button("放回这组") {
+                        Button(fzL("pool.restore")) {
                             _ = store.restoreCulledFrame(assetToken: frame.assetToken)
                         }
                         .font(FolioType.labelSemibold)
@@ -208,7 +208,7 @@ public struct UnselectedPoolSheetView: View {
                                 .stroke(palette.copperStroke, lineWidth: 1.0)
                         )
                     } else {
-                        Button(store.snapshot.publishMode == .xiaohongshuCarousel ? "换入封面" : "换入主图") {
+                        Button(store.snapshot.publishMode == .xiaohongshuCarousel ? fzL("pool.swap_cover") : fzL("pool.swap_hero")) {
                             if let target = store.snapshot.userLockedCoverToken
                                 ?? store.snapshot.coverAssetToken
                                 ?? store.snapshot.plannedMomentsCells().first?.frame.assetToken
@@ -278,8 +278,8 @@ public struct ProjectsLibrarySheetView: View {
     public var body: some View {
         VStack(spacing: 0) {
             FolioSheetHeader(
-                title: "我的作品",
-                subtitle: "轻点切换 · 本机离线保存",
+                title: fzL("projects.title"),
+                subtitle: fzL("projects.sub"),
                 palette: palette,
                 onDismiss: { dismiss() }
             )
@@ -296,7 +296,7 @@ public struct ProjectsLibrarySheetView: View {
                             HStack(spacing: 6) {
                                 Image(systemName: "plus.rectangle.on.folder")
                                     .font(.system(size: 14, weight: .semibold))
-                                Text("新建一组")
+                                Text(fzL("projects.new_issue"))
                                     .font(FolioType.bodySemibold)
                             }
                             .frame(maxWidth: .infinity, minHeight: 46)
@@ -314,7 +314,7 @@ public struct ProjectsLibrarySheetView: View {
                                 HStack(spacing: 6) {
                                     Image(systemName: "photo.badge.plus")
                                         .font(.system(size: 14, weight: .medium))
-                                    Text("给当前加照片")
+                                    Text(fzL("projects.add_to_current"))
                                         .font(FolioType.bodySemibold)
                                 }
                                 .frame(maxWidth: .infinity, minHeight: 46)
@@ -338,12 +338,12 @@ public struct ProjectsLibrarySheetView: View {
                     // User projects list
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("书架草稿")
+                            Text(fzL("projects.drafts_section"))
                                 .font(FolioType.micro)
                                 .tracking(FolioType.microTracking)
                                 .foregroundStyle(palette.secondaryText)
                             Spacer()
-                            Text("共 \(store.projectSummaries.count) 期")
+                            Text(fzL("common.issue_count", store.projectSummaries.count))
                                 .font(FolioType.mono)
                                 .monospacedDigit()
                                 .foregroundStyle(palette.secondaryText)
@@ -351,10 +351,10 @@ public struct ProjectsLibrarySheetView: View {
 
                         if store.projectSummaries.isEmpty {
                             VStack(spacing: 8) {
-                                Text("还没有保存的作品")
+                                Text(fzL("projects.empty_title"))
                                     .font(FolioType.bodySemibold)
                                     .foregroundStyle(palette.primaryText)
-                                Text("点上方「新建一组」，挑几张照片即可开始")
+                                Text(fzL("projects.empty_sub"))
                                     .font(FolioType.label)
                                     .foregroundStyle(palette.secondaryText)
                                     .lineLimit(1)
@@ -380,7 +380,7 @@ public struct ProjectsLibrarySheetView: View {
 
                     // Independent read-only sample always separated at bottom
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("翻翻小样")
+                        Text(fzL("projects.samples_section"))
                             .font(FolioType.micro)
                             .tracking(FolioType.microTracking)
                             .foregroundStyle(palette.secondaryText)
@@ -400,10 +400,10 @@ public struct ProjectsLibrarySheetView: View {
 
                                 VStack(alignment: .leading, spacing: 3) {
                                     HStack(spacing: 6) {
-                                        Text("京都散步小样")
+                                        Text(fzL("projects.kyoto_sample"))
                                             .font(FolioType.bodySemibold)
                                             .foregroundStyle(palette.primaryText)
-                                        Text("样刊")
+                                        Text(fzL("projects.sample_badge"))
                                             .font(FolioType.micro)
                                             .padding(.horizontal, 7)
                                             .padding(.vertical, 2)
@@ -411,7 +411,7 @@ public struct ProjectsLibrarySheetView: View {
                                             .foregroundStyle(palette.copperAccent)
                                             .clipShape(Capsule())
                                     }
-                                    Text("12 张样片 · 随时试玩，不动相册")
+                                    Text(fzL("projects.sample_sub"))
                                         .font(FolioType.label)
                                         .foregroundStyle(palette.secondaryText)
                                         .lineLimit(1)
@@ -457,7 +457,7 @@ public struct ProjectsLibrarySheetView: View {
         }
         .background(palette.canvas.ignoresSafeArea())
         .confirmationDialog(
-            "删除这组作品？",
+            fzL("gallery.delete.title"),
             isPresented: Binding(
                 get: { pendingDeleteProject != nil },
                 set: { if !$0 { pendingDeleteProject = nil } }
@@ -465,29 +465,29 @@ public struct ProjectsLibrarySheetView: View {
             titleVisibility: .visible
         ) {
             if let target = pendingDeleteProject {
-                Button("删除「\(target.title)」", role: .destructive) {
+                Button(fzL("gallery.delete.confirm", target.title), role: .destructive) {
                     _ = store.deleteProject(projectId: target.projectId)
                     pendingDeleteProject = nil
                 }
-                Button("取消", role: .cancel) {
+                Button(fzL("common.cancel"), role: .cancel) {
                     pendingDeleteProject = nil
                 }
             }
         } message: {
-            Text("仅移除零印草稿，系统相册原图不受影响。")
+            Text(fzL("gallery.delete.message"))
         }
         .alert(
-            "重命名刊名",
+            fzL("gallery.rename.title"),
             isPresented: Binding(
                 get: { pendingRenameProject != nil },
                 set: { if !$0 { pendingRenameProject = nil } }
             )
         ) {
-            TextField("输入新刊名", text: $renameDraftText)
-            Button("取消", role: .cancel) {
+            TextField(fzL("gallery.rename.placeholder"), text: $renameDraftText)
+            Button(fzL("common.cancel"), role: .cancel) {
                 pendingRenameProject = nil
             }
-            Button("保存") {
+            Button(fzL("common.save")) {
                 if let target = pendingRenameProject {
                     let trimmed = renameDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmed.isEmpty {
@@ -497,7 +497,7 @@ public struct ProjectsLibrarySheetView: View {
                 pendingRenameProject = nil
             }
         } message: {
-            Text("刊名会同步更新到书架与封面标题（限 32 字以内，当前 \(renameDraftText.count)/32）。")
+            Text(fzL("gallery.rename.message", renameDraftText.count))
         }
     }
 
@@ -566,14 +566,14 @@ public struct ProjectsLibrarySheetView: View {
                     renameDraftText = project.title
                     pendingRenameProject = project
                 } label: {
-                    Label("重命名刊名", systemImage: "pencil")
+                    Label(fzL("gallery.card.rename"), systemImage: "pencil")
                 }
 
                 Button {
                     _ = store.duplicateProject(projectId: project.projectId)
                     FolioHaptics.trigger(.detent)
                 } label: {
-                    Label("复制为新刊", systemImage: "plus.square.on.square")
+                    Label(fzL("gallery.card.duplicate"), systemImage: "plus.square.on.square")
                 }
 
                 Divider()
@@ -581,7 +581,7 @@ public struct ProjectsLibrarySheetView: View {
                 Button(role: .destructive) {
                     pendingDeleteProject = project
                 } label: {
-                    Label("删除这组记录", systemImage: "trash")
+                    Label(fzL("projects.delete_record"), systemImage: "trash")
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -590,21 +590,21 @@ public struct ProjectsLibrarySheetView: View {
                     .frame(width: 36, height: 44)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel("更多操作")
+            .accessibilityLabel(fzL("common.more_actions"))
         }
         .contextMenu {
             Button {
                 renameDraftText = project.title
                 pendingRenameProject = project
             } label: {
-                Label("重命名刊名", systemImage: "pencil")
+                Label(fzL("gallery.card.rename"), systemImage: "pencil")
             }
 
             Button {
                 _ = store.duplicateProject(projectId: project.projectId)
                 FolioHaptics.trigger(.detent)
             } label: {
-                Label("复制为新刊", systemImage: "plus.square.on.square")
+                Label(fzL("gallery.card.duplicate"), systemImage: "plus.square.on.square")
             }
 
             Divider()
@@ -612,7 +612,7 @@ public struct ProjectsLibrarySheetView: View {
             Button(role: .destructive) {
                 pendingDeleteProject = project
             } label: {
-                Label("删除这组记录", systemImage: "trash")
+                Label(fzL("projects.delete_record"), systemImage: "trash")
             }
         }
         .padding(.leading, 12)
@@ -671,9 +671,9 @@ private struct ProjectsRecommendationStripContainer: View {
         } else if controller.accessStatus == .notDetermined {
             RecommendationOptInBannerCard(
                 palette: palette,
-                title: "帮你从最近的照片里理一理",
-                subtitle: "自动跳过截图和拍糊的，原图稳稳留在相册里",
-                buttonTitle: "试试看",
+                title: fzL("projects.try_banner.title"),
+                subtitle: fzL("projects.try_banner.sub"),
+                buttonTitle: fzL("projects.try_banner.cta"),
                 hairline: hairline,
                 onTapAction: onRequestEnable
             )

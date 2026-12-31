@@ -67,6 +67,16 @@ public struct DarkroomGradingDeckView: View {
 
         public var id: String { rawValue }
 
+        public var displayTitle: String {
+            switch self {
+            case .temperature: return fzL("grading.channel.temperature")
+            case .exposure: return fzL("grading.channel.exposure")
+            case .contrast: return fzL("grading.channel.contrast")
+            case .fade: return fzL("grading.channel.fade")
+            case .grain: return fzL("grading.channel.grain")
+            }
+        }
+
         var stepSize: Double {
             switch self {
             case .temperature: return 50.0
@@ -314,11 +324,11 @@ public struct DarkroomGradingDeckView: View {
             requestCloseOrDiscard()
         }
         .confirmationDialog(
-            "有尚未保存的调色改动",
+            fzL("grading.discard.title"),
             isPresented: $showDiscardConfirm,
             titleVisibility: .visible
         ) {
-            Button("放弃修改", role: .destructive) {
+            Button(fzL("grading.discard.confirm"), role: .destructive) {
                 let next = pendingSwitchToken
                 pendingSwitchToken = nil
                 if let next {
@@ -327,11 +337,11 @@ public struct DarkroomGradingDeckView: View {
                     dismiss()
                 }
             }
-            Button("继续编辑", role: .cancel) {
+            Button(fzL("grading.discard.keep"), role: .cancel) {
                 pendingSwitchToken = nil
             }
         } message: {
-            Text("离开后本次微调不会被保存。")
+            Text(fzL("grading.discard.msg"))
         }
         .onAppear {
             haptics.prepare()
@@ -389,7 +399,7 @@ public struct DarkroomGradingDeckView: View {
                 Button {
                     requestCloseOrDiscard()
                 } label: {
-                    Text(didCommitAnyChange ? "关闭" : "取消")
+                    Text(didCommitAnyChange ? fzL("common.close") : fzL("common.cancel"))
                         .font(FolioType.body)
                         .foregroundStyle(palette.studioSoftInk)
                         .frame(minWidth: 44, minHeight: 44, alignment: .leading)
@@ -403,14 +413,14 @@ public struct DarkroomGradingDeckView: View {
                 Button {
                     commitAndDismiss()
                 } label: {
-                    Text("完成")
+                    Text(fzL("common.done"))
                         .font(FolioType.bodySemibold)
                         .foregroundStyle(copperInk)
                         .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("完成调色并保存")
+                .accessibilityLabel(fzL("grading.done_a11y"))
                 .accessibilityIdentifier("darkroom_thumb_done")
             }
         }
@@ -418,12 +428,12 @@ public struct DarkroomGradingDeckView: View {
 
     private var activePresetOrCustomLabel: String? {
         if let preset = draftGrade.matchedPreset(isMonochrome: draftMonochrome) {
-            return preset == .original && !hasModifiedDraft && baselineGrade == nil ? "原图" : preset.displayName
+            return preset == .original && !hasModifiedDraft && baselineGrade == nil ? fzL("common.original") : preset.displayName
         }
         if draftMonochrome {
-            return "黑白 · 微调"
+            return fzL("grading.badge.mono_tuned")
         }
-        return "已微调"
+        return fzL("grading.badge.tuned")
     }
 
     // MARK: - Comparison Viewport (Same Coordinate System Split Wipe + True Long Press)
@@ -475,7 +485,7 @@ public struct DarkroomGradingDeckView: View {
 
                     // Labels pinned to imageRect top corners
                     if isShowingOriginal {
-                        Text(isLongPressingOriginal ? "原图 · 松手恢复" : "原图")
+                        Text(isLongPressingOriginal ? fzL("grading.badge.original_hold") : fzL("common.original"))
                             .font(.system(size: 11, weight: .semibold))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
@@ -488,7 +498,7 @@ public struct DarkroomGradingDeckView: View {
                         // Left "原图" & Right "调整后" labels
                         Group {
                             if splitFraction > 0.16 {
-                                Text("原图")
+                                Text(fzL("common.original"))
                                     .font(.system(size: 11, weight: .semibold))
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
@@ -498,7 +508,7 @@ public struct DarkroomGradingDeckView: View {
                                     .position(x: imageRect.minX + 30, y: max(22, imageRect.minY + 20))
                             }
                             if splitFraction < 0.84 {
-                                Text("调整后")
+                                Text(fzL("grading.badge.adjusted"))
                                     .font(.system(size: 11, weight: .semibold))
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
@@ -573,8 +583,8 @@ public struct DarkroomGradingDeckView: View {
                         .position(x: imageRect.midX, y: imageRect.midY)
                         .accessibilityElement()
                         .accessibilityIdentifier("darkroom_full_canvas_split_pan")
-                        .accessibilityLabel("前后对比分屏滑块")
-                        .accessibilityValue("\(Int((splitFraction * 100).rounded()))% 原图")
+                        .accessibilityLabel(fzL("grading.split.slider_a11y"))
+                        .accessibilityValue(fzL("grading.split.value_a11y", Int((splitFraction * 100).rounded())))
                         .accessibilityAdjustableAction { direction in
                             switch direction {
                             case .increment:
@@ -626,7 +636,7 @@ public struct DarkroomGradingDeckView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "rectangle.split.2x1")
                         .font(.system(size: 12, weight: .medium))
-                    Text("分屏")
+                    Text(fzL("grading.split.label"))
                         .font(FolioType.labelSemibold)
                         .lineLimit(1)
                 }
@@ -644,7 +654,7 @@ public struct DarkroomGradingDeckView: View {
             .buttonStyle(.plain)
             .disabled(originalImage == nil)
             .opacity(originalImage == nil ? 0.4 : 1.0)
-            .accessibilityLabel(splitEnabled ? "关闭分屏对比" : "开启分屏对比")
+            .accessibilityLabel(splitEnabled ? fzL("grading.split.off_a11y") : fzL("grading.split.on_a11y"))
 
             Rectangle()
                 .fill(Color.white.opacity(0.14))
@@ -654,7 +664,7 @@ public struct DarkroomGradingDeckView: View {
             Button {
                 manualShowOriginal.toggle()
             } label: {
-                Text(manualShowOriginal ? "看调整后" : (compact ? "原图" : "原图对比"))
+                Text(manualShowOriginal ? fzL("grading.compare.show_graded") : (compact ? fzL("common.original") : fzL("grading.compare.show_orig_long")))
                     .font(FolioType.label)
                     .lineLimit(1)
                     .foregroundStyle(manualShowOriginal ? copperInk : deckSecondary)
@@ -669,7 +679,7 @@ public struct DarkroomGradingDeckView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(manualShowOriginal ? "切回调整后画面" : "查看原图")
+            .accessibilityLabel(manualShowOriginal ? fzL("grading.compare.to_graded_a11y") : fzL("grading.compare.to_orig_a11y"))
 
             Spacer(minLength: 4)
 
@@ -681,7 +691,7 @@ public struct DarkroomGradingDeckView: View {
                 HStack(spacing: 4) {
                     Image(systemName: fillViewport ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: 11, weight: .medium))
-                    Text(fillViewport ? "适应" : "铺满")
+                    Text(fillViewport ? fzL("grading.viewport.fit") : fzL("grading.viewport.fill"))
                         .font(FolioType.labelSemibold)
                 }
                 .foregroundStyle(fillViewport ? copperInk : deckInk)
@@ -705,14 +715,14 @@ public struct DarkroomGradingDeckView: View {
                     .font(FolioType.labelMono)
                     .foregroundStyle(applyToWholeGroup ? copperInk : deckSecondary)
 
-                Text("同时应用到整组")
+                Text(fzL("grading.group.title"))
                     .font(FolioType.labelSemibold)
                     .foregroundStyle(applyToWholeGroup ? deckInk : deckSecondary)
                     .lineLimit(1)
 
                 Spacer(minLength: 6)
 
-                Text("自动护人像与夜景")
+                Text(fzL("grading.group.sub"))
                     .font(FolioType.mono)
                     .foregroundStyle(deckSecondary.opacity(0.85))
                     .lineLimit(1)
@@ -721,8 +731,8 @@ public struct DarkroomGradingDeckView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("同时应用到整组，自动护住人像肤色和夜景暖光")
-        .accessibilityValue(applyToWholeGroup ? "已开启" : "已关闭")
+        .accessibilityLabel(fzL("grading.group.a11y"))
+        .accessibilityValue(applyToWholeGroup ? fzL("common.enabled") : fzL("common.disabled"))
         .accessibilityAddTraits(applyToWholeGroup ? .isSelected : [])
     }
 
@@ -779,7 +789,7 @@ public struct DarkroomGradingDeckView: View {
                         }
                         .buttonStyle(.plain)
                         .id(preset.id)
-                        .accessibilityLabel("预设 \(preset.displayName)")
+                        .accessibilityLabel(fzL("grading.preset.a11y", preset.displayName))
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
@@ -794,7 +804,7 @@ public struct DarkroomGradingDeckView: View {
 
     private var vernierReadoutRow: some View {
         HStack(alignment: .center, spacing: 8) {
-            Text(activeChannel.rawValue)
+            Text(activeChannel.displayTitle)
                 .font(FolioType.labelSemibold)
                 .foregroundStyle(deckSecondary)
                 .frame(minWidth: 48, alignment: .leading)
@@ -822,14 +832,14 @@ public struct DarkroomGradingDeckView: View {
                 resetCurrentChannel()
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(activeChannel.rawValue)调节读数")
+            .accessibilityLabel(fzL("grading.readout.a11y", activeChannel.displayTitle))
             .accessibilityValue(voiceOverReadout)
-            .accessibilityHint("双击还原当前项")
+            .accessibilityHint(fzL("grading.readout.hint"))
 
             Spacer()
 
             HStack(spacing: 4) {
-                Button("还原") {
+                Button(fzL("common.reset")) {
                     resetCurrentChannel()
                 }
                 .font(FolioType.label)
@@ -838,10 +848,10 @@ public struct DarkroomGradingDeckView: View {
                 .frame(minWidth: 36, minHeight: 36, alignment: .trailing)
 
                 Menu {
-                    Button("还原当前项（\(activeChannel.rawValue)）") {
+                    Button(fzL("grading.reset.channel", activeChannel.displayTitle)) {
                         resetCurrentChannel()
                     }
-                    Button("全部还原到原图") {
+                    Button(fzL("grading.reset.all")) {
                         applyPreset(.original)
                     }
                 } label: {
@@ -850,7 +860,7 @@ public struct DarkroomGradingDeckView: View {
                         .foregroundStyle(deckSecondary)
                         .frame(width: 28, height: 36)
                 }
-                .accessibilityLabel("更多还原选项")
+                .accessibilityLabel(fzL("grading.reset.more_a11y"))
             }
         }
     }
@@ -858,26 +868,26 @@ public struct DarkroomGradingDeckView: View {
     private var intuitiveDirectionCue: String {
         switch activeChannel {
         case .temperature:
-            if draftGrade.tempDeltaK < 0 { return "偏冷" }
-            if draftGrade.tempDeltaK > 0 { return "偏暖" }
-            return "原色"
+            if draftGrade.tempDeltaK < 0 { return fzL("grading.state.cooler") }
+            if draftGrade.tempDeltaK > 0 { return fzL("grading.state.warmer") }
+            return fzL("grading.state.natural")
         case .exposure:
             let ev = draftGrade.exposureEv ?? 0
-            if ev > 0.01 { return "偏亮" }
-            if ev < -0.01 { return "偏暗" }
-            return "原图"
+            if ev > 0.01 { return fzL("grading.state.brighter") }
+            if ev < -0.01 { return fzL("grading.state.darker") }
+            return fzL("common.original")
         case .contrast:
-            if draftGrade.contrast > 0.005 { return "更通透" }
-            if draftGrade.contrast < -0.005 { return "更柔" }
-            return "原图"
+            if draftGrade.contrast > 0.005 { return fzL("grading.state.crisper") }
+            if draftGrade.contrast < -0.005 { return fzL("grading.state.softer") }
+            return fzL("common.original")
         case .fade:
-            if draftGrade.fade > 0.16 { return "柔雾" }
-            if draftGrade.fade > 0.005 { return "微柔" }
-            return "无"
+            if draftGrade.fade > 0.16 { return fzL("grading.state.hazy") }
+            if draftGrade.fade > 0.005 { return fzL("grading.state.subtle_fade") }
+            return fzL("common.none")
         case .grain:
-            if draftGrade.grain > 0.25 { return "明显" }
-            if draftGrade.grain > 0.005 { return "细腻" }
-            return "无"
+            if draftGrade.grain > 0.25 { return fzL("grading.state.heavy_grain") }
+            if draftGrade.grain > 0.005 { return fzL("grading.state.fine_grain") }
+            return fzL("common.none")
         }
     }
 
@@ -885,8 +895,8 @@ public struct DarkroomGradingDeckView: View {
         switch activeChannel {
         case .temperature:
             let steps = Int((Double(draftGrade.tempDeltaK) / 50.0).rounded())
-            if steps > 0 { return "偏暖 +\(steps)" }
-            if steps < 0 { return "偏冷 −\(abs(steps))" }
+            if steps > 0 { return fzL("grading.temp.warm_steps", steps) }
+            if steps < 0 { return fzL("grading.temp.cool_steps", abs(steps)) }
             return "0"
         case .exposure:
             let ev = draftGrade.exposureEv ?? 0
@@ -919,7 +929,7 @@ public struct DarkroomGradingDeckView: View {
             needleColor: copperInk,
             coolColor: palette.studioCoolHint,
             warmColor: palette.studioWarmHint,
-            accessibilityLabelText: "\(activeChannel.rawValue)游标尺",
+            accessibilityLabelText: fzL("grading.vernier.a11y", activeChannel.displayTitle),
             accessibilityValueText: voiceOverReadout,
             haptics: haptics,
             onDragStart: {
@@ -958,7 +968,7 @@ public struct DarkroomGradingDeckView: View {
                 } label: {
                     VStack(spacing: 5) {
                         HStack(spacing: 4) {
-                            Text(channel.rawValue)
+                            Text(channel.displayTitle)
                                 .font(isSelected ? FolioType.labelSemibold : FolioType.label)
                                 .foregroundStyle(isSelected ? deckInk : deckSecondary)
                             if nonNeutral {
@@ -1173,23 +1183,23 @@ public struct DarkroomGradingDeckView: View {
         switch activeChannel {
         case .temperature:
             let steps = Int((Double(draftGrade.tempDeltaK) / 50.0).rounded())
-            if steps < 0 { return "冷暖，偏冷 \(abs(steps)) 档" }
-            if steps > 0 { return "冷暖，偏暖 \(steps) 档" }
-            return "冷暖，原色中性"
+            if steps < 0 { return fzL("grading.a11y.temp_cool", abs(steps)) }
+            if steps > 0 { return fzL("grading.a11y.temp_warm", steps) }
+            return fzL("grading.a11y.temp_neutral")
         case .exposure:
             let ev = draftGrade.exposureEv ?? 0
-            if ev > 0.005 { return String(format: "明暗，提亮 %.2f", ev) }
-            if ev < -0.005 { return String(format: "明暗，压暗 %.2f", abs(ev)) }
-            return "明暗，原图"
+            if ev > 0.005 { return fzL("grading.a11y.exp_up", ev) }
+            if ev < -0.005 { return fzL("grading.a11y.exp_down", abs(ev)) }
+            return fzL("grading.a11y.exp_zero")
         case .contrast:
             let pct = Int((draftGrade.contrast * 100).rounded())
-            if pct > 0 { return "对比，加 \(pct)" }
-            if pct < 0 { return "对比，减 \(abs(pct))" }
-            return "对比，原图"
+            if pct > 0 { return fzL("grading.a11y.con_up", pct) }
+            if pct < 0 { return fzL("grading.a11y.con_down", abs(pct)) }
+            return fzL("grading.a11y.con_zero")
         case .fade:
-            return String(format: "柔和，%.0f%%", draftGrade.fade * 100)
+            return fzL("grading.a11y.fade", draftGrade.fade * 100)
         case .grain:
-            return String(format: "颗粒感，%.0f%%", draftGrade.grain * 100)
+            return fzL("grading.a11y.grain", draftGrade.grain * 100)
         }
     }
 }

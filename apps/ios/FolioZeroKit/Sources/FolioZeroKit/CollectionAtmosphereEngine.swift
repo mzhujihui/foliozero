@@ -18,13 +18,13 @@ public enum AdaptivePresentationArchetype: String, Codable, Sendable, CaseIterab
 
     public var displayName: String {
         switch self {
-        case .galleryTriptychPlate: return "冷雾画廊"
-        case .cinemaDarkroom: return "夜色电影"
-        case .editorialZineDeck: return "暖纸画刊"
-        case .rhythmicMosaic: return "清雅手账"
-        case .chapteredStory: return "胡桃暗房"
-        case .polaroidScrapbook: return "拍立得手贴"
-        case .monoGalleryPress: return "复古报刊"
+        case .galleryTriptychPlate: return fzL("atmo.gallery_triptych")
+        case .cinemaDarkroom: return fzL("atmo.cinema_darkroom")
+        case .editorialZineDeck: return fzL("atmo.editorial_zine")
+        case .rhythmicMosaic: return fzL("atmo.rhythmic_mosaic")
+        case .chapteredStory: return fzL("atmo.chaptered_story")
+        case .polaroidScrapbook: return fzL("atmo.scrapbook")
+        case .monoGalleryPress: return fzL("atmo.mono_press")
         }
     }
 
@@ -262,8 +262,8 @@ public enum CollectionAtmosphereEngine {
                 paperTheme: .warmRicePaper,
                 recommendedPublishMode: .xiaohongshuCarousel,
                 shuffleVariants: [.editorialZineDeck, .rhythmicMosaic],
-                badgeTitle: "杂志画刊",
-                badgeSubtitle: "选好照片自动匹配版式",
+                badgeTitle: fzL("atmo.default.title"),
+                badgeSubtitle: fzL("atmo.default.sub"),
                 primaryPaletteHexes: resolvedPalette
             )
         }

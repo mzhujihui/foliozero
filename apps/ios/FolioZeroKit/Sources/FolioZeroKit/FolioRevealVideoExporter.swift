@@ -107,23 +107,23 @@ public enum FolioRevealVideoExporter {
         public var errorDescription: String? {
             switch self {
             case .noRenderablePages:
-                return "当前作品暂时无法生成翻书短片，请确认照片可读取后重试。"
+                return fzL("reel.error.unusable")
             case .missingPhotoAsset(let pageNumber):
-                return "第 \(pageNumber) 页存在缺失或无法解码的原图，已中止导出翻书短片。"
+                return fzL("reel.error.missing_image", pageNumber)
             case .pageRenderFailed(let pageNumber):
-                return "第 \(pageNumber) 页严格渲染失败，已中止导出翻书短片。"
+                return fzL("reel.error.render_failed", pageNumber)
             case .writerSetupFailed(let reason):
-                return "短片编码器初始化失败：\(reason)"
+                return fzL("reel.error.writer_setup", reason)
             case .pixelBufferPoolUnavailable:
-                return "无法申请视频帧缓冲区，请稍后重试。"
+                return fzL("reel.error.buffer_pool")
             case .frameAppendFailed(let reason):
-                return "写入视频帧失败：\(reason)"
+                return fzL("reel.error.frame_append", reason)
             case .audioAppendFailed(let reason):
-                return "写入纸声音轨失败：\(reason)"
+                return fzL("reel.error.audio_append", reason)
             case .finishWritingFailed(let reason):
-                return "完成封装短片失败：\(reason)"
+                return fzL("reel.error.finish", reason)
             case .timedOut(let reason):
-                return "生成翻书短片超时（\(reason)），请原地重试。"
+                return fzL("reel.error.timeout", reason)
             }
         }
     }
@@ -263,13 +263,13 @@ public enum FolioRevealVideoExporter {
         _ = ArtboardFontRegistry.ensureBundledFontsRegistered()
         let initiallyBackgrounded = await syncIsAppInBackgroundForGPU()
         if initiallyBackgrounded {
-            throw FolioBackgroundGPUError.backgroundInterrupted("5.8 秒翻书短片")
+            throw FolioBackgroundGPUError.backgroundInterrupted(fzL("gpu.stage.reel"))
         }
         let exportStartTime = CFAbsoluteTimeGetCurrent()
         let overallDeadline = exportStartTime + configuration.overallTimeoutSeconds
 
         try Task.checkCancellation()
-        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "5.8 秒翻书短片")
+        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: fzL("gpu.stage.reel"))
         onProgress?(0.04)
 
         let storyboard = try buildStoryboardAssets(
@@ -281,7 +281,7 @@ public enum FolioRevealVideoExporter {
 
         try Task.checkCancellation()
         if CFAbsoluteTimeGetCurrent() > overallDeadline {
-            throw ExportError.timedOut("准备工作耗时过长")
+            throw ExportError.timedOut(fzL("reel.error.prep_timeout"))
         }
         onProgress?(0.10)
 
@@ -372,7 +372,7 @@ public enum FolioRevealVideoExporter {
 
         guard writer.canAdd(videoInput) else {
             removeTemporaryArtifacts()
-            throw ExportError.writerSetupFailed("无法挂载视频输入轨道")
+            throw ExportError.writerSetupFailed(fzL("reel.error.video_input"))
         }
         writer.add(videoInput)
 
@@ -408,7 +408,7 @@ public enum FolioRevealVideoExporter {
             )
             guard status == noErr, let validDesc = desc else {
                 removeTemporaryArtifacts()
-                throw ExportError.writerSetupFailed("无法初始化纸声音频格式描述")
+                throw ExportError.writerSetupFailed(fzL("reel.error.audio_format"))
             }
 
             var stereoLayout = AudioChannelLayout(
@@ -437,7 +437,7 @@ public enum FolioRevealVideoExporter {
             aInput.expectsMediaDataInRealTime = false
             guard writer.canAdd(aInput) else {
                 removeTemporaryArtifacts()
-                throw ExportError.writerSetupFailed("无法挂载纸声音频轨道")
+                throw ExportError.writerSetupFailed(fzL("reel.error.audio_input"))
             }
             writer.add(aInput)
 
@@ -457,7 +457,7 @@ public enum FolioRevealVideoExporter {
 
         guard writer.startWriting() else {
             removeTemporaryArtifacts()
-            throw ExportError.writerSetupFailed(writer.error?.localizedDescription ?? "无法开始写入")
+            throw ExportError.writerSetupFailed(writer.error?.localizedDescription ?? fzL("reel.error.start_writing"))
         }
         writer.startSession(atSourceTime: .zero)
 
@@ -535,7 +535,7 @@ public enum FolioRevealVideoExporter {
                         sampleRate: audioSampleRate,
                         formatDescription: aDesc
                     ) else {
-                        return .audioAppendFailed("无法创建音频采样缓冲")
+                        return .audioAppendFailed(fzL("reel.error.audio_buffer"))
                     }
                     if !aInput.append(sampleBuffer) {
                         return .audioAppendFailed(writer.error?.localizedDescription ?? "audio append 返回 false")
@@ -592,7 +592,7 @@ public enum FolioRevealVideoExporter {
 
                     if !renderedOnGPU {
                         guard ensureCPUFallbackBuffers() else {
-                            return .frameAppendFailed("无法初始化 CPU 帧绘制缓冲")
+                            return .frameAppendFailed(fzL("reel.error.cpu_buffer"))
                         }
                         // Cacheable-RAM scratch buffer fallback (avoids CPU read-modify-write on uncached IOSurface)
                         cpuScratchBytes.withUnsafeMutableBytes { dst in
@@ -632,17 +632,17 @@ public enum FolioRevealVideoExporter {
                             return true
                         }
                         guard drawOK else {
-                            return .frameAppendFailed("无法创建帧绘制上下文")
+                            return .frameAppendFailed(fzL("reel.error.draw_context"))
                         }
 
                         // Single sequential write-only copy into CVPixelBuffer; abort cleanly if lock or baseAddress fails
                         let lockStatus = CVPixelBufferLockBaseAddress(pixelBuffer, [])
                         guard lockStatus == kCVReturnSuccess else {
-                            return .frameAppendFailed("无法锁定视频帧缓冲区(\(lockStatus))")
+                            return .frameAppendFailed(fzL("reel.error.lock_buffer", lockStatus))
                         }
                         guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else {
                             CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
-                            return .frameAppendFailed("视频帧缓冲区地址为空")
+                            return .frameAppendFailed(fzL("reel.error.empty_base"))
                         }
                         let dstBytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
                         let copyWidthBytes = min(dstBytesPerRow, cpuScratchBytesPerRow)
@@ -689,7 +689,7 @@ public enum FolioRevealVideoExporter {
             while !videoFinished || !audioFinished {
                 try Task.checkCancellation()
                 if writer.status == .failed || writer.status == .cancelled {
-                    throw ExportError.frameAppendFailed(writer.error?.localizedDescription ?? "编码器中断")
+                    throw ExportError.frameAppendFailed(writer.error?.localizedDescription ?? fzL("reel.error.encoder_interrupted"))
                 }
 
                 let now = CFAbsoluteTimeGetCurrent()
@@ -774,7 +774,7 @@ public enum FolioRevealVideoExporter {
             }
 
             guard writer.status == .completed else {
-                throw ExportError.finishWritingFailed(writer.error?.localizedDescription ?? "状态异常(\(writer.status.rawValue))")
+                throw ExportError.finishWritingFailed(writer.error?.localizedDescription ?? fzL("reel.error.finish_status", writer.status.rawValue))
             }
             onProgress?(1.0)
         } catch {
@@ -786,7 +786,7 @@ public enum FolioRevealVideoExporter {
         let sizeBytes = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
         guard sizeBytes > 0 else {
             removeTemporaryArtifacts()
-            throw ExportError.finishWritingFailed("生成的短片文件为空")
+            throw ExportError.finishWritingFailed(fzL("reel.error.empty_file"))
         }
 
         return ExportResult(
@@ -855,7 +855,7 @@ public enum FolioRevealVideoExporter {
                     if state.writer.status == .writing {
                         state.writer.cancelWriting()
                     }
-                    pending?.resume(throwing: ExportError.timedOut("封装写入超时"))
+                    pending?.resume(throwing: ExportError.timedOut(fzL("reel.error.finish_timeout")))
                     timer.cancel()
                 }
                 timer.resume()
@@ -922,7 +922,7 @@ public enum FolioRevealVideoExporter {
             assetStore: assetStore,
             imageProvider: imageProvider
         )
-        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "5.8 秒翻书短片")
+        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: fzL("gpu.stage.reel"))
         let outputs = resolvedScope.outputs
         guard !outputs.isEmpty else {
             throw ExportError.noRenderablePages
@@ -1664,7 +1664,7 @@ public enum FolioRevealVideoExporter {
         let rightEdge = w - 68.0
         let textTopY = h - 98.0
 
-        let stampText = "\(issueLabel)  ·  零印"
+        let stampText = fzL("brand.issue_stamp", issueLabel)
         let font = resolveCTFont(preferredName: "JetBrainsMono-Medium", size: 20, fallbackSize: 20)
         let copper = makeColor(hex: "#D9A066", alpha: 0.84, in: colorSpace)
         let attrs: [NSAttributedString.Key: Any] = [

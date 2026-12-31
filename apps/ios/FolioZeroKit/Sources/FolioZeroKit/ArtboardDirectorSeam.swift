@@ -17,11 +17,11 @@ public enum ArtboardDirectorBackendKind: String, Codable, Sendable, CaseIterable
     public var displayName: String {
         switch self {
         case .offlineSceneBrief:
-            return "本机无网兜底速排"
+            return fzL("director.provider.offline")
         case .onDeviceFoundationModels:
-            return "本机 Apple Foundation Models 自由现画"
+            return fzL("director.provider.apple")
         case .remoteBYOK:
-            return "云端大模型自由现画"
+            return fzL("director.provider.remote")
         }
     }
 }
@@ -34,11 +34,11 @@ public enum ArtboardDirectorError: Error, LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .noEligibleFrames:
-            return "当前没有可编排的照片"
+            return fzL("director.error.no_frames")
         case .onDeviceFoundationModelUnavailable(let reason):
-            return "本机端侧大模型暂不可用：\(reason)"
+            return fzL("director.error.fm_unavail", reason)
         case .generationFailed(let detail):
-            return "画报编排失败：\(detail)"
+            return fzL("director.error.failed", detail)
         }
     }
 }
@@ -965,9 +965,9 @@ public struct OfflineSceneBriefArtboardDirector: ArtboardDirectorProvider {
         }
 
         let topLabels = input.sceneBrief.topAggregatedLabels.prefix(3).map(\.identifier).joined(separator: ", ")
-        let verticalNote = parsed.preferVerticalTitle ? "（竖排标题已启用）" : ""
+        let verticalNote = parsed.preferVerticalTitle ? fzL("director.note.vertical") : ""
         let reasoning = "本机离线编排（0 字节外发）：聚合端侧标签 [\(topLabels)]，采用「\(built.layoutKind.displayTitle)」版式与「\(built.usedToneName)」纸面\(verticalNote)。"
-        let assistant = "已在本机离线排好校样\(verticalNote)。"
+        let assistant = fzL("director.offline.poster_done", verticalNote)
 
         let wrapped = try ArtboardAgUiEnvelopeBuilder.wrapDocumentAsAgUiStream(
             snapshot: workingSnap,
@@ -1159,7 +1159,7 @@ public struct OnDeviceFoundationModelArtboardDirector: ArtboardDirectorProvider 
         if fallbackToOfflineWhenUnavailable {
             return try await OfflineSceneBriefArtboardDirector(assetStore: assetStore).directArtboard(input: input)
         }
-        throw ArtboardDirectorError.onDeviceFoundationModelUnavailable("当前系统或机型未启用 Apple Intelligence 端侧模型")
+        throw ArtboardDirectorError.onDeviceFoundationModelUnavailable(fzL("director.fm.not_enabled"))
     }
 
     private func runAppleFoundationModelFreeformIfAvailable(
@@ -1348,14 +1348,14 @@ public struct OfflineSceneBriefArtboardDeckDirector: ArtboardDeckDirectorProvide
             lockedHeroToken: input.snapshot.userLockedCoverToken,
             eligibleFrames: eligible
         )
-        let crossNote = builtDeck.crossSpreadPlacements.isEmpty ? "" : "（含跨页无缝拉页）"
-        let verticalNote = parsed.preferVerticalTitle ? "（竖排标题已启用）" : ""
+        let crossNote = builtDeck.crossSpreadPlacements.isEmpty ? "" : fzL("director.note.cross_spread")
+        let verticalNote = parsed.preferVerticalTitle ? fzL("director.note.vertical") : ""
         let wrapped = try ArtboardAgUiEnvelopeBuilder.wrapDeckAsAgUiStream(
             snapshot: input.snapshot,
             deck: enforced.deck,
             coverToken: enforced.coverToken,
             reasoning: "本机离线多页画刊引擎（0 字节外发）：将 \(builtDeck.renderedPhotoCount)/\(min(RealPhotoArtboardEngine.offlineDeckMaxPhotoCount, eligible.count)) 帧编排为 \(builtDeck.deck.pages.count) 页画刊\(crossNote)\(verticalNote)，全本统一 \(builtDeck.unifiedFilmLUT.displayName)。",
-            assistantMessage: "已在本机离线排好 \(builtDeck.deck.pages.count) 页画刊\(crossNote)\(verticalNote)（原图 0 字节离机）。",
+            assistantMessage: fzL("director.offline.deck_done", builtDeck.deck.pages.count, crossNote, verticalNote),
             runIdPrefix: "run_offline_deck"
         )
         return ArtboardDirectorRunOutput(
@@ -1429,7 +1429,7 @@ public struct OnDeviceFoundationModelArtboardDeckDirector: ArtboardDeckDirectorP
         if fallbackToOfflineWhenUnavailable {
             return try await OfflineSceneBriefArtboardDeckDirector(assetStore: assetStore).directArtboardDeck(input: input)
         }
-        throw ArtboardDirectorError.onDeviceFoundationModelUnavailable("当前设备未配置本地多页刊自由生成模型")
+        throw ArtboardDirectorError.onDeviceFoundationModelUnavailable(fzL("director.fm.no_deck_model"))
     }
 }
 

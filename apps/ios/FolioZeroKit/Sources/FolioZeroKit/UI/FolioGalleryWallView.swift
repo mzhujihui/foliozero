@@ -42,7 +42,7 @@ public enum FolioGalleryHomeHeroState: Equatable, Sendable {
             let cleaned = emptyStateMessage?.trimmingCharacters(in: .whitespacesAndNewlines)
             let hint = (cleaned?.isEmpty == false)
                 ? cleaned
-                : "最近暂无成组照片，随时手动选几张开始。"
+                : fzL("gallery.empty.no_rolls")
             let secondary: FolioGalleryWelcomeSecondaryAction = (accessStatus == .limited) ? .manageLimitedPhotos : .none
             return .manualGlassineWelcome(secondaryAction: secondary, authorizedEmptyHint: hint)
         }
@@ -65,20 +65,20 @@ public enum FolioGalleryHomeHeroState: Equatable, Sendable {
         let hour = calendar.component(.hour, from: date)
         let period: String = {
             switch hour {
-            case 5..<11: return "清晨"
-            case 11..<14: return "午间"
-            case 14..<18: return "午后"
-            case 18..<21: return "傍晚"
-            default: return "夜里"
+            case 5..<11: return fzL("time.dawn")
+            case 11..<14: return fzL("time.noon")
+            case 14..<18: return fzL("time.afternoon")
+            case 18..<21: return fzL("time.dusk")
+            default: return fzL("time.evening")
             }
         }()
         if calendar.isDate(date, inSameDayAs: now) {
-            return "今天\(period)"
+            return fzL("time.today_period", period)
         }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
            calendar.isDate(date, inSameDayAs: yesterday)
         {
-            return "昨天\(period)"
+            return fzL("time.yesterday_period", period)
         }
         let dayDiff = calendar.dateComponents(
             [.day],
@@ -86,9 +86,8 @@ public enum FolioGalleryHomeHeroState: Equatable, Sendable {
             to: calendar.startOfDay(for: now)
         ).day ?? 99
         let weekdayIdx = calendar.component(.weekday, from: date)
-        let weekdays = ["", "周日", "周一", "周二", "周三", "周四", "周五", "周六"]
-        if dayDiff > 1 && dayDiff < 7, weekdayIdx >= 1, weekdayIdx < weekdays.count {
-            return "\(weekdays[weekdayIdx])\(period)"
+        if dayDiff > 1 && dayDiff < 7, let wd = FolioL10n.weekday(weekdayIdx) {
+            return FolioL10n.isEnglish ? "\(wd) · \(period)" : "\(wd)\(period)"
         }
         let m = calendar.component(.month, from: date)
         let d = calendar.component(.day, from: date)
@@ -100,9 +99,9 @@ public enum FolioGalleryHomeHeroState: Equatable, Sendable {
         let curatedCount = max(1, card.assetLocalIdentifiers.count)
         let clusterCount = max(curatedCount, card.totalClusterPhotoCount)
         if clusterCount > curatedCount {
-            return "替你从 \(clusterCount) 张连拍里\n挑出了 \(curatedCount) 张高光"
+            return fzL("gallery.roll.headline_burst", clusterCount, curatedCount)
         }
-        return "最近拍的「\(card.title)」\n已理好 \(curatedCount) 张高光"
+        return fzL("gallery.roll.headline_recent", card.title, curatedCount)
     }
 }
 
@@ -424,7 +423,7 @@ public struct FolioGalleryWallView: View {
         }
         #endif
         .confirmationDialog(
-            "删除这组作品？",
+            fzL("gallery.delete.title"),
             isPresented: Binding(
                 get: { pendingDeleteProject != nil },
                 set: { if !$0 { pendingDeleteProject = nil } }
@@ -432,29 +431,29 @@ public struct FolioGalleryWallView: View {
             titleVisibility: .visible
         ) {
             if let target = pendingDeleteProject {
-                Button("删除「\(target.title)」", role: .destructive) {
+                Button(fzL("gallery.delete.confirm", target.title), role: .destructive) {
                     onDeleteProject(target.projectId)
                     pendingDeleteProject = nil
                 }
-                Button("取消", role: .cancel) {
+                Button(fzL("common.cancel"), role: .cancel) {
                     pendingDeleteProject = nil
                 }
             }
         } message: {
-            Text("仅移除零印草稿，系统相册原图不受影响。")
+            Text(fzL("gallery.delete.message"))
         }
         .alert(
-            "重命名刊名",
+            fzL("gallery.rename.title"),
             isPresented: Binding(
                 get: { pendingRenameProject != nil },
                 set: { if !$0 { pendingRenameProject = nil } }
             )
         ) {
-            TextField("输入新刊名", text: $renameDraftText)
-            Button("取消", role: .cancel) {
+            TextField(fzL("gallery.rename.placeholder"), text: $renameDraftText)
+            Button(fzL("common.cancel"), role: .cancel) {
                 pendingRenameProject = nil
             }
-            Button("保存") {
+            Button(fzL("common.save")) {
                 if let target = pendingRenameProject {
                     let trimmed = renameDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmed.isEmpty {
@@ -464,7 +463,7 @@ public struct FolioGalleryWallView: View {
                 pendingRenameProject = nil
             }
         } message: {
-            Text("刊名会同步更新到书架与封面标题（限 32 字以内，当前 \(renameDraftText.count)/32）。")
+            Text(fzL("gallery.rename.message", renameDraftText.count))
         }
     }
 
@@ -474,9 +473,9 @@ public struct FolioGalleryWallView: View {
         HStack(spacing: 8) {
             HStack(spacing: 9) {
                 FolioBrandMark(size: 24, color: palette.brandWord)
-                Text("零印")
+                Text(fzL("brand.name"))
                     .font(FolioType.brandWordmark)
-                    .tracking(2.2)
+                    .tracking(FolioL10n.isEnglish ? 0.6 : 2.2)
                     .foregroundStyle(palette.brandWord)
             }
             .accessibilityIdentifier("gallery_wall_brand_title")
@@ -484,7 +483,7 @@ public struct FolioGalleryWallView: View {
             Spacer(minLength: 8)
 
             Menu {
-                Menu("外观", systemImage: "circle.lefthalf.filled") {
+                Menu(fzL("common.appearance"), systemImage: "circle.lefthalf.filled") {
                     ForEach(FolioThemePreference.allCases, id: \.self) { pref in
                         Button {
                             store.setThemePreference(pref)
@@ -501,20 +500,20 @@ public struct FolioGalleryWallView: View {
                 Button {
                     onOpenPrivacy()
                 } label: {
-                    Label("隐私与安心", systemImage: "checkmark.shield")
+                    Label(fzL("gallery.menu.privacy"), systemImage: "checkmark.shield")
                 }
 
                 if recommendationController.accessStatus == .notDetermined {
                     Button {
                         onRequestEnableRecommendation()
                     } label: {
-                        Label("开启本机相册扫描", systemImage: "film.stack")
+                        Label(fzL("gallery.menu.enable_scan"), systemImage: "film.stack")
                     }
                 } else if recommendationController.accessStatus.canReadLibrary && !recommendationController.isFeatureEnabled {
                     Button {
                         recommendationController.enableRecommendationsIfAuthorized()
                     } label: {
-                        Label("重新开启本机相册扫描", systemImage: "film.stack")
+                        Label(fzL("gallery.menu.resume_scan"), systemImage: "film.stack")
                     }
                 }
 
@@ -522,7 +521,7 @@ public struct FolioGalleryWallView: View {
                     Button {
                         recommendationController.presentLimitedLibraryPicker()
                     } label: {
-                        Label("管理可见照片", systemImage: "photo.on.rectangle.angled")
+                        Label(fzL("gallery.menu.manage_visible"), systemImage: "photo.on.rectangle.angled")
                     }
                 }
 
@@ -531,14 +530,14 @@ public struct FolioGalleryWallView: View {
                 Button {
                     onOpenDemoShowcase()
                 } label: {
-                    Label("翻看官方样册", systemImage: "sparkles.rectangle.stack")
+                    Label(fzL("gallery.menu.samples"), systemImage: "sparkles.rectangle.stack")
                 }
 
                 if !store.savedSceneStylePreferences.isEmpty {
                     Button {
                         store.clearSavedStylePreferences()
                     } label: {
-                        Label("重置常用风格", systemImage: "arrow.counterclockwise")
+                        Label(fzL("gallery.menu.reset_style"), systemImage: "arrow.counterclockwise")
                     }
                 }
             } label: {
@@ -550,7 +549,7 @@ public struct FolioGalleryWallView: View {
                     hitAlignment: .trailing
                 )
             }
-            .accessibilityLabel("更多设置")
+            .accessibilityLabel(fzL("common.more_settings"))
             .accessibilityIdentifier("gallery_wall_more_menu")
         }
     }
@@ -573,12 +572,12 @@ public struct FolioGalleryWallView: View {
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                Text("我的书架")
+                Text(fzL("gallery.shelf_title"))
                     .font(FolioType.micro)
                     .tracking(FolioType.microTracking)
                     .foregroundStyle(palette.secondaryText)
                 Spacer()
-                Text("共 \(projects.count) 期")
+                Text(fzL("common.issue_count", projects.count))
                     .font(FolioType.mono)
                     .monospacedDigit()
                     .foregroundStyle(palette.secondaryText)
@@ -687,7 +686,7 @@ public struct FolioGalleryWallView: View {
                             FolioPaperGrainOverlay(palette: palette)
                             VStack(spacing: 8) {
                                 FolioDarkroomDevelopingIndicator(color: palette.copperAccent, style: .standard)
-                                Text("显影中")
+                                Text(fzL("gallery.developing"))
                                     .font(FolioType.mono)
                                     .tracking(0.8)
                                     .foregroundStyle(palette.secondaryText)
@@ -735,7 +734,7 @@ public struct FolioGalleryWallView: View {
                                 .foregroundStyle(palette.secondaryText)
                                 .lineLimit(1)
                             if isLongFormMode && isLongFormOverflow {
-                                Text("· 待调整")
+                                Text(fzL("gallery.needs_check"))
                                     .font(FolioType.micro)
                                     .foregroundStyle(palette.copperAccent)
                                     .lineLimit(1)
@@ -763,7 +762,7 @@ public struct FolioGalleryWallView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("分享「\(displayTitle)」")
+                .accessibilityLabel(fzL("gallery.card.share_a11y", displayTitle))
                 .accessibilityIdentifier("gallery_wall_share_\(project.projectId)")
             }
             .padding(.leading, 2)
@@ -772,13 +771,13 @@ public struct FolioGalleryWallView: View {
             Button {
                 onOpenProject(project.projectId)
             } label: {
-                Label("全屏预览", systemImage: "rectangle.portrait")
+                Label(fzL("gallery.card.preview"), systemImage: "rectangle.portrait")
             }
 
             Button {
                 onShareProject(project.projectId)
             } label: {
-                Label("分享成片", systemImage: "square.and.arrow.up")
+                Label(fzL("gallery.card.share"), systemImage: "square.and.arrow.up")
             }
 
             Divider()
@@ -787,16 +786,16 @@ public struct FolioGalleryWallView: View {
                 renameDraftText = project.title
                 pendingRenameProject = project
             } label: {
-                Label("重命名刊名", systemImage: "pencil")
+                Label(fzL("gallery.card.rename"), systemImage: "pencil")
             }
 
             Button {
                 if store.duplicateProject(projectId: project.projectId) != nil {
-                    store.setStatusBanner("已复制为新刊，原作品不受影响")
+                    store.setStatusBanner(fzL("gallery.card.duplicated_banner"))
                     FolioHaptics.trigger(.detent)
                 }
             } label: {
-                Label("复制为新刊", systemImage: "plus.square.on.square")
+                Label(fzL("gallery.card.duplicate"), systemImage: "plus.square.on.square")
             }
 
             Divider()
@@ -804,7 +803,7 @@ public struct FolioGalleryWallView: View {
             Button(role: .destructive) {
                 pendingDeleteProject = project
             } label: {
-                Label("删除作品", systemImage: "trash")
+                Label(fzL("gallery.card.delete"), systemImage: "trash")
             }
         }
         .onAppear {
@@ -983,7 +982,7 @@ public struct FolioGalleryWallView: View {
         return VStack(alignment: .leading, spacing: 16) {
             // Top editorial sleeve eyebrow
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("NO.001 · 你的第一本")
+                Text(fzL("gallery.empty.issue_badge"))
                     .font(FolioType.monoSemibold)
                     .tracking(1.1)
                     .monospacedDigit()
@@ -995,7 +994,7 @@ public struct FolioGalleryWallView: View {
                 Button {
                     onOpenPrivacy()
                 } label: {
-                    Text("本机离线")
+                    Text(fzL("brand.offline_badge"))
                         .font(FolioType.mono)
                         .tracking(0.6)
                         .foregroundStyle(palette.secondaryText)
@@ -1006,13 +1005,13 @@ public struct FolioGalleryWallView: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("把手机里的好照片\n排成一本自己的小画刊")
+                Text(fzL("gallery.empty.headline"))
                     .font(FolioType.editorialTitle)
                     .foregroundStyle(palette.primaryText)
                     .lineSpacing(4)
                     .fixedSize(horizontal: false, vertical: true)
 
-                Text("1–2 张单页画报 · 3 张起自动分章")
+                Text(fzL("gallery.empty.rule_hint"))
                     .font(FolioType.label)
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)
@@ -1032,7 +1031,7 @@ public struct FolioGalleryWallView: View {
                 Button {
                     onOpenNewPhotoPicker()
                 } label: {
-                    Text("选我的照片，做第一本")
+                    Text(fzL("gallery.empty.cta"))
                         .font(FolioType.bodySemibold)
                         .foregroundStyle(palette.primaryButtonFg)
                         .frame(maxWidth: .infinity, minHeight: 50)
@@ -1049,7 +1048,7 @@ public struct FolioGalleryWallView: View {
                     Button {
                         onRequestEnableRecommendation()
                     } label: {
-                        Text("或开启本机相册扫描，自动挑最近一卷 ›")
+                        Text(fzL("gallery.empty.scan_prompt"))
                             .font(FolioType.labelSemibold)
                             .foregroundStyle(palette.copperAccent)
                             .frame(maxWidth: .infinity, minHeight: 36)
@@ -1061,7 +1060,7 @@ public struct FolioGalleryWallView: View {
                     Button {
                         recommendationController.enableRecommendationsIfAuthorized()
                     } label: {
-                        Text("重新开启本机相册扫描，自动挑最近一卷 ›")
+                        Text(fzL("gallery.empty.rescan_prompt"))
                             .font(FolioType.labelSemibold)
                             .foregroundStyle(palette.copperAccent)
                             .frame(maxWidth: .infinity, minHeight: 36)
@@ -1073,7 +1072,7 @@ public struct FolioGalleryWallView: View {
                     Button {
                         recommendationController.presentLimitedLibraryPicker()
                     } label: {
-                        Text("管理可见照片 ›")
+                        Text(fzL("gallery.empty.manage_visible"))
                             .font(FolioType.labelSemibold)
                             .foregroundStyle(palette.copperAccent)
                             .frame(maxWidth: .infinity, minHeight: 36)
@@ -1202,7 +1201,7 @@ public struct FolioGalleryWallView: View {
                             HStack(spacing: 5) {
                                 Image(systemName: "plus")
                                     .font(.system(size: 12, weight: .semibold))
-                                Text("手动选照片新建")
+                                Text(fzL("gallery.new_manual"))
                                     .font(FolioType.labelSemibold)
                             }
                             .foregroundStyle(palette.primaryText)
@@ -1231,13 +1230,13 @@ public struct FolioGalleryWallView: View {
                             }
                         }
                         .animation(reduceMotion ? .none : FolioMotion.snap, value: currentIdx)
-                        .accessibilityLabel("第 \(currentIdx + 1) 卷，共 \(rolls.count) 卷")
+                        .accessibilityLabel(fzL("gallery.roll.a11y_index", currentIdx + 1, rolls.count))
                         .accessibilityIdentifier("gallery_unseal_deck_dots")
                     } else if recommendationController.accessStatus == .limited {
                         Button {
                             recommendationController.presentLimitedLibraryPicker()
                         } label: {
-                            Text("管理可见 ›")
+                            Text(fzL("gallery.roll.manage_short"))
                                 .font(FolioType.labelSemibold)
                                 .foregroundStyle(palette.copperAccent)
                                 .frame(minHeight: 36)
@@ -1269,7 +1268,7 @@ public struct FolioGalleryWallView: View {
             // Minimalist 2.5-layer editorial body (eyebrow + count + sincere headline; zero redundant boilerplate)
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .center, spacing: 8) {
-                    Text(totalRolls > 1 ? "待拆封 · \(periodLabel) · \(rollIndex + 1)/\(totalRolls) 卷" : "待拆封 · \(periodLabel)")
+                    Text(totalRolls > 1 ? fzL("gallery.roll.unseal_multi", periodLabel, rollIndex + 1, totalRolls) : fzL("gallery.roll.unseal_single", periodLabel))
                         .font(FolioType.monoSemibold)
                         .tracking(0.8)
                         .monospacedDigit()
@@ -1278,7 +1277,7 @@ public struct FolioGalleryWallView: View {
 
                     Spacer(minLength: 6)
 
-                    Text("\(curatedCount) 张")
+                    Text(fzL("common.photo_count", curatedCount))
                         .font(FolioType.monoSemibold)
                         .monospacedDigit()
                         .foregroundStyle(palette.primaryText)
@@ -1346,7 +1345,7 @@ public struct FolioGalleryWallView: View {
         .animation(reduceMotion ? .none : FolioMotion.snap, value: progress >= FolioUnsealTearStripPolicy.commitProgressThreshold)
         .folioPrintShadow(isDark: palette.isDark)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("待拆封，\(periodLabel)，\(curatedCount) 张高光，轻点或滑动拆封")
+        .accessibilityLabel(fzL("gallery.roll.unseal_a11y", periodLabel, curatedCount))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction {
             commitUnsealCard(card, viaTap: true)
@@ -1383,7 +1382,7 @@ public struct FolioGalleryWallView: View {
                         if let imp = activeImport, !imp.message.isEmpty {
                             return imp.message
                         }
-                        return "正在整理 \(curatedCount) 张原片…"
+                        return fzL("gallery.roll.preparing", curatedCount)
                     }()
 
                     VStack(spacing: 0) {
@@ -1406,7 +1405,7 @@ public struct FolioGalleryWallView: View {
                                 .foregroundStyle(palette.primaryText)
                                 .lineLimit(1)
                             Spacer(minLength: 6)
-                            Button("取消") {
+                            Button(fzL("common.cancel")) {
                                 onCancelRecommendationImport()
                                 resetCommittedUnsealState(animated: true)
                             }
@@ -1440,7 +1439,7 @@ public struct FolioGalleryWallView: View {
                     // Restrained 4-char cue ("滑动拆封") fading out cleanly as pull tab glides over it
                     HStack {
                         Spacer(minLength: insetX + handleW + 10)
-                        Text("滑动拆封")
+                        Text(fzL("gallery.roll.slide_cta"))
                             .font(FolioType.labelSemibold)
                             .tracking(1.0)
                             .foregroundStyle(palette.copperAccent.opacity(0.88))
@@ -1532,7 +1531,7 @@ public struct FolioGalleryWallView: View {
                 HStack(spacing: 5) {
                     Image(systemName: "plus")
                         .font(.system(size: 12, weight: .semibold))
-                    Text("手动选照片新建")
+                    Text(fzL("gallery.new_manual"))
                         .font(FolioType.labelSemibold)
                 }
                 .foregroundStyle(palette.primaryText)
@@ -1555,11 +1554,11 @@ public struct FolioGalleryWallView: View {
         let copy: (title: String, subtitle: String, icon: String) = {
             switch action {
             case .requestAutoScan:
-                return ("开启本机相册扫描", "自动挑出最近一组好照片 · 原图不出手机", "film.stack")
+                return (fzL("gallery.scan_card.enable_title"), fzL("gallery.scan_card.enable_sub"), "film.stack")
             case .reenableAutoScan:
-                return ("重新开启本机相册扫描", "已暂停自动扫描，点此随时恢复", "film.stack")
+                return (fzL("gallery.scan_card.resume_title"), fzL("gallery.scan_card.resume_sub"), "film.stack")
             case .manageLimitedPhotos:
-                return ("管理可见照片", "可补充更多允许读取的照片以自动成卷", "photo.on.rectangle.angled")
+                return (fzL("gallery.scan_card.limited_title"), fzL("gallery.scan_card.limited_sub"), "photo.on.rectangle.angled")
             case .none:
                 return ("", "", "film.stack")
             }
@@ -1688,12 +1687,12 @@ public struct FolioGalleryWallView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text("翻看官方样册")
+                Text(fzL("gallery.samples.header"))
                     .font(FolioType.micro)
                     .tracking(FolioType.microTracking)
                     .foregroundStyle(palette.secondaryText)
                 Spacer()
-                Text("\(samples.count) 套")
+                Text(fzL("common.pack_count", samples.count))
                     .font(FolioType.mono)
                     .monospacedDigit()
                     .foregroundStyle(palette.secondaryText)
@@ -1781,7 +1780,7 @@ public struct FolioGalleryWallView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("翻阅样册 \(String(format: "%02d", editionIndex))「\(sample.title)」，\(sample.styleTag)")
+            .accessibilityLabel(fzL("gallery.samples.a11y", editionIndex, sample.title, sample.styleTag))
             .accessibilityIdentifier("honest_sample_card_\(sample.stylePack.rawValue)")
         }
     }
@@ -1870,7 +1869,7 @@ public struct FolioGalleryWallView: View {
         Button {
             onOpenPrivacy()
         } label: {
-            Text("本机离线生成 · 原图不出手机")
+            Text(fzL("brand.offline_footer"))
                 .font(FolioType.micro)
                 .tracking(FolioType.microTracking)
                 .foregroundStyle(palette.secondaryText)
@@ -1879,7 +1878,7 @@ public struct FolioGalleryWallView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("本机离线生成，原图不出手机，点此查看隐私详情")
+        .accessibilityLabel(fzL("brand.offline_footer_a11y"))
         .accessibilityIdentifier("gallery_wall_privacy_footnote")
         .padding(.top, 8)
         .padding(.bottom, 6)
@@ -1939,13 +1938,13 @@ public struct FolioGalleryWallView: View {
                 .contentShape(Circle())
             }
             .buttonStyle(FolioShutterButtonStyle())
-            .accessibilityLabel("挑选照片，生成画刊")
+            .accessibilityLabel(fzL("gallery.fab.a11y"))
             .accessibilityIdentifier("gallery_wall_shutter_button")
 
             Button {
                 onOpenPrivacy()
             } label: {
-                Text("本机离线生成 · 原图不出手机")
+                Text(fzL("brand.offline_footer"))
                     .font(FolioType.micro)
                     .tracking(FolioType.microTracking)
                     .foregroundStyle(palette.secondaryText)
@@ -1954,7 +1953,7 @@ public struct FolioGalleryWallView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("本机离线生成，原图不出手机，点此查看隐私详情")
+            .accessibilityLabel(fzL("brand.offline_footer_a11y"))
             .accessibilityIdentifier("gallery_wall_privacy_footnote")
         }
         .padding(.top, 10)

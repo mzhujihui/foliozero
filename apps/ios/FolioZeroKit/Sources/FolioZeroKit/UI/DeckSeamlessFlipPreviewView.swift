@@ -20,7 +20,7 @@ public enum DeckPinchRelayPolicy {
     /// Compact floating scrubber thumb label (`04–05 跨页` or `03 / 07`) with zero instructional fluff.
     public static func scrubberTooltipText(for anchor: DeckSeamlessFlipAnchor, totalPages: Int) -> String {
         if let rightIdx = anchor.pairedRightPageIndex {
-            return String(format: "%02d–%02d 跨页", anchor.pageIndex + 1, rightIdx + 1)
+            return fzL("flip.tooltip_spread", anchor.pageIndex + 1, rightIdx + 1)
         }
         return String(format: "%02d / %02d", anchor.pageIndex + 1, max(1, totalPages))
     }
@@ -228,7 +228,7 @@ public struct DeckSeamlessFlipPreviewView: View {
     private var displayReadout: String {
         if let anchor = activeAnchor {
             if isPanoramicMode, let rightIdx = anchor.pairedRightPageIndex {
-                return String(format: "%02d–%02d/%02d · 整幅", anchor.pageIndex + 1, rightIdx + 1, snapshot.totalPages)
+                return fzL("flip.readout_panorama", anchor.pageIndex + 1, rightIdx + 1, snapshot.totalPages)
             }
             if let rightIdx = anchor.pairedRightPageIndex, let suffix = anchor.position.shortSuffix {
                 return String(format: "%02d–%02d/%02d · %@", anchor.pageIndex + 1, rightIdx + 1, snapshot.totalPages, suffix)
@@ -690,7 +690,7 @@ public struct DeckSeamlessFlipPreviewView: View {
             .shadow(color: Color.black.opacity(0.65), radius: 4, y: 1)
             .frame(minHeight: 44, alignment: .leading)
             .layoutPriority(0)
-            .accessibilityLabel("当前页 \(displayReadout)")
+            .accessibilityLabel(fzL("flip.current_a11y", displayReadout))
             .accessibilityIdentifier("seamless_flip_page_readout")
 
             Spacer(minLength: 4)
@@ -715,7 +715,7 @@ public struct DeckSeamlessFlipPreviewView: View {
                             HStack(spacing: 4) {
                                 Image(systemName: isPanoramicMode ? "book.closed" : "rectangle.split.2x1")
                                     .font(.system(size: 12, weight: .medium))
-                                Text(isPanoramicMode ? "返回阅读" : "整幅")
+                                Text(isPanoramicMode ? fzL("flip.back_reading") : fzL("flip.panorama"))
                                     .font(FolioType.labelSemibold)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.75)
@@ -730,7 +730,7 @@ public struct DeckSeamlessFlipPreviewView: View {
                 }
                 .buttonStyle(.plain)
                 .layoutPriority(1)
-                .accessibilityLabel(isPanoramicMode ? "返回阅读" : "查看整幅跨页")
+                .accessibilityLabel(isPanoramicMode ? fzL("flip.back_reading") : fzL("flip.panorama_a11y"))
                 .accessibilityIdentifier("seamless_flip_panorama_toggle")
             }
 
@@ -739,7 +739,7 @@ public struct DeckSeamlessFlipPreviewView: View {
                     Button {
                         triggerShareWholeBook()
                     } label: {
-                        Label("分享整本", systemImage: "square.and.arrow.up")
+                        Label(fzL("flip.share_book"), systemImage: "square.and.arrow.up")
                     }
                     .disabled(isSubmittingShare)
                     .accessibilityIdentifier("seamless_flip_share_whole_book")
@@ -753,7 +753,7 @@ public struct DeckSeamlessFlipPreviewView: View {
                 }
                 .fixedSize()
                 .layoutPriority(2)
-                .accessibilityLabel("更多操作")
+                .accessibilityLabel(fzL("common.more_actions"))
                 .accessibilityIdentifier("seamless_flip_more_menu")
             }
 
@@ -770,7 +770,7 @@ public struct DeckSeamlessFlipPreviewView: View {
             .buttonStyle(.plain)
             .fixedSize()
             .layoutPriority(3)
-            .accessibilityLabel("关闭只读试翻，返回原页")
+            .accessibilityLabel(fzL("flip.close_a11y"))
             .accessibilityIdentifier("seamless_flip_close_button")
         }
     }
@@ -866,7 +866,7 @@ public struct DeckSeamlessFlipPreviewView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("跨页整幅小样，轻点查看整幅全貌")
+        .accessibilityLabel(fzL("flip.thumb_panorama_a11y"))
         .accessibilityIdentifier("seamless_flip_spread_minimap")
     }
 
@@ -985,7 +985,7 @@ public struct DeckSeamlessFlipPreviewView: View {
         .frame(height: 36)
         .padding(.horizontal, 4)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("整本物理锚点扫阅轨")
+        .accessibilityLabel(fzL("flip.scrubber_a11y"))
         .accessibilityValue(displayReadout)
         .accessibilityAdjustableAction { direction in
             switch direction {
@@ -1117,7 +1117,7 @@ public struct DeckSeamlessFlipPreviewView: View {
                         .foregroundStyle(hudPrimaryInk)
                 }
                 .shadow(color: Color.black.opacity(0.65), radius: 4, y: 1)
-                .accessibilityLabel("当前缩放 \(String(format: "%.1f", liveZoomScaleReadout)) 倍")
+                .accessibilityLabel(fzL("flip.zoom_a11y", liveZoomScaleReadout))
                 .accessibilityIdentifier("seamless_flip_zoom_scale_readout")
 
                 Spacer()
@@ -1125,7 +1125,7 @@ public struct DeckSeamlessFlipPreviewView: View {
                 Button {
                     exitZoomInspection()
                 } label: {
-                    Text(target.isFromPanoramic ? "整幅" : "退出")
+                    Text(target.isFromPanoramic ? fzL("flip.panorama") : fzL("common.exit"))
                         .font(FolioType.labelSemibold)
                         .foregroundStyle(hudCopper)
                         .shadow(color: Color.black.opacity(0.65), radius: 4, y: 1)
@@ -1144,7 +1144,7 @@ public struct DeckSeamlessFlipPreviewView: View {
 
     private var voiceOverStepperBar: some View {
         HStack(spacing: 12) {
-            Button("上一页") {
+            Button(fzL("common.previous_page")) {
                 let prev = max(0, activeAnchorIndex - 1)
                 navCommand = FlipNavigationCommand(id: UUID(), targetAnchorIndex: prev, animated: !reduceMotion, isScrubberDrag: false)
             }
@@ -1158,7 +1158,7 @@ public struct DeckSeamlessFlipPreviewView: View {
 
             Spacer()
 
-            Button("下一页") {
+            Button(fzL("common.next_page")) {
                 let next = min(max(0, totalAnchorsCount - 1), activeAnchorIndex + 1)
                 navCommand = FlipNavigationCommand(id: UUID(), targetAnchorIndex: next, animated: !reduceMotion, isScrubberDrag: false)
             }

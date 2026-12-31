@@ -61,7 +61,7 @@ public struct OneTapStyleStripView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "slider.horizontal.3")
                             .font(.system(size: 12, weight: .semibold))
-                        Text("微调")
+                        Text(fzL("style_strip.tune"))
                             .font(.system(size: 13, weight: .medium))
                     }
                     .padding(.horizontal, 12)
@@ -72,7 +72,7 @@ public struct OneTapStyleStripView: View {
                     .overlay(Capsule().stroke(palette.border, lineWidth: hairline))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("微调单张或整组颜色")
+                .accessibilityLabel(fzL("style_strip.tune_a11y"))
             }
             .padding(.vertical, 2)
         }
@@ -134,8 +134,8 @@ public struct OneTapStyleStripView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(
             isRecommended
-                ? "套用\(preset.displayName)风格，上次常用"
-                : "套用\(preset.displayName)风格"
+                ? fzL("style_strip.apply_last_a11y", preset.displayName)
+                : fzL("style_strip.apply_a11y", preset.displayName)
         )
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
@@ -257,7 +257,7 @@ public struct InPlaceTileActionDockView: View {
             // Row 1: Single-hand core actions
             HStack(spacing: 8) {
                 actionChip(
-                    title: isHero ? "已设主图" : "设为主图",
+                    title: isHero ? fzL("style_strip.is_hero") : fzL("style_strip.set_hero"),
                     icon: isHero ? "star.fill" : "star",
                     highlighted: isHero
                 ) {
@@ -270,24 +270,24 @@ public struct InPlaceTileActionDockView: View {
                     showLockedNotice = false
                 }
 
-                actionChip(title: "微调这张", icon: "slider.horizontal.3", highlighted: false) {
+                actionChip(title: fzL("style_strip.tune_this"), icon: "slider.horizontal.3", highlighted: false) {
                     onFineTune(assetToken)
                 }
 
-                actionChip(title: "先收起", icon: "eye.slash", highlighted: false) {
+                actionChip(title: fzL("cull.hide_for_now"), icon: "eye.slash", highlighted: false) {
                     if isLocked {
                         withAnimation(.easeOut(duration: 0.16)) {
                             showLockedNotice = true
                         }
                     } else {
-                        store.cullFrame(assetToken: assetToken, reason: "先收起")
+                        store.cullFrame(assetToken: assetToken, reason: fzL("cull.hide_for_now"))
                         onDismiss()
                     }
                 }
 
                 Spacer(minLength: 4)
 
-                Button("完成") {
+                Button(fzL("common.done")) {
                     onDismiss()
                 }
                 .font(.system(size: 14, weight: .semibold))
@@ -297,11 +297,11 @@ public struct InPlaceTileActionDockView: View {
 
             if showLockedNotice && isLocked {
                 HStack(spacing: 8) {
-                    Text("这张已固定，先取消固定才可收起")
+                    Text(fzL("style_strip.locked_hint"))
                         .font(.system(size: 12))
                         .foregroundStyle(palette.secondaryText)
                     Spacer()
-                    Button("取消固定") {
+                    Button(fzL("style_strip.unpin")) {
                         store.setFrameLocked(assetToken: assetToken, locked: false, isCover: isHero)
                         showLockedNotice = false
                     }
@@ -318,7 +318,7 @@ public struct InPlaceTileActionDockView: View {
             let candidates = replacementCandidates
             if !candidates.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("点一张原地替换")
+                    Text(fzL("style_strip.tap_swap"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(palette.secondaryText)
 
@@ -328,7 +328,7 @@ public struct InPlaceTileActionDockView: View {
                                 let meta = store.snapshot.frameLocalMetadata[cand.assetToken]
                                 let reason: String = {
                                     if cand.clusterId == frame?.clusterId {
-                                        return "同组替补"
+                                        return fzL("cull.chip.backup")
                                     }
                                     if cand.isCulled {
                                         return shortReasonTag(FrameLocalMetadata.plainCullReason(for: cand, metadata: meta))
@@ -365,7 +365,7 @@ public struct InPlaceTileActionDockView: View {
                                     }
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel("换成这张，\(reason)")
+                                .accessibilityLabel(fzL("style_strip.swap_a11y", reason))
                             }
                         }
                     }
@@ -411,15 +411,16 @@ public struct InPlaceTileActionDockView: View {
     }
 
     private func shortReasonTag(_ raw: String) -> String {
-        if raw.contains("很像") { return "相似" }
-        if raw.contains("截图") || raw.contains("文档") { return "截图" }
-        if raw.contains("闭") { return "闭眼" }
-        if raw.contains("糊") { return "微糊" }
-        if raw.contains("替换") { return "已换下" }
-        if raw.contains("收起") { return "已收起" }
-        if raw.contains("清楚") { return "更清楚" }
-        if raw.contains("睁") { return "睁眼" }
-        return String(raw.prefix(4))
+        let low = raw.lowercased()
+        if raw.contains("很像") || low.contains("duplicate") || low.contains("similar") { return fzL("cull.chip.similar") }
+        if raw.contains("截图") || raw.contains("文档") || low.contains("screenshot") || low.contains("doc") { return fzL("cull.chip.screenshot") }
+        if raw.contains("闭") || low.contains("closed") || low.contains("blink") { return fzL("cull.chip.eyes_closed") }
+        if raw.contains("糊") || low.contains("blur") { return fzL("cull.chip.blurry") }
+        if raw.contains("替换") || low.contains("swap") { return fzL("cull.chip.replaced") }
+        if raw.contains("收起") || low.contains("hide") { return fzL("cull.chip.hidden") }
+        if raw.contains("清楚") || low.contains("sharp") { return fzL("cull.chip.sharper") }
+        if raw.contains("睁") || low.contains("eyes open") { return fzL("cull.chip.eyes_open") }
+        return String(raw.prefix(FolioL10n.isEnglish ? 9 : 4))
     }
 }
 #endif

@@ -82,7 +82,7 @@ extension SurfaceStore {
             return BatchValidationResult(committed: false, errors: ["STALE_PROJECT_REVISION"], appliedEventCount: 0)
         }
         guard !events.isEmpty else {
-            return triggerRollback(errors: ["EMPTY_EVENT_STREAM"], title: "空事件流被拦截")
+            return triggerRollback(errors: ["EMPTY_EVENT_STREAM"], title: fzL("validator.empty_stream"))
         }
 
         var working = snapshot
@@ -501,7 +501,7 @@ extension SurfaceStore {
         }
 
         if !errors.isEmpty {
-            return triggerRollback(errors: errors, title: "这次改动已拦下")
+            return triggerRollback(errors: errors, title: fzL("canvas.blocked.title"))
         }
 
         if !streamedText.isEmpty {
@@ -509,7 +509,7 @@ extension SurfaceStore {
         }
 
         if recordUndo {
-            pushUndoSnapshot(kind: .relayout, label: "撤销重排")
+            pushUndoSnapshot(kind: .relayout, label: fzL("undo.relayout"))
         }
         working.projectRevision = snapshot.projectRevision &+ 1
         snapshot = working
@@ -531,7 +531,7 @@ extension SurfaceStore {
         fallbackAlert = FallbackErrorAlert(
             code: primaryCode,
             title: title,
-            detail: "\(humanReason)（原画册封面、排版与手调参数保持原样）",
+            detail: fzL("validator.rollback_detail", humanReason),
             rolledBack: true
         )
         return BatchValidationResult(committed: false, errors: unique, appliedEventCount: 0)
@@ -571,7 +571,7 @@ extension SurfaceStore {
         } else if trimmed.isEmpty {
             targetStyle = snapshot.narrativeStyle
         } else {
-            statusBanner = "本机排版支持「大图开场 / 留白 / 全部一览 / 规整对称」四种版式，请先点选样式"
+            statusBanner = fzL("validator.offline_hint")
             return BatchValidationResult(committed: false, errors: ["UNRECOGNIZED_OFFLINE_STYLE"], appliedEventCount: 0)
         }
 
@@ -598,7 +598,7 @@ extension SurfaceStore {
                 ?? eligible.first?.assetToken
         }()
         guard let coverToken = resolvedCoverToken else {
-            return triggerRollback(errors: ["NO_ELIGIBLE_FRAMES"], title: "没有可排版的照片")
+            return triggerRollback(errors: ["NO_ELIGIBLE_FRAMES"], title: fzL("validator.no_frames"))
         }
         let previousCover = snapshot.coverAssetToken
         let coverFrame = snapshot.frames.first(where: { $0.assetToken == coverToken })
@@ -611,12 +611,12 @@ extension SurfaceStore {
         let activeAnchor = (anchor?.isEmpty == false) ? anchor : nil
         let chapters = isDemo ? [] : snapshot.realTimeChapters()
 
-        let countLabel = isDemo ? "示例 · \(eligible.count) 张" : "精选 · \(eligible.count) 张"
+        let countLabel = isDemo ? fzL("canvas.issue.demo_count", eligible.count) : fzL("canvas.issue.curated_count", eligible.count)
         let defaultUserTitle: String = {
             if let firstChapter = chapters.first {
-                return "\(firstChapter.title) · \(eligible.count) 张精选"
+                return "\(firstChapter.title) · \(fzL("social.count_curated", eligible.count))"
             }
-            return "这组照片"
+            return fzL("store.default.issue_title")
         }()
 
         let heroTitle: String
@@ -773,8 +773,8 @@ extension SurfaceStore {
         if result.committed {
             let coverUnchanged = previousCover == snapshot.coverAssetToken
             statusBanner = coverUnchanged
-                ? "已切换为「\(targetStyle.displayName)」· 封面未变"
-                : "已切换为「\(targetStyle.displayName)」"
+                ? fzL("validator.switched_keep_cover", targetStyle.displayName)
+                : fzL("validator.switched", targetStyle.displayName)
         }
         return result
     }
@@ -788,7 +788,7 @@ extension SurfaceStore {
             let report = PrivacyFirewall.inspectJSONValue(BuiltInFixtures.maliciousPrivacyJSON())
             return triggerRollback(
                 errors: report.violations,
-                title: "这次改动已拦下"
+                title: fzL("canvas.blocked.title")
             )
         }
 
@@ -807,7 +807,7 @@ extension SurfaceStore {
             let res = isolated.applyEventBatchAtomically(chaosEvents, recordUndo: false, persistAfter: false)
             try? FileManager.default.removeItem(at: isolatedURL.deletingLastPathComponent())
             if !res.committed {
-                return triggerRollback(errors: res.errors, title: "这次改动已拦下")
+                return triggerRollback(errors: res.errors, title: fzL("canvas.blocked.title"))
             }
             return res
         }
@@ -845,7 +845,7 @@ extension SurfaceStore {
                     passed: passed,
                     primaryErrorCode: report.violations.first,
                     snapshotPreserved: preserved,
-                    detail: passed ? "已拦截原图与经纬度偷渡" : "自测未通过：安全校验未返回预期结果"
+                    detail: passed ? fzL("validator.chaos_privacy_pass") : fzL("validator.chaos_privacy_fail")
                 ))
             } else {
                 let lockedToken = sandbox.snapshot.coverAssetToken ?? BuiltInFixtures.heroToken
@@ -863,7 +863,7 @@ extension SurfaceStore {
                     passed: passed,
                     primaryErrorCode: res.errors.first,
                     snapshotPreserved: preserved,
-                    detail: passed ? "已拦截并保持样片原样" : "自测异常：committed=\(res.committed), applied=\(res.appliedEventCount)"
+                    detail: passed ? fzL("validator.chaos_sample_pass") : fzL("validator.chaos_sample_fail", String(res.committed), res.appliedEventCount)
                 ))
             }
         }
@@ -1099,7 +1099,7 @@ extension SurfaceStore {
             localMetadata: snapshot.frameLocalMetadata
         )
 
-        let defaultUserTitle = chapters.first.map { "\($0.title) · \(eligible.count) 张精选" } ?? "这组照片"
+        let defaultUserTitle = chapters.first.map { "\($0.title) · \(fzL("social.count_curated", eligible.count))" } ?? fzL("store.default.issue_title")
         let defaultTitle = snapshot.narrativeAnchor ?? (isDemo ? BuiltInFixtures.defaultDemoTitle : defaultUserTitle)
         let countLabel = isDemo ? "示例 · \(eligible.count) 张" : "精选 · \(eligible.count) 张"
 
@@ -1266,7 +1266,7 @@ extension SurfaceStore {
         }
         if result.committed {
             let concept = snapshot.curatedArtboardDocument?.direction.concept ?? output.backend.displayName
-            statusBanner = "已自由现画 · \(concept)"
+            statusBanner = fzL("validator.freeform_poster", concept)
         }
         return result
     }
@@ -1332,7 +1332,7 @@ extension SurfaceStore {
         if result.committed {
             let pageCount = snapshot.curatedArtboardDeck?.pages.count ?? 0
             let concept = snapshot.curatedArtboardDeck?.concept ?? output.backend.displayName
-            statusBanner = "已现画 \(pageCount) 页画刊 · \(concept)"
+            statusBanner = fzL("validator.freeform_deck", pageCount, concept)
         }
         return result
     }
@@ -1698,32 +1698,32 @@ extension SurfaceStore {
 
     static func humanReadableReason(for code: String) -> String {
         if code.hasPrefix("HOST_CHROME_FORBIDDEN_IN_CATALOG") {
-            return "检测到企图接管调色或隐私面板，已自动拦下"
+            return fzL("validator.reason.chrome")
         }
         if code.hasPrefix("UNKNOWN_A2UI_COMPONENT") || code.hasPrefix("UNKNOWN_ARTBOARD_NODE_TYPE") {
-            return "检测到未允许的版面元素，已拒绝显示"
+            return fzL("validator.reason.component")
         }
         if code.hasPrefix("UNAVAILABLE_ARTBOARD_FONT") {
-            return "检测到系统不支持的字体或字重，已自动拦下"
+            return fzL("validator.reason.font")
         }
         if code.hasPrefix("UNKNOWN_ARTBOARD_BIND_KEY") {
-            return "检测到未授权的设备信息字段绑定，已自动拦下"
+            return fzL("validator.reason.bind")
         }
         if code.hasPrefix("SEQ_GAP_DETECTED") || code.hasPrefix("NON_MONOTONIC_SEQ") {
-            return "检测到更新顺序不连续，已中止本次改动"
+            return fzL("validator.reason.seq")
         }
         if code.hasPrefix("LOCKED_FRAME_OVERWRITE_FORBIDDEN") {
-            return "已保护你钉住的照片和调色，未允许覆盖"
+            return fzL("validator.reason.locked")
         }
         if code.hasPrefix("FORBIDDEN_IMAGE_OR_RAW_CONTENT") || code.hasPrefix("FORBIDDEN_GPS_COORDINATES") {
-            return "检测到包含原图数据或精确位置，已在手机端拦下"
+            return fzL("validator.reason.privacy")
         }
         if code.hasPrefix("FORBIDDEN_PII_OR_RAW_OCR") {
-            return "检测到手机号、邮箱、证件号或链接等敏感信息，已拦下"
+            return fzL("validator.reason.pii")
         }
         if code.hasPrefix("FULL_DATA_MODEL_ROUNDTRIP_FORBIDDEN") {
-            return "检测到违规的整包回传请求，已拦下"
+            return fzL("validator.reason.roundtrip")
         }
-        return "检测到不符合安全规则的更新：\(code)"
+        return fzL("validator.reason.generic", code)
     }
 }

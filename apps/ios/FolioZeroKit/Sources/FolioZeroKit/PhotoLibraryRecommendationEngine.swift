@@ -30,25 +30,25 @@ public enum PhotoRecommendationAccessStatus: String, Sendable, Equatable, CaseIt
     public var shortPrivacyHeadline: String {
         switch self {
         case .notDetermined:
-            return "相册权限：未开启 · 只看你亲手挑的照片"
+            return fzL("rec.banner.not_determined")
         case .limited:
-            return "相册权限：仅看你允许的那几张 · 全部在手机里整理"
+            return fzL("rec.banner.limited")
         case .authorized:
-            return "相册权限：已开启近期推荐 · 照片稳稳留在你手机里"
+            return fzL("rec.banner.authorized")
         case .denied:
-            return "相册权限：未开启 · 随时可以手动挑照片"
+            return fzL("rec.banner.denied")
         case .restricted:
-            return "相册权限：系统受限 · 随时可以手动挑照片"
+            return fzL("rec.banner.restricted")
         }
     }
 
     public var shortBadgeText: String {
         switch self {
-        case .notDetermined: return "未开启"
-        case .limited: return "部分可见"
-        case .authorized: return "已开启推荐"
-        case .denied: return "未开启"
-        case .restricted: return "系统受限"
+        case .notDetermined: return fzL("rec.status.not_determined")
+        case .limited: return fzL("rec.status.limited")
+        case .authorized: return fzL("rec.status.authorized_rec")
+        case .denied: return fzL("rec.status.not_determined")
+        case .restricted: return fzL("rec.status.restricted")
         }
     }
 }
@@ -244,7 +244,7 @@ public struct RecommendedAlbumCard: Identifiable, Sendable, Equatable {
         let comps = calendar.dateComponents([.hour, .minute], from: earliestCreationDate)
         let hh = comps.hour ?? 0
         let mm = comps.minute ?? 0
-        return String(format: "%d 张 · %02d:%02d", totalClusterPhotoCount, hh, mm)
+        return fzL("rec.meta.count_time", totalClusterPhotoCount, hh, mm)
     }
 
     /// 35mm film-strip edge code printed along the lower perforation track (e.g. `ROLL 01 · 12.28 · 06 EXP`).
@@ -1076,11 +1076,11 @@ public enum PhotoRecommendationClusterer {
         let timeRange = formatTimeRange(earliest: cluster.earliestDate, latest: cluster.latestDate, calendar: calendar)
         let subtitle: String = {
             if cluster.assets.count > curatedIds.count {
-                return "候选 \(cluster.assets.count) 张 · 精选 \(curatedIds.count) 张 · \(timeRange)"
+                return fzL("rec.meta.candidates", cluster.assets.count, curatedIds.count, timeRange)
             }
-            return "\(cluster.assets.count) 张 · \(timeRange)"
+            return fzL("rec.meta.simple", cluster.assets.count, timeRange)
         }()
-        let badgeLabel = "\(dna.archetype.displayName) · \(curatedIds.count) 张"
+        let badgeLabel = fzL("rec.meta.badge", dna.archetype.displayName, curatedIds.count)
 
         var previewIds = [bestCover.localIdentifier]
         for p in rankedCovers.dropFirst() where previewIds.count < 6 {
@@ -1118,32 +1118,31 @@ public enum PhotoRecommendationClusterer {
         let isVisuallyBrightDaytime = (averageLuminance ?? 0.0) >= 0.50
         let period: String = {
             switch hour {
-            case 5..<11: return "清晨"
-            case 11..<14: return "午间"
-            case 14..<17: return "午后"
-            case 17..<20: return "傍晚"
-            default: return isVisuallyBrightDaytime ? "随记" : "夜色"
+            case 5..<11: return fzL("time.dawn")
+            case 11..<14: return fzL("time.noon")
+            case 14..<17: return fzL("time.afternoon")
+            case 17..<20: return fzL("time.dusk")
+            default: return isVisuallyBrightDaytime ? fzL("time.notes") : fzL("deck.domain.night.short")
             }
         }()
 
         if calendar.isDate(latest, inSameDayAs: now) {
-            return "今天\(period)"
+            return fzL("time.today_period", period)
         }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
            calendar.isDate(latest, inSameDayAs: yesterday)
         {
-            return "昨天\(period)"
+            return fzL("time.yesterday_period", period)
         }
         let daysAgo = calendar.dateComponents([.day], from: calendar.startOfDay(for: latest), to: calendar.startOfDay(for: now)).day ?? 99
         if daysAgo >= 2 && daysAgo <= 6 {
             let weekday = calendar.component(.weekday, from: latest)
-            let names = ["", "周日", "周一", "周二", "周三", "周四", "周五", "周六"]
-            let dayName = (weekday >= 1 && weekday < names.count) ? names[weekday] : "近期"
-            return "\(dayName)\(period)"
+            let dayName = FolioL10n.weekday(weekday) ?? fzL("time.recent")
+            return FolioL10n.isEnglish ? "\(dayName) · \(period)" : "\(dayName)\(period)"
         }
         let m = calendar.component(.month, from: latest)
         let d = calendar.component(.day, from: latest)
-        return "\(m)月\(d)日 · \(period)"
+        return fzL("time.date_period", FolioL10n.monthDay(month: m, day: d), period)
     }
 
     private static func formatTimeRange(earliest: Date, latest: Date, calendar: Calendar) -> String {
@@ -1600,7 +1599,7 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
             thumbnailCache.removeValue(forKey: id)
         }
         if cards.isEmpty {
-            emptyStateMessage = "最近没找到适合成组的照片，随时手动选几张"
+            emptyStateMessage = fzL("rec.strip.empty_group")
         }
     }
 
@@ -1765,9 +1764,9 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
 
         if verifiedCards.isEmpty {
             if postStatus == .limited && totalFetchedRawCount == 0 {
-                emptyStateMessage = "目前还没放行任何照片，点「管理可见照片」挑几张，或直接手动选图"
+                emptyStateMessage = fzL("rec.strip.empty_limited")
             } else {
-                emptyStateMessage = "最近没找到适合成组的照片，随时手动选几张"
+                emptyStateMessage = fzL("rec.strip.empty_group")
             }
         } else {
             emptyStateMessage = nil
@@ -1835,7 +1834,7 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
            store.projectSummaries.contains(where: { $0.projectId == existingId })
         {
             if store.switchToProject(projectId: existingId) {
-                store.setStatusBanner("已打开这组作品")
+                store.setStatusBanner(fzL("rec.open_done"))
                 return true
             }
         }
@@ -1880,7 +1879,7 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
             cardTitle: card.title,
             currentIndex: 0,
             totalCount: targetIds.count,
-            message: "正在检查本机原图…"
+            message: fzL("rec.icloud.checking")
         )
 
         defer {
@@ -1914,7 +1913,7 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
                 cardTitle: card.title,
                 currentIndex: idx + 1,
                 totalCount: targetIds.count,
-                message: "正在检查本机原图 \(idx + 1)/\(targetIds.count)…",
+                message: fzL("rec.icloud.checking_progress", idx + 1, targetIds.count),
                 localReadyCount: localReadyIds.count,
                 pendingCloudCount: cloudOnlyIds.count
             )
@@ -1970,8 +1969,8 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
                 currentIndex: localReadyIds.count,
                 totalCount: targetIds.count,
                 message: localReadyIds.isEmpty
-                    ? "这组 \(cloudOnlyIds.count) 张照片的原图还在 iCloud 云端，需要下载后排版"
-                    : "本机已有 \(localReadyIds.count) 张，另有 \(cloudOnlyIds.count) 张原图在 iCloud 云端",
+                    ? fzL("rec.icloud.all_cloud", cloudOnlyIds.count)
+                    : fzL("rec.icloud.partial_cloud", localReadyIds.count, cloudOnlyIds.count),
                 localReadyCount: localReadyIds.count,
                 pendingCloudCount: cloudOnlyIds.count,
                 isAwaitingCloudChoice: true
@@ -2039,7 +2038,7 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
         }
 
         guard !scheduledTargets.isEmpty else {
-            store.setStatusBanner("这组照片暂时无法读取，原作品保持不变")
+            store.setStatusBanner(fzL("rec.open_failed"))
             return false
         }
 
@@ -2142,7 +2141,7 @@ public final class PhotoLibraryRecommendationController: ObservableObject {
         store.setProjectTitle(card.title)
         prefStore.recordImportedProject(clusterId: card.id, projectId: targetTripId)
         if card.totalClusterPhotoCount > targetIds.count {
-            store.setStatusBanner("已从 \(card.totalClusterPhotoCount) 张中精选 \(store.snapshot.frames.count) 张排好")
+            store.setStatusBanner(fzL("rec.curated_done", card.totalClusterPhotoCount, store.snapshot.frames.count))
         }
         return true
     }

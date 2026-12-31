@@ -581,15 +581,15 @@ public struct FolioExportPreviewPayload: Identifiable, Equatable, Sendable {
     public func headerSpecText(currentIndex: Int = 0) -> String {
         switch kind {
         case .revealVideo:
-            return String(format: "翻书开箱短片 · %.1fs", durationSeconds)
+            return fzL("preview.header.reel", durationSeconds)
         case .wechatSpreadImages:
             let total = max(1, fileURLs.count)
             let clamped = min(max(0, currentIndex), total - 1)
-            return "微信跨页整图 · \(clamped + 1)/\(total) 张"
+            return fzL("preview.header.spread", clamped + 1, total)
         case .printPDF:
-            return "A5 印刷 PDF · 共 \(max(1, pdfPageCount)) 页"
+            return fzL("preview.header.pdf", max(1, pdfPageCount))
         case .desktopMockup:
-            return "桌面实体刊样机图 · 4:5"
+            return fzL("preview.header.mockup")
         }
     }
 }
@@ -1084,7 +1084,7 @@ private struct FolioCopperScanBorderOverlay: View {
 
             HStack(spacing: 5) {
                 FolioDarkroomDevelopingIndicator(color: copperColor, style: .compact)
-                Text("重绘短片中…")
+                Text(fzL("preview.rerendering_reel"))
                     .font(FolioType.monoSemibold)
                     .foregroundStyle(palette.studioPrimaryInk)
             }
@@ -1284,8 +1284,8 @@ private enum FolioPDFPreviewLayoutMode: String, CaseIterable {
 
     var label: String {
         switch self {
-        case .singlePage: return "单页翻阅"
-        case .twoUpBook: return "对页跨页"
+        case .singlePage: return fzL("preview.pdf.single")
+        case .twoUpBook: return fzL("preview.pdf.two_up")
         }
     }
 }
@@ -1551,15 +1551,15 @@ public struct FolioExportPreviewStageView: View {
     private var currentHeaderSpecText: String {
         switch initialPayload.kind {
         case .revealVideo:
-            return String(format: "翻书开箱短片 · %.1fs", activeVideoDuration)
+            return fzL("preview.header.reel", activeVideoDuration)
         case .wechatSpreadImages:
             let total = max(1, initialPayload.fileURLs.count)
             let idx = min(max(0, activeSpreadIndex), total - 1)
-            return "微信跨页整图 · \(idx + 1)/\(total) 张"
+            return fzL("preview.header.spread", idx + 1, total)
         case .printPDF:
-            return "A5 印刷 PDF · 共 \(max(1, activePDFTotalPages)) 页"
+            return fzL("preview.header.pdf", max(1, activePDFTotalPages))
         case .desktopMockup:
-            return "桌面实体刊样机图 · 4:5"
+            return fzL("preview.header.mockup")
         }
     }
 
@@ -1569,15 +1569,15 @@ public struct FolioExportPreviewStageView: View {
             return "\(activeVideoWidth)×\(activeVideoHeight) · 30fps"
         case .wechatSpreadImages:
             if let sz = spreadPixelSizesByIndex[activeSpreadIndex], sz.width > 0, sz.height > 0 {
-                let kindTag = sz.width > sz.height ? "双页连幅" : "高清整图"
+                let kindTag = sz.width > sz.height ? fzL("preview.sub.spread_pair") : fzL("preview.sub.spread_single")
                 return "\(sz.width)×\(sz.height) · \(kindTag)"
             }
-            return "2400×1600 · 双指放大检视拼缝"
+            return fzL("preview.sub.spread_pinch")
         case .printPDF:
             let pageNum = min(max(1, activePDFPageIndex + 1), max(1, activePDFTotalPages))
-            return "第 \(pageNum)/\(max(1, activePDFTotalPages)) 页 · 300dpi · 3mm 出血"
+            return fzL("preview.sub.pdf_page", pageNum, max(1, activePDFTotalPages))
         case .desktopMockup:
-            let surface = initialPayload.mockupDeskSurfaceName ?? "桌面实拍"
+            let surface = initialPayload.mockupDeskSurfaceName ?? fzL("preview.sub.mockup_default")
             return "\(initialPayload.pixelWidth)×\(initialPayload.pixelHeight) · \(surface)"
         }
     }
@@ -1789,7 +1789,7 @@ public struct FolioExportPreviewStageView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("关闭成片预览")
+                .accessibilityLabel(fzL("preview.close_a11y"))
                 .accessibilityIdentifier("export_preview_close_button")
 
                 Spacer(minLength: 4)
@@ -1917,7 +1917,7 @@ public struct FolioExportPreviewStageView: View {
                             )
                         }
                     }
-                    .accessibilityLabel(playerController.isPausedByUser ? "继续播放翻书短片" : "暂停翻书短片")
+                    .accessibilityLabel(playerController.isPausedByUser ? fzL("preview.play_a11y") : fzL("preview.pause_a11y"))
                     .accessibilityIdentifier("export_preview_video_canvas")
             }
 
@@ -1933,7 +1933,7 @@ public struct FolioExportPreviewStageView: View {
                     HStack(spacing: 3) {
                         Image(systemName: "speaker.wave.1.fill")
                             .font(.system(size: 9, weight: .semibold))
-                        Text("纸声实播")
+                        Text(fzL("export.reel.audio_live"))
                             .font(FolioType.mono)
                     }
                     .foregroundStyle(stagePalette.studioCopperInk.opacity(0.88))
@@ -1941,7 +1941,7 @@ public struct FolioExportPreviewStageView: View {
                     HStack(spacing: 3) {
                         Image(systemName: "speaker.slash")
                             .font(.system(size: 9, weight: .semibold))
-                        Text("静音")
+                        Text(fzL("export.reel.muted"))
                             .font(FolioType.mono)
                     }
                     .foregroundStyle(stagePalette.studioSecondaryInk.opacity(0.75))
@@ -2009,7 +2009,7 @@ public struct FolioExportPreviewStageView: View {
                 .padding(.horizontal, 8)
                 .accessibilityIdentifier("export_preview_pdf_view")
             } else {
-                Text("PDF 预览文件不可用")
+                Text(fzL("preview.pdf.unavailable"))
                     .font(FolioType.label)
                     .foregroundStyle(stagePalette.studioSecondaryInk)
             }
@@ -2025,7 +2025,7 @@ public struct FolioExportPreviewStageView: View {
             return AnyView(
                 HStack(spacing: 10) {
                     darkroomToggleChip(
-                        title: revealVideoIncludePaperAudio ? "纸声 开" : "纸声 关",
+                        title: revealVideoIncludePaperAudio ? fzL("export.reel.audio_on") : fzL("export.reel.audio_off"),
                         iconName: revealVideoIncludePaperAudio ? "speaker.wave.2.fill" : "speaker.slash",
                         isOn: revealVideoIncludePaperAudio,
                         identifier: "export_preview_toggle_paper_audio"
@@ -2034,7 +2034,7 @@ public struct FolioExportPreviewStageView: View {
                     }
 
                     darkroomToggleChip(
-                        title: revealVideoIncludeMicroStamp ? "微戳 开" : "微戳 关",
+                        title: revealVideoIncludeMicroStamp ? fzL("export.reel.stamp_on") : fzL("export.reel.stamp_off"),
                         iconName: revealVideoIncludeMicroStamp ? "seal.fill" : "seal",
                         isOn: revealVideoIncludeMicroStamp,
                         identifier: "export_preview_toggle_micro_stamp"
@@ -2062,7 +2062,7 @@ public struct FolioExportPreviewStageView: View {
                                 .frame(width: selected ? 20 : 6, height: 6)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("第 \(idx + 1) 张整图")
+                        .accessibilityLabel(fzL("preview.spread_item_a11y", idx + 1))
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 28)
@@ -2134,7 +2134,7 @@ public struct FolioExportPreviewStageView: View {
         .disabled(isToggleInteractionLocked)
         .opacity(isToggleInteractionLocked ? 0.48 : 1.0)
         .accessibilityIdentifier(identifier)
-        .accessibilityValue(isOn ? "开启" : "关闭")
+        .accessibilityValue(isOn ? fzL("common.on") : fzL("common.off"))
     }
 
     // MARK: - Inline Error Banner (In-Place Timeout / Permission Fallback Without Closing Stage)
@@ -2150,7 +2150,7 @@ public struct FolioExportPreviewStageView: View {
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if permissionDenied {
-                Button("去设置") {
+                Button(fzL("common.open_settings")) {
                     onOpenSystemSettings()
                 }
                 .font(FolioType.micro)
@@ -2180,7 +2180,7 @@ public struct FolioExportPreviewStageView: View {
             switch initialPayload.kind {
             case .revealVideo, .wechatSpreadImages, .desktopMockup:
                 photosSaveDockButton
-                primaryCopperShareButton(title: "分享到微信 / 小红书", iconName: "square.and.arrow.up") {
+                primaryCopperShareButton(title: fzL("preview.btn.share_social"), iconName: "square.and.arrow.up") {
                     presentNativeShareSheet()
                 }
 
@@ -2191,7 +2191,7 @@ public struct FolioExportPreviewStageView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "folder")
                             .font(.system(size: 13, weight: .semibold))
-                        Text("存储到文件")
+                        Text(fzL("preview.btn.save_files"))
                             .font(FolioType.labelSemibold)
                             .lineLimit(1)
                             .minimumScaleFactor(0.86)
@@ -2209,7 +2209,7 @@ public struct FolioExportPreviewStageView: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("export_preview_save_files_button")
 
-                primaryCopperShareButton(title: "分享 / 打印", iconName: "square.and.arrow.up") {
+                primaryCopperShareButton(title: fzL("preview.btn.share_print"), iconName: "square.and.arrow.up") {
                     presentNativeShareSheet()
                 }
             }
@@ -2228,24 +2228,24 @@ public struct FolioExportPreviewStageView: View {
                 case .idle:
                     Image(systemName: "arrow.down.to.line")
                         .font(.system(size: 13, weight: .semibold))
-                    Text("存相册")
+                    Text(fzL("export.save_photos"))
                         .font(FolioType.labelSemibold)
                         .lineLimit(1)
                 case .saving:
                     FolioDarkroomDevelopingIndicator(color: stagePalette.studioCopperInk, style: .compact)
-                    Text("存入中…")
+                    Text(fzL("export.saving_photos"))
                         .font(FolioType.labelSemibold)
                         .lineLimit(1)
                 case .saved:
                     Image(systemName: "checkmark")
                         .font(.system(size: 12, weight: .bold))
-                    Text("已存相册")
+                    Text(fzL("export.saved_photos"))
                         .font(FolioType.labelSemibold)
                         .lineLimit(1)
                 case .failed:
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 12, weight: .semibold))
-                    Text("重试存入")
+                    Text(fzL("export.retry_save"))
                         .font(FolioType.labelSemibold)
                         .lineLimit(1)
                 }
@@ -2277,7 +2277,7 @@ public struct FolioExportPreviewStageView: View {
         .disabled(isDisabled)
         .opacity(isRerenderingVideo ? 0.45 : 1.0)
         .accessibilityIdentifier("export_preview_save_photos_button")
-        .accessibilityValue(state == .saved ? "已存相册" : (state == .saving ? "存入中" : "未存入"))
+        .accessibilityValue(state == .saved ? fzL("export.saved_photos") : (state == .saving ? fzL("export.saving_photos") : fzL("export.not_saved")))
     }
 
     private func primaryCopperShareButton(
@@ -2337,7 +2337,7 @@ public struct FolioExportPreviewStageView: View {
             expectedBinding: expectedBinding
         ), activeVideoBinding == expectedBinding else {
             rollbackTogglesToLoadedVideo()
-            showPreviewToast("当前成片与开关不一致，已恢复实际成片状态，请重新切换")
+            showPreviewToast(fzL("preview.toast.toggle_mismatch"))
             return false
         }
         return true
@@ -2484,7 +2484,7 @@ public struct FolioExportPreviewStageView: View {
                         else { return }
                         self.isRerenderingVideo = false
                         self.rollbackTogglesToLoadedVideo()
-                        self.showPreviewToast("重绘短片失败，已恢复原开关与当前画面")
+                        self.showPreviewToast(fzL("preview.toast.rerender_failed"))
                         FolioHaptics.notifyError()
                     }
                 }
@@ -2515,7 +2515,7 @@ public struct FolioExportPreviewStageView: View {
         guard let mockupURL = initialPayload.fileURLs.first,
               FileManager.default.fileExists(atPath: mockupURL.path)
         else {
-            showPreviewToast("样机图文件已失效，请关闭后重试")
+            showPreviewToast(fzL("preview.toast.mockup_missing"))
             return
         }
         let requestID = pendingSaveRequestID ?? UUID()
@@ -2528,7 +2528,7 @@ public struct FolioExportPreviewStageView: View {
             return
         case .alreadySubmittedPendingConfirmation:
             localSaveErrorMessage = nil
-            showPreviewToast("实体刊样机图正在存入系统相册，请勿重复写入")
+            showPreviewToast(fzL("preview.toast.mockup_saving"))
             return
         case .writeToPhotos:
             break
@@ -2543,7 +2543,7 @@ public struct FolioExportPreviewStageView: View {
             onDenied: {
                 isSavingPhotosLocally = false
                 localSavePermissionDenied = true
-                localSaveErrorMessage = "未开启相册写入权限，可直接分享或去设置开启。"
+                localSaveErrorMessage = fzL("export.perm.denied_short")
                 FolioHaptics.notifyError()
             },
             onRestricted: { msg in
@@ -2584,7 +2584,7 @@ public struct FolioExportPreviewStageView: View {
                     localSaveErrorMessage = nil
                     localSavePermissionDenied = false
                     FolioHapticsEngine.shared.triggerExportSuccess()
-                    showPreviewToast("已存实体刊样机图到相册")
+                    showPreviewToast(fzL("preview.toast.mockup_saved"))
                 case .failure(let err):
                     localSaveErrorMessage = err.localizedDescription
                     FolioHaptics.notifyError()
@@ -2598,7 +2598,7 @@ public struct FolioExportPreviewStageView: View {
         let binding = activeVideoBinding
         let videoURL = activeVideoURL
         guard FileManager.default.fileExists(atPath: videoURL.path) else {
-            showPreviewToast("短片文件已失效，请关闭后重新生成")
+            showPreviewToast(fzL("preview.toast.reel_missing"))
             return
         }
         // Reuse pendingSaveRequestID on retry so a timed-out PhotoKit commit NEVER writes a duplicate video!
@@ -2612,7 +2612,7 @@ public struct FolioExportPreviewStageView: View {
             return
         case .alreadySubmittedPendingConfirmation:
             localSaveErrorMessage = nil
-            showPreviewToast("正在写入系统相册，请稍候")
+            showPreviewToast(fzL("preview.toast.saving_wait"))
             return
         case .writeToPhotos:
             break
@@ -2628,7 +2628,7 @@ public struct FolioExportPreviewStageView: View {
                 isSavingPhotosLocally = false
                 guard binding == activeVideoBinding else { return }
                 localSavePermissionDenied = true
-                localSaveErrorMessage = "未开启相册写入权限，可直接分享或去设置开启。"
+                localSaveErrorMessage = fzL("export.perm.denied_short")
                 FolioHaptics.notifyError()
             },
             onRestricted: { msg in
@@ -2671,7 +2671,7 @@ public struct FolioExportPreviewStageView: View {
                     localSaveErrorMessage = nil
                     localSavePermissionDenied = false
                     FolioHaptics.trigger(.shutter)
-                    showPreviewToast("已存入系统相册")
+                    showPreviewToast(fzL("stage.share.saved_photos"))
                 case .failure(let err):
                     localSaveErrorMessage = err.localizedDescription
                     FolioHaptics.notifyError()
@@ -2684,7 +2684,7 @@ public struct FolioExportPreviewStageView: View {
         let binding = initialPayload.binding
         let urls = initialPayload.fileURLs
         guard !urls.isEmpty, urls.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) else {
-            showPreviewToast("跨页整图文件已失效，请关闭后重试")
+            showPreviewToast(fzL("preview.toast.spread_missing"))
             return
         }
         // Reuse pendingSaveRequestID on retry so a timed-out PhotoKit commit NEVER writes duplicate spread images!
@@ -2698,7 +2698,7 @@ public struct FolioExportPreviewStageView: View {
             return
         case .alreadySubmittedPendingConfirmation:
             localSaveErrorMessage = nil
-            showPreviewToast("跨页整图正在存入系统相册，请勿重复写入")
+            showPreviewToast(fzL("preview.toast.spread_saving"))
             return
         case .writeToPhotos:
             break
@@ -2713,7 +2713,7 @@ public struct FolioExportPreviewStageView: View {
             onDenied: {
                 isSavingPhotosLocally = false
                 localSavePermissionDenied = true
-                localSaveErrorMessage = "未开启相册写入权限，可直接分享或去设置开启。"
+                localSaveErrorMessage = fzL("export.perm.denied_short")
                 FolioHaptics.notifyError()
             },
             onRestricted: { msg in
@@ -2757,7 +2757,7 @@ public struct FolioExportPreviewStageView: View {
                     localSaveErrorMessage = nil
                     localSavePermissionDenied = false
                     FolioHaptics.trigger(.shutter)
-                    showPreviewToast("已存 \(count) 张整图到相册")
+                    showPreviewToast(fzL("preview.toast.spread_saved", count))
                 case .failure(let err):
                     localSaveErrorMessage = err.localizedDescription
                     FolioHaptics.notifyError()
@@ -2781,7 +2781,7 @@ public struct FolioExportPreviewStageView: View {
             shareBinding = initialPayload.binding
         }
         guard !urls.isEmpty, urls.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) else {
-            showPreviewToast("成片文件不存在，请关闭后重新生成")
+            showPreviewToast(fzL("preview.toast.file_missing"))
             return
         }
         let payload = FolioShareActivityPayloadPolicy.resolve(
@@ -2831,14 +2831,14 @@ public struct FolioExportPreviewStageView: View {
         guard let pdfURL = initialPayload.fileURLs.first,
               FileManager.default.fileExists(atPath: pdfURL.path)
         else {
-            showPreviewToast("PDF 文件不存在，请关闭后重新生成")
+            showPreviewToast(fzL("preview.toast.pdf_missing"))
             return
         }
         let didPresent = modalPresenter.presentDocumentExport(urls: [pdfURL]) { exported in
             stageLifecycle.handleSystemModalPresentation(isPresented: false)
             if exported {
                 FolioHaptics.trigger(.shutter)
-                showPreviewToast("已存到「文件」")
+                showPreviewToast(fzL("stage.share.saved_files"))
             }
         }
         if didPresent {

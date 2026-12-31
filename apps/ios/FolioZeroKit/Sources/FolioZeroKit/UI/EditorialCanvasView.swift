@@ -114,8 +114,8 @@ public struct EditorialCanvasView: View {
                         code: CatalogRegistry.isHostChrome(name)
                             ? "HOST_CHROME_FORBIDDEN_IN_CATALOG:\(name)"
                             : "UNKNOWN_A2UI_COMPONENT:\(name)",
-                        title: "这次改动已拦下",
-                        detail: "组件 \(name) 不在画册积木白名单内。"
+                        title: fzL("canvas.blocked.title"),
+                        detail: fzL("canvas.blocked.unknown_component", name)
                     ),
                     palette: palette,
                     onDismiss: {}
@@ -185,11 +185,11 @@ public struct EditorialCanvasView: View {
 
         let issueText: String = {
             let count = store.snapshot.eligibleFrames.count
-            return store.snapshot.isBuiltInDemo ? "示例 · 共 \(count) 张" : "共 \(count) 张精选"
+            return store.snapshot.isBuiltInDemo ? fzL("canvas.issue.demo_count", count) : fzL("canvas.issue.curated_count", count)
         }()
 
         let gradeReadout: String? = {
-            if isMono { return "黑白" }
+            if isMono { return fzL("preset.mono") }
             if let g = frame?.manualGrade, !g.isNeutral {
                 return g.matchedPreset(isMonochrome: false)?.displayName ?? g.humanTempCue
             }
@@ -240,7 +240,7 @@ public struct EditorialCanvasView: View {
                     HStack(spacing: 5) {
                         Image(systemName: isLocked ? "pin.fill" : "pin")
                             .font(.system(size: 11, weight: .semibold))
-                        Text(isLocked ? "已钉住" : "钉住封面")
+                        Text(isLocked ? fzL("canvas.pin.pinned") : fzL("canvas.pin.cover"))
                             .font(.system(size: 12, weight: .semibold))
                     }
                     .padding(.horizontal, 11)
@@ -261,8 +261,8 @@ public struct EditorialCanvasView: View {
                 .padding(.top, 12)
                 .padding(.trailing, 12)
                 .accessibilityIdentifier("hero_lock_toggle")
-                .accessibilityLabel(isLocked ? "封面已钉住" : "钉住封面")
-                .accessibilityHint("重排时保留这张封面，仍可随时调颜色")
+                .accessibilityLabel(isLocked ? fzL("canvas.pin.cover_pinned_a11y") : fzL("canvas.pin.cover"))
+                .accessibilityHint(fzL("canvas.pin.cover_hint"))
             }
             .frame(width: plateWidth, height: heroHeight)
             .overlay(alignment: .bottom) {
@@ -335,7 +335,7 @@ public struct EditorialCanvasView: View {
             HStack(spacing: 5) {
                 Image(systemName: "dial.low")
                     .font(.system(size: 13, weight: .semibold))
-                Text("调颜色")
+                Text(fzL("canvas.grade_btn"))
                     .font(FolioFonts.action())
                 if let gradeReadout {
                     Text(gradeReadout)
@@ -350,7 +350,7 @@ public struct EditorialCanvasView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(gradeReadout.map { "调颜色，当前 \($0)" } ?? "调颜色")
+        .accessibilityLabel(gradeReadout.map { fzL("canvas.grade_current_a11y", $0) } ?? fzL("canvas.grade_btn"))
     }
 
     private func computeHeroHeight(token: String, plateWidth: CGFloat, style: NarrativeStyle) -> CGFloat {
@@ -440,12 +440,12 @@ public struct EditorialCanvasView: View {
                     .contextMenu {
                         Button {
                             UIPasteboard.general.string = hex.uppercased()
-                            store.setStatusBanner("已复制色值 \(hex.uppercased())")
+                            store.setStatusBanner(fzL("canvas.palette.copied", hex.uppercased()))
                         } label: {
-                            Label("复制色值 \(hex.uppercased())", systemImage: "doc.on.doc")
+                            Label(fzL("canvas.palette.copy", hex.uppercased()), systemImage: "doc.on.doc")
                         }
                     }
-                    .accessibilityLabel("色样 \(idx + 1)，\(hex.uppercased())")
+                    .accessibilityLabel(fzL("canvas.palette.swatch_a11y", idx + 1, hex.uppercased()))
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
@@ -458,15 +458,15 @@ public struct EditorialCanvasView: View {
                         .foregroundStyle(palette.primaryText)
 
                     if isPlaceholder {
-                        Text("· 示例色")
+                        Text(fzL("canvas.palette.sample_tag"))
                             .font(FolioFonts.secondary())
                             .foregroundStyle(palette.secondaryText)
                     } else if !matchingFrames.isEmpty {
-                        Text("· \(matchingFrames.count) 张关联")
+                        Text(fzL("canvas.palette.linked_count", matchingFrames.count))
                             .font(FolioFonts.secondary())
                             .foregroundStyle(palette.secondaryText)
                     } else {
-                        Text("· 画面主色")
+                        Text(fzL("canvas.palette.dominant"))
                             .font(FolioFonts.secondary())
                             .foregroundStyle(palette.secondaryText)
                     }
@@ -474,7 +474,7 @@ public struct EditorialCanvasView: View {
                     Spacer()
 
                     if let firstMatch = matchingFrames.first {
-                        Button("查看") {
+                        Button(fzL("common.view")) {
                             onScrollToToken(firstMatch.assetToken)
                         }
                         .font(.system(size: 13, weight: .semibold))
@@ -485,11 +485,11 @@ public struct EditorialCanvasView: View {
                 .transition(.opacity)
             } else {
                 HStack(spacing: 8) {
-                    Text(isPlaceholder ? "示例配色" : "这组配色")
+                    Text(isPlaceholder ? fzL("canvas.palette.sample_title") : fzL("canvas.palette.title"))
                         .font(FolioFonts.secondary())
                         .foregroundStyle(palette.secondaryText)
                     Spacer()
-                    Text("点色块看对应照片")
+                    Text(fzL("canvas.palette.hint"))
                         .font(FolioFonts.secondary())
                         .foregroundStyle(palette.secondaryText)
                 }
@@ -752,11 +752,11 @@ public struct EditorialCanvasView: View {
     // MARK: - 5. SectionDivider (Left Chapter + 1px Rule + Right Reliable Time Range)
 
     private func sectionDividerView(props: [String: JSONValue]) -> some View {
-        let rawLabel = props["label"]?.stringValue ?? "精选片段"
+        let rawLabel = props["label"]?.stringValue ?? fzL("canvas.section.highlights")
         let label: String = {
-            if rawLabel.contains("接触印相") { return "精选细节" }
-            if rawLabel == "01 / 留白序章" { return store.snapshot.isBuiltInDemo ? "清晨到夜色" : "这组精选" }
-            if rawLabel.uppercased().contains("ACT II") { return "雨后夜色" }
+            if rawLabel.contains("接触印相") { return fzL("canvas.section.details") }
+            if rawLabel == "01 / 留白序章" { return store.snapshot.isBuiltInDemo ? fzL("canvas.section.dawn_to_night") : fzL("canvas.section.curated") }
+            if rawLabel.uppercased().contains("ACT II") { return fzL("canvas.section.rainy_night") }
             return rawLabel
         }()
         let hasReliableTime = store.snapshot.isBuiltInDemo
@@ -808,8 +808,8 @@ public struct EditorialCanvasView: View {
     // MARK: - 6. FilmStrip (Horizontal Curated Sequence)
 
     private func filmStripView(props: [String: JSONValue]) -> some View {
-        let rawTitle = props["title"]?.stringValue ?? "全部照片"
-        let title = (rawTitle.contains("接触") || rawTitle.contains("印相") || rawTitle.contains("35mm")) ? "全部照片" : rawTitle
+        let rawTitle = props["title"]?.stringValue ?? fzL("canvas.all_photos.title")
+        let title = (rawTitle.contains("接触") || rawTitle.contains("印相") || rawTitle.contains("35mm") || rawTitle == "全部照片") ? fzL("canvas.all_photos.title") : rawTitle
         let maxVisible = max(1, props["maxVisible"]?.intValue ?? 12)
         let allEligible = store.snapshot.eligibleFrames
         let visibleFrames = Array(allEligible.prefix(maxVisible))
@@ -824,14 +824,14 @@ public struct EditorialCanvasView: View {
                     .foregroundStyle(palette.primaryText)
                 Spacer()
                 if allEligible.count > maxVisible {
-                    Button("查看全部 \(allEligible.count) 张") {
+                    Button(fzL("canvas.all_photos.view_all", allEligible.count)) {
                         showAllFramesSheet = true
                     }
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(palette.copperAccent)
                     .frame(minHeight: 36)
                 } else {
-                    Text("\(String(format: "%02d", allEligible.count)) 张 · 点按调色")
+                    Text(fzL("canvas.all_photos.count_hint", allEligible.count))
                         .font(FolioFonts.indexMono())
                         .foregroundStyle(palette.secondaryText)
                 }
@@ -904,21 +904,21 @@ public struct EditorialCanvasView: View {
                                         Button {
                                             onOpenDarkroom(frame.assetToken)
                                         } label: {
-                                            Label("调颜色", systemImage: "dial.low")
+                                            Label(fzL("canvas.grade_btn"), systemImage: "dial.low")
                                         }
                                         Button {
                                             FolioHaptics.trigger(.detent)
                                             store.setFrameLocked(assetToken: frame.assetToken, locked: !frame.locked)
                                         } label: {
-                                            Label(frame.locked ? "取消钉住" : "钉住这张", systemImage: frame.locked ? "pin.slash" : "pin")
+                                            Label(frame.locked ? fzL("canvas.menu.unpin") : fzL("canvas.menu.pin_this"), systemImage: frame.locked ? "pin.slash" : "pin")
                                         }
                                         if frame.locked {
-                                            Text("已钉住的照片受保护，取消钉住后可移到暂未选中")
+                                            Text(fzL("canvas.menu.pinned_protected"))
                                         } else {
                                             Button(role: .destructive) {
-                                                store.cullFrame(assetToken: frame.assetToken, reason: "手动移至暂未选中")
+                                                store.cullFrame(assetToken: frame.assetToken, reason: fzL("cull.manual_moved"))
                                             } label: {
-                                                Label("放到暂未选中", systemImage: "tray.and.arrow.down")
+                                                Label(fzL("canvas.menu.move_aside"), systemImage: "tray.and.arrow.down")
                                             }
                                         }
                                     } label: {
@@ -928,7 +928,7 @@ public struct EditorialCanvasView: View {
                                             .frame(width: 32, height: 32)
                                             .contentShape(Rectangle())
                                     }
-                                    .accessibilityLabel("第 \(idx + 1) 张更多操作")
+                                    .accessibilityLabel(fzL("canvas.menu.photo_more_a11y", idx + 1))
                                 }
                                 .frame(width: frameW)
                                 .padding(.bottom, 4)
@@ -952,8 +952,8 @@ public struct EditorialCanvasView: View {
     // MARK: - 7. GradeStrategyCard (Unified Color Suggestion)
 
     private func gradeStrategyCardView(props: [String: JSONValue]) -> some View {
-        let rawTitle = props["title"]?.stringValue ?? "统一颜色"
-        let title = rawTitle == "色调对齐建议" ? "统一颜色" : rawTitle
+        let rawTitle = props["title"]?.stringValue ?? fzL("canvas.sync.title")
+        let title = (rawTitle == "色调对齐建议" || rawTitle == "统一颜色") ? fzL("canvas.sync.title") : rawTitle
         let refToken = store.snapshot.gradeStrategy?.referenceAssetToken
             ?? store.snapshot.coverAssetToken
             ?? store.snapshot.eligibleFrames.first?.assetToken
@@ -968,13 +968,13 @@ public struct EditorialCanvasView: View {
                             Text(title)
                                 .font(FolioFonts.action())
                                 .foregroundStyle(palette.primaryText)
-                            Text("先调好一张照片，再一键把光线接近的照片统一成同样风格。")
+                            Text(fzL("canvas.sync.empty_prompt"))
                                 .font(FolioFonts.secondary())
                                 .foregroundStyle(palette.secondaryText)
                         }
                         Spacer()
                         if !refToken.isEmpty {
-                            Button("调颜色") {
+                            Button(fzL("canvas.grade_btn")) {
                                 onOpenDarkroom(refToken)
                             }
                             .font(FolioFonts.action())
@@ -992,12 +992,12 @@ public struct EditorialCanvasView: View {
         let nightCount = plan.excluded.filter { $0.reasonCode == .autoExcludedNightScene && !(frameForToken($0.assetToken)?.isCulled ?? true) }.count
         let explanationDesc: String = {
             var notes: [String] = []
-            if portraitCount > 0 { notes.append("有人像的照片先保持原样，避免肤色变奇怪") }
-            if nightCount > 0 { notes.append("夜景照片先保持原样，保留原本灯光") }
+            if portraitCount > 0 { notes.append(fzL("canvas.sync.protect_portrait")) }
+            if nightCount > 0 { notes.append(fzL("canvas.sync.protect_night")) }
             if notes.isEmpty {
-                return "可将 \(plan.targets.count) 张光线接近的照片统一成同样色调。"
+                return fzL("canvas.sync.can_sync", plan.targets.count)
             }
-            return notes.joined(separator: "；") + "。点缩略图可单独微调。"
+            return fzL("canvas.sync.tap_thumb_suffix", notes.joined(separator: FolioL10n.isEnglish ? "; " : "；"))
         }()
         let slots = StrategyPreviewRow.buildSlots(
             frames: store.snapshot.frames,
@@ -1019,14 +1019,14 @@ public struct EditorialCanvasView: View {
                         .font(FolioFonts.action())
                         .foregroundStyle(palette.primaryText)
                     Spacer()
-                    Text("自动照看肤色与夜景")
+                    Text(fzL("canvas.sync.protect_badge"))
                         .font(FolioFonts.secondary())
                         .foregroundStyle(palette.secondaryText)
                 }
 
                 Text(
                     plan.targets.isEmpty
-                        ? "当前没有可统一的其他照片，人像、夜景与钉住的照片都保持原样。"
+                        ? fzL("canvas.sync.none_eligible")
                         : explanationDesc
                 )
                 .font(FolioFonts.secondary())
@@ -1041,7 +1041,7 @@ public struct EditorialCanvasView: View {
                     Button {
                         _ = store.applyGroupGradeStrategy()
                     } label: {
-                        Text(plan.targets.isEmpty ? "没有可统一的照片" : "统一颜色（\(plan.targets.count) 张）")
+                        Text(plan.targets.isEmpty ? fzL("canvas.sync.none_btn") : fzL("canvas.sync.apply_btn", plan.targets.count))
                             .font(FolioFonts.action())
                             .frame(maxWidth: .infinity)
                             .frame(minHeight: 44)
@@ -1055,7 +1055,7 @@ public struct EditorialCanvasView: View {
                         Button {
                             _ = store.undoLastGradeSync()
                         } label: {
-                            Text("撤回")
+                            Text(fzL("common.undo"))
                                 .font(FolioFonts.action())
                                 .padding(.horizontal, 16)
                                 .frame(minHeight: 44)
@@ -1078,16 +1078,16 @@ public struct EditorialCanvasView: View {
             Image(systemName: "photo.stack")
                 .font(.system(size: 30, weight: .light))
                 .foregroundStyle(palette.secondaryText)
-            Text("当前画布里的照片都已收起")
+            Text(fzL("stage.all_hidden_canvas"))
                 .font(FolioFonts.action())
                 .foregroundStyle(palette.primaryText)
-            Text("你的草稿已安全保留，可从备选照片里随时找回，原图都在系统相册里。")
+            Text(fzL("stage.all_hidden_sub"))
                 .font(FolioFonts.secondary())
                 .foregroundStyle(palette.secondaryText)
                 .multilineTextAlignment(.center)
 
             if !store.snapshot.culledFrames.isEmpty {
-                Button("找回照片（\(store.snapshot.culledFrames.count)）") {
+                Button(fzL("stage.restore_photos_count", store.snapshot.culledFrames.count)) {
                     onOpenCullBasket()
                 }
                 .font(FolioFonts.action())
@@ -1154,17 +1154,17 @@ public struct EditorialCanvasView: View {
     }
 
     private func photoAccessibilityLabel(frame: SemanticFrame?, index: Int, isCover: Bool) -> String {
-        guard let frame else { return "照片，点按调颜色" }
-        let role = isCover ? "封面，第 \(index) 张" : "第 \(index) 张"
+        guard let frame else { return fzL("canvas.photo_a11y_fallback") }
+        let role = isCover ? fzL("canvas.photo_a11y_cover", index) : fzL("canvas.photo_a11y_item", index)
         let graded: String
         if store.isMonochrome(assetToken: frame.assetToken) {
-            graded = "黑白风格"
+            graded = fzL("canvas.photo_a11y_mono")
         } else if let g = frame.manualGrade, !g.isNeutral {
-            graded = g.matchedPreset(isMonochrome: false)?.displayName ?? "已微调颜色"
+            graded = g.matchedPreset(isMonochrome: false)?.displayName ?? fzL("canvas.photo_a11y_tuned")
         } else {
-            graded = "原图"
+            graded = fzL("common.original")
         }
-        return "\(role)，\(frame.sceneCategory.displayName)，\(graded)，点按调颜色"
+        return fzL("canvas.photo_a11y_full", role, frame.sceneCategory.displayName, graded)
     }
 }
 
@@ -1214,8 +1214,8 @@ private struct AllFramesPickerSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             FolioSheetHeader(
-                title: "全部 \(store.snapshot.eligibleFrames.count) 张精选",
-                subtitle: "轻点任意一张微调画面与影调",
+                title: fzL("canvas.all_photos.sheet_title", store.snapshot.eligibleFrames.count),
+                subtitle: fzL("canvas.all_photos.sheet_sub"),
                 palette: palette,
                 onDismiss: { dismiss() }
             )
@@ -1275,11 +1275,11 @@ public struct FallbackErrorCardView: View {
                 Image(systemName: "shield.lefthalf.filled.badge.checkmark")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(palette.dangerText)
-                Text("这次改动已拦下")
+                Text(fzL("canvas.blocked.title"))
                     .font(FolioFonts.action())
                     .foregroundStyle(palette.primaryText)
                 Spacer()
-                Button("知道了") {
+                Button(fzL("common.got_it")) {
                     onDismiss()
                 }
                 .font(.system(size: 13, weight: .semibold))
@@ -1296,7 +1296,7 @@ public struct FallbackErrorCardView: View {
                 showCode.toggle()
             } label: {
                 HStack(spacing: 4) {
-                    Text(showCode ? "收起错误代码" : "查看错误代码")
+                    Text(showCode ? fzL("canvas.error.hide_code") : fzL("canvas.error.show_code"))
                         .font(.system(size: 12, weight: .medium))
                     Image(systemName: showCode ? "chevron.up" : "chevron.down")
                         .font(.system(size: 10, weight: .semibold))

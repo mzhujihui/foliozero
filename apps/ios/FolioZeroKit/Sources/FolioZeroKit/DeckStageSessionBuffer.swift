@@ -46,7 +46,7 @@ public enum FolioPublishModeSwitchPolicy {
     ) -> SwitchDecision {
         guard target != currentMode else { return .allow }
         guard eligiblePhotoCount > 0 else {
-            return .blockedWithHint("当前暂无可用照片，点右上「⋯」可加图")
+            return .blockedWithHint(fzL("gate.no_photos"))
         }
 
         switch target {
@@ -58,7 +58,7 @@ public enum FolioPublishModeSwitchPolicy {
                 return .allow
             }
             return .blockedWithHint(
-                "多页刊需至少 \(minMultiPagePhotoCount) 张照片（当前 \(eligiblePhotoCount) 张），点右上「⋯」可加图"
+                fzL("gate.need_zine", minMultiPagePhotoCount, eligiblePhotoCount)
             )
 
         case .momentsGrid:
@@ -66,7 +66,7 @@ public enum FolioPublishModeSwitchPolicy {
                 return .allow
             }
             return .blockedWithHint(
-                "九宫格需至少 \(minMomentsGridPhotoCount) 张照片（当前 \(eligiblePhotoCount) 张），点右上「⋯」可加图"
+                fzL("gate.need_grid", minMomentsGridPhotoCount, eligiblePhotoCount)
             )
 
         case .longFormZine:
@@ -74,7 +74,7 @@ public enum FolioPublishModeSwitchPolicy {
                 return .allow
             }
             return .blockedWithHint(
-                "长图需至少 \(minLongFormPhotoCount) 张照片（当前 \(eligiblePhotoCount) 张），点右上「⋯」可加图"
+                fzL("gate.need_strip", minLongFormPhotoCount, eligiblePhotoCount)
             )
         }
     }

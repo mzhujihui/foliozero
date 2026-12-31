@@ -76,15 +76,15 @@ public struct MomentsGridView: View {
         case 5:
             let canFillTo6 = extraAvailableCount > 0
             return canFillTo6
-                ? (6, "排成 4 或 6 张更整齐 · 去备选调整")
-                : (4, "排成 4 张更整齐 · 去备选调整")
+                ? (6, fzL("grid.suggest.4_or_6"))
+                : (4, fzL("grid.suggest.4"))
         case 7:
-            return (6, "排成 6 或 9 张更整齐 · 去备选调整")
+            return (6, fzL("grid.suggest.6_or_9"))
         case 8:
             let canFillTo9 = extraAvailableCount > 0
             return canFillTo9
-                ? (9, "排成 6 或 9 张更整齐 · 去备选调整")
-                : (6, "排成 6 张更整齐 · 去备选调整")
+                ? (9, fzL("grid.suggest.6_or_9"))
+                : (6, fzL("grid.suggest.6"))
         default:
             return nil
         }
@@ -160,7 +160,7 @@ public struct MomentsGridView: View {
                 .foregroundStyle(palette.primaryText)
                 .lineLimit(1)
 
-            Text("· \(cells.count) 张")
+            Text(fzL("grid.count_dot", cells.count))
                 .font(FolioFonts.secondary())
                 .foregroundStyle(palette.secondaryText)
                 .lineLimit(1)
@@ -168,7 +168,7 @@ public struct MomentsGridView: View {
             Spacer(minLength: 4)
 
             if isComparingOriginal {
-                Text("原图")
+                Text(fzL("common.original"))
                     .font(FolioType.micro)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
@@ -399,13 +399,13 @@ public struct MomentsGridView: View {
 
     private func tileAccessibilityLabel(cell: MomentsGridCell, isSelected: Bool) -> String {
         var parts = [
-            "第 \(cell.slotIndex + 1) 张",
+            fzL("canvas.photo_a11y_item", cell.slotIndex + 1),
             cell.frame.sceneCategory.displayName,
         ]
-        if cell.isCenterHero { parts.append("主图") }
-        if isSelected { parts.append("已选中") }
-        parts.append("轻点可换图或调整")
-        return parts.joined(separator: "，")
+        if cell.isCenterHero { parts.append(fzL("grid.role.hero")) }
+        if isSelected { parts.append(fzL("grid.role.selected")) }
+        parts.append(fzL("grid.role.tap_hint"))
+        return parts.joined(separator: FolioL10n.isEnglish ? ", " : "，")
     }
 
     // MARK: - Quiet Single-Line Extra Candidates Link
@@ -415,7 +415,7 @@ public struct MomentsGridView: View {
             onOpenUnselectedPool()
         } label: {
             HStack(spacing: 4) {
-                Text("本次 \(cells.count) 张 · 另有 \(extraAvailableCount) 张可换")
+                Text(fzL("grid.extra_bar", cells.count, extraAvailableCount))
                     .font(FolioType.label)
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)
@@ -429,7 +429,7 @@ public struct MomentsGridView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("查看另外 \(extraAvailableCount) 张备选照片")
+        .accessibilityLabel(fzL("grid.extra_a11y", extraAvailableCount))
     }
 
     // MARK: - Safe Empty Draft State
@@ -439,17 +439,17 @@ public struct MomentsGridView: View {
             Image(systemName: "photo.on.rectangle.angled")
                 .font(.system(size: 30, weight: .light))
                 .foregroundStyle(palette.secondaryText)
-            Text("当前画布里的照片都已收起")
+            Text(fzL("stage.all_hidden_canvas"))
                 .font(FolioFonts.action())
                 .foregroundStyle(palette.primaryText)
-            Text("草稿已安全保留，随时可以从备选里找回，原图都在你的相册里。")
+            Text(fzL("stage.all_hidden_grid_sub"))
                 .font(FolioFonts.secondary())
                 .foregroundStyle(palette.secondaryText)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 12)
 
             if !store.snapshot.culledFrames.isEmpty {
-                Button("找回照片（\(store.snapshot.culledFrames.count)）") {
+                Button(fzL("stage.restore_photos_count", store.snapshot.culledFrames.count)) {
                     onOpenUnselectedPool()
                 }
                 .font(FolioFonts.action())

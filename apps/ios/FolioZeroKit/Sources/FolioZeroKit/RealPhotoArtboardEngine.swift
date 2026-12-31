@@ -13,21 +13,21 @@ public enum ArtboardEditableTextTarget: Equatable, Hashable, Sendable {
 
     public var promptTitle: String {
         switch self {
-        case .photoNote: return "给这张照片写句旁注"
-        case .posterTitle: return "换一句画报标题"
-        case .footNote: return "写句简短落款"
-        case .colophonDedication: return "写一句私人献词"
-        case .colophonAuthor: return "写下摄影署名"
+        case .photoNote: return fzL("artboard.edit.photo_note")
+        case .posterTitle: return fzL("artboard.edit.poster_title")
+        case .footNote: return fzL("artboard.edit.footnote")
+        case .colophonDedication: return fzL("artboard.edit.dedication")
+        case .colophonAuthor: return fzL("artboard.edit.author")
         }
     }
 
     public var placeholder: String {
         switch self {
-        case .photoNote: return "比如当时说的一句话，清空即收起"
-        case .posterTitle: return "写一句短标题，或点下方候选一键切换"
-        case .footNote: return "留空则只保留简洁时间注脚"
-        case .colophonDedication: return "如：把十月傍晚吹过的风，折进这本小刊里。"
-        case .colophonAuthor: return "如：摄影 · 你的名字（最多 24 字）"
+        case .photoNote: return fzL("artboard.hint.photo_note")
+        case .posterTitle: return fzL("artboard.hint.poster_title")
+        case .footNote: return fzL("artboard.hint.footnote")
+        case .colophonDedication: return fzL("artboard.hint.dedication")
+        case .colophonAuthor: return fzL("artboard.hint.author")
         }
     }
 }
@@ -788,14 +788,14 @@ public enum RealPhotoArtboardEngine {
                 + f.semanticTags.map { $0.lowercased() }
             return tags.contains { $0.contains("coffee") || $0.contains("espresso") || $0.contains("latte") || $0 == "cup" || $0 == "mug" || $0 == "tea" }
         }.count
-        let cupMark: String? = cupFrameCount >= 1 ? "慢饮。" : nil
+        let cupMark: String? = cupFrameCount >= 1 ? fzL("artboard.mark.cup") : nil
 
         let nightCount = frames.filter { isGenuinelyNightLightFrame($0) }.count
         let heroIsGenuineNight = isGenuinelyNightLightFrame(heroFrame)
-        let nightMark: String? = (!isDaytimeEXIF && ((heroIsGenuineNight && nightCount >= 1) || (nightCount >= 2 && nightCount * 2 >= max(1, frames.count)))) ? "夜色。" : nil
+        let nightMark: String? = (!isDaytimeEXIF && ((heroIsGenuineNight && nightCount >= 1) || (nightCount >= 2 && nightCount * 2 >= max(1, frames.count)))) ? fzL("artboard.mark.night") : nil
 
         let seaTokens: Set<String> = ["ocean", "sea", "beach", "seashore", "coast"]
-        let seaMark: String? = (!highConfHeroTags.isDisjoint(with: seaTokens) && allLowConfHeroTags.isDisjoint(with: nonSeaConflictTags)) ? "海风。" : nil
+        let seaMark: String? = (!highConfHeroTags.isDisjoint(with: seaTokens) && allLowConfHeroTags.isDisjoint(with: nonSeaConflictTags)) ? fzL("artboard.mark.sea") : nil
 
         var pool: [String] = []
         if let ocr = extractCleanOCRSignage(from: frames, heroFrame: heroFrame) {
@@ -808,7 +808,7 @@ public enum RealPhotoArtboardEngine {
         if let subtleColorTone { pool.append(subtleColorTone) }
 
         // Restrained editorial quiet words for optional user opt-in (NEVER calendar weekdays or `ISSUE 01`)
-        pool.append(contentsOf: ["片刻。", "留影。", "光景。"])
+        pool.append(contentsOf: [fzL("artboard.mark.moment"), fzL("artboard.mark.frame"), fzL("artboard.mark.light")])
 
         var unique: [String] = []
         var seen = Set<String>()
@@ -867,21 +867,21 @@ public enum RealPhotoArtboardEngine {
                 }
                 if hue < 0 { hue += 360.0 }
                 switch hue {
-                case 190..<252: return "青蓝。"
-                case 145..<190: return "松青。"
-                case 75..<145: return "森绿。"
-                case 36..<75: return "暖金。"
-                case 12..<36: return "暖陶。"
-                case 252..<336: return "暮紫。"
-                default: return "绯红。"
+                case 190..<252: return fzL("artboard.mark.cobalt")
+                case 145..<190: return fzL("artboard.mark.pine")
+                case 75..<145: return fzL("artboard.mark.forest")
+                case 36..<75: return fzL("artboard.mark.amber")
+                case 12..<36: return fzL("artboard.mark.terracotta")
+                case 252..<336: return fzL("artboard.mark.violet")
+                default: return fzL("artboard.mark.crimson")
                 }
             }
             if lum < 0.28 {
-                if allowNightWord { return "墨夜。" }
-                return (c.r - c.b >= 0.05) ? "暖橘。" : "晴日。"
+                if allowNightWord { return fzL("artboard.mark.noir") }
+                return (c.r - c.b >= 0.05) ? fzL("artboard.mark.apricot") : fzL("artboard.mark.daylight")
             }
-            if lum > 0.72 { return "素白。" }
-            return "静午。"
+            if lum > 0.72 { return fzL("artboard.mark.ivory") }
+            return fzL("artboard.mark.quiet")
         }
         return nil
     }
@@ -907,13 +907,13 @@ public enum RealPhotoArtboardEngine {
                 if hue < 0 { hue += 360.0 }
             }
             switch hue {
-            case 194..<248: return "蓝。"
-            case 18..<36: return "暖橘。"
-            case 36..<62: return "琥珀。"
-            case 88..<158: return "翠绿。"
-            case 255..<332: return "暮紫。"
+            case 194..<248: return fzL("artboard.mark.blue")
+            case 18..<36: return fzL("artboard.mark.apricot")
+            case 36..<62: return fzL("artboard.mark.amber_pure")
+            case 88..<158: return fzL("artboard.mark.emerald")
+            case 255..<332: return fzL("artboard.mark.violet")
             default:
-                if hue < 18 || hue >= 338 { return "绯红。" }
+                if hue < 18 || hue >= 338 { return fzL("artboard.mark.crimson") }
             }
         }
         return nil
@@ -2527,9 +2527,9 @@ public enum RealPhotoArtboardEngine {
         public var errorDescription: String? {
             switch self {
             case .singleArtboardFailed:
-                return "有照片暂时读不到原图或排版校验未通过，已拦下本次导出，可点重试。"
+                return fzL("renderer.error.artboard_audit")
             case .multiPageDeckFailed:
-                return "多页画刊有照片暂时读不到原图或人物构图校验未通过，已拦下导出，可点重试。"
+                return fzL("renderer.error.deck_audit")
             }
         }
     }
@@ -2544,7 +2544,7 @@ public enum RealPhotoArtboardEngine {
         imageProvider: ((String) -> CGImage?)? = nil
     ) throws -> ResolvedExportArtifact {
         try Task.checkCancellation()
-        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: "成片导出")
+        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: fzL("gpu.stage.poster_export"))
 
         let dna = snapshot.computedStyleDNA()
         let paper = dna.paperTheme
@@ -2565,7 +2565,7 @@ public enum RealPhotoArtboardEngine {
                 mode: .artboardPoster,
                 fileURLs: [exported.fileURL],
                 itemCount: 1,
-                unitLabel: "张画报"
+                unitLabel: fzL("export.unit.poster")
             )
 
         case .xiaohongshuCarousel:
@@ -2584,7 +2584,7 @@ public enum RealPhotoArtboardEngine {
                     mode: .xiaohongshuCarousel,
                     fileURLs: exported.fileURLs,
                     itemCount: exported.fileURLs.count,
-                    unitLabel: deckShareMode == .spreadMerged ? "张整图" : "页画刊"
+                    unitLabel: deckShareMode == .spreadMerged ? fzL("export.unit.spread") : fzL("export.unit.zine_page")
                 )
             } else {
                 let slides = snapshot.plannedCarouselSlides()
@@ -2625,7 +2625,7 @@ public enum RealPhotoArtboardEngine {
                     mode: .xiaohongshuCarousel,
                     fileURLs: result.allFileURLs,
                     itemCount: result.slides.count,
-                    unitLabel: isTriptych ? "张展板" : "页"
+                    unitLabel: isTriptych ? fzL("export.unit.plate") : fzL("export.unit.page")
                 )
             }
 
@@ -2646,7 +2646,7 @@ public enum RealPhotoArtboardEngine {
                 mode: .momentsGrid,
                 fileURLs: result.allFileURLs,
                 itemCount: result.tiles.count,
-                unitLabel: "张"
+                unitLabel: fzL("export.unit.photo")
             )
 
         case .longFormZine:
@@ -2676,7 +2676,7 @@ public enum RealPhotoArtboardEngine {
                 mode: .longFormZine,
                 fileURLs: [result.fileURL],
                 itemCount: 1,
-                unitLabel: "张长图"
+                unitLabel: fzL("export.unit.strip")
             )
         }
     }
@@ -5995,10 +5995,10 @@ public enum RealPhotoArtboardEngine {
             parts.append(String(format: "%02d.%02d", mo, day))
         }
         if parts.isEmpty {
-            return "\(max(1, frameCount)) 帧  ·  FOLIOZERO"
+            return fzL("artboard.meta.frames_brand", max(1, frameCount))
         }
         if parts.count == 1 {
-            parts.append("\(max(1, frameCount)) 帧")
+            parts.append(fzL("common.frame_count", max(1, frameCount)))
         }
         return parts.joined(separator: "  ·  ")
     }
@@ -6012,7 +6012,7 @@ public enum RealPhotoArtboardEngine {
             frameCount: resolvedFrameCount
         )
         if let totalPages = ctx.deckTotalPageCount, totalPages > 1, base.hasSuffix("FOLIOZERO") {
-            return "全刊 \(totalPages) 页  ·  \(max(1, resolvedFrameCount)) 帧"
+            return fzL("artboard.meta.pages_frames", totalPages, max(1, resolvedFrameCount))
         }
         return base
     }
@@ -6050,7 +6050,7 @@ public enum RealPhotoArtboardEngine {
         if let date = authenticDate {
             parts.append(formatAuthenticDate(date))
         }
-        parts.append("\(max(1, frameCount)) 帧")
+        parts.append(fzL("common.frame_count", max(1, frameCount)))
         if let filmName, !filmName.isEmpty {
             parts.append(filmName)
         }
@@ -6684,7 +6684,7 @@ public enum RealPhotoArtboardEngine {
                 y: thumbY + 4,
                 w: metaColW,
                 h: 24,
-                text: "\(ctx.issueLabel)  ·  零印",
+                text: fzL("brand.issue_stamp", ctx.issueLabel),
                 style: "monoAccent",
                 fill: "copper",
                 size: 13.0,
@@ -6933,7 +6933,7 @@ public enum RealPhotoArtboardEngine {
                 y: 56,
                 w: fieldW - 84,
                 h: 24,
-                text: "\(ctx.issueLabel)  ·  零印",
+                text: fzL("brand.issue_stamp", ctx.issueLabel),
                 style: "monoAccent",
                 fill: "colorFieldInk",
                 size: 13.5,

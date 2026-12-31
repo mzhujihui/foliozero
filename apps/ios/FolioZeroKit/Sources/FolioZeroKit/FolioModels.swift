@@ -17,11 +17,11 @@ public enum SceneCategory: String, Codable, Sendable, CaseIterable {
 
     public var displayName: String {
         switch self {
-        case .daylight: return "日景"
-        case .goldenHour: return "黄金时刻"
-        case .nightScene: return "夜景"
-        case .indoor: return "室内"
-        case .portrait: return "人像"
+        case .daylight: return fzL("scene.daylight")
+        case .goldenHour: return fzL("scene.golden_hour")
+        case .nightScene: return fzL("scene.night")
+        case .indoor: return fzL("scene.indoor")
+        case .portrait: return fzL("scene.portrait")
         }
     }
 }
@@ -34,37 +34,37 @@ public enum NarrativeStyle: String, Codable, Sendable, CaseIterable {
 
     public var displayName: String {
         switch self {
-        case .editorialClassic: return "大图开场"
-        case .minimalWhitespace: return "留白"
-        case .cinematicContact: return "全部一览"
-        case .architecturalZine: return "规整对称"
+        case .editorialClassic: return fzL("narrative.classic.name")
+        case .minimalWhitespace: return fzL("narrative.minimal.name")
+        case .cinematicContact: return fzL("narrative.contact.name")
+        case .architecturalZine: return fzL("narrative.arch.name")
         }
     }
 
     public var shortName: String {
         switch self {
-        case .editorialClassic: return "大图"
-        case .minimalWhitespace: return "留白"
-        case .cinematicContact: return "一览"
-        case .architecturalZine: return "对称"
+        case .editorialClassic: return fzL("narrative.classic.short")
+        case .minimalWhitespace: return fzL("narrative.minimal.short")
+        case .cinematicContact: return fzL("narrative.contact.short")
+        case .architecturalZine: return fzL("narrative.arch.short")
         }
     }
 
     public var layoutHint: String {
         switch self {
-        case .editorialClassic: return "大图封面开场，配图左右呼应"
-        case .minimalWhitespace: return "放大留白，让照片安静呼吸"
-        case .architecturalZine: return "干净线条，规整对称排布"
-        case .cinematicContact: return "紧凑开场，横向一览全部照片"
+        case .editorialClassic: return fzL("narrative.classic.desc")
+        case .minimalWhitespace: return fzL("narrative.minimal.desc")
+        case .architecturalZine: return fzL("narrative.arch.desc")
+        case .cinematicContact: return fzL("narrative.contact.desc")
         }
     }
 
     public var relayoutKeyword: String {
         switch self {
-        case .editorialClassic: return "经典"
-        case .minimalWhitespace: return "留白"
-        case .cinematicContact: return "接触"
-        case .architecturalZine: return "建筑"
+        case .editorialClassic: return fzL("narrative.classic.kw")
+        case .minimalWhitespace: return fzL("narrative.minimal.kw")
+        case .cinematicContact: return fzL("narrative.contact.kw")
+        case .architecturalZine: return fzL("narrative.arch.kw")
         }
     }
 }
@@ -80,19 +80,19 @@ public enum PublishMode: String, Codable, Sendable, CaseIterable, Identifiable {
 
     public var shortTitle: String {
         switch self {
-        case .artboardPoster: return "画报"
-        case .xiaohongshuCarousel: return "多页刊"
-        case .momentsGrid: return "九宫格"
-        case .longFormZine: return "长图"
+        case .artboardPoster: return fzL("mode.poster")
+        case .xiaohongshuCarousel: return fzL("mode.zine")
+        case .momentsGrid: return fzL("mode.grid")
+        case .longFormZine: return fzL("mode.strip")
         }
     }
 
     public var fullTitle: String {
         switch self {
-        case .artboardPoster: return "画报"
-        case .xiaohongshuCarousel: return "多页刊"
-        case .momentsGrid: return "九宫格"
-        case .longFormZine: return "长图"
+        case .artboardPoster: return fzL("mode.poster")
+        case .xiaohongshuCarousel: return fzL("mode.zine")
+        case .momentsGrid: return fzL("mode.grid")
+        case .longFormZine: return fzL("mode.strip")
         }
     }
 
@@ -146,35 +146,35 @@ public enum RealPhotoArtboardLayoutKind: String, Codable, Sendable, CaseIterable
 
     public var displayTitle: String {
         switch self {
-        case .thisMoment: return "这一刻"
-        case .coverBleed: return "满幅封面"
-        case .atmosphericPlate: return "暗房相纸"
-        case .colorField: return "期色对撞"
-        case .typologyGrid: return "等距方阵"
-        case .cinemaSequence: return "银盐宽幅"
-        case .polaroidNote: return "白边相纸"
-        case .editorialDiptych: return "双联对页"
-        case .contactSheet: return "底片一览"
-        case .fromStart: return "序幕长卷"
-        case .magazinePage: return "素棉书页"
-        case .daylightEditorial: return "日光画报"
+        case .thisMoment: return fzL("layout.this_moment.name")
+        case .coverBleed: return fzL("layout.cover_bleed.name")
+        case .atmosphericPlate: return fzL("layout.atmospheric_plate.name")
+        case .colorField: return fzL("layout.color_field.name")
+        case .typologyGrid: return fzL("layout.typology_grid.name")
+        case .cinemaSequence: return fzL("layout.cinema_sequence.name")
+        case .polaroidNote: return fzL("layout.polaroid_note.name")
+        case .editorialDiptych: return fzL("layout.editorial_diptych.name")
+        case .contactSheet: return fzL("layout.contact_sheet.name")
+        case .fromStart: return fzL("layout.from_start.name")
+        case .magazinePage: return fzL("layout.magazine_page.name")
+        case .daylightEditorial: return fzL("layout.daylight_editorial.name")
         }
     }
 
     public var subtitle: String {
         switch self {
-        case .thisMoment: return "主图留白 · 简洁编目"
-        case .coverBleed: return "大画幅主图 · 底栏胶片索引"
-        case .atmosphericPlate: return "低饱和雾面纸 · 暖铜边注"
-        case .colorField: return "提取当期主色 · 破格构图"
-        case .typologyGrid: return "等距方阵 · 呼吸白边"
-        case .cinemaSequence: return "2.35:1 齐边宽银幕 · 电影字幕"
-        case .polaroidNote: return "暖白相纸 · 轻盈边注"
-        case .editorialDiptych: return "非对称双页 · 尺度反差"
-        case .contactSheet: return "深炭底片条 · 多图一览"
-        case .fromStart: return "依时序展开 · 舒缓停顿"
-        case .magazinePage: return "暖棉纸肌理 · 克制呼吸留白"
-        case .daylightEditorial: return "白瓷画报纸 · 清朗极细排版线 · 现代衬线大标"
+        case .thisMoment: return fzL("layout.this_moment.sub")
+        case .coverBleed: return fzL("layout.cover_bleed.sub")
+        case .atmosphericPlate: return fzL("layout.atmospheric_plate.sub")
+        case .colorField: return fzL("layout.color_field.sub")
+        case .typologyGrid: return fzL("layout.typology_grid.sub")
+        case .cinemaSequence: return fzL("layout.cinema_sequence.sub")
+        case .polaroidNote: return fzL("layout.polaroid_note.sub")
+        case .editorialDiptych: return fzL("layout.editorial_diptych.sub")
+        case .contactSheet: return fzL("layout.contact_sheet.sub")
+        case .fromStart: return fzL("layout.from_start.sub")
+        case .magazinePage: return fzL("layout.magazine_page.sub")
+        case .daylightEditorial: return fzL("layout.daylight_editorial.sub")
         }
     }
 
@@ -224,19 +224,19 @@ public enum FolioStylePack: String, Codable, Sendable, CaseIterable, Identifiabl
 
     public var displayName: String {
         switch self {
-        case .warmCotton: return "素棉日刊"
-        case .daylightPress: return "日光画报"
-        case .darkroomNoir: return "暗房黑刊"
-        case .silverScope: return "银盐宽幅"
+        case .warmCotton: return fzL("pack.warm_cotton.name")
+        case .daylightPress: return fzL("pack.daylight_press.name")
+        case .darkroomNoir: return fzL("pack.darkroom_noir.name")
+        case .silverScope: return fzL("pack.silver_scope.name")
         }
     }
 
     public var subtitle: String {
         switch self {
-        case .warmCotton: return "暖棉纸压纹 · 呼吸留白 · 日间清负"
-        case .daylightPress: return "白瓷画报纸 · 自然清透显影 · 现代衬线编目"
-        case .darkroomNoir: return "深炭雾面纸 · 显影铜编目 · 暗房显影"
-        case .silverScope: return "2.35:1 齐边宽银幕 · 电影字幕 · 银盐影调"
+        case .warmCotton: return fzL("pack.warm_cotton.sub")
+        case .daylightPress: return fzL("pack.daylight_press.sub")
+        case .darkroomNoir: return fzL("pack.darkroom_noir.sub")
+        case .silverScope: return fzL("pack.silver_scope.sub")
         }
     }
 
@@ -318,11 +318,11 @@ public enum RealPhotoSceneKind: String, Codable, Sendable, Equatable, CaseIterab
 
     public var shortLabel: String {
         switch self {
-        case .dining: return "美食聚餐"
-        case .pet: return "毛孩子日常"
-        case .outing: return "漫游打卡"
-        case .portrait: return "人像写真"
-        case .general: return "日常片段"
+        case .dining: return fzL("theme.dining")
+        case .pet: return fzL("theme.pet")
+        case .outing: return fzL("theme.outing")
+        case .portrait: return fzL("theme.portrait")
+        case .general: return fzL("theme.general")
         }
     }
 }
@@ -586,9 +586,9 @@ public enum MomentsCopyStyle: String, Codable, Sendable, CaseIterable, Identifia
 
     public var label: String {
         switch self {
-        case .minimal: return "极简"
-        case .atmosphere: return "平实"
-        case .whitespace: return "不附文案"
+        case .minimal: return fzL("export.caption.style.minimal")
+        case .atmosphere: return fzL("export.caption.style.plain")
+        case .whitespace: return fzL("export.caption.style.none")
         }
     }
 }
@@ -603,12 +603,12 @@ public enum GradeExclusionReasonCode: String, Codable, Sendable {
 
     public var shortBadge: String {
         switch self {
-        case .autoExcludedNightScene: return "夜景原样"
-        case .autoExcludedPortrait: return "人像原样"
-        case .autoExcludedIndoor: return "室内原样"
-        case .userLocked: return "已钉住"
-        case .userExcluded: return "保持原样"
-        case .culled: return "暂未选中"
+        case .autoExcludedNightScene: return fzL("exclusion.night")
+        case .autoExcludedPortrait: return fzL("exclusion.portrait")
+        case .autoExcludedIndoor: return fzL("exclusion.indoor")
+        case .userLocked: return fzL("exclusion.locked")
+        case .userExcluded: return fzL("exclusion.user")
+        case .culled: return fzL("exclusion.culled")
         }
     }
 }
@@ -621,10 +621,10 @@ public enum ToneKeyMood: String, Codable, Sendable, CaseIterable {
 
     public var displayName: String {
         switch self {
-        case .highKey: return "明净高调"
-        case .balanced: return "均衡影调"
-        case .lowKey: return "暗调微光"
-        case .highContrast: return "高反差"
+        case .highKey: return fzL("mood.high_key")
+        case .balanced: return fzL("mood.balanced")
+        case .lowKey: return fzL("mood.low_key")
+        case .highContrast: return fzL("mood.high_contrast")
         }
     }
 
@@ -741,9 +741,9 @@ public struct ManualGrade: Codable, Sendable, Equatable {
 
     /// Plain-language temperature cue without technical Kelvin units for consumer UI.
     public var humanTempCue: String {
-        if tempDeltaK > 0 { return "偏暖" }
-        if tempDeltaK < 0 { return "偏冷" }
-        return "中性"
+        if tempDeltaK > 0 { return fzL("temp.warm") }
+        if tempDeltaK < 0 { return fzL("temp.cool") }
+        return fzL("temp.neutral")
     }
 
     /// Exact parameter matching against known darkroom film presets (never guesses brand from temp alone).
@@ -789,7 +789,7 @@ public struct ManualGrade: Codable, Sendable, Equatable {
         if let preset = matchedPreset(isMonochrome: false) {
             return preset.displayName
         }
-        return "已微调"
+        return fzL("grading.badge.tuned")
     }
 }
 
@@ -805,11 +805,11 @@ public enum DarkroomPreset: String, CaseIterable, Identifiable, Sendable {
 
     public var displayName: String {
         switch self {
-        case .original: return "原图"
-        case .portraCool: return "清透"
-        case .kyotoGold: return "暖阳"
-        case .softMist: return "柔雾"
-        case .silverMono: return "黑白"
+        case .original: return fzL("preset.original")
+        case .portraCool: return fzL("preset.clean")
+        case .kyotoGold: return fzL("preset.warm")
+        case .softMist: return fzL("preset.mist")
+        case .silverMono: return fzL("preset.mono")
         }
     }
 
@@ -1213,10 +1213,10 @@ public enum PeopleCountBucket: String, Codable, Sendable, Equatable, CaseIterabl
 
     public var displayLabel: String {
         switch self {
-        case .none: return "无人入画"
-        case .solo: return "单人"
-        case .smallGroup: return "2-3 人同行"
-        case .crowd: return "4 人以上合影"
+        case .none: return fzL("group.none")
+        case .solo: return fzL("group.solo")
+        case .smallGroup: return fzL("group.small")
+        case .crowd: return fzL("group.crowd")
         }
     }
 }
@@ -1388,28 +1388,39 @@ public struct FrameLocalMetadata: Codable, Sendable, Equatable {
     /// Maps internal or legacy cull reason strings into plain consumer-facing labels.
     public static func plainCullReason(for frame: SemanticFrame, metadata: FrameLocalMetadata?) -> String {
         if let tag = metadata?.cullReasonTag, !tag.isEmpty {
-            return tag
+            return localizedCullReason(tag)
         }
         if metadata?.isUtility == true {
-            return "是截图 / 文档"
+            return fzL("cull.screenshot")
         }
         guard let raw = frame.cullReason?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            return "暂未选中"
+            return fzL("cull.default")
         }
-        if raw.contains("截图") || raw.contains("文档") || raw.contains("工具") {
-            return "是截图 / 文档"
+        return localizedCullReason(raw)
+    }
+
+    private static func localizedCullReason(_ raw: String) -> String {
+        let low = raw.lowercased()
+        if raw.contains("截图") || raw.contains("文档") || raw.contains("工具") || low.contains("screenshot") || low.contains("doc") {
+            return fzL("cull.screenshot")
         }
-        if raw.contains("闭眼") || raw.contains("眼睛闭") {
-            return "眼睛闭了"
+        if raw.contains("闭眼") || raw.contains("眼睛闭") || low.contains("eyes closed") || low.contains("blink") {
+            return fzL("cull.eyes_closed")
         }
-        if raw.contains("模糊") || raw.contains("糊") {
-            return "有点糊"
+        if raw.contains("模糊") || raw.contains("糊") || low.contains("blur") {
+            return fzL("cull.blurry")
         }
-        if raw.contains("连拍") || raw.contains("重复") || raw.contains("很像") {
-            return "和旁边那张很像"
+        if raw.contains("连拍") || raw.contains("重复") || raw.contains("很像") || low.contains("duplicate") || low.contains("similar") {
+            return fzL("cull.duplicate")
         }
-        if raw.contains("手动") || raw.contains("用户") || raw.contains("移入") || raw.contains("移回") {
-            return "手动放回暂未选中"
+        if raw.contains("替换") || low.contains("swap") {
+            return fzL("cull.manual_swap")
+        }
+        if raw.contains("收起") || low.contains("hide") {
+            return fzL("cull.hide_for_now")
+        }
+        if raw.contains("手动") || raw.contains("用户") || raw.contains("移入") || raw.contains("移回") || low.contains("manual") || low.contains("set aside") {
+            return fzL("cull.manual_aside")
         }
         return raw
     }
