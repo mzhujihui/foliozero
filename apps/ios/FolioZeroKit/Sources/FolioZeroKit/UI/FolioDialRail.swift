@@ -295,6 +295,7 @@ public struct FolioDialRail: View {
     public let onTriggerRevealVideoExport: (() -> Void)?
     public let onTriggerSaveRevealVideoToPhotos: (() -> Void)?
     public let onTriggerPrintPDFExport: (() -> Void)?
+    public let onTriggerDesktopMockupExport: (() -> Void)?
     public let readyRevealVideoURL: URL?
     @Binding public var revealVideoIncludePaperAudio: Bool
     @Binding public var revealVideoIncludeMicroStamp: Bool
@@ -372,6 +373,7 @@ public struct FolioDialRail: View {
         onTriggerRevealVideoExport: (() -> Void)? = nil,
         onTriggerSaveRevealVideoToPhotos: (() -> Void)? = nil,
         onTriggerPrintPDFExport: (() -> Void)? = nil,
+        onTriggerDesktopMockupExport: (() -> Void)? = nil,
         readyRevealVideoURL: URL? = nil,
         revealVideoIncludePaperAudio: Binding<Bool> = .constant(true),
         revealVideoIncludeMicroStamp: Binding<Bool> = .constant(true),
@@ -424,6 +426,7 @@ public struct FolioDialRail: View {
         self.onTriggerRevealVideoExport = onTriggerRevealVideoExport
         self.onTriggerSaveRevealVideoToPhotos = onTriggerSaveRevealVideoToPhotos
         self.onTriggerPrintPDFExport = onTriggerPrintPDFExport
+        self.onTriggerDesktopMockupExport = onTriggerDesktopMockupExport
         self.readyRevealVideoURL = readyRevealVideoURL
         _revealVideoIncludePaperAudio = revealVideoIncludePaperAudio
         _revealVideoIncludeMicroStamp = revealVideoIncludeMicroStamp
@@ -880,6 +883,9 @@ public struct FolioDialRail: View {
                         return palette.paperSwatchWarm
                     }()
                     Button {
+                        if activeStylePack != pack {
+                            FolioHapticsEngine.shared.triggerEditionSwitch()
+                        }
                         onSelectStylePack(pack)
                     } label: {
                         VStack(spacing: 5) {
@@ -2136,35 +2142,82 @@ public struct FolioDialRail: View {
                         }
                     }
 
-                    // 3) Quiet Single-Line Folded Row: More Export -> A5 Print PDF (300dpi Bleed)
-                    Button {
-                        onTriggerPrintPDFExport?()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "doc.richtext")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(palette.secondaryText)
-                            Text("更多导出：A5 印刷 PDF（300dpi 出血版）")
-                                .font(FolioType.micro)
-                                .foregroundStyle(palette.secondaryText)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.84)
-                            Spacer(minLength: 4)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(palette.secondaryText.opacity(0.72))
+                    // 3) Quiet Compact Dual Row: 4:5 Tabletop Editorial Mockup + A5 Print PDF
+                    HStack(spacing: 8) {
+                        Button {
+                            onTriggerDesktopMockupExport?()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "book.pages.fill")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(palette.copperAccent)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("桌面实体刊样机图")
+                                        .font(FolioType.micro)
+                                        .fontWeight(.semibold)
+                                        .foregroundStyle(palette.primaryText)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.80)
+                                    Text("4:5 小红书实拍感")
+                                        .font(.system(size: 10, weight: .regular))
+                                        .foregroundStyle(palette.secondaryText)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.82)
+                                }
+                                Spacer(minLength: 2)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(palette.secondaryText.opacity(0.70))
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+                            .background(palette.surface.opacity(palette.isDark ? 0.62 : 0.80))
+                            .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
+                                    .stroke(palette.copperStroke.opacity(0.65), lineWidth: hairline)
+                            )
                         }
-                        .padding(.horizontal, 11)
-                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                        .background(palette.surface.opacity(palette.isDark ? 0.56 : 0.72))
-                        .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
-                                .stroke(palette.border.opacity(0.65), lineWidth: hairline)
-                        )
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("dial_export_desktop_mockup_button")
+
+                        Button {
+                            onTriggerPrintPDFExport?()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "doc.richtext")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(palette.secondaryText)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("A5 印刷 PDF")
+                                        .font(FolioType.micro)
+                                        .fontWeight(.medium)
+                                        .foregroundStyle(palette.primaryText)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.80)
+                                    Text("300dpi 出血版")
+                                        .font(.system(size: 10, weight: .regular))
+                                        .foregroundStyle(palette.secondaryText)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.82)
+                                }
+                                Spacer(minLength: 2)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(palette.secondaryText.opacity(0.70))
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+                            .background(palette.surface.opacity(palette.isDark ? 0.56 : 0.72))
+                            .clipShape(RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: FolioRadius.control, style: .continuous)
+                                    .stroke(palette.border.opacity(0.65), lineWidth: hairline)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("dial_export_print_pdf_button")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("dial_export_print_pdf_button")
                 }
                 .disabled(isSavingExport)
                 .opacity(isSavingExport ? 0.60 : 1.0)

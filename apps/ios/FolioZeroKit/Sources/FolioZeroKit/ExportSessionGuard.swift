@@ -39,6 +39,7 @@ public enum ExportArtifactKind: String, Sendable, Equatable, Hashable {
     case singlePlate
     case momentsGridTiles
     case longFormPoster
+    case desktopMockupImage
 
     public static func defaultKind(for mode: PublishMode) -> ExportArtifactKind {
         resolve(publishMode: mode, deckShareMode: .carouselSplit)
@@ -71,6 +72,7 @@ public enum ExportArtifactKind: String, Sendable, Equatable, Hashable {
         case .singlePlate: return "张高清画报"
         case .momentsGridTiles: return "张九宫格"
         case .longFormPoster: return "张高清长图"
+        case .desktopMockupImage: return "张桌面样机图"
         }
     }
 }
@@ -219,6 +221,10 @@ public enum ExportActionKind: Sendable, Equatable {
     case saveSpreadImagesToPhotos
     /// 300dpi A5 + 3mm bleed print-ready PDF export.
     case printPDF
+    /// 4:5 (2048x2560) physical tabletop magazine mockup PNG export for Xiaohongshu / social sharing.
+    case desktopMockup
+    /// Save rendered 4:5 tabletop mockup PNG to Photos library (isolated from split pages & spreads).
+    case saveDesktopMockupToPhotos
 }
 
 /// Separates "already saved to Photos library" from "temporary share files still exist on disk"
@@ -349,6 +355,8 @@ extension SurfaceStore {
             return spreadImagesExportBindingKey()
         case .printPDF:
             return printPDFExportBindingKey()
+        case .desktopMockup, .saveDesktopMockupToPhotos:
+            return desktopMockupExportBindingKey()
         case .saveToPhotos, .revealVideo, .saveRevealVideoToPhotos:
             return exportBindingKey(for: snapshot.publishMode, deckShareMode: .carouselSplit)
         }
@@ -358,6 +366,21 @@ extension SurfaceStore {
     /// Always carries `.spreadMergedPlates` in multi-page carousel mode so it NEVER collides with `.carouselSplitPages` or reveal video.
     public func spreadImagesExportBindingKey() -> ExportBindingKey {
         exportBindingKey(for: snapshot.publishMode, deckShareMode: .spreadMerged)
+    }
+
+    /// Single source of truth for 4:5 tabletop editorial mockup preview cache & Photos save binding,
+    /// strictly isolated from split-page saves, WeChat spreads, PDF, and reveal video.
+    public func desktopMockupExportBindingKey() -> ExportBindingKey {
+        let base = currentExportBindingKey
+        return ExportBindingKey(
+            projectId: base.projectId,
+            projectRevision: base.projectRevision,
+            publishMode: base.publishMode,
+            adaptiveArchetype: base.adaptiveArchetype,
+            paperThemeHash: "\(base.paperThemeHash)|desktop_mockup",
+            outputIdentity: "\(base.outputIdentity)|desktop_mockup",
+            artifactKind: .desktopMockupImage
+        )
     }
 
     /// Single source of truth for A5 Print PDF preview cache binding, isolated from image/video bindings.
@@ -824,6 +847,110 @@ extension SurfaceStore {
             let matchesFailedSpreadRequest = (lastFailedExportAction == .saveSpreadImagesToPhotos)
                 && (lastFailedSaveRequestID == nil || lastFailedSaveRequestID == requestID)
             if matchesFailedSpreadRequest {
+                let hadBanner = (exportFailureMessage != nil
+                    || exportPermissionDenied
+                    || exportPermissionRestrictedMessage != nil)
+                lastFailedExportAction = nil
+                lastFailedSaveRequestID = nil
+                exportFailureMessage = nil
+                exportPermissionDenied = false
+                exportPermissionRestrictedMessage = nil
+                photosCommitLedgerVersion &+= 1
+                return hadBanner
+            }
+            photosCommitLedgerVersion &+= 1
+            return false
+        } else {
+            if case .submittedInFlight = photosCommitStateByRequestID[requestID] {
+                photosCommitStateByRequestID.removeValue(forKey: requestID)
+            }
+            if case .submittedInFlight = photosCommitStateByBinding[binding] {
+                photosCommitStateByBinding.removeValue(forKey: binding)
+            }
+            photosCommitLedgerVersion &+= 1
+            return false
+        }
+    }
+
+    /// Evaluates per-request + per-binding idempotency for saving a 4:5 tabletop mockup PNG to Photos.
+    public func desktopMockupSaveDecision(
+        for binding: ExportBindingKey,
+        saveRequestID: UUID? = nil
+    ) -> SaveExportDecision {
+        if let saveRequestID, let reqState = photosCommitStateByRequestID[saveRequestID] {
+            switch reqState {
+            case .submittedInFlight:
+                return .alreadySubmittedPendingConfirmation
+            case .confirmedSaved:
+                return .alreadySavedWithFiles
+            }
+        }
+        if let bindingState = photosCommitStateByBinding[binding] {
+            switch bindingState {
+            case .submittedInFlight:
+                return .alreadySubmittedPendingConfirmation
+            case .confirmedSaved:
+                return .alreadySavedWithFiles
+            }
+        }
+        return .writeToPhotos
+    }
+
+    /// Records that a tabletop mockup PhotoKit commit was submitted for `binding` and `requestID`.
+    public func recordDesktopMockupCommitStarted(
+        binding: ExportBindingKey,
+        fileURL: URL,
+        requestID: UUID,
+        submittedAt: Date = Date()
+    ) {
+        if case .confirmedSaved = photosCommitStateByRequestID[requestID] {
+            // Preserve confirmed status
+        } else {
+            photosCommitStateByRequestID[requestID] = .submittedInFlight(
+                binding: binding,
+                submittedAt: submittedAt
+            )
+        }
+        if case .confirmedSaved = photosCommitStateByBinding[binding] {
+            photosCommitLedgerVersion &+= 1
+            return
+        }
+        photosCommitStateByBinding[binding] = .submittedInFlight(
+            fileURLs: [fileURL],
+            expectedCount: 1,
+            submittedAt: submittedAt
+        )
+        photosCommitLedgerVersion &+= 1
+    }
+
+    /// Records the genuine PhotoKit outcome for a tabletop mockup save without overwriting split-page receipts.
+    @discardableResult
+    public func recordDesktopMockupCommitSettled(
+        binding: ExportBindingKey,
+        fileURL: URL,
+        requestID: UUID,
+        succeeded: Bool
+    ) -> Bool {
+        if succeeded {
+            let now = Date()
+            photosCommitStateByRequestID[requestID] = .confirmedSaved(binding: binding, savedAt: now)
+            let record = SavedExportRecord(
+                projectId: binding.projectId,
+                projectRevision: binding.projectRevision,
+                publishMode: binding.publishMode,
+                adaptiveArchetype: binding.adaptiveArchetype,
+                paperThemeHash: binding.paperThemeHash,
+                outputIdentity: binding.outputIdentity,
+                artifactKind: .desktopMockupImage,
+                unitLabel: "张桌面样机图",
+                fileURLs: [fileURL],
+                savedCount: 1,
+                savedAt: now
+            )
+            photosCommitStateByBinding[binding] = .confirmedSaved(record)
+            let matchesFailedMockupRequest = (lastFailedExportAction == .saveDesktopMockupToPhotos)
+                && (lastFailedSaveRequestID == nil || lastFailedSaveRequestID == requestID)
+            if matchesFailedMockupRequest {
                 let hadBanner = (exportFailureMessage != nil
                     || exportPermissionDenied
                     || exportPermissionRestrictedMessage != nil)

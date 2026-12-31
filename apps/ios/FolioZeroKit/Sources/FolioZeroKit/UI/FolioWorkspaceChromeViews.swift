@@ -355,6 +355,22 @@ extension FolioZeroRootView {
                     }
 
                     if !isShowingContactSheet {
+                        if FolioSampleCloneHookPolicy.shouldShowWorkspaceClonePill(
+                            isReadOnlyDemoSession: store.isReadOnlyDemoSession,
+                            isBuiltInDemo: store.snapshot.isBuiltInDemo,
+                            isShowingContactSheet: isShowingContactSheet,
+                            isImportInProgress: isImportInProgress,
+                            hasExpandedDialTab: activeDialTab != nil,
+                            isFramingPhoto: isFramingSelectedPhoto,
+                            hasSelectedPhoto: selectedAssetToken != nil,
+                            hasInlineTextEditor: inlineTextSlot != nil
+                        ) {
+                            sampleCloneActionPill(chromePalette: chromePalette, containerWidth: metrics.containerWidth)
+                                .padding(.horizontal, FolioChromeLayout.horizontalPadding)
+                                .padding(.bottom, 2)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+
                         FolioDialRail(
                             store: store,
                             palette: chromePalette,
@@ -422,6 +438,9 @@ extension FolioZeroRootView {
                             },
                             onTriggerPrintPDFExport: {
                                 triggerPrintPDFExport()
+                            },
+                            onTriggerDesktopMockupExport: {
+                                triggerDesktopMockupExport()
                             },
                             readyRevealVideoURL: (readyRevealVideoBinding == currentRevealVideoBinding) ? readyRevealVideoURL : nil,
                             revealVideoIncludePaperAudio: $revealVideoIncludePaperAudio,
@@ -753,6 +772,8 @@ extension FolioZeroRootView {
             handleDialDirectShareTap(deckShareMode: .spreadMerged)
         case .printPDF:
             triggerPrintPDFExport()
+        case .desktopMockup, .saveDesktopMockupToPhotos:
+            triggerDesktopMockupExport()
         }
     }
 
@@ -760,7 +781,7 @@ extension FolioZeroRootView {
         guard !isImportInProgress else { return }
         if Date() < importReturnGuardUntil { return }
         if store.isReadOnlyDemoSession {
-            openPhotoPicker(createNewProject: true)
+            triggerSampleCloneWithMyPhotos()
             return
         }
         if store.snapshot.eligibleFrames.isEmpty {
@@ -789,7 +810,7 @@ extension FolioZeroRootView {
         guard !isImportInProgress else { return }
         if Date() < importReturnGuardUntil { return }
         if store.isReadOnlyDemoSession {
-            openPhotoPicker(createNewProject: true)
+            triggerSampleCloneWithMyPhotos()
             return
         }
         if store.snapshot.publishMode == .longFormZine,
@@ -974,6 +995,7 @@ extension FolioZeroRootView {
         )
         switch decision {
         case .allow:
+            FolioHapticsEngine.shared.triggerPublishModeSwitch()
             withAnimation(reduceMotion ? .easeOut(duration: 0.14) : FolioMotion.snap) {
                 store.setPublishMode(targetMode)
             }
@@ -1282,6 +1304,58 @@ extension FolioZeroRootView {
             .accessibilityLabel("更多选项")
             .accessibilityIdentifier("stage_topbar_more_menu")
         }
+    }
+
+    // MARK: - Official Sample Restrained "用我的照片拍同款" Conversion Pill (Sample-Only, Never in User Workspaces)
+
+    func sampleCloneActionPill(chromePalette: DarkroomPalette, containerWidth: CGFloat) -> some View {
+        let recipe = FolioSampleStyleRecipe.capture(from: store.snapshot)
+        let isCompactWidth = containerWidth < 385
+
+        return Button {
+            triggerSampleCloneWithMyPhotos()
+        } label: {
+            HStack(spacing: isCompactWidth ? 6 : 8) {
+                Image(systemName: "photo.on.rectangle.angled")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(chromePalette.copperAccent)
+
+                Text("用我的照片拍同款")
+                    .font(FolioType.labelSemibold)
+                    .foregroundStyle(chromePalette.primaryText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.86)
+
+                Rectangle()
+                    .fill(chromePalette.copperStroke.opacity(0.65))
+                    .frame(width: hairline, height: 12)
+
+                Text(recipe.compactBadgeText)
+                    .font(FolioType.mono)
+                    .foregroundStyle(chromePalette.copperAccent)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.80)
+            }
+            .padding(.horizontal, isCompactWidth ? 12 : 15)
+            .frame(minHeight: 38)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(chromePalette.isDark ? chromePalette.surfaceElevated.opacity(0.96) : chromePalette.dockSurface.opacity(0.98))
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .stroke(chromePalette.copperStroke, lineWidth: 1.0)
+            )
+            .shadow(
+                color: Color.black.opacity(chromePalette.isDark ? 0.42 : 0.10),
+                radius: 10,
+                x: 0,
+                y: 4
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("用我的照片拍同款，保留当前\(recipe.compactBadgeText)配方并选取 1 至 18 张照片")
+        .accessibilityIdentifier("sample_workspace_clone_pill")
     }
 
     // MARK: - Quiet 3-Showcase Quick-Switch Capsules

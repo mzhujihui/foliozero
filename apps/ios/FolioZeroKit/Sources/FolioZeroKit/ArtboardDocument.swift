@@ -1101,6 +1101,17 @@ public enum ArtboardFilmLUT: String, Codable, Sendable, CaseIterable {
         }
     }
 
+    public var folioRecipeCode: String {
+        switch self {
+        case .fujiClassicNeg, .fujiClean: return "FZ-01"
+        case .kodakPortra400, .portraWarm: return "FZ-02"
+        case .cinema2383TealAmber, .kodakCinema: return "FZ-03"
+        case .kinfolkAiryMist: return "FZ-04"
+        case .ilfordHP5Darkroom: return "FZ-05"
+        case .daylightPorcelain: return "FZ-06"
+        }
+    }
+
     public var isMonochromeFilm: Bool {
         self == .ilfordHP5Darkroom
     }

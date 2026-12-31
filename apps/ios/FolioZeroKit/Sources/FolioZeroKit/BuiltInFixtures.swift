@@ -945,3 +945,81 @@ public struct FolioHonestFirstLaunchSample: Identifiable, Sendable, Equatable {
         )
     }
 }
+
+// MARK: - Sample Style Recipe & Clone Hook Policy (Zero Sample Photo/Text Carry-Over)
+
+/// Pure style recipe captured from an official sample (Edition + Film LUT + Concentration + Paper Tone + Quartz Imprint).
+/// Deliberately excludes all sample titles, captions, photo notes, colophon text, and sample asset tokens so
+/// creating a new edition from a sample carries over ONLY the photographic look & edition format.
+public struct FolioSampleStyleRecipe: Equatable, Sendable {
+    public static let maxRecommendedPickerCount: Int = 18
+
+    public let stylePack: FolioStylePack
+    public let filmLUTOverride: ArtboardFilmLUT?
+    public let filmIntensityScale: Double?
+    public let toneVariantIndex: Int?
+    public let isQuartzDateImprintEnabled: Bool
+
+    public init(
+        stylePack: FolioStylePack,
+        filmLUTOverride: ArtboardFilmLUT? = nil,
+        filmIntensityScale: Double? = nil,
+        toneVariantIndex: Int? = nil,
+        isQuartzDateImprintEnabled: Bool = false
+    ) {
+        self.stylePack = stylePack
+        self.filmLUTOverride = filmLUTOverride?.canonicalFlagshipStock
+        self.filmIntensityScale = filmIntensityScale.map { min(1.0, max(0.0, $0)) }
+        self.toneVariantIndex = toneVariantIndex
+        self.isQuartzDateImprintEnabled = isQuartzDateImprintEnabled
+    }
+
+    /// Captures the exact live edition & film recipe currently shown on an official sample snapshot.
+    public static func capture(from snapshot: FolioSnapshot) -> FolioSampleStyleRecipe {
+        let draft = snapshot.resolvedArtboardDraft()
+        let pack = draft.stylePack ?? FolioStylePack.inferred(from: draft.layoutKind)
+        return FolioSampleStyleRecipe(
+            stylePack: pack,
+            filmLUTOverride: draft.filmLUTOverride,
+            filmIntensityScale: draft.filmIntensityScale,
+            toneVariantIndex: draft.toneVariantIndex,
+            isQuartzDateImprintEnabled: draft.isQuartzDateImprintEnabled
+        )
+    }
+
+    /// Compact, trademark-free recipe badge shown on the restrained sample clone pill (e.g. `暗房黑刊 · FZ-02 72%`).
+    public var compactBadgeText: String {
+        let lut = (filmLUTOverride ?? RealPhotoArtboardEngine.filmStock(for: stylePack).lut).canonicalFlagshipStock
+        let rawIntensity = filmIntensityScale ?? stylePack.defaultLutIntensity
+        let pct = Int((min(1.0, max(0.0, rawIntensity)) * 100.0).rounded())
+        if filmLUTOverride != nil || filmIntensityScale != nil {
+            return "\(stylePack.displayName) · \(lut.folioRecipeCode) \(pct)%"
+        }
+        return "\(stylePack.displayName) · \(pct)%"
+    }
+}
+
+/// Strict visibility policy guaranteeing the "用我的照片拍同款" capsule appears ONLY inside official sample browsing
+/// and NEVER pollutes real user-created project workspaces.
+public enum FolioSampleCloneHookPolicy {
+    public static func shouldShowWorkspaceClonePill(
+        isReadOnlyDemoSession: Bool,
+        isBuiltInDemo: Bool,
+        isShowingContactSheet: Bool,
+        isImportInProgress: Bool,
+        hasExpandedDialTab: Bool,
+        isFramingPhoto: Bool,
+        hasSelectedPhoto: Bool,
+        hasInlineTextEditor: Bool
+    ) -> Bool {
+        guard isReadOnlyDemoSession || isBuiltInDemo else {
+            return false
+        }
+        return !isShowingContactSheet
+            && !isImportInProgress
+            && !hasExpandedDialTab
+            && !isFramingPhoto
+            && !hasSelectedPhoto
+            && !hasInlineTextEditor
+    }
+}

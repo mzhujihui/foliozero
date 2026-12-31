@@ -162,7 +162,11 @@ public struct VernierRuler: View {
             .contentShape(Rectangle())
             .onTapGesture(count: 2) {
                 guard let onDoubleTapReset, dragStartStepFloat == nil else { return }
-                haptics.fireImmediate(isZero: true, isMajor: false)
+                if usesFivePercentMechanicalEngine {
+                    _ = FolioHapticsEngine.shared.triggerVernierDirectJump(toPercent: 0)
+                } else {
+                    haptics.fireImmediate(isZero: true, isMajor: false)
+                }
                 liveVisualStepFloat = nil
                 latchedBoundaryEdge = nil
                 onDoubleTapReset()
@@ -184,7 +188,11 @@ public struct VernierRuler: View {
                                 minStep: minStep,
                                 maxStep: maxStep
                             )
-                            haptics.beginDrag(atStep: initialDiscrete)
+                            if usesFivePercentMechanicalEngine {
+                                FolioHapticsEngine.shared.beginVernierSession(initialPercent: initialDiscrete)
+                            } else {
+                                haptics.beginDrag(atStep: initialDiscrete)
+                            }
                             onDragStart?()
                         }
 
@@ -200,7 +208,9 @@ public struct VernierRuler: View {
                         if let edge = VernierRulerPolicy.boundaryEdge(rawStep: rawQ, minStep: minStep, maxStep: maxStep) {
                             if latchedBoundaryEdge != edge {
                                 latchedBoundaryEdge = edge
-                                FolioHaptics.trigger(.detent)
+                                if !usesFivePercentMechanicalEngine {
+                                    FolioHaptics.trigger(.detent)
+                                }
                             }
                         } else if rawQ > minS + 0.5 && rawQ < maxS - 0.5 {
                             latchedBoundaryEdge = nil
@@ -229,11 +239,15 @@ public struct VernierRuler: View {
                         let discreteStep = min(maxStep, max(minStep, Int(effectiveQ.rounded())))
                         if discreteStep != lastEmittedStep {
                             lastEmittedStep = discreteStep
-                            haptics.tick(
-                                step: discreteStep,
-                                isZero: discreteStep == 0,
-                                isMajor: discreteStep % 5 == 0
-                            )
+                            if usesFivePercentMechanicalEngine {
+                                _ = FolioHapticsEngine.shared.stepVernier(percent: discreteStep)
+                            } else {
+                                haptics.tick(
+                                    step: discreteStep,
+                                    isZero: discreteStep == 0,
+                                    isMajor: discreteStep % 5 == 0
+                                )
+                            }
                             onStepChange(discreteStep)
                         }
                     }
@@ -242,7 +256,11 @@ public struct VernierRuler: View {
                         dragStartStepFloat = nil
                         lastEmittedStep = nil
                         latchedBoundaryEdge = nil
-                        haptics.endDrag()
+                        if usesFivePercentMechanicalEngine {
+                            FolioHapticsEngine.shared.endVernierSession()
+                        } else {
+                            haptics.endDrag()
+                        }
                         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.11)) {
                             liveVisualStepFloat = nil
                         }
@@ -263,11 +281,19 @@ public struct VernierRuler: View {
                 @unknown default:
                     return
                 }
-                haptics.fireImmediate(isZero: next == 0, isMajor: next % 5 == 0)
+                if usesFivePercentMechanicalEngine {
+                    _ = FolioHapticsEngine.shared.triggerVernierDirectJump(toPercent: next)
+                } else {
+                    haptics.fireImmediate(isZero: next == 0, isMajor: next % 5 == 0)
+                }
                 onStepChange(next)
                 onDragEnd(next)
             }
         }
+    }
+
+    private var usesFivePercentMechanicalEngine: Bool {
+        !isBipolar && minStep == 0 && maxStep == 100
     }
 }
 #endif

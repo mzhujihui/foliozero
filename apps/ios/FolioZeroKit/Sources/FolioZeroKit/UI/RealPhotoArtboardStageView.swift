@@ -549,10 +549,34 @@ public struct RealPhotoArtboardStageView: View {
 
     private func commitSettledStylePack(_ landedPack: FolioStylePack) {
         guard landedPack != activeStylePack else { return }
+        FolioHapticsEngine.shared.triggerEditionSwitch()
         let hadPinned = (store.snapshot.userLockedCoverToken != nil)
         store.setStylePack(landedPack)
         if hadPinned {
             triggerHeroGuardPulse()
+        }
+    }
+
+    private func notifyDepthCoverLockIfPresent(output: RealPhotoArtboardOutput, contextKey: String) {
+        func firstDepthMatteAsset(in nodes: [ArtboardNode]) -> String? {
+            for node in nodes {
+                switch node {
+                case .photo(let photo):
+                    if let matte = photo.matte, matte == .person || matte == .subject {
+                        return "\(photo.asset)|\(matte.rawValue)"
+                    }
+                case .group(let group):
+                    if let nested = firstDepthMatteAsset(in: group.children) {
+                        return nested
+                    }
+                default:
+                    break
+                }
+            }
+            return nil
+        }
+        if let matteTag = firstDepthMatteAsset(in: output.document.nodes) {
+            FolioHapticsEngine.shared.triggerDepthCoverConfirmed(signature: "\(contextKey)|\(matteTag)")
         }
     }
 
@@ -567,7 +591,7 @@ public struct RealPhotoArtboardStageView: View {
             if isFlagshipPackMode {
                 Button {
                     let prevIdx = (packIdx - 1 + allPacks.count) % allPacks.count
-                    FolioHaptics.trigger(.detent)
+                    FolioHapticsEngine.shared.triggerEditionSwitch()
                     store.setStylePack(allPacks[prevIdx])
                 } label: {
                     Image(systemName: "chevron.left")
@@ -597,7 +621,7 @@ public struct RealPhotoArtboardStageView: View {
 
                 Button {
                     let nextIdx = (packIdx + 1) % allPacks.count
-                    FolioHaptics.trigger(.detent)
+                    FolioHapticsEngine.shared.triggerEditionSwitch()
                     store.setStylePack(allPacks[nextIdx])
                 } label: {
                     Image(systemName: "chevron.right")
@@ -1342,6 +1366,10 @@ public struct RealPhotoArtboardStageView: View {
                         }
                         self.store.clearImportedPreviewSeed()
                         self.syncCallbacks(for: pack)
+                        self.notifyDepthCoverLockIfPresent(
+                            output: output,
+                            contextKey: "\(baseSnapshot.tripId)|r\(baseSnapshot.projectRevision)|\(pack.rawValue)"
+                        )
                         // Hand off bounded 600px cover to root memory cache + serial 64MiB disk cache
                         if !self.store.isReadOnlyDemoSession && !self.store.snapshot.isBuiltInDemo && report.unresolvedViolations.isEmpty {
                             let snapForCache = self.store.snapshot
@@ -1469,6 +1497,10 @@ public struct RealPhotoArtboardStageView: View {
                     self.previousSingleImage = nil
                     self.renderFailedMessage = nil
                     self.store.clearImportedPreviewSeed()
+                    self.notifyDepthCoverLockIfPresent(
+                        output: output,
+                        contextKey: "\(snap.tripId)|r\(snap.projectRevision)|\(sig)"
+                    )
                     if !self.store.isReadOnlyDemoSession && !self.store.snapshot.isBuiltInDemo,
                        let cgForCache = cgOpt, report.unresolvedViolations.isEmpty
                     {

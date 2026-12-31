@@ -1233,6 +1233,25 @@ public final class SurfaceStore: ObservableObject {
         persistToDisk()
     }
 
+    /// Applies a captured official-sample style recipe (Edition + Film LUT + Intensity + Paper Tone + Quartz Imprint)
+    /// onto a freshly imported user project without carrying over any sample photos, titles, notes, or private text.
+    public func applySampleStyleRecipe(_ recipe: FolioSampleStyleRecipe) {
+        var draft = snapshot.resolvedArtboardDraft()
+        draft.stylePack = recipe.stylePack
+        draft.layoutKind = recipe.stylePack.primaryLayout
+        draft.toneVariantIndex = recipe.toneVariantIndex ?? recipe.stylePack.defaultToneVariant
+        draft.filmLUTOverride = recipe.filmLUTOverride?.canonicalFlagshipStock
+        draft.filmIntensityScale = recipe.filmIntensityScale.map { min(1.0, max(0.0, $0)) }
+        draft.enableQuartzDateImprint = recipe.isQuartzDateImprintEnabled
+        snapshot.artboardDraft = draft
+        snapshot.curatedArtboardDocument = nil
+        snapshot.curatedArtboardDeck = nil
+        snapshot.projectRevision &+= 1
+        mutationGeneration += 1
+        invalidateTransientExportState()
+        persistToDisk()
+    }
+
     /// Toggles authentic EXIF quartz date back-imprint for darkroom/film style packs (never fabricates dates when EXIF is absent).
     public func setQuartzDateImprintEnabled(_ enabled: Bool) {
         var draft = snapshot.resolvedArtboardDraft()

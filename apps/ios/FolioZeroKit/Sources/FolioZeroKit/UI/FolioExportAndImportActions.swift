@@ -32,10 +32,27 @@ private enum PickerLoadError: Error {
 extension FolioZeroRootView {
     // MARK: - Actions: Direct Save Pipeline (Task-Bound, Paper-DNA-Decoupled, Zero Cross-Contamination)
 
-    func openPhotoPicker(createNewProject: Bool) {
+    func openPhotoPicker(
+        createNewProject: Bool,
+        maxSelectionCount: Int = SurfaceStore.maxBatchImportCount
+    ) {
         guard !isImportInProgress else { return }
         pendingImportCreatesNewProject = createNewProject
+        activePhotoPickerMaxSelectionCount = min(SurfaceStore.maxBatchImportCount, max(1, maxSelectionCount))
         showPhotoPicker = true
+    }
+
+    /// Captures the official sample's live edition + film recipe and opens zero-permission PhotosPicker (1–18 photos).
+    func triggerSampleCloneWithMyPhotos() {
+        guard !isImportInProgress, store.isReadOnlyDemoSession || store.snapshot.isBuiltInDemo else { return }
+        FolioHapticsEngine.shared.triggerEditionSwitch()
+        pendingShowcasePreferredRecipe = FolioSampleStyleRecipe.capture(from: store.snapshot)
+        lastOpenedGalleryProjectId = nil
+        galleryOrderSnapshotBeforeOpen = nil
+        openPhotoPicker(
+            createNewProject: true,
+            maxSelectionCount: FolioSampleStyleRecipe.maxRecommendedPickerCount
+        )
     }
 
     func openInlineZeroPermissionPicker(createNewProject: Bool) {
@@ -523,6 +540,75 @@ extension FolioZeroRootView {
         }
     }
 
+    /// Exports an offline 4:5 (2048x2560) physical tabletop editorial mockup PNG and opens the unified darkroom preview stage.
+    func triggerDesktopMockupExport() {
+        guard !isSavingExport, !isImportInProgress, !store.snapshot.eligibleFrames.isEmpty else { return }
+        if Date() < importReturnGuardUntil { return }
+        if store.isReadOnlyDemoSession {
+            triggerSampleCloneWithMyPhotos()
+            return
+        }
+
+        let expectedMockupBinding = store.desktopMockupExportBindingKey()
+        if readyDesktopMockupBinding == expectedMockupBinding,
+           let cached = readyDesktopMockupResult,
+           FileManager.default.fileExists(atPath: cached.fileURL.path)
+        {
+            activeExportPreview = FolioExportPreviewPayload.desktopMockup(
+                result: cached,
+                binding: expectedMockupBinding,
+                snapshot: store.snapshot
+            )
+            return
+        }
+
+        let (taskID, binding) = store.beginExportTask(action: .desktopMockup)
+        beginExportProgress(message: "正在生成 4:5 桌面样机…", initialProgress: 0.28)
+        let snap = store.snapshot
+
+        activeExportTask?.cancel()
+        activeExportTask = Task.detached(priority: .userInitiated) {
+            await FolioRenderScheduler.shared.pausePrefetch(reason: .exporting)
+            defer {
+                Task { await FolioRenderScheduler.shared.resumePrefetch(reason: .exporting) }
+            }
+            do {
+                try Task.checkCancellation()
+                let result = try FolioEditorialMockupRenderer.exportDesktopMockup(from: snap)
+                try Task.checkCancellation()
+                await MainActor.run {
+                    self.finishExportUIStateIfActive(taskID: taskID)
+                    guard self.store.activeExportTaskID == taskID,
+                          binding == self.store.desktopMockupExportBindingKey()
+                    else { return }
+                    self.readyDesktopMockupResult = result
+                    self.readyDesktopMockupBinding = binding
+                    FolioHapticsEngine.shared.triggerExportSuccess()
+                    self.activeExportPreview = FolioExportPreviewPayload.desktopMockup(
+                        result: result,
+                        binding: binding,
+                        snapshot: self.store.snapshot
+                    )
+                    self.scheduleTemporaryDiskBudgetSweep()
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    self.finishExportUIStateIfActive(taskID: taskID)
+                }
+            } catch {
+                await MainActor.run {
+                    self.finishExportUIStateIfActive(taskID: taskID)
+                    self.store.recordExportFailure(
+                        forTaskID: taskID,
+                        message: error.localizedDescription,
+                        clearPendingBundle: false
+                    )
+                    FolioHaptics.notifyError()
+                }
+            }
+        }
+    }
+
     func triggerDirectSaveForCurrentMode(forceRepeatWrite: Bool, retryRequestID: UUID? = nil) {
         guard !isSavingExport, !isImportInProgress, !store.snapshot.eligibleFrames.isEmpty else { return }
         let saveRequestID = retryRequestID ?? UUID()
@@ -819,8 +905,8 @@ extension FolioZeroRootView {
             createNewProject: createNewProject
         )
         let startedEpoch = store.currentImportEpoch
-        let preferredPack = pendingShowcasePreferredPack
-        pendingShowcasePreferredPack = nil
+        let preferredRecipe = pendingShowcasePreferredRecipe
+        pendingShowcasePreferredRecipe = nil
         photoLoadTask = Task {
             await FolioRenderScheduler.shared.pausePrefetch(reason: .importing)
             defer {
@@ -829,8 +915,12 @@ extension FolioZeroRootView {
             await task.value
             await MainActor.run {
                 guard store.currentImportEpoch == startedEpoch else { return }
-                if let preferredPack, !store.isViewingGalleryWall {
-                    store.setStylePack(preferredPack)
+                if let preferredRecipe,
+                   !store.isViewingGalleryWall,
+                   !store.isReadOnlyDemoSession,
+                   !store.snapshot.isBuiltInDemo
+                {
+                    store.applySampleStyleRecipe(preferredRecipe)
                 }
                 importReturnGuardUntil = Date().addingTimeInterval(0.40)
                 selectedAssetToken = nil
@@ -853,6 +943,9 @@ extension FolioZeroRootView {
         }
         if let pdfURL = readyPrintPDFResult?.fileURL {
             protected.insert(pdfURL)
+        }
+        if let mockupURL = readyDesktopMockupResult?.fileURL {
+            protected.insert(mockupURL)
         }
         if let savedShareURLs = store.validatedSavedPhotosShareFileURLs() {
             protected.formUnion(savedShareURLs)
@@ -2195,6 +2288,8 @@ extension FolioZeroRootView {
                                         handleDialDirectShareTap(deckShareMode: .spreadMerged)
                                     case "pdf":
                                         triggerPrintPDFExport()
+                                    case "mockup":
+                                        triggerDesktopMockupExport()
                                     default:
                                         break
                                     }

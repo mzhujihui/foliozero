@@ -41,6 +41,7 @@ public struct FolioZeroRootView: View {
     @State var showRecommendationExplainerSheet: Bool = false
     @State var recExplainerSheetHeight: CGFloat = 432
     @State var pendingImportCreatesNewProject: Bool = false
+    @State var activePhotoPickerMaxSelectionCount: Int = SurfaceStore.maxBatchImportCount
     @State var selectedPhotoItems: [PhotosPickerItem] = []
     @State var photoLoadTask: Task<Void, Never>?
     @State var recommendationImportTask: Task<Void, Never>?
@@ -65,7 +66,7 @@ public struct FolioZeroRootView: View {
     @State var jumpToDeckPageRequest: Int? = nil
     @State var stageEdgeBackProgress: CGFloat = 0
     @State var contactSheetPullDownY: CGFloat = 0
-    @State var pendingShowcasePreferredPack: FolioStylePack? = nil
+    @State var pendingShowcasePreferredRecipe: FolioSampleStyleRecipe? = nil
     @State var shouldOpenPickerAfterSampleDismiss: Bool = false
     @State var activeHonestSample: FolioHonestFirstLaunchSample? = nil
     @State var activeHonestSampleUsesNativeZoom: Bool = false
@@ -127,6 +128,8 @@ public struct FolioZeroRootView: View {
     @State var readyRevealVideoResult: FolioRevealVideoExporter.ExportResult? = nil
     @State var readyPrintPDFResult: FolioPrintPDFExporter.ExportResult? = nil
     @State var readyPrintPDFBinding: ExportBindingKey? = nil
+    @State var readyDesktopMockupResult: FolioEditorialMockupRenderer.ExportResult? = nil
+    @State var readyDesktopMockupBinding: ExportBindingKey? = nil
     @State var rootExportLease = LocalAssetStore.FolioExportLeaseHandle()
     @State var revealVideoIncludeMicroStamp: Bool = true
     @State var revealVideoIncludePaperAudio: Bool = true
@@ -529,7 +532,7 @@ public struct FolioZeroRootView: View {
                                 guard !isImportInProgress else { return }
                                 lastOpenedGalleryProjectId = nil
                                 galleryOrderSnapshotBeforeOpen = nil
-                                pendingShowcasePreferredPack = nil
+                                pendingShowcasePreferredRecipe = nil
                                 openPhotoPicker(createNewProject: true)
                             },
                             onSelectRecommendation: { card in
@@ -556,11 +559,15 @@ public struct FolioZeroRootView: View {
                                 guard !isImportInProgress else { return }
                                 lastOpenedGalleryProjectId = nil
                                 galleryOrderSnapshotBeforeOpen = nil
-                                pendingShowcasePreferredPack = FolioHonestFirstLaunchSample.resolvedStylePack(
+                                let pack = FolioHonestFirstLaunchSample.resolvedStylePack(
                                     for: sample,
                                     entry: entry
                                 )
-                                openPhotoPicker(createNewProject: true)
+                                pendingShowcasePreferredRecipe = FolioSampleStyleRecipe(stylePack: pack)
+                                openPhotoPicker(
+                                    createNewProject: true,
+                                    maxSelectionCount: FolioSampleStyleRecipe.maxRecommendedPickerCount
+                                )
                             },
                             onOpenPrivacy: {
                                 showPrivacySheet = true
@@ -725,6 +732,8 @@ public struct FolioZeroRootView: View {
             readyRevealVideoResult = nil
             readyPrintPDFResult = nil
             readyPrintPDFBinding = nil
+            readyDesktopMockupResult = nil
+            readyDesktopMockupBinding = nil
             let currentId = FolioOutputIdentity.compute(from: store.snapshot).layoutIdentity
             activeMultiPageTotal = deckStageCache.buffer.verifiedCommittedPageCount(
                 forProjectId: store.snapshot.tripId,
@@ -762,9 +771,12 @@ public struct FolioZeroRootView: View {
             readyRevealVideoResult = nil
             readyPrintPDFResult = nil
             readyPrintPDFBinding = nil
+            readyDesktopMockupResult = nil
+            readyDesktopMockupBinding = nil
             store.invalidateTransientExportState()
         }
         .onChange(of: store.snapshot.tripId) { _, newTripId in
+            FolioHapticsEngine.shared.resetDepthCoverLockTracking()
             cancelOngoingExport(showToast: false)
             cancelOngoingRelayout(showBanner: false)
             resetStageTransientState()
@@ -780,6 +792,8 @@ public struct FolioZeroRootView: View {
             readyRevealVideoResult = nil
             readyPrintPDFResult = nil
             readyPrintPDFBinding = nil
+            readyDesktopMockupResult = nil
+            readyDesktopMockupBinding = nil
             store.invalidateTransientExportState()
         }
         .onChange(of: activeDialTab) { _, newTab in
@@ -822,7 +836,7 @@ public struct FolioZeroRootView: View {
         .photosPicker(
             isPresented: $showPhotoPicker,
             selection: $selectedPhotoItems,
-            maxSelectionCount: SurfaceStore.maxBatchImportCount,
+            maxSelectionCount: activePhotoPickerMaxSelectionCount,
             matching: .all(of: [.images, .not(.screenshots)]),
             preferredItemEncoding: .compatible,
             photoLibrary: .shared()
@@ -838,7 +852,10 @@ public struct FolioZeroRootView: View {
             activeHonestSampleUsesNativeZoom = false
             if shouldOpenPickerAfterSampleDismiss {
                 shouldOpenPickerAfterSampleDismiss = false
-                openPhotoPicker(createNewProject: true)
+                openPhotoPicker(
+                    createNewProject: true,
+                    maxSelectionCount: FolioSampleStyleRecipe.maxRecommendedPickerCount
+                )
             }
         }) { sample in
             HonestFlagshipSampleDetailView(
@@ -846,10 +863,11 @@ public struct FolioZeroRootView: View {
                 palette: palette,
                 useNativeZoomTransition: activeHonestSampleUsesNativeZoom,
                 onUseThisStyle: { chosenSample, entry in
-                    pendingShowcasePreferredPack = FolioHonestFirstLaunchSample.resolvedStylePack(
+                    let pack = FolioHonestFirstLaunchSample.resolvedStylePack(
                         for: chosenSample,
                         entry: entry
                     )
+                    pendingShowcasePreferredRecipe = FolioSampleStyleRecipe(stylePack: pack)
                     shouldOpenPickerAfterSampleDismiss = true
                 }
             )

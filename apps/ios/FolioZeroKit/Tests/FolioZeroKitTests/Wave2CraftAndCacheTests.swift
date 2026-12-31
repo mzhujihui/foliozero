@@ -164,17 +164,20 @@ final class Wave2CraftAndCacheTests: XCTestCase {
         XCTAssertEqual(heroResult, "hero-done")
 
         // Coalesce 3 concurrent identical light requests into 1 actual execution
-        async let r1: Int? = scheduler.schedule(dedupeKey: "same-thumb", priority: .selectedOrVisibleThumb, lane: .light) {
-            Thread.sleep(forTimeInterval: 0.04)
-            return 42
+        let t1 = Task<Int?, Never> {
+            await scheduler.schedule(dedupeKey: "same-thumb", priority: .selectedOrVisibleThumb, lane: .light) {
+                Thread.sleep(forTimeInterval: 0.05)
+                return 42
+            }
         }
+        try? await Task.sleep(nanoseconds: 8_000_000)
         async let r2: Int? = scheduler.schedule(dedupeKey: "same-thumb", priority: .selectedOrVisibleThumb, lane: .light) {
             return 99
         }
         async let r3: Int? = scheduler.schedule(dedupeKey: "same-thumb", priority: .selectedOrVisibleThumb, lane: .light) {
             return 100
         }
-        let values = await [r1, r2, r3]
+        let values = await [t1.value, r2, r3]
         XCTAssertEqual(values, [42, 42, 42])
 
         let metrics = await scheduler.metricsSnapshot()

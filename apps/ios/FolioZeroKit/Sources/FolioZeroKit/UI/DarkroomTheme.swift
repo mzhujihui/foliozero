@@ -597,14 +597,7 @@ public enum FolioHaptics {
             let gen = UIImpactFeedbackGenerator(style: .light)
             gen.impactOccurred()
         case .shutter:
-            let rigid = UIImpactFeedbackGenerator(style: .rigid)
-            rigid.prepare()
-            rigid.impactOccurred(intensity: 0.8)
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 80_000_000)
-                let soft = UIImpactFeedbackGenerator(style: .soft)
-                soft.impactOccurred(intensity: 0.4)
-            }
+            FolioHapticsEngine.shared.triggerExportSuccess()
         case .none:
             break
         }
@@ -620,12 +613,11 @@ public enum FolioHaptics {
     }
 
     public static func notifySuccess() {
-        trigger(.shutter)
+        FolioHapticsEngine.shared.triggerExportSuccess()
     }
 
     public static func notifyError() {
-        let gen = UINotificationFeedbackGenerator()
-        gen.notificationOccurred(.error)
+        FolioHapticsEngine.shared.triggerError()
     }
 }
 

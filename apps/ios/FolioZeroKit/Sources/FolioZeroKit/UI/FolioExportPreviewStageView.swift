@@ -3,7 +3,7 @@ import SwiftUI
 
 // MARK: - Platform-Independent Export Preview Contracts (Unit-Testable on macOS & iOS)
 
-/// The 3 finished-export preview modes hosted inside the unified darkroom preview stage.
+/// The 4 finished-export preview modes hosted inside the unified darkroom preview stage.
 public enum FolioExportPreviewKind: String, Sendable, Equatable, Hashable {
     /// 5.8s 1080x1920 vertical reveal & book-flip MP4 with live loop playback & in-place audio/stamp toggles.
     case revealVideo
@@ -11,6 +11,8 @@ public enum FolioExportPreviewKind: String, Sendable, Equatable, Hashable {
     case wechatSpreadImages
     /// 300dpi A5 + 3mm bleed print-ready PDF powered by native PDFKit page-flip & two-up inspection.
     case printPDF
+    /// 4:5 (2048x2560) physical tabletop open-magazine editorial mockup PNG with pinch-to-zoom inspection.
+    case desktopMockup
 }
 
 /// Authoritative post-export routing contract distinguishing preview-stage artifacts from direct endpoints.
@@ -38,12 +40,14 @@ public enum FolioExportPreviewRouter {
             return .previewStage(.revealVideo)
         case .printPDF:
             return .previewStage(.printPDF)
+        case .desktopMockup:
+            return .previewStage(.desktopMockup)
         case .directShare(let deckShareMode):
             if publishMode == .xiaohongshuCarousel && deckShareMode == .spreadMerged {
                 return .previewStage(.wechatSpreadImages)
             }
             return .directSystemShare
-        case .saveToPhotos, .saveRevealVideoToPhotos, .saveSpreadImagesToPhotos:
+        case .saveToPhotos, .saveRevealVideoToPhotos, .saveSpreadImagesToPhotos, .saveDesktopMockupToPhotos:
             return .directSaveToPhotos
         }
     }
@@ -391,6 +395,15 @@ extension SurfaceStore {
             return true
         case .printPDF:
             return false
+        case .desktopMockup:
+            guard let url = fileURLs.first else { return false }
+            _ = recordDesktopMockupCommitSettled(
+                binding: binding,
+                fileURL: url,
+                requestID: requestID,
+                succeeded: true
+            )
+            return true
         }
     }
 }
@@ -449,6 +462,10 @@ public struct FolioExportPreviewPayload: Identifiable, Equatable, Sendable {
     public let pdfPageCount: Int
     public let pdfCrossSpreadStartPages: [Int]
 
+    // Desktop Mockup specs
+    public let mockupDeskSurfaceName: String?
+    public let mockupPresentationName: String?
+
     public init(
         id: UUID = UUID(),
         kind: FolioExportPreviewKind,
@@ -464,7 +481,9 @@ public struct FolioExportPreviewPayload: Identifiable, Equatable, Sendable {
         includeMicroStamp: Bool = true,
         includePaperAudio: Bool = true,
         pdfPageCount: Int = 1,
-        pdfCrossSpreadStartPages: [Int] = []
+        pdfCrossSpreadStartPages: [Int] = [],
+        mockupDeskSurfaceName: String? = nil,
+        mockupPresentationName: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -481,6 +500,8 @@ public struct FolioExportPreviewPayload: Identifiable, Equatable, Sendable {
         self.includePaperAudio = includePaperAudio
         self.pdfPageCount = pdfPageCount
         self.pdfCrossSpreadStartPages = pdfCrossSpreadStartPages
+        self.mockupDeskSurfaceName = mockupDeskSurfaceName
+        self.mockupPresentationName = mockupPresentationName
     }
 
     public static func revealVideo(
@@ -538,6 +559,25 @@ public struct FolioExportPreviewPayload: Identifiable, Equatable, Sendable {
         )
     }
 
+    public static func desktopMockup(
+        result: FolioEditorialMockupRenderer.ExportResult,
+        binding: ExportBindingKey,
+        snapshot: FolioSnapshot
+    ) -> FolioExportPreviewPayload {
+        FolioExportPreviewPayload(
+            kind: .desktopMockup,
+            projectId: snapshot.tripId,
+            projectRevision: snapshot.projectRevision,
+            publishMode: snapshot.publishMode,
+            binding: binding,
+            fileURLs: [result.fileURL],
+            pixelWidth: result.width,
+            pixelHeight: result.height,
+            mockupDeskSurfaceName: result.deskSurface.displayName,
+            mockupPresentationName: result.presentation.displayName
+        )
+    }
+
     public func headerSpecText(currentIndex: Int = 0) -> String {
         switch kind {
         case .revealVideo:
@@ -548,6 +588,8 @@ public struct FolioExportPreviewPayload: Identifiable, Equatable, Sendable {
             return "微信跨页整图 · \(clamped + 1)/\(total) 张"
         case .printPDF:
             return "A5 印刷 PDF · 共 \(max(1, pdfPageCount)) 页"
+        case .desktopMockup:
+            return "桌面实体刊样机图 · 4:5"
         }
     }
 }
@@ -1516,6 +1558,8 @@ public struct FolioExportPreviewStageView: View {
             return "微信跨页整图 · \(idx + 1)/\(total) 张"
         case .printPDF:
             return "A5 印刷 PDF · 共 \(max(1, activePDFTotalPages)) 页"
+        case .desktopMockup:
+            return "桌面实体刊样机图 · 4:5"
         }
     }
 
@@ -1532,6 +1576,9 @@ public struct FolioExportPreviewStageView: View {
         case .printPDF:
             let pageNum = min(max(1, activePDFPageIndex + 1), max(1, activePDFTotalPages))
             return "第 \(pageNum)/\(max(1, activePDFTotalPages)) 页 · 300dpi · 3mm 出血"
+        case .desktopMockup:
+            let surface = initialPayload.mockupDeskSurfaceName ?? "桌面实拍"
+            return "\(initialPayload.pixelWidth)×\(initialPayload.pixelHeight) · \(surface)"
         }
     }
 
@@ -1539,7 +1586,7 @@ public struct FolioExportPreviewStageView: View {
         switch initialPayload.kind {
         case .revealVideo:
             return activeVideoBinding
-        case .wechatSpreadImages, .printPDF:
+        case .wechatSpreadImages, .printPDF, .desktopMockup:
             return initialPayload.binding
         }
     }
@@ -1556,6 +1603,11 @@ public struct FolioExportPreviewStageView: View {
             )
         case .wechatSpreadImages:
             decision = store.spreadImagesSaveDecision(
+                for: initialPayload.binding,
+                saveRequestID: pendingSaveRequestID
+            )
+        case .desktopMockup:
+            decision = store.desktopMockupSaveDecision(
                 for: initialPayload.binding,
                 saveRequestID: pendingSaveRequestID
             )
@@ -1778,7 +1830,7 @@ public struct FolioExportPreviewStageView: View {
         switch initialPayload.kind {
         case .revealVideo:
             revealVideoStage(availableSize: availableSize)
-        case .wechatSpreadImages:
+        case .wechatSpreadImages, .desktopMockup:
             wechatSpreadStage(availableSize: availableSize)
         case .printPDF:
             printPDFStage
@@ -1993,7 +2045,7 @@ public struct FolioExportPreviewStageView: View {
                 .frame(maxWidth: .infinity)
             )
 
-        case .wechatSpreadImages:
+        case .wechatSpreadImages, .desktopMockup:
             let total = initialPayload.fileURLs.count
             guard total > 1 else { return nil }
             return AnyView(
@@ -2126,7 +2178,7 @@ public struct FolioExportPreviewStageView: View {
     private var bottomActionDock: some View {
         HStack(spacing: 10) {
             switch initialPayload.kind {
-            case .revealVideo, .wechatSpreadImages:
+            case .revealVideo, .wechatSpreadImages, .desktopMockup:
                 photosSaveDockButton
                 primaryCopperShareButton(title: "分享到微信 / 小红书", iconName: "square.and.arrow.up") {
                     presentNativeShareSheet()
@@ -2451,9 +2503,94 @@ public struct FolioExportPreviewStageView: View {
             saveActiveRevealVideoToPhotos()
         case .wechatSpreadImages:
             saveSpreadImagesToPhotos()
+        case .desktopMockup:
+            saveDesktopMockupToPhotos()
         case .printPDF:
             break
         }
+    }
+
+    private func saveDesktopMockupToPhotos() {
+        let binding = initialPayload.binding
+        guard let mockupURL = initialPayload.fileURLs.first,
+              FileManager.default.fileExists(atPath: mockupURL.path)
+        else {
+            showPreviewToast("样机图文件已失效，请关闭后重试")
+            return
+        }
+        let requestID = pendingSaveRequestID ?? UUID()
+        pendingSaveRequestID = requestID
+        let decision = store.desktopMockupSaveDecision(for: binding, saveRequestID: requestID)
+        switch decision {
+        case .alreadySavedWithFiles, .alreadySavedRegenerateShareFilesOnly:
+            localSaveErrorMessage = nil
+            localSavePermissionDenied = false
+            return
+        case .alreadySubmittedPendingConfirmation:
+            localSaveErrorMessage = nil
+            showPreviewToast("实体刊样机图正在存入系统相册，请勿重复写入")
+            return
+        case .writeToPhotos:
+            break
+        }
+
+        isSavingPhotosLocally = true
+        localSaveErrorMessage = nil
+        localSavePermissionDenied = false
+
+        BatchPhotoKitSaver.save(
+            fileURLs: [mockupURL],
+            onDenied: {
+                isSavingPhotosLocally = false
+                localSavePermissionDenied = true
+                localSaveErrorMessage = "未开启相册写入权限，可直接分享或去设置开启。"
+                FolioHaptics.notifyError()
+            },
+            onRestricted: { msg in
+                isSavingPhotosLocally = false
+                localSavePermissionDenied = false
+                localSaveErrorMessage = msg
+                FolioHaptics.notifyError()
+            },
+            onCommitSubmitted: {
+                store.recordDesktopMockupCommitStarted(
+                    binding: binding,
+                    fileURL: mockupURL,
+                    requestID: requestID
+                )
+            },
+            onRealPhotoKitOutcome: { outcome in
+                switch outcome {
+                case .success:
+                    store.recordDesktopMockupCommitSettled(
+                        binding: binding,
+                        fileURL: mockupURL,
+                        requestID: requestID,
+                        succeeded: true
+                    )
+                case .failure:
+                    store.recordDesktopMockupCommitSettled(
+                        binding: binding,
+                        fileURL: mockupURL,
+                        requestID: requestID,
+                        succeeded: false
+                    )
+                }
+            },
+            onComplete: { res in
+                isSavingPhotosLocally = false
+                switch res {
+                case .success:
+                    localSaveErrorMessage = nil
+                    localSavePermissionDenied = false
+                    FolioHapticsEngine.shared.triggerExportSuccess()
+                    showPreviewToast("已存实体刊样机图到相册")
+                case .failure(let err):
+                    localSaveErrorMessage = err.localizedDescription
+                    FolioHaptics.notifyError()
+                }
+            }
+        )
     }
 
     private func saveActiveRevealVideoToPhotos() {
@@ -2639,7 +2776,7 @@ public struct FolioExportPreviewStageView: View {
             guard verifyLoadedRevealVideoMatchesToggles() else { return }
             urls = [activeVideoURL]
             shareBinding = activeVideoBinding
-        case .wechatSpreadImages, .printPDF:
+        case .wechatSpreadImages, .printPDF, .desktopMockup:
             urls = initialPayload.fileURLs
             shareBinding = initialPayload.binding
         }

@@ -432,7 +432,7 @@ public struct DeckSeamlessFlipPreviewView: View {
                             isPanoramicMode = false
                         }
                         if changed && shouldHaptic && !isScrubbingTrack {
-                            FolioHaptics.trigger(.detent)
+                            FolioHapticsEngine.shared.triggerPageFlip()
                         }
                         if changed && !isScrubbingTrack {
                             scheduleHUDAutoFade()
