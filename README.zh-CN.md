@@ -1,189 +1,150 @@
 # 零印 · FolioZero
 
-**把手机里的日常照片，离线付印成属于自己的独立摄影刊 —— 原图 0 字节离开手机。**
+**把手机里的日常随手拍，离线付印成属于自己的独立摄影刊 —— 原图 0 字节离开手机。**
 
-[![FolioZero CI](https://github.com/mzhujihui/foliozero/actions/workflows/ci.yml/badge.svg)](https://github.com/mzhujihui/foliozero/actions/workflows/ci.yml)
-[![iOS 17+](https://img.shields.io/badge/iOS-17%2B-0B0B0D?style=flat&logo=apple&logoColor=white)](./apps/ios/README.md)
-[![Swift 6](https://img.shields.io/badge/Swift-6-F05138?style=flat&logo=swift&logoColor=white)](./apps/ios/FolioZeroKit/Package.swift)
-[![Zero Pixels Leave Device](https://img.shields.io/badge/Privacy-原图_0_字节不出手机-2E7D32?style=flat)](./docs/PRIVACY.zh-CN.md)
-[![License: MIT](https://img.shields.io/badge/License-MIT-6E7681?style=flat)](./LICENSE)
+[![CI](https://github.com/mzhujihui/foliozero/actions/workflows/ci.yml/badge.svg)](https://github.com/mzhujihui/foliozero/actions/workflows/ci.yml)
+[![iOS 17+ · Swift 6](https://img.shields.io/badge/iOS_17%2B-Swift_6-1A1918?style=flat)](./apps/ios/README.md)
+[![原图 0 字节离机](https://img.shields.io/badge/原图离机-0_字节-8A4E1A?style=flat)](./docs/PRIVACY.zh-CN.md)
+[![License: MIT](https://img.shields.io/badge/License-MIT-665F58?style=flat)](./LICENSE)
 
-**[English](./README.md)** · **[隐私说明](./docs/PRIVACY.zh-CN.md)** · **[在线协议透视台（Live Inspector）](https://mzhujihui.github.io/foliozero/)** · **[iOS 端架构文档](./apps/ios/README.md)** · **[ADR 架构决策](./docs/ADR-001-protocol-and-privacy.md)**
+**[English](./README.md)** · **[隐私说明](./docs/PRIVACY.zh-CN.md)** · **[在线协议透视台](https://mzhujihui.github.io/foliozero/)** · **[v1.0.0 发布说明](./docs/launch/v1.0.0-release-notes.md)** · **[App Store 上架物料](./docs/launch/appstore-metadata-zh-en.md)**
 
 <p align="center">
-  <img src="./docs/media/hero-showcase.jpg" alt="零印 FolioZero — 三大自有出版刊格与末页 No.001 0 字节离机版权页" width="100%" />
+  <img src="./docs/launch/github-hero-banner.png" alt="零印 FolioZero — 2.5D 主体穿字封面、四套自有出版刊格与藏书票末页" width="100%" />
 </p>
 
 ---
 
-## 属于私人的离线摄影刊
+## 产品哲学
 
-零印是一间装在 iPhone 里的私人暗房与独立出版台。不需要交出整本相册的读取权限，更不需要把私密原照上传到任何云端服务器 —— 挑出几张日常随手拍，本机按真实拍摄时段与场景自动分章成册，以自研 33³ Display P3 电影 3D LUT 显影调色，既能一键发朋友圈与小红书，也能直接输出 **4 秒暗房翻书短片** 与 **300dpi A5 带出血印刷 PDF**。
+大多数拼图与画册工具会先索要你的完整相册权限、把私人原照上传到云端服务器，再吐出一堆同质化的贴纸模板。
 
-### 三套零印自有出版刊格
-
-每套刊格都拥有独立的纸面纹理、中英排印秩序与暗房光学链路（AgX 高光柔滚、微妙红晕 Halation、黑柔滤镜 Pro-Mist 与仅采信真实拍摄时间的琥珀石英日期背印）：
-
-- **素棉日刊 (`Warm Cotton`)** — 暖棉纸压纹、美术馆呼吸留白、清透日间清负影调（`FZ-01`）
-- **暗房黑刊 (`Darkroom Noir`)** — 深炭雾面相纸、显影铜编目字标、真实 EXIF 石英发光日期
-- **银盐宽幅 (`Silver Scope`)** — `2.35:1` 齐边宽银幕帧序、电影字幕节奏、银盐 2383 影调
-
-<p align="center">
-  <img src="./docs/media/three-editions.jpg" alt="零印三大自有出版刊格：素棉日刊、暗房黑刊、银盐宽幅实拍对比" width="100%" />
-</p>
+**零印走完全相反的路。** 你的 iPhone 已经拥有 Apple Silicon、Vision、Core Image、Core Text 与 Metal。只需选出 **3 张以上日常照片**，零印就能在**纯离线端侧**完成分章编排、33³ 胶片显影、2.5D 主体穿字封面、翻书短片编码与 300dpi A5 印刷 PDF 拼版 —— 即使开启飞行模式也全链路可用，免注册零账号、零追踪、原图 0 字节离机。
 
 ---
 
-### 双终点破圈出片与连续刊号版权页
+## 四套自有出版刊格与统一暗房色准
 
-同一期刊物，在导出台直接打通「社交传播终点」与「实体印刷终点」，全程端侧离线完成：
+每套刊格都配有独立的纸面压纹、中英排印秩序与手工精调的 **33³ Display-P3 `.cube` 3D LUT**，叠加 AgX 高光柔滚、微妙红晕（Halation）、黑柔滤镜（Pro-Mist）与仅采信真实 EXIF 拍摄时间的琥珀石英日期背印：
 
-- **微信跨页整图**：自动将相邻跨页合成为 `2400×1600` 完整书脊对开大图，发给好友或朋友圈绝不出现裁成两半的尴尬半页。
-- **小红书无缝拆页**：逐页输出 `1200×1600` Display P3 高清成片并严守跨页 `0px` 接缝，一键顺序存入系统相册。
-- **4 秒暗房显影翻书短片（MP4）**：纯端侧离线合成 `1080×1920`（9:16 竖屏、30fps、H.264）高定短片 —— 深暗房刊号浮现 → 封面显影 → 实感翻开画册扫阅跨页 → 定格于末页版权页与显影铜印章，直发视频号/朋友圈/小红书。
-- **A5 带出血印刷级 PDF**：端侧离线生成标准印前 PDF —— `MediaBox` `154×216mm`（四边各含 `3mm` 满出血），`TrimBox` 精确标注 `148×210mm` 成品裁切框，300dpi 嵌入封面、内页、跨页与版权页；跨页书脊 `3mm` 出血自动承接对页真实画面，装订零白缝。
-- **独立末页版权页（`No.00X`）**：每期自动递进连续刊号，忠实记录真实拍摄日期、收录帧数、纸面刊格与胶片影调，落印显影铜印章「**本刊原图 0 字节离机印制 · FolioZero**」。
+| 出版刊格 | 纸面气质与排版秩序 | 默认 33³ P3 胶片 |
+| :--- | :--- | :--- |
+| **素棉日刊 (`Warm Cotton`)** | 暖棉纸压纹、美术馆呼吸留白、温润日刊节奏 | `FZ-01` 清负 |
+| **日光画报 (`Daylight Press`)** | 白瓷画报纸、现代衬线大标、3 张起解锁多页刊 | `FZ-06` 日光 |
+| **暗房黑刊 (`Darkroom Noir`)** | 深炭雾面相纸、显影铜编目字标、真实 EXIF 石英日期 | `FZ-02` 暖肤 |
+| **银盐宽幅 (`Silver Scope`)** | `2.35:1` 齐边宽银幕与呼吸感 `16:9` 人像防切头构图 | `FZ-03` 银盐 |
 
-<p align="center">
-  <img src="./docs/media/multipage-spread.jpg" alt="2400x1600 书脊跨页整图、4 秒显影翻书短片关键帧、A5 3mm 出血印刷 PDF 与 No.001 版权页" width="100%" />
-</p>
+同时内置 `FZ-04 雾白`、`FZ-BW 黑白` 共 **6 款 33³ 胶片色准**，配合 **0%–100% 暗房游标尺** 实时微调显影浓度，在**九宫格、单张画报、多页刊、翻书短片与印刷 PDF** 全链路保持 100% 统一色准。
+
+- **2.5D 主体穿字封面**：端侧 Vision 人像/主体分割让发丝自然压在刊名大字前方，并由四重护栏（单字遮挡 `<= 36%`、零撞脸、低光晕门槛、PDF 896px 精细蒙版）守住下限，四端成片完全同步。
+- **活版印刷藏书票末页**：多页刊末页自动递进连续活版刊号（`No.001`, `No.002`…），支持直点编辑仅留本机的私人献词与摄影署名（严格零外发隔离），并落印原生矢量暗房藏书票铜印，零软件硬广。
 
 ---
 
-### 双面暗房 iOS 原生体验
+## 一期刊物，四终点一致离线出片
 
-围绕 **日间暖棉纸（`#F3F0E9`）** 与 **夜间深暗房（`#0B0B0C`）** 打造克制顺手的单手创作流：
+同一份作品经由确定性 `FolioOutputIdentity` 校验，在导出台直接打通社交传播与实体印刷四条纯离线终点：
 
-- **真分章与诚实元数据**：一次选入 5–50+ 张照片，离线按时段与场景均衡分段编排 3–9 页画刊；标题与 EXIF 焦段/光圈/日期 100% 源自真实拍摄信息，绝不杜撰地名与时间。
-- **印样总览与钉选主角照**：轻点页码或双指捏合拉出印样总览，跨页自动合并为整行联页卡；一键钉选 **主角封面** 或 **尾页** 并支持单步撤销，随时进入零缝隙横滑试翻。
-- **暗房铜框构图与本机常用胶片**：舞台轻点照片亮起显影铜框，单指拖动焦点或一键「保全图」无裁切展示；可将顺手的内置胶片与精确浓度（0%–100%）记为本机常用，下次新刊一键复用。
+1. **5.8 秒硫酸纸翻书开箱短片（`.mp4`）**：Metal GPU 零拷贝硬件合成（约 **1.5 秒**成片，`1080×1920` 竖屏、30fps、H.264、174 帧），内置离线合成真实纸声 ASMR 音轨（`-18 LUFS`）与显影铜微戳，在暗房实播舞台即切即听。
+2. **微信跨页整图**：自动拼合相邻跨页为 `2400×1600` 带书脊微影的对开大图，发朋友圈与聊天不割裂。
+3. **小红书无缝拆页**：按顺序输出 `1200×1600` Display-P3 高清单页，严守跨页 `0px` 接缝一键存入相册。
+4. **A5 300dpi 带出血印刷级 PDF**：纯端侧生成标准印前 PDF（`148×210mm` 成品 `TrimBox`、`154×216mm` `MediaBox` 四边含 `3mm` 满出血，`1819×2551px/页`），自动执行单双页跨页拼版与书脊跨页承接出血，装订零白缝。
 
 <p align="center">
-  <img src="./docs/media/app-screens-4up.jpg" alt="零印双面暗房 iOS 四大核心屏：暖棉书架、印样总览与浅/暗双色 4 终点出版面板" width="100%" />
+  <img src="./docs/media/multipage-spread.jpg" alt="2400x1600 微信跨页整图、暗房翻书短片与 A5 300dpi 带出血印刷 PDF" width="100%" />
 </p>
 
 <details>
-<summary>展开查看 15 秒真机比例交互演示（GIF）</summary>
+<summary>展开查看双面暗房 iOS 实拍屏与 App Store 6.9&quot; 画报套图入口</summary>
 <p align="center">
-  <img src="./docs/media/demo-walkthrough.gif" alt="零印 15 秒 iPhone 交互演示" width="300" />
+  <img src="./docs/media/app-screens-4up.jpg" alt="零印双面暗房 iOS 原生界面：暖棉纸书架、印样总览与日夜双色导出面板" width="100%" />
+</p>
+<p>
+  完整 6.9&quot;（<code>1320×2868</code>）App Store 旗舰画报宣传图见 <a href="./docs/launch/appstore-screenshots/zh/">简体中文套图</a> 与 <a href="./docs/launch/appstore-screenshots/en/">英文套图</a>，均由 <a href="./tools/launch_assets/README.md"><code>tools/launch_assets/</code></a> 一键复现生成。
 </p>
 </details>
 
 ---
 
-### 原图 0 字节离开手机 · 零相册权限起手
+## 端侧离线引擎与零离机隐私防火墙架构
 
-- **默认零相册读取权限**：直接通过苹果系统级 `PhotosPicker` 选片起手，不索取全相册访问权；可选的「自动发现待付印胶卷」仅在前台本机扫描。
-- **0 字节原图离机**：所有排版、3D LUT 冲洗、4 秒 MP4 编码与 300dpi A5 PDF 拼版 100% 离线运行于本机；即使主动开启云端 AI 自由编排（`AG-UI 1.0`），也必须人工逐项核对确认，且仅外发约 3.4 KB 脱敏语义摘要（不透明 `asset://` 句柄、画幅比、主色卡与留白信号），原图像素、Base64、人脸坐标、原始 GPS 与 PII 被端云双层防火墙直接拦死。
-- 完整承诺见 **[`docs/PRIVACY.zh-CN.md`](./docs/PRIVACY.zh-CN.md)**（[English](./docs/PRIVACY.md)）。
+```mermaid
+flowchart TD
+    A["iPhone 照片（默认免权限 PhotosPicker）"] --> B["文件级流式导入（并发 <= 2 · 私有沙盒）"]
+    B --> C["端侧 Vision 与 Core Image（人脸/构图/色调/真实 EXIF）"]
+    C --> D["4 套出版刊格 × 6 款 33³ Display-P3 胶片 LUT（AgX · Halation · Pro-Mist）"]
+    D --> E["确定性 R1–R4 物理约束求解器（人脸防裁 · SAT 避让 · CoreText · OKLCH）"]
+    E --> F1["5.8 秒 Metal GPU 翻书短片（1080×1920 · 纸声 ASMR）"]
+    E --> F2["2400×1600 微信跨页整图"]
+    E --> F3["1200×1600 小红书 0px 无缝拆页"]
+    E --> F4["A5 300dpi +3mm 满出血印刷 PDF"]
 
-> **TestFlight 公测预告 · 即将开放**
-> 零印 Release 归档包与过审隐私清单均已就绪，待苹果公测审核通过后将第一时间在此挂出公开邀请链接。在此之前，可直接用 Xcode 零 API Key 编译运行全套离线暗房能力。
-
----
-
-## 工程底座与可验证架构
-
-在克制的纸面体验背后，零印以开放协议与确定性门禁守住排版下限与隐私红线：
-
-- **0.5 秒首帧端侧渲染与内存护栏**：文件级流式导入（并发上限 `<= 2`）、0.5 秒首帧显影、逐帧 `autoreleasepool` 回收机制保护 1080p MP4 与 300dpi A5 PDF 导出零 OOM。
-- **R1–R4 确定性物理排版约束求解器**：
-  - **R1（画面与人脸安全框）**：保护检测出的人脸与宠物脸不被槽位裁切，并对低清压缩图自动限幅防模糊放大。
-  - **R2（SAT 分离轴碰撞退避）**：保证标题、旁注与贴片绝不压脸、绝不遮挡主体。
-  - **R3（CoreText 真字形测量）**：横排/竖排中英文真实字形测量，杜绝截断、重叠与乱码回退。
-  - **R4（OKLCH / WCAG 对比度求解）**：在深炭暗房与暖棉纸上动态守住高对比可读性，拒绝在照片上糊廉价圆角胶囊贴片。
-- **开放图形原语协议（`AG-UI 1.0` × `A2UI v1.0`）**：`foliozero.artboard/1.0` 与 `foliozero.artboard-deck/1.0` 由 5 份 JSON Schema 严格定义，并由三端注册表对称差集门禁确保 `spec/` ↔ TypeScript `apps/server/` ↔ Swift `CatalogRegistry.swift` 零漂移。
-- **18 道混沌与隐私门禁**：覆盖 Base64 夹带、原始 GPS 泄露、PII/OCR 泄露、宿主外壳劫持、事件跳号与锁图覆盖等异常用例，全部确定性拦截。
-- **225 项自动化测试全绿**：**189** 项 SwiftPM 原生单元测试（`FolioZeroKit` 0 警告，含 4 秒 MP4 真实视频轨道/尺寸/时长校验与 A5 PDF 页数/`MediaBox`/`TrimBox` 印前校验）+ **36** 项 Node/TypeScript 契约与服务测试（`checks` 12 + `inspector` 7 + `server` 17）。
-- **零后端 Web 协议透视台**：直接在浏览器中体验 R1–R4 物理避让透视实验室与 AG-UI/A2UI 实时回放 👉 **[mzhujihui.github.io/foliozero](https://mzhujihui.github.io/foliozero/)**。
-
-```text
-iOS 设备端（Local-First · iOS 17+ · 默认 0 相册权限）
-├── PhotosPicker / 可选前台本地胶卷推荐（文件级流式导入，并发上限 <= 2，内存压力自动驱逐）
-├── 端侧 Vision & CoreImage 分析管线（1,303 类场景简报、美学清晰度、人脸/宠物安全框、真实 EXIF）
-├── 33³ Display P3 电影 3D LUT 与暗房光学管线（AgX、Halation、Pro-Mist、真实 EXIF 石英日期）
-├── R1–R4 物理约束求解器与原生渲染器（Display P3 1200×1600 单页与 2400×1600 跨页整图）
-├── 端侧双终点出片引擎（4.2s 1080×1920 H.264 MP4 + A5 154×216mm/148×210mm 300dpi 带出血 PDF）
-└── 可选 AG-UI 1.0 智能体接缝（PrivacyAuditSheet 人工确认 -> 仅外发 ~3.4 KB 语义摘要，0 字节原图）
-        │
-        ▼  SSE（AG-UI 1.0）+ CUSTOM（foliozero.a2ui.v1 / foliozero.artboard.v1）
-参考服务端（apps/server —— 可选 BYOK 大模型 / 默认零 Key FakeCurator / POST /mcp）
+    C -. "仅开源调试 / 自建模式可选接缝" .-> G["PrivacyFirewall + SHA-256 字节绑定授权"]
+    G -. "拦死原图 / Base64 / GPS / PII · 仅 ~3.4 KB 脱敏摘要" .-> H["可选参考服务端（apps/server · AG-UI 1.0 + /mcp）"]
 ```
 
----
+### 可验证的工程底座
 
-## 项目目录
-
-```text
-foliozero/
-├── spec/                  # 单一真相源：5 份 JSON Schema（AG-UI 1.0、A2UI v1.0、Artboard v1、隐私、调色）
-├── fixtures/
-│   ├── golden/            # Kyoto 15 帧初次编排与 10 帧 Patch-in-Place 原地重排黄金剧本
-│   └── chaos/             # 18 项隐私防火墙、A2UI 与 Artboard v1 混沌拦截反例
-├── assets/samples/        # 12 张洁净室 35mm 开源安全样片（含人像、夜景与连拍/糊片预筛样本）
-├── scripts/checks/        # 零依赖契约门禁、确定性调色引擎与 Spec↔Server↔Swift 三方注册表校验
-├── apps/
-│   ├── ios/               # 原生 SwiftUI：FolioZeroKit（189 项单测）+ FolioZeroApp（零印）
-│   ├── server/            # Hono SSE 服务端、BYOK & 零 Key 策展器、隐私防火墙与 /mcp（JSON-RPC 2.0）
-│   └── inspector/         # 零后端暗房展示页与 R1–R4 物理避让透视实验室（已部署 GitHub Pages）
-└── docs/
-    ├── media/             # 三刊格成片、双终点出片展板与双面暗房 iOS 实拍图
-    ├── PRIVACY.zh-CN.md   # 零像素隐私说明（中文）
-    ├── PRIVACY.md         # 零像素隐私说明（English）
-    ├── ADR-001-protocol-and-privacy.md
-    ├── ADR-002-local-first-and-patch-in-place.md
-    └── ADR-003-freeform-primitives-and-physical-solver.md
-```
+- **R1–R4 确定性物理排版求解器**：人脸/宠物头顶与下巴防裁安全框（R1）、SAT 分离轴避让防文字压脸（R2）、CoreText 中英真字形测高防截断（R3）、OKLCH / WCAG 动态对比度守门（R4）。
+- **零像素隐私边界**：Release 商店版 100% 纯离线（`NSPrivacyTracking = false`、`NSPrivacyCollectedDataTypes = []`，零远端配置入口）；开源协议调试态下由 `PrivacyFirewall` 与 SHA-256 字节绑定 `ConsentGrant` 确定性拦截 18 项隐私与协议混沌攻击用例。
+- **342 项自动化测试全绿**：**306** 项 `FolioZeroKit` 原生 SwiftPM 单测（0 警告，覆盖真实 `AVAsset` 短片轨道校验、`CGPDFDocument` `MediaBox`/`TrimBox` 出血校验、2.5D 蒙版护栏与零外发隔离）+ **36** 项 Node/TypeScript 测试（`checks` 12 + `inspector` 7 + `server` 17）+ **Spec ↔ Server ↔ Swift 三端注册表零漂移门禁**。
 
 ---
 
-## 快速运行与全链路校验
+## 0-Key 极速本地跑起
 
 ### 1. 运行原生 iOS App（零 API Key、零相册权限）
 
 ```bash
+git clone https://github.com/mzhujihui/foliozero.git
+cd foliozero
 open apps/ios/FolioZeroApp/FolioZeroApp.xcodeproj
-# 选择 iOS 17+ 模拟器（如 iPhone 17 Pro）按 Cmd+R 即可直接体验离线暗房冲洗、多页出刊与双终点导出。
+# 选择任意 iOS 17+ 模拟器，按 Cmd+R 直接运行。
 ```
 
-### 2. 运行全仓门禁与自动化测试（225 项全绿 + 18 项混沌门禁）
+### 2. 运行全仓门禁与自动化测试
 
 ```bash
 pnpm install
 pnpm run verify
-swift test --package-path apps/ios/FolioZeroKit
+rm -rf apps/ios/FolioZeroKit/.build && swift test --package-path apps/ios/FolioZeroKit
 ```
-
-- `pnpm run verify` 依次校验 `check:spec`（5 份 Schema、黄金剧本、18 项混沌拦截、三端注册表零漂移）、`check:inspector`、`test:checks`（12/12）、`test:inspector`（7/7）与 `test:server`（17/17）。
-- `swift test` 运行 **189/189** 项 `FolioZeroKit` 原生 SwiftPM 单元测试（0 编译警告）。
 
 ### 3. 打开零后端 Web 协议透视台
 
-直接访问在线版 **[https://mzhujihui.github.io/foliozero/](https://mzhujihui.github.io/foliozero/)**，或本地静态预览：
+直接访问 **[mzhujihui.github.io/foliozero](https://mzhujihui.github.io/foliozero/)**，或本地静态启动：
 
 ```bash
 python3 -m http.server 4173 --directory apps/inspector
-# 浏览器打开 http://127.0.0.1:4173
 ```
 
 ### 4. 启动可选参考服务端（默认零 Key 模式 + `/mcp`）
 
 ```bash
 pnpm run dev:server
-# 监听 http://127.0.0.1:8787（支持 AG-UI 1.0 SSE 与 POST /mcp JSON-RPC 2.0）
+# 默认监听 http://127.0.0.1:8787（零 Key FakeCurator 开箱即用，支持 BYOK）
 ```
 
 ---
 
-## 文档与架构决策（ADRs）
+## 目录一览
 
-- [隐私说明（中文）](./docs/PRIVACY.zh-CN.md) · [Privacy Policy (English)](./docs/PRIVACY.md)
-- [iOS 原生端与 FolioZeroKit 说明](./apps/ios/README.md)
-- [Web 协议透视台说明](./apps/inspector/README.md)
-- [ADR-001: AG-UI 1.0 × A2UI v1.0 协议对齐与零像素隐私边界](./docs/ADR-001-protocol-and-privacy.md)
-- [ADR-002: Local-First 持久化、Patch-in-Place 锁图保护、原子回滚与智能体接缝](./docs/ADR-002-local-first-and-patch-in-place.md)
-- [ADR-003: 无预设自由原语直出、零像素空间景深信号与端侧 R1–R4 物理约束求解](./docs/ADR-003-freeform-primitives-and-physical-solver.md)
+```text
+foliozero/
+├── apps/
+│   ├── ios/               # 原生 SwiftUI App（零印）+ FolioZeroKit（306 项单测，iOS 17+）
+│   ├── server/            # 可选 Hono AG-UI 1.0 SSE & MCP 参考服务端与隐私防火墙
+│   └── inspector/         # 零后端 R1–R4 物理避让透视实验室（GitHub Pages）
+├── spec/                  # 单一真相源：5 份 JSON Schema（AG-UI / A2UI / Artboard / 隐私 / 调色）
+├── fixtures/              # 京都黄金 JSONL 剧本与 18 项混沌/隐私拦截用例
+├── scripts/checks/        # 零依赖契约门禁与 Spec↔Server↔Swift 三端注册表校验
+├── tools/launch_assets/   # App Store 6.9"/6.5" 双语宣传图与 GitHub 头图可复现生成脚本
+└── docs/
+    ├── PRIVACY.zh-CN.md   # 零像素隐私说明（中/英）
+    ├── ADR-001..003       # 架构决策记录
+    └── launch/            # App Store 元数据、提审检查单、6.9" 商店宣传图与 v1.0.0 发布说明
+```
 
-## License
+## 开源协议
 
-[MIT](./LICENSE)
+本项目基于 **[MIT License](./LICENSE)** 开源。全仓按洁净室规范维护，零密钥、零私有签名配置、零第三方追踪 SDK。
