@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="zh-Hans" data-active-lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title data-title-zh="隐私政策 — 零印 FolioZero" data-title-en="Privacy Policy — FolioZero">隐私政策 — 零印 FolioZero</title>
+  <meta name="description" content="FolioZero (零印) Privacy Policy: Data Not Collected, NSPrivacyTracking = false, zero third-party SDKs, 0 bytes of raw pixels or personal dedications off-device." />
+  <meta name="theme-color" content="#F8F7F4" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0B0B0C" media="(prefers-color-scheme: dark)" />
+  <link rel="stylesheet" href="./style.css" />
+  <script>
+    (function(){
+      var p = new URLSearchParams(location.search);
+      var l = p.get("lang");
+      if (l !== "en" && l !== "zh") {
+        try { l = localStorage.getItem("foliozero_site_lang"); } catch(e) {}
+      }
+      if (l !== "en" && l !== "zh") {
+        l = (navigator.language || "zh").toLowerCase().indexOf("zh") === 0 ? "zh" : "en";
+      }
+      document.documentElement.setAttribute("data-active-lang", l);
+      document.documentElement.setAttribute("lang", l === "en" ? "en" : "zh-Hans");
+      var t = p.get("theme");
+      if (t !== "light" && t !== "dark") {
+        try { t = localStorage.getItem("foliozero_site_theme"); } catch(e) {}
+      }
+      if (t === "light" || t === "dark") {
+        document.documentElement.setAttribute("data-theme", t);
+      }
+    })();
+  </script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./index.html" aria-label="FolioZero Home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 18 18" fill="none">
+            <rect x="2" y="3" width="14" height="12" rx="2.2" stroke="currentColor" stroke-width="1.5"/>
+            <line x1="9.5" y1="3" x2="9.5" y2="15" stroke="currentColor" stroke-width="1.2" opacity="0.55"/>
+            <circle cx="5.8" cy="9" r="1.9" fill="#B87333"/>
+            <line x1="11.5" y1="7" x2="14" y2="7" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+            <line x1="11.5" y1="10" x2="13.4" y2="10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-zh">零印</span>
+          <span class="brand-en">FolioZero</span>
+        </span>
+      </a>
+
+      <nav class="site-nav" aria-label="Primary">
+        <a class="nav-link" href="./index.html">
+          <span data-lang="zh">展厅</span>
+          <span data-lang="en">Gallery</span>
+        </a>
+        <a class="nav-link" href="./privacy.html" aria-current="page">
+          <span data-lang="zh">隐私政策</span>
+          <span data-lang="en">Privacy</span>
+        </a>
+        <a class="nav-link" href="./support.html">
+          <span data-lang="zh">技术支持</span>
+          <span data-lang="en">Support</span>
+        </a>
+      </nav>
+
+      <div class="header-controls">
+        <button id="lang-toggle" class="ctrl-btn" type="button">EN</button>
+        <button id="theme-toggle" class="ctrl-btn" type="button" aria-label="Toggle color theme">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.3"/>
+            <path d="M8 2a6 6 0 0 1 0 12V2z" fill="currentColor"/>
+          </svg>
+          <span class="theme-label">PAPER</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="doc-hero">
+      <div class="container container--prose">
+        <p class="eyebrow">
+          <span data-lang="zh">COLOPHON &amp; PRIVACY POLICY · 版权与隐私宣言</span>
+          <span data-lang="en">COLOPHON &amp; PRIVACY POLICY</span>
+        </p>
+        <h1 class="doc-title">
+          <span data-lang="zh">零印（FolioZero）隐私政策</span>
+          <span data-lang="en">FolioZero Privacy Policy</span>
+        </h1>
+        <p class="doc-lead">
+          <span data-lang="zh">「零印（FolioZero）」是一款纯端侧、离线优先的独立摄影刊排版与胶片暗房应用。保护你的每一张照片与私人记忆，不是附带条款，而是本应用最底层的系统架构。</span>
+          <span data-lang="en">FolioZero is an offline-first, local-only photography zine and film darkroom app for iOS. Protecting your photos and personal memories is not a legal afterthought — it is our core engineering architecture.</span>
+        </p>
+        <div class="doc-meta-bar">
+          <span><span data-lang="zh">生效与更新日期：2026 年 12 月 31 日</span><span data-lang="en">Effective &amp; Last Updated: December 31, 2026</span></span>
+          <span><span data-lang="zh">适用版本：FolioZero iOS v1.0+</span><span data-lang="en">Applies to: FolioZero iOS v1.0+</span></span>
+          <span>MIT Open Source</span>
+        </div>
+
+        <!-- 10-Second App Store Review Snapshot -->
+        <div class="audit-summary" aria-label="App Store Privacy Summary">
+          <div class="audit-tile">
+            <div class="audit-tile-label">APP PRIVACY LABEL</div>
+            <div class="audit-tile-value">
+              <span data-lang="zh">不收集任何数据</span>
+              <span data-lang="en">Data Not Collected</span>
+            </div>
+            <div class="audit-tile-sub">
+              <span data-lang="zh"><span class="code-inline">NSPrivacyCollectedDataTypes = []</span></span>
+              <span data-lang="en"><span class="code-inline">NSPrivacyCollectedDataTypes = []</span></span>
+            </div>
+          </div>
+
+          <div class="audit-tile">
+            <div class="audit-tile-label">TRACKING &amp; ADS</div>
+            <div class="audit-tile-value">
+              <span data-lang="zh">零追踪 · 零广告</span>
+              <span data-lang="en">Zero Tracking</span>
+            </div>
+            <div class="audit-tile-sub">
+              <span data-lang="zh"><span class="code-inline">NSPrivacyTracking = false</span>，无第三方 SDK</span>
+              <span data-lang="en"><span class="code-inline">NSPrivacyTracking = false</span>, zero third-party SDKs</span>
+            </div>
+          </div>
+
+          <div class="audit-tile">
+            <div class="audit-tile-label">RAW PIXELS &amp; EXIF</div>
+            <div class="audit-tile-value">
+              <span data-lang="zh">0 字节离机</span>
+              <span data-lang="en">0 Bytes Off-Device</span>
+            </div>
+            <div class="audit-tile-sub">
+              <span data-lang="zh">原图、GPS、献词与署名仅留本机</span>
+              <span data-lang="en">Photos, GPS, dedications &amp; credits stay local</span>
+            </div>
+          </div>
+
+          <div class="audit-tile">
+            <div class="audit-tile-label">PHOTO PERMISSION</div>
+            <div class="audit-tile-value">
+              <span data-lang="zh">默认免全相册权限</span>
+              <span data-lang="en">Zero-Permission Start</span>
+            </div>
+            <div class="audit-tile-sub">
+              <span data-lang="zh">系统 <span class="code-inline">PhotosPicker</span> 按张授权</span>
+              <span data-lang="en">System <span class="code-inline">PhotosPicker</span> per-selection</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="doc-body">
+      <div class="container container--prose">
+        <!-- Section 1 -->
+        <section class="doc-section" id="zero-bytes">
+          <h2>
+            <span class="doc-num">01</span>
+            <span data-lang="zh">原图与私人文字 0 字节离开你的设备</span>
+            <span data-lang="en">Zero Raw Pixels or Personal Text Leave Your Device</span>
+          </h2>
+          <p>
+            <span data-lang="zh">零印的全部核心功能 —— 包括照片解析、人脸与主体保护、2.5D 景深主体分割、33³ Display-P3 胶片 3D LUT 调色、多页画刊排版、Metal GPU 5.8 秒翻书短片合成以及 300dpi A5 印刷 PDF 生成 —— 均 100% 在你的 iPhone 本机通过苹果原生系统框架（Vision、Core Image、Metal、Core Graphics、Core Text）离线完成。</span>
+            <span data-lang="en">Every core capability of FolioZero — photo analysis, face and pet framing protection, 2.5D Vision subject segmentation, 33³ Display-P3 film 3D LUT grading, multi-page editorial layout, Metal GPU 5.8s reveal reel encoding, and 300dpi A5 bleed PDF synthesis — executes 100% locally on your iPhone using Apple native frameworks (Vision, Core Image, Metal, Core Graphics, and Core Text).</span>
+          </p>
+          <ul>
+            <li>
+              <span data-lang="zh"><strong>原图与缩略图绝不上传：</strong>原始照片像素、缩略图、原始文件名、本机文件路径与 EXIF 地理定位（GPS）永远不会发送到开发者或任何第三方服务器。</span>
+              <span data-lang="en"><strong>Zero image or EXIF uploads:</strong> Original pixels, thumbnails, filenames, local file paths, and EXIF GPS coordinates are never transmitted to our servers or any third-party cloud.</span>
+            </li>
+            <li>
+              <span data-lang="zh"><strong>末页私人献词与摄影署名仅存本机：</strong>你在多页刊末页（活版藏书票版权页）填写的私人献词、拍摄地点简注与摄影署名仅保存在本机应用私有沙盒与本地偏好中，零外发。</span>
+              <span data-lang="en"><strong>Private colophon dedications stay local:</strong> Optional dedications, issue notes, and author credits entered on the Ex Libris colophon page remain strictly inside your device's local sandbox and preferences.</span>
+            </li>
+            <li>
+              <span data-lang="zh"><strong>无需账号、可全程飞行模式使用：</strong>打开即用，不要求注册登录，也不依赖任何网络连接。</span>
+              <span data-lang="en"><strong>No account, Airplane Mode ready:</strong> No sign-up, login, or network connection is required at any stage.</span>
+            </li>
+          </ul>
+        </section>
+
+        <!-- Section 2 -->
+        <section class="doc-section" id="permissions">
+          <h2>
+            <span class="doc-num">02</span>
+            <span data-lang="zh">相册权限的最小化与明确触发时机</span>
+            <span data-lang="en">Minimal Photo Library Permissions &amp; Trigger Boundaries</span>
+          </h2>
+          <p>
+            <span data-lang="zh">零印严格遵循最小权限原则，将选片、本地推荐与成片保存拆分为彼此独立的三层权限边界：</span>
+            <span data-lang="en">FolioZero separates manual picking, optional local roll recommendations, and saving finished exports into three independent permission boundaries:</span>
+          </p>
+
+          <div class="table-wrap">
+            <table class="spec-table spec-table--perm">
+              <colgroup>
+                <col class="col-key" />
+                <col class="col-val" />
+                <col class="col-desc" />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th><span data-lang="zh">使用场景</span><span data-lang="en">Scenario</span></th>
+                  <th><span data-lang="zh">系统权限 / 接口</span><span data-lang="en">System API / Permission</span></th>
+                  <th><span data-lang="zh">触发时机与数据边界</span><span data-lang="en">When Requested &amp; Scope</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><span data-lang="zh">手动挑选照片成刊（默认）</span><span data-lang="en">Manual Photo Picking (Default)</span></td>
+                  <td><span class="code-inline">PhotosPicker</span><br /><span data-lang="zh">无需相册权限</span><span data-lang="en">Zero library permission</span></td>
+                  <td><span data-lang="zh">默认入口。系统仅向零印传递你当次主动勾选的照片，应用无法浏览或读取相册内其他任何内容。</span><span data-lang="en">Default workflow. iOS provides only the specific photos you tap; FolioZero cannot browse or inspect the rest of your library.</span></td>
+                </tr>
+                <tr>
+                  <td><span data-lang="zh">「待付印胶卷」本机分组推荐（可选）</span><span data-lang="en">Optional "Recent Rolls" Suggestions</span></td>
+                  <td><span class="code-inline">NSPhotoLibrary<wbr />UsageDescription</span></td>
+                  <td><span data-lang="zh">默认关闭。仅当你主动点击书架推荐卡片并明确授权后，才在前台本机按拍摄时间整理近期胶卷供快速选片；不联网、不后台扫描，随时可在 App 内或 iOS「设置」撤回。</span><span data-lang="en">Opt-in only. Requested solely if you tap the optional shelf recommendation card to group recent shoots locally in the foreground. Revocable anytime in iOS Settings; declining leaves all core features 100% usable.</span></td>
+                </tr>
+                <tr>
+                  <td><span data-lang="zh">保存成片或短片到系统相册</span><span data-lang="en">Saving Artwork or Reels to Photos</span></td>
+                  <td><span class="code-inline">NSPhotoLibrary<wbr />AddUsage<wbr />Description</span></td>
+                  <td><span data-lang="zh">仅当你点击「存到相册」时请求「仅添加照片」写入权限。零印绝不修改、覆盖或删除你相册中的任何原始照片。</span><span data-lang="en">Requested solely when you tap Save to Photos (add-only access). FolioZero never edits, overwrites, or deletes your original photos.</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Section 3 -->
+        <section class="doc-section" id="privacy-manifest">
+          <h2>
+            <span class="doc-num">03</span>
+            <span data-lang="zh">隐私清单与必填原因 API 透明声明（PrivacyInfo.xcprivacy）</span>
+            <span data-lang="en">Apple Privacy Manifest &amp; Required Reason APIs</span>
+          </h2>
+          <p>
+            <span data-lang="zh">为满足苹果 App Store 隐私清单规范并保持完全透明，零印在应用包内声明了 <span class="code-inline">PrivacyInfo.xcprivacy</span>，所有字段均与真实源码逐一对应：</span>
+            <span data-lang="en">FolioZero ships an audited <span class="code-inline">PrivacyInfo.xcprivacy</span> manifest aligned directly with our open-source Swift codebase:</span>
+          </p>
+
+          <div class="table-wrap">
+            <table class="spec-table">
+              <colgroup>
+                <col class="col-key" />
+                <col class="col-val" />
+                <col class="col-desc" />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th><span data-lang="zh">清单字段 / API 类别</span><span data-lang="en">Manifest Key / API Category</span></th>
+                  <th><span data-lang="zh">声明值 / 原因码</span><span data-lang="en">Declared Value / Reason</span></th>
+                  <th><span data-lang="zh">真实本机用途说明</span><span data-lang="en">Actual On-Device Purpose</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><span class="code-inline">NSPrivacy<wbr />Tracking</span></td>
+                  <td><span class="code-inline">false</span></td>
+                  <td><span data-lang="zh">不进行任何跨 App 或跨网站追踪，不请求 IDFA / ATT，不含任何广告或第三方统计 SDK。</span><span data-lang="en">No cross-app or cross-site tracking, no IDFA/ATT prompts, and zero advertising or analytics SDKs.</span></td>
+                </tr>
+                <tr>
+                  <td><span class="code-inline">NSPrivacy<wbr />Collected<wbr />DataTypes</span></td>
+                  <td><span class="code-inline">[]</span><br /><span data-lang="zh">不收集任何数据</span><span data-lang="en">Data Not Collected</span></td>
+                  <td><span data-lang="zh">不收集、存储、出售或向任何第三方共享个人数据、位置、标识符或诊断遥测。</span><span data-lang="en">Zero personal data, location, identifiers, or telemetry are collected, stored off-device, sold, or shared.</span></td>
+                </tr>
+                <tr>
+                  <td><span class="code-inline">NSPrivacy<wbr />AccessedAPI<wbr />Category<wbr />FileTimestamp</span></td>
+                  <td><span class="code-inline">C617.1</span></td>
+                  <td><span data-lang="zh">读取应用自身私有沙盒内本地副本与导出临时文件的修改时间，用于缓存一致性校验及超时临时文件自动清理。</span><span data-lang="en">Reads modification timestamps of files inside FolioZero's own private sandbox container for output consistency checks and stale temporary file cleanup.</span></td>
+                </tr>
+                <tr>
+                  <td><span class="code-inline">NSPrivacy<wbr />AccessedAPI<wbr />Category<wbr />UserDefaults</span></td>
+                  <td><span class="code-inline">CA92.1</span></td>
+                  <td><span data-lang="zh">仅在本应用内部保存用户本机偏好（如常用胶片配方与末页藏书票默认署名），绝不用于设备指纹或跨 App 数据共享。</span><span data-lang="en">Reads and writes FolioZero's own local preferences (such as preferred film stock and default local colophon credit) strictly within the app—never for fingerprinting or cross-app sharing.</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Section 4 -->
+        <section class="doc-section" id="firewall">
+          <h2>
+            <span class="doc-num">04</span>
+            <span data-lang="zh">PrivacyFirewall 架构防护与 Release 纯离线边界</span>
+            <span data-lang="en">PrivacyFirewall &amp; Release Build Offline Isolation</span>
+          </h2>
+          <p>
+            <span data-lang="zh">App Store 正式发布版本（Release）在编译期即剥离了局域网调试配置与开发者测试菜单，默认作为 100% 离线应用运行，不主动发起任何外部网络请求。</span>
+            <span data-lang="en">The App Store Release build strips all local-network debug configurations and developer server panels at compile time, operating strictly as a 100% offline application with no outbound network calls.</span>
+          </p>
+          <p>
+            <span data-lang="zh">在 MIT 开源代码仓库中，面向开发者自托管研究的可选协议实验模块亦由硬编码的 <span class="code-inline">PrivacyFirewall</span> 强制守门：在任何序列化边界主动阻断原图二进制、Base64 编码图片、精确经纬度（GPS）、手机号/邮箱/身份证等 PII 与相册原始标识符外发。</span>
+            <span data-lang="en">In the open-source repository, the optional developer-only protocol research seam is enforced by a hard-coded <span class="code-inline">PrivacyFirewall</span> that actively blocks raw image binaries, Base64 payloads, GPS coordinates, PII patterns, and Photo Library identifiers from ever crossing a serialization boundary.</span>
+          </p>
+          <div class="callout">
+            <strong><span data-lang="zh">出口合规说明：</span><span data-lang="en">Export Compliance:</span></strong>
+            <span data-lang="zh">应用已声明 <span class="code-inline">ITSAppUsesNonExemptEncryption = false</span>，仅调用系统标准 <span class="code-inline">CryptoKit</span>（SHA-256）计算本地渲染缓存一致性指纹，不涉及任何非豁免加密数据传输。</span>
+            <span data-lang="en">FolioZero declares <span class="code-inline">ITSAppUsesNonExemptEncryption = false</span>, using standard Apple <span class="code-inline">CryptoKit</span> (SHA-256) strictly for local cache integrity hashing.</span>
+          </div>
+        </section>
+
+        <!-- Section 5 -->
+        <section class="doc-section" id="storage">
+          <h2>
+            <span class="doc-num">05</span>
+            <span data-lang="zh">本机沙盒存储与临时空间自动清理</span>
+            <span data-lang="en">Local Sandbox Storage &amp; Automatic Cleanup</span>
+          </h2>
+          <ul>
+            <li>
+              <span data-lang="zh"><strong>私有沙盒隔离：</strong>你的作品草稿、封面缓存与工作副本均保存在 iOS 应用私有沙盒目录中。删除单期作品或卸载应用时，对应本地数据会被系统彻底移除。</span>
+              <span data-lang="en"><strong>Private sandbox isolation:</strong> Zine drafts, cover caches, and working copies remain inside your iPhone's private app container and are permanently deleted when you delete an issue or uninstall the app.</span>
+            </li>
+            <li>
+              <span data-lang="zh"><strong>临时导出文件自动回收：</strong>导出暂存目录 <span class="code-inline">tmp/FolioZeroExports</span> 采用 6 小时 TTL 与 180 MB 容量上限（LRU）自动清理策略，并通过活跃租约保护正在预览或分享中的文件不被误删；导入暂存目录 <span class="code-inline">tmp/FolioZeroImportStaging</span> 会在未导入时自动清理超过 30 分钟的残留暂存文件。</span>
+              <span data-lang="en"><strong>Automatic temp cleanup:</strong> Export staging (<span class="code-inline">tmp/FolioZeroExports</span>) enforces a 6-hour TTL and 180 MB LRU budget with live-lease protection so active shares are never interrupted; import staging (<span class="code-inline">tmp/FolioZeroImportStaging</span>) automatically sweeps orphan files older than 30 minutes when idle.</span>
+            </li>
+          </ul>
+        </section>
+
+        <!-- Section 6 -->
+        <section class="doc-section" id="children-contact">
+          <h2>
+            <span class="doc-num">06</span>
+            <span data-lang="zh">儿童隐私、政策更新与联系渠道</span>
+            <span data-lang="en">Children's Privacy, Updates &amp; Contact</span>
+          </h2>
+          <p>
+            <span data-lang="zh">零印适用年龄分级为 4+，且不收集任何用户（包括儿童）的个人信息。如未来版本因新增功能需要调整本政策，我们会在本页面显著更新生效日期，并同步在开源代码仓库保留完整变更记录。</span>
+            <span data-lang="en">FolioZero is rated 4+ and does not collect personal information from anyone, including children. If future versions require updates to this policy, the revision date above will be updated alongside transparent git history in our public repository.</span>
+          </p>
+          <p>
+            <span data-lang="zh">如你对本隐私政策有任何疑问、合规核查请求或安全反馈，请通过公开仓库支持通道联系我们：</span>
+            <span data-lang="en">For privacy inquiries, App Store review clarifications, or security reports, please reach us via our public repository support channel:</span>
+          </p>
+          <ul>
+            <li>
+              <span data-lang="zh"><strong>开源技术支持与隐私反馈入口：</strong><a href="https://github.com/mzhujihui/foliozero/issues" target="_blank" rel="noopener noreferrer">https://github.com/mzhujihui/foliozero/issues</a></span>
+              <span data-lang="en"><strong>Public Support &amp; Privacy Channel:</strong> <a href="https://github.com/mzhujihui/foliozero/issues" target="_blank" rel="noopener noreferrer">https://github.com/mzhujihui/foliozero/issues</a></span>
+            </li>
+            <li>
+              <span data-lang="zh"><strong>专用支持邮箱规范（预留占位）：</strong>本项目遵循 MIT 开源洁净室规范，仓内不暴露维护者私人邮箱。若后续部署自定义正式域名，可在此处替换为专用通道地址（例如 <span class="code-inline">privacy@&lt;your-domain&gt;</span>）；当前请优先使用上方 GitHub Issues 或访问 <a href="./support.html">技术支持页</a>。</span>
+              <span data-lang="en"><strong>Dedicated Contact Email Placeholder:</strong> To keep this MIT repository free of personal private addresses, inquiries are routed through GitHub Issues above. If deployed under a custom domain, maintainers may publish a dedicated role address (e.g., <span class="code-inline">privacy@&lt;your-domain&gt;</span>) here or on the <a href="./support.html">Support page</a>.</span>
+            </li>
+          </ul>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-seal">
+        <span class="seal-stamp" aria-hidden="true">零印</span>
+        <div>
+          <p class="footer-title">
+            <span data-lang="zh">零印 FolioZero · 隐私政策与版权页</span>
+            <span data-lang="en">FolioZero · Privacy Policy &amp; Colophon</span>
+          </p>
+          <p class="footer-sub">© 2026 FolioZero Contributors · MIT License · Data Not Collected</p>
+        </div>
+      </div>
+
+      <div class="footer-links">
+        <a href="./index.html"><span data-lang="zh">展厅首页</span><span data-lang="en">Gallery</span></a>
+        <a href="./privacy.html"><span data-lang="zh">隐私政策</span><span data-lang="en">Privacy Policy</span></a>
+        <a href="./support.html"><span data-lang="zh">技术支持</span><span data-lang="en">Support</span></a>
+        <a href="https://github.com/mzhujihui/foliozero" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>

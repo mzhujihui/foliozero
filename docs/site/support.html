@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="zh-Hans" data-active-lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title data-title-zh="技术支持与 FAQ — 零印 FolioZero" data-title-en="Support &amp; FAQ — FolioZero">技术支持与 FAQ — 零印 FolioZero</title>
+  <meta name="description" content="FolioZero (零印) Support &amp; Frequently Asked Questions: Airplane Mode offline usage, PhotosPicker permissions, 2.5D depth covers, 5.8s flip reels, A5 300dpi print PDF tips, and GitHub Issues." />
+  <meta name="theme-color" content="#F8F7F4" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0B0B0C" media="(prefers-color-scheme: dark)" />
+  <link rel="stylesheet" href="./style.css" />
+  <script>
+    (function(){
+      var p = new URLSearchParams(location.search);
+      var l = p.get("lang");
+      if (l !== "en" && l !== "zh") {
+        try { l = localStorage.getItem("foliozero_site_lang"); } catch(e) {}
+      }
+      if (l !== "en" && l !== "zh") {
+        l = (navigator.language || "zh").toLowerCase().indexOf("zh") === 0 ? "zh" : "en";
+      }
+      document.documentElement.setAttribute("data-active-lang", l);
+      document.documentElement.setAttribute("lang", l === "en" ? "en" : "zh-Hans");
+      var t = p.get("theme");
+      if (t !== "light" && t !== "dark") {
+        try { t = localStorage.getItem("foliozero_site_theme"); } catch(e) {}
+      }
+      if (t === "light" || t === "dark") {
+        document.documentElement.setAttribute("data-theme", t);
+      }
+    })();
+  </script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./index.html" aria-label="FolioZero Home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 18 18" fill="none">
+            <rect x="2" y="3" width="14" height="12" rx="2.2" stroke="currentColor" stroke-width="1.5"/>
+            <line x1="9.5" y1="3" x2="9.5" y2="15" stroke="currentColor" stroke-width="1.2" opacity="0.55"/>
+            <circle cx="5.8" cy="9" r="1.9" fill="#B87333"/>
+            <line x1="11.5" y1="7" x2="14" y2="7" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+            <line x1="11.5" y1="10" x2="13.4" y2="10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-zh">零印</span>
+          <span class="brand-en">FolioZero</span>
+        </span>
+      </a>
+
+      <nav class="site-nav" aria-label="Primary">
+        <a class="nav-link" href="./index.html">
+          <span data-lang="zh">展厅</span>
+          <span data-lang="en">Gallery</span>
+        </a>
+        <a class="nav-link" href="./privacy.html">
+          <span data-lang="zh">隐私政策</span>
+          <span data-lang="en">Privacy</span>
+        </a>
+        <a class="nav-link" href="./support.html" aria-current="page">
+          <span data-lang="zh">技术支持</span>
+          <span data-lang="en">Support</span>
+        </a>
+      </nav>
+
+      <div class="header-controls">
+        <button id="lang-toggle" class="ctrl-btn" type="button">EN</button>
+        <button id="theme-toggle" class="ctrl-btn" type="button" aria-label="Toggle color theme">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.3"/>
+            <path d="M8 2a6 6 0 0 1 0 12V2z" fill="currentColor"/>
+          </svg>
+          <span class="theme-label">PAPER</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="doc-hero">
+      <div class="container container--prose">
+        <p class="eyebrow">
+          <span data-lang="zh">SUPPORT &amp; DARKROOM GUIDE · 技术支持与使用指南</span>
+          <span data-lang="en">SUPPORT &amp; DARKROOM GUIDE</span>
+        </p>
+        <h1 class="doc-title">
+          <span data-lang="zh">零印（FolioZero）技术支持</span>
+          <span data-lang="en">FolioZero Support &amp; FAQ</span>
+        </h1>
+        <p class="doc-lead">
+          <span data-lang="zh">关于纯离线工作流、权限边界、2.5D 主体穿字封面、5.8 秒翻书短片、A5 印刷 PDF 印厂下单以及空间自动清理的高频解答，均在此一目了然。</span>
+          <span data-lang="en">Clear answers on offline Airplane Mode usage, zero-permission photo picking, 2.5D depth covers, 5.8s Metal book-flip reels, A5 300dpi printing tips, and automatic disk cleanup.</span>
+        </p>
+
+        <div class="support-cards">
+          <article class="support-card">
+            <h3>
+              <span data-lang="zh">GitHub Issues 反馈通道</span>
+              <span data-lang="en">GitHub Issues Tracker</span>
+            </h3>
+            <p>
+              <span data-lang="zh">遇到异常、排版建议或印厂兼容问题，欢迎直接在开源仓库提交 Issue，维护者会公开跟进修复。</span>
+              <span data-lang="en">Report bugs, layout feedback, or printing questions directly on our public GitHub repository.</span>
+            </p>
+            <a class="btn btn--copper" href="https://github.com/mzhujihui/foliozero/issues/new" target="_blank" rel="noopener noreferrer">
+              <span data-lang="zh">提交问题反馈</span>
+              <span data-lang="en">Open an Issue</span>
+            </a>
+          </article>
+
+          <article class="support-card">
+            <h3>
+              <span data-lang="zh">系统要求与运行环境</span>
+              <span data-lang="en">System Requirements</span>
+            </h3>
+            <p>
+              <span data-lang="zh">支持 <strong>iOS 17.0 及以上</strong> iPhone 设备。全程本机运行，支持浅色「暖宣纸」与深色「暗房黑」双色外观。</span>
+              <span data-lang="en">Requires <strong>iOS 17.0 or later</strong> on iPhone. Runs 100% locally with native Paper Day and Darkroom Night appearances.</span>
+            </p>
+            <a class="btn btn--ghost" href="./privacy.html">
+              <span data-lang="zh">查看隐私政策</span>
+              <span data-lang="en">Privacy Policy</span>
+            </a>
+          </article>
+
+          <article class="support-card">
+            <h3>
+              <span data-lang="zh">支持邮箱规范</span>
+              <span data-lang="en">Email Channel Note</span>
+            </h3>
+            <p>
+              <span data-lang="zh">遵循开源洁净室规范，当前统一通过 GitHub Issues 响应。部署自定义域名后，可于此处配置专用角色邮箱（如 <span class="code-inline">support@&lt;your-domain&gt;</span>）。</span>
+              <span data-lang="en">To avoid exposing personal private emails in an MIT repo, support is routed via GitHub Issues. Custom-domain deployments may publish a role address such as <span class="code-inline">support@&lt;your-domain&gt;</span> here.</span>
+            </p>
+            <a class="btn btn--ghost" href="https://github.com/mzhujihui/foliozero" target="_blank" rel="noopener noreferrer">
+              <span data-lang="zh">访问开源仓库</span>
+              <span data-lang="en">Repository Home</span>
+            </a>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <div class="doc-body">
+      <div class="container container--prose">
+        <section class="doc-section" id="faq">
+          <h2>
+            <span class="doc-num">FAQ</span>
+            <span data-lang="zh">高频使用与出版问题</span>
+            <span data-lang="en">Frequently Asked Questions</span>
+          </h2>
+
+          <div class="faq-list">
+            <!-- Q1 -->
+            <details class="faq-item" open>
+              <summary>
+                <span>
+                  <span data-lang="zh">1. 开启飞行模式也能完整使用零印吗？</span>
+                  <span data-lang="en">1. Does FolioZero work completely offline in Airplane Mode?</span>
+                </span>
+                <span class="faq-toggle" aria-hidden="true">+</span>
+              </summary>
+              <div class="faq-answer">
+                <p>
+                  <span data-lang="zh"><strong>可以，100% 离线可用。</strong>零印不要求注册账号，也不依赖云端推理或在线渲染。即使打开飞行模式，选片、2.5D 主体穿字封面、6 款 33³ Display-P3 胶片调色、多页刊自动编排、5.8 秒 Metal GPU 翻书短片（含离线合成纸声音轨）以及 300dpi A5 印刷 PDF 导出均可完整运行。</span>
+                  <span data-lang="en"><strong>Yes — 100% offline.</strong> FolioZero requires no account and performs zero cloud rendering. Even in Airplane Mode, photo picking, 2.5D depth covers, all six 33³ Display-P3 film LUTs, multi-page sequencing, 5.8s Metal GPU flip reels (with procedural paper audio), and 300dpi A5 bleed PDF export run natively on your iPhone.</span>
+                </p>
+              </div>
+            </details>
+
+            <!-- Q2 -->
+            <details class="faq-item" open>
+              <summary>
+                <span>
+                  <span data-lang="zh">2. 为什么打开零印时，没有弹出「允许访问所有照片」的权限框？</span>
+                  <span data-lang="en">2. Why doesn't FolioZero ask for full Photo Library access on launch?</span>
+                </span>
+                <span class="faq-toggle" aria-hidden="true">+</span>
+              </summary>
+              <div class="faq-answer">
+                <p>
+                  <span data-lang="zh">这是刻意为之的隐私设计。零印默认使用苹果系统级的 <span class="code-inline">PhotosPicker</span> 选片器，无需你交出整本相册的读取权限 —— 零印只能看到你明确勾选的那几张照片。</span>
+                  <span data-lang="en">This is intentional. By default, FolioZero uses Apple's system <span class="code-inline">PhotosPicker</span>, which requires zero full-library access — the app only receives the exact photos you select.</span>
+                </p>
+                <p>
+                  <span data-lang="zh">只有两处场景会按需申请对应权限：① 你主动点击书架上的「待付印胶卷」推荐卡片时，才申请本机读取权限用于前台按时间分组推荐；② 你点击「存到相册」时，才申请「仅添加照片」写入权限，绝不改动原图。两者均可随时在 iOS「设置 → 隐私与安全性 → 照片」中撤回。</span>
+                  <span data-lang="en">Permissions are requested only on explicit action: (1) tapping the optional "Recent Rolls" shelf card requests read access strictly for foreground local grouping; (2) tapping Save to Photos requests add-only write access without ever modifying originals. Both can be revoked anytime in iOS Settings.</span>
+                </p>
+              </div>
+            </details>
+
+            <!-- Q3 -->
+            <details class="faq-item" open>
+              <summary>
+                <span>
+                  <span data-lang="zh">3. 2.5D 主体穿字杂志封面如何触发？不想穿字时怎么关闭？</span>
+                  <span data-lang="en">3. How does the 2.5D subject-through-type cover trigger, and how can I turn it off?</span>
+                </span>
+                <span class="faq-toggle" aria-hidden="true">+</span>
+              </summary>
+              <div class="faq-answer">
+                <p>
+                  <span data-lang="zh"><strong>自动触发条件：</strong>当封面照片包含清晰的人物或前景主体、主体边缘干净（低光晕风险），且不会遮挡人脸或过度压住刊名大字时，端侧 Vision 景深引擎会自动启用 2.5D 主体穿字效果，并同步到多页刊、翻书短片与 A5 PDF。</span>
+                  <span data-lang="en"><strong>Automatic trigger:</strong> When your cover photo contains a distinct portrait or foreground subject that passes our four on-device Vision safety checks (clean edge matte, face clearance, readable masthead, and automatic framing mode), 2.5D depth layering activates automatically and stays synchronized across zines, reels, and print PDFs.</span>
+                </p>
+                <p>
+                  <span data-lang="zh"><strong>关闭或退回平面排印：</strong>如果你想保留完整画面或关闭穿字效果，只需在编辑页轻点封面照片，切换至「完整画面（Fit-Whole）」模式，或单指微调构图位置，即可平滑退回干净的平面排印封面；也可在印样表里将任意风景/静物照置顶为封面。</span>
+                  <span data-lang="en"><strong>How to disable:</strong> Tap the cover photo in the editor and switch to <strong>Fit-Whole</strong> framing (or adjust the crop manually) to cleanly return to flat editorial typography, or pin another landscape/still-life shot as your cover in the Contact Sheet.</span>
+                </p>
+              </div>
+            </details>
+
+            <!-- Q4 -->
+            <details class="faq-item" open>
+              <summary>
+                <span>
+                  <span data-lang="zh">4. 几张照片可以排成多页独立画刊？末页藏书票可以自定义吗？</span>
+                  <span data-lang="en">4. How many photos are needed for a multi-page zine, and can I edit the colophon?</span>
+                </span>
+                <span class="faq-toggle" aria-hidden="true">+</span>
+              </summary>
+              <div class="faq-answer">
+                <p>
+                  <span data-lang="zh"><strong>3 张即可起排多页刊。</strong>选入 3 张至 50+ 张照片，零印都会按真实拍摄时间与场景分章编排封面、对开跨页与末页版权页，同时保护人脸与宠物不被裁切；单张或双张照片则以精致单页画报/九宫格模式呈现。</span>
+                  <span data-lang="en"><strong>Multi-page zines unlock from just 3 photos.</strong> Select anywhere from 3 to 50+ photos and FolioZero sequences balanced spreads by authentic capture timestamps and scene chapters while protecting faces and pets.</span>
+                </p>
+                <p>
+                  <span data-lang="zh">滑至多页刊末页（活版藏书票版权页），轻点献词或摄影署名即可原地编辑，系统会自动赋予连续活版刊号（如 <span class="code-inline">No.001</span>、<span class="code-inline">No.002</span>）。这些私人文字仅保存在你的 iPhone 本地，且末页不附任何软件商业硬广。</span>
+                  <span data-lang="en">Swipe to the closing Ex Libris colophon page and tap the dedication or credit line to edit locally. Sequential issue numbers (<span class="code-inline">No.001</span>, <span class="code-inline">No.002</span>…) increment automatically, with zero promotional banners.</span>
+                </p>
+              </div>
+            </details>
+
+            <!-- Q5 -->
+            <details class="faq-item" open>
+              <summary>
+                <span>
+                  <span data-lang="zh">5. 5.8 秒翻书开箱短片里的「纸声（ASMR）」与「显影铜微戳」如何切换？</span>
+                  <span data-lang="en">5. How do I toggle Paper ASMR audio and the Copper Micro-Stamp in the 5.8s flip reel?</span>
+                </span>
+                <span class="faq-toggle" aria-hidden="true">+</span>
+              </summary>
+              <div class="faq-answer">
+                <p>
+                  <span data-lang="zh">进入底部「导出」面板时，你可以直接在「生成翻书开箱短片」卡片下方点选 <strong>「纸声 开 / 静音」</strong> 与 <strong>「微戳 开 / 隐藏」</strong>。</span>
+                  <span data-lang="en">Inside the <strong>Export</strong> tab, toggle <strong>Paper Audio (On / Muted)</strong> and <strong>Micro-Stamp (On / Hidden)</strong> directly beneath the 5.8s Book-Flip Reveal Reel action.</span>
+                </p>
+                <p>
+                  <span data-lang="zh">生成后进入「暗房实播舞台」全屏预览时，画面底部同样保留了实时切换按钮 —— 点击后 Metal GPU 会在约 1.5 秒内原地热更新成片，让你听见并看清满意的版本后再保存到相册或分享。</span>
+                  <span data-lang="en">Both toggles also remain live at the bottom of the fullscreen darkroom preview stage — tapping either triggers a ~1.5s in-place Metal GPU re-render so you can audition the exact result before saving or sharing.</span>
+                </p>
+              </div>
+            </details>
+
+            <!-- Q6 -->
+            <details class="faq-item" open>
+              <summary>
+                <span>
+                  <span data-lang="zh">6. 导出的 A5 300dpi 带出血 PDF，交给线下/线上印厂打印有什么建议？</span>
+                  <span data-lang="en">6. What are the recommended print settings for the 300dpi A5 bleed PDF?</span>
+                </span>
+                <span class="faq-toggle" aria-hidden="true">+</span>
+              </summary>
+              <div class="faq-answer">
+                <p>
+                  <span data-lang="zh">零印导出的 PDF 已按专业印前规格完稿：成品裁切尺寸 <span class="code-inline">TrimBox = 148×210mm（标准 A5）</span>，四边已预留 3mm 满出血（<span class="code-inline">MediaBox = 154×216mm</span>），分辨率 300dpi，跨页书脊处已真实承接对页画面，装订零白缝。</span>
+                  <span data-lang="en">FolioZero exports true pre-press PDFs: exact <span class="code-inline">148×210mm TrimBox</span> (standard A5) with +3mm full bleed on all four edges (<span class="code-inline">154×216mm MediaBox</span>) at 300dpi, including continuous cross-spread spine bleed so bound spreads never show white gutters.</span>
+                </p>
+                <ul>
+                  <li>
+                    <span data-lang="zh"><strong>下单规格：</strong>选择「A5 成品（148×210mm）」，页数较少（≤ 32 页）推荐骑马钉，页数较多或厚纸推荐无线胶装或锁线平摊装。</span>
+                    <span data-lang="en"><strong>Binding &amp; Size:</strong> Order standard A5 (148×210mm); saddle-stitch works beautifully for slim issues, while perfect or lay-flat Smyth-sewn binding excels for thicker zines.</span>
+                  </li>
+                  <li>
+                    <span data-lang="zh"><strong>纸张推荐：</strong>内页推荐 120g–157g 哑粉纸、超感纸或暖白艺术棉纸；封面推荐 250g–300g 特种纸覆哑膜。</span>
+                    <span data-lang="en"><strong>Paper Stock:</strong> 120–157gsm uncoated matte, eggshell, or warm cotton text stock paired with a 250–300gsm matte cover stock closely matches FolioZero's paper profiles.</span>
+                  </li>
+                  <li>
+                    <span data-lang="zh"><strong>给印厂的备注：</strong>「文件已自带四边 3mm 出血（154×216mm），请按 100% 实际尺寸直接输出裁切，切勿自动缩放适应页面」。</span>
+                    <span data-lang="en"><strong>Note to Printer:</strong> "File already includes 3mm bleed on all four edges (154×216mm MediaBox / 148×210mm TrimBox). Print at 100% actual size without fit-to-page scaling."</span>
+                  </li>
+                </ul>
+              </div>
+            </details>
+
+            <!-- Q7 -->
+            <details class="faq-item" open>
+              <summary>
+                <span>
+                  <span data-lang="zh">7. 反复导出短片、跨页图与 PDF 会不会占满手机存储空间？</span>
+                  <span data-lang="en">7. Will repeated video and PDF exports fill up my iPhone storage?</span>
+                </span>
+                <span class="faq-toggle" aria-hidden="true">+</span>
+              </summary>
+              <div class="faq-answer">
+                <p>
+                  <span data-lang="zh"><strong>不会。</strong>零印内置了双目录自动磁盘预算保护：</span>
+                  <span data-lang="en"><strong>No.</strong> FolioZero runs an automatic dual-directory temporary disk budget guard:</span>
+                </p>
+                <ul>
+                  <li>
+                    <span data-lang="zh">导出缓存目录（<span class="code-inline">tmp/FolioZeroExports</span>）实行 <strong>6 小时过期自动清理 + 180 MB 容量上限（LRU）</strong>，同时以活跃租约与 60 秒写入宽限期保护正在预览或分享中的文件，绝不误删。</span>
+                    <span data-lang="en">Export temp files (<span class="code-inline">tmp/FolioZeroExports</span>) are automatically swept after <strong>6 hours or above a 180 MB LRU budget</strong>, guarded by live export leases so active shares are never interrupted.</span>
+                  </li>
+                  <li>
+                    <span data-lang="zh">导入暂存目录（<span class="code-inline">tmp/FolioZeroImportStaging</span>）会在未执行导入时自动清理超过 <strong>30 分钟</strong>的残留临时文件。</span>
+                    <span data-lang="en">Import staging files (<span class="code-inline">tmp/FolioZeroImportStaging</span>) automatically purge idle orphans older than <strong>30 minutes</strong>.</span>
+                  </li>
+                  <li>
+                    <span data-lang="zh">在书架删除某期作品后，其对应的私有沙盒工作副本与渲染缓存也会一并释放。</span>
+                    <span data-lang="en">Deleting an issue from your bookshelf also removes its sandbox working copies and rendered caches.</span>
+                  </li>
+                </ul>
+              </div>
+            </details>
+          </div>
+        </section>
+
+        <!-- Issue Reporting Guide -->
+        <section class="doc-section" id="report-guide">
+          <h2>
+            <span class="doc-num">GUIDE</span>
+            <span data-lang="zh">如何高效提交 GitHub Issue 反馈</span>
+            <span data-lang="en">How to File a Helpful GitHub Issue</span>
+          </h2>
+          <p>
+            <span data-lang="zh">为了帮我们更快复现并修复问题，在 <a href="https://github.com/mzhujihui/foliozero/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a> 提交反馈时，建议附带以下信息：</span>
+            <span data-lang="en">To help us reproduce and resolve issues quickly on <a href="https://github.com/mzhujihui/foliozero/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>, please include:</span>
+          </p>
+          <ul>
+            <li><span data-lang="zh">你的 iPhone 机型与 iOS 系统版本（例如 iPhone 16 Pro · iOS 18.x）。</span><span data-lang="en">Your iPhone model and iOS version (e.g., iPhone 16 Pro · iOS 18.x).</span></li>
+            <li><span data-lang="zh">所使用的刊格（素棉日刊 / 日光画报 / 暗房黑刊 / 银盐宽幅）、选入照片张数与导出目标。</span><span data-lang="en">Selected print edition, photo count, and target export format (Reel / Wide Spread / Split Plates / A5 PDF).</span></li>
+            <li><span data-lang="zh">简洁复现步骤与预期表现。</span><span data-lang="en">Brief reproduction steps and what you expected to see.</span></li>
+          </ul>
+          <div class="callout">
+            <strong><span data-lang="zh">隐私提醒：</span><span data-lang="en">Privacy Reminder:</span></strong>
+            <span data-lang="zh">GitHub Issues 为公开社区页面，请<strong>不要</strong>在 Issue 评论中上传包含你或他人私人信息、定位或敏感人像的原始照片；如有需要，请用公开样图或脱敏截图代替。</span>
+            <span data-lang="en">GitHub Issues are public. Please <strong>do not</strong> upload private personal photos, GPS metadata, or sensitive portraits; use anonymized screenshots or sample imagery instead.</span>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-seal">
+        <span class="seal-stamp" aria-hidden="true">零印</span>
+        <div>
+          <p class="footer-title">
+            <span data-lang="zh">零印 FolioZero · 技术支持与使用指南</span>
+            <span data-lang="en">FolioZero · Support &amp; Darkroom Guide</span>
+          </p>
+          <p class="footer-sub">© 2026 FolioZero Contributors · MIT License · iOS 17.0+</p>
+        </div>
+      </div>
+
+      <div class="footer-links">
+        <a href="./index.html"><span data-lang="zh">展厅首页</span><span data-lang="en">Gallery</span></a>
+        <a href="./privacy.html"><span data-lang="zh">隐私政策</span><span data-lang="en">Privacy Policy</span></a>
+        <a href="./support.html"><span data-lang="zh">技术支持</span><span data-lang="en">Support</span></a>
+        <a href="https://github.com/mzhujihui/foliozero" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/mzhujihui/foliozero/issues" target="_blank" rel="noopener noreferrer">Issues</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>

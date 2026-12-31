@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="zh-Hans" data-active-lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title data-title-zh="零印 FolioZero — 独立摄影刊与离线胶片暗房" data-title-en="FolioZero — Private Photography Zines & Offline Film Darkroom">零印 FolioZero — 独立摄影刊与离线胶片暗房</title>
+  <meta name="description" content="FolioZero (零印) — Offline-first iOS editorial darkroom. 2.5D depth covers, six 33³ Display-P3 film LUTs, 5.8s Metal flip reels, and 300dpi A5 bleed PDFs with 0 bytes of raw pixels leaving your iPhone." />
+  <meta name="theme-color" content="#F8F7F4" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0B0B0C" media="(prefers-color-scheme: dark)" />
+  <link rel="stylesheet" href="./style.css" />
+  <script>
+    (function(){
+      var p = new URLSearchParams(location.search);
+      var l = p.get("lang");
+      if (l !== "en" && l !== "zh") {
+        try { l = localStorage.getItem("foliozero_site_lang"); } catch(e) {}
+      }
+      if (l !== "en" && l !== "zh") {
+        l = (navigator.language || "zh").toLowerCase().indexOf("zh") === 0 ? "zh" : "en";
+      }
+      document.documentElement.setAttribute("data-active-lang", l);
+      document.documentElement.setAttribute("lang", l === "en" ? "en" : "zh-Hans");
+      var t = p.get("theme");
+      if (t !== "light" && t !== "dark") {
+        try { t = localStorage.getItem("foliozero_site_theme"); } catch(e) {}
+      }
+      if (t === "light" || t === "dark") {
+        document.documentElement.setAttribute("data-theme", t);
+      }
+    })();
+  </script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./index.html" aria-label="FolioZero Home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 18 18" fill="none">
+            <rect x="2" y="3" width="14" height="12" rx="2.2" stroke="currentColor" stroke-width="1.5"/>
+            <line x1="9.5" y1="3" x2="9.5" y2="15" stroke="currentColor" stroke-width="1.2" opacity="0.55"/>
+            <circle cx="5.8" cy="9" r="1.9" fill="#B87333"/>
+            <line x1="11.5" y1="7" x2="14" y2="7" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+            <line x1="11.5" y1="10" x2="13.4" y2="10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-zh">零印</span>
+          <span class="brand-en">FolioZero</span>
+        </span>
+      </a>
+
+      <nav class="site-nav" aria-label="Primary">
+        <a class="nav-link" href="./index.html" aria-current="page">
+          <span data-lang="zh">展厅</span>
+          <span data-lang="en">Gallery</span>
+        </a>
+        <a class="nav-link" href="./privacy.html">
+          <span data-lang="zh">隐私政策</span>
+          <span data-lang="en">Privacy</span>
+        </a>
+        <a class="nav-link" href="./support.html">
+          <span data-lang="zh">技术支持</span>
+          <span data-lang="en">Support</span>
+        </a>
+      </nav>
+
+      <div class="header-controls">
+        <button id="lang-toggle" class="ctrl-btn" type="button">EN</button>
+        <button id="theme-toggle" class="ctrl-btn" type="button" aria-label="Toggle color theme">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.3"/>
+            <path d="M8 2a6 6 0 0 1 0 12V2z" fill="currentColor"/>
+          </svg>
+          <span class="theme-label">PAPER</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero / Cover Frontispiece -->
+    <section class="hero">
+      <div class="container">
+        <div class="hero-head">
+          <p class="eyebrow">
+            <span data-lang="zh">EDITION 1.0 · IOS 17+ · 原图 0 字节离机</span>
+            <span data-lang="en">EDITION 1.0 · IOS 17+ · 0 BYTES OFF-DEVICE</span>
+          </p>
+          <h1 class="hero-title">
+            <span data-lang="zh">把手机日常随手拍，<br />离线印成独立摄影刊。</span>
+            <span data-lang="en">Turn everyday iPhone photos<br />into a private photography zine.</span>
+          </h1>
+          <p class="hero-lead">
+            <span data-lang="zh">装在 iPhone 里的私人暗房与独立出版台。3 张照片即可排成多页刊，配有 2.5D 主体穿字封面、6 款 33³ Display-P3 胶片色准、1.5 秒成片的 5.8 秒翻书短片与 300dpi A5 满出血印刷 PDF —— 全程断网离线，原图永不离开手机。</span>
+            <span data-lang="en">A quiet, local-first editorial darkroom in your pocket. Sequence 3+ photos into a multi-page zine with 2.5D depth covers, six 33³ Display-P3 film LUTs, 5.8s Metal book-flip reels, and 300dpi A5 bleed PDFs — 100% offline, with zero raw pixels ever leaving your iPhone.</span>
+          </p>
+
+          <div class="cta-row">
+            <a class="btn btn--primary" href="https://github.com/mzhujihui/foliozero" target="_blank" rel="noopener noreferrer">
+              <span data-lang="zh">GitHub 开源仓库</span>
+              <span data-lang="en">View on GitHub</span>
+            </a>
+            <span class="btn btn--muted" role="status">
+              <span data-lang="zh">App Store · 即将上架</span>
+              <span data-lang="en">App Store · Coming Soon</span>
+            </span>
+            <a class="btn btn--ghost" href="./privacy.html">
+              <span data-lang="zh">隐私承诺</span>
+              <span data-lang="en">Privacy Policy</span>
+            </a>
+            <a class="btn btn--ghost" href="./support.html">
+              <span data-lang="zh">支持与 FAQ</span>
+              <span data-lang="en">Support &amp; FAQ</span>
+            </a>
+          </div>
+
+          <div class="hero-specs">
+            <span><span data-lang="zh">4 套自有出版刊格</span><span data-lang="en">4 Proprietary Print Editions</span></span>
+            <span><span data-lang="zh">6 款 33³ Display-P3 胶片</span><span data-lang="en">6× 33³ Display-P3 Film LUTs</span></span>
+            <span><span data-lang="zh">1.5s Metal GPU 翻书短片</span><span data-lang="en">~1.5s Metal GPU Flip Reel</span></span>
+            <span><span data-lang="zh">A5 300dpi +3mm 出血 PDF</span><span data-lang="en">A5 300dpi +3mm Bleed PDF</span></span>
+          </div>
+        </div>
+
+        <div class="hero-banner-frame">
+          <img
+            src="./assets/hero-banner.webp"
+            width="1800"
+            height="900"
+            alt="FolioZero — 2.5D Depth Cover, Four Print Editions, and Ex Libris Colophon"
+          />
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 01: 2.5D Depth Cover & 4 Editions -->
+    <section class="chapter" id="editions">
+      <div class="container chapter-grid">
+        <div class="chapter-copy">
+          <div class="section-index">
+            <span>01</span>
+            <span class="rule" aria-hidden="true"></span>
+            <span data-lang="zh">2.5D 穿字封面 × 四套刊格</span>
+            <span data-lang="en">2.5D DEPTH COVER × FOUR EDITIONS</span>
+          </div>
+          <h2 class="chapter-title">
+            <span data-lang="zh">让发丝与轮廓，<br />自然穿过封面刊名。</span>
+            <span data-lang="en">Hair and silhouette, layered cleanly in front of the masthead.</span>
+          </h2>
+          <p class="chapter-desc">
+            <span data-lang="zh">端侧 Vision 主体分割自动为人物与前景建立景深蒙版，并内置四重出版护栏（防撞脸、防重度遮字、低光晕边缘、构图微调自动退让），单张画报、多页刊封面、翻书短片与 A5 印刷 PDF 四端严格一致。</span>
+            <span data-lang="en">On-device Vision matte segmentation lifts portraits and foreground subjects cleanly in front of display typography, guarded by four editorial safety checks (face clearance, title legibility, halo threshold, and graceful fallback) synchronized across zines, reels, and print PDFs.</span>
+          </p>
+
+          <div class="editions-grid">
+            <article class="edition-card">
+              <div class="edition-top">
+                <span class="edition-name"><span data-lang="zh">素棉日刊</span><span data-lang="en">Warm Cotton</span></span>
+                <span class="edition-swatch swatch--cotton" aria-hidden="true"></span>
+              </div>
+              <div class="edition-code">EDITION 01 · FZ-01 CLEAN NEG</div>
+              <p class="edition-note">
+                <span data-lang="zh">暖棉纸压纹、呼吸感美术馆留白与日间清负影调。</span>
+                <span data-lang="en">Tactile warm cotton paper grain, gallery margins, and calm Clean Neg tone.</span>
+              </p>
+            </article>
+
+            <article class="edition-card">
+              <div class="edition-top">
+                <span class="edition-name"><span data-lang="zh">日光画报</span><span data-lang="en">Daylight Press</span></span>
+                <span class="edition-swatch swatch--daylight" aria-hidden="true"></span>
+              </div>
+              <div class="edition-code">EDITION 02 · FZ-06 DAYLIGHT</div>
+              <p class="edition-note">
+                <span data-lang="zh">白瓷画报纸底、现代衬线大标与自然清透显影。</span>
+                <span data-lang="en">Crisp porcelain editorial stock, contemporary serif titling, and natural daylight separation.</span>
+              </p>
+            </article>
+
+            <article class="edition-card">
+              <div class="edition-top">
+                <span class="edition-name"><span data-lang="zh">暗房黑刊</span><span data-lang="en">Darkroom Noir</span></span>
+                <span class="edition-swatch swatch--noir" aria-hidden="true"></span>
+              </div>
+              <div class="edition-code">EDITION 03 · FZ-02 WARM SKIN</div>
+              <p class="edition-note">
+                <span data-lang="zh">深炭雾面相纸、显影铜编目与真实 EXIF 石英日期背印。</span>
+                <span data-lang="en">Deep charcoal matte paper, developing copper metadata, and authentic EXIF quartz date imprints.</span>
+              </p>
+            </article>
+
+            <article class="edition-card">
+              <div class="edition-top">
+                <span class="edition-name"><span data-lang="zh">银盐宽幅</span><span data-lang="en">Silver Scope</span></span>
+                <span class="edition-swatch swatch--silver" aria-hidden="true"></span>
+              </div>
+              <div class="edition-code">EDITION 04 · FZ-03 SILVER HALIDE</div>
+              <p class="edition-note">
+                <span data-lang="zh">2.35:1 齐边宽银幕帧序、电影字幕节奏与银盐影调。</span>
+                <span data-lang="en">Edge-aligned 2.35:1 widescreen frames, cinema pacing, and silver-halide contrast.</span>
+              </p>
+            </article>
+          </div>
+        </div>
+
+        <div class="chapter-media plate-wrap">
+          <div class="plate-card">
+            <img
+              src="./assets/zh-01-hero.webp"
+              data-src-zh="./assets/zh-01-hero.webp"
+              data-src-en="./assets/en-01-hero.webp"
+              data-alt-zh="零印 2.5D 主体穿字杂志封面与四套自有出版刊格"
+              data-alt-en="FolioZero 2.5D Subject-Through-Type Cover and Four Proprietary Print Editions"
+              width="780"
+              height="1695"
+              loading="lazy"
+              alt="零印 2.5D 主体穿字杂志封面与四套自有出版刊格"
+            />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 02: 6× 33³ Display-P3 Film LUTs & Vernier Ruler -->
+    <section class="chapter chapter--tinted" id="film">
+      <div class="container chapter-grid chapter-grid--reverse">
+        <div class="chapter-copy">
+          <div class="section-index">
+            <span>02</span>
+            <span class="rule" aria-hidden="true"></span>
+            <span data-lang="zh">33³ DISPLAY-P3 胶片色准</span>
+            <span data-lang="en">SIX 33³ DISPLAY-P3 FILM LUTS</span>
+          </div>
+          <h2 class="chapter-title">
+            <span data-lang="zh">6 款自有胶片配方，<br />在游标尺上轻推显影浓度。</span>
+            <span data-lang="en">Six original film stocks, dialed on a tactile vernier scale.</span>
+          </h2>
+          <p class="chapter-desc">
+            <span data-lang="zh">全部内置真实 33×33×33 Display-P3 广色域 <span class="code-inline">.cube</span> 3D LUT，叠加 AgX 高光柔滚、微妙红晕（Halation）与黑柔（Pro-Mist）。在 0%–100% 暗房游标尺上微调浓度，九宫格、多页刊、翻书短片与印刷 PDF 全链路保持统一色准。</span>
+            <span data-lang="en">Six hand-crafted 33×33×33 Display-P3 <span class="code-inline">.cube</span> 3D LUTs paired with AgX highlight roll-off, subtle halation, and optical Pro-Mist. Dial intensity smoothly from 0% to 100% on the darkroom vernier ruler with identical color science across grids, zines, reels, and print PDFs.</span>
+          </p>
+
+          <div class="vernier-stage" aria-label="Interactive film LUT and vernier preview">
+            <div class="film-chips" role="group" aria-label="Film stocks">
+              <button class="film-chip is-active" type="button" data-stock="FZ-01" aria-pressed="true">
+                <span class="film-chip-code">FZ-01</span>
+                <span class="film-chip-name"><span data-lang="zh">清负</span><span data-lang="en">Clean Neg</span></span>
+              </button>
+              <button class="film-chip" type="button" data-stock="FZ-02" aria-pressed="false">
+                <span class="film-chip-code">FZ-02</span>
+                <span class="film-chip-name"><span data-lang="zh">暖肤</span><span data-lang="en">Warm Skin</span></span>
+              </button>
+              <button class="film-chip" type="button" data-stock="FZ-03" aria-pressed="false">
+                <span class="film-chip-code">FZ-03</span>
+                <span class="film-chip-name"><span data-lang="zh">银盐</span><span data-lang="en">Silver Halide</span></span>
+              </button>
+              <button class="film-chip" type="button" data-stock="FZ-04" aria-pressed="false">
+                <span class="film-chip-code">FZ-04</span>
+                <span class="film-chip-name"><span data-lang="zh">雾白</span><span data-lang="en">Airy Mist</span></span>
+              </button>
+              <button class="film-chip" type="button" data-stock="FZ-BW" aria-pressed="false">
+                <span class="film-chip-code">FZ-BW</span>
+                <span class="film-chip-name"><span data-lang="zh">黑白</span><span data-lang="en">Mono Film</span></span>
+              </button>
+              <button class="film-chip" type="button" data-stock="FZ-06" aria-pressed="false">
+                <span class="film-chip-code">FZ-06</span>
+                <span class="film-chip-name"><span data-lang="zh">日光</span><span data-lang="en">Daylight</span></span>
+              </button>
+            </div>
+
+            <div class="vernier-readout">
+              <span id="vernier-active-label" class="vernier-active-label">FZ-01 · 86% · 零印 01 · 清负</span>
+              <span class="vernier-meta">33×33×33 · DISPLAY P3</span>
+            </div>
+
+            <div class="vernier-scale-box">
+              <div class="vernier-ticks" aria-hidden="true"></div>
+              <input id="vernier-slider" class="vernier-slider" type="range" min="0" max="100" value="86" aria-label="Film LUT intensity percentage" />
+              <div class="vernier-marks">
+                <span>0%</span>
+                <span>25%</span>
+                <span>50%</span>
+                <span>75%</span>
+                <span>100%</span>
+              </div>
+            </div>
+
+            <p id="vernier-caption" class="vernier-caption">
+              干净克制的日间负片影调，青灰暗部带柔和 AgX 高光滚落，默认搭配「素棉日刊」。
+            </p>
+          </div>
+        </div>
+
+        <div class="chapter-media plate-wrap">
+          <div class="plate-card">
+            <img
+              src="./assets/zh-03-film.webp"
+              data-src-zh="./assets/zh-03-film.webp"
+              data-src-en="./assets/en-03-film.webp"
+              data-alt-zh="零印 6 款 33 阶 Display-P3 胶片色准与游标尺浓度调节"
+              data-alt-en="FolioZero Six 33-cubed Display-P3 Film LUTs and Vernier Intensity Dial"
+              width="780"
+              height="1695"
+              loading="lazy"
+              alt="零印 6 款 33 阶 Display-P3 胶片色准与游标尺浓度调节"
+            />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 03: 5.8s Metal Flip Reel + A5 300dpi Bleed PDF -->
+    <section class="chapter" id="publishing">
+      <div class="container">
+        <div class="dual-header">
+          <div class="section-index">
+            <span>03</span>
+            <span class="rule" aria-hidden="true"></span>
+            <span data-lang="zh">动态短片 × 实体印前出版</span>
+            <span data-lang="en">METAL GPU REEL × PRINT-READY A5 PDF</span>
+          </div>
+          <h2 class="chapter-title">
+            <span data-lang="zh">既能发一条听见纸声的翻书短片，<br />也能直接交给印厂装订成书。</span>
+            <span data-lang="en">Publish a tactile book-flip reel, or send straight to the press.</span>
+          </h2>
+          <p class="chapter-desc">
+            <span data-lang="zh">选入 3 张以上照片即自动解锁多页独立画刊与活版藏书票末页，同一本刊物离线直出四大终点：翻书短片、A5 印刷 PDF、微信跨页整图与小红书无缝拆页。</span>
+            <span data-lang="en">Select 3 or more photos to unlock a sequenced multi-page zine closed with a letterpress Ex Libris bookplate. One issue publishes offline to four distinct formats.</span>
+          </p>
+        </div>
+
+        <div class="publishing-layout">
+          <article class="publish-column">
+            <div class="publish-plate">
+              <img
+                src="./assets/zh-04-reel.webp"
+                data-src-zh="./assets/zh-04-reel.webp"
+                data-src-en="./assets/en-04-reel.webp"
+                data-alt-zh="零印 1.5 秒 Metal GPU 合成的 5.8 秒硫酸纸翻书短片与纸声音轨"
+                data-alt-en="FolioZero 5.8s Book-Flip Reveal Reel rendered on Metal GPU with Procedural Paper ASMR"
+                width="780"
+                height="1695"
+                loading="lazy"
+                alt="零印 1.5 秒 Metal GPU 合成的 5.8 秒硫酸纸翻书短片与纸声音轨"
+              />
+            </div>
+            <div class="publish-tag">METAL GPU · ZERO-COPY PIPELINE</div>
+            <h3 class="publish-title">
+              <span data-lang="zh">1.5 秒合成 5.8 秒硫酸纸翻书短片</span>
+              <span data-lang="en">5.8s Glassine Book-Flip Reel in ~1.5s</span>
+            </h3>
+            <p class="publish-text">
+              <span data-lang="zh">基于 Metal GPU 硬件零拷贝管线端侧直出 1080×1920（30fps H.264）竖屏 MP4：开场硫酸纸微透显影、实感翻页与藏书票末页定格，支持纯离线合成的真实纸声音轨（ASMR）与可开关的显影铜微戳，在暗房实播舞台即切即看。</span>
+              <span data-lang="en">Zero-copy Metal GPU rendering outputs a crisp 1080×1920 30fps H.264 vertical reel in roughly 1.5 seconds: glassine unveil, tactile spread turns, and colophon hold, complete with procedural offline paper-turn ASMR audio and a live-toggleable copper micro-stamp.</span>
+            </p>
+            <div class="spec-pills">
+              <span class="spec-pill">1080×1920 · 30fps</span>
+              <span class="spec-pill">~1.5s Metal GPU</span>
+              <span class="spec-pill"><span data-lang="zh">离线纸声 ASMR</span><span data-lang="en">Offline Paper ASMR</span></span>
+              <span class="spec-pill"><span data-lang="zh">显影铜微戳可关</span><span data-lang="en">Toggleable Micro-Stamp</span></span>
+            </div>
+          </article>
+
+          <article class="publish-column">
+            <div class="publish-plate">
+              <img
+                src="./assets/zh-05-pdf.webp"
+                data-src-zh="./assets/zh-05-pdf.webp"
+                data-src-en="./assets/en-05-pdf.webp"
+                data-alt-zh="零印 3 张起排多页刊、活版藏书票末页与 A5 300dpi 满出血印刷 PDF"
+                data-alt-en="FolioZero Multi-Page Zine, Ex Libris Colophon, and 300dpi A5 +3mm Bleed Print PDF"
+                width="780"
+                height="1695"
+                loading="lazy"
+                alt="零印 3 张起排多页刊、活版藏书票末页与 A5 300dpi 满出血印刷 PDF"
+              />
+            </div>
+            <div class="publish-tag">PRE-PRESS · 300 DPI · +3MM BLEED</div>
+            <h3 class="publish-title">
+              <span data-lang="zh">A5 300dpi 带出血印刷 PDF 与藏书票</span>
+              <span data-lang="en">300dpi A5 Bleed PDF &amp; Ex Libris Colophon</span>
+            </h3>
+            <p class="publish-text">
+              <span data-lang="zh">端侧离线生成标准印前 PDF：精确写入 <span class="code-inline">148×210mm TrimBox</span> 与四边 +3mm 满出血 <span class="code-inline">154×216mm MediaBox</span>，自动完成单双页跨页拼版与书脊跨页像素承接；末页附连续活版刊号（<span class="code-inline">No.001</span>）与本机私密献词署名。</span>
+              <span data-lang="en">Offline 300dpi pre-press PDF with exact <span class="code-inline">148×210mm TrimBox</span> and +3mm four-edge bleed (<span class="code-inline">154×216mm MediaBox</span>), automatic verso/recto imposition, and continuous cross-spread spine bleed — closed by a sequential letterpress colophon (<span class="code-inline">No.001</span>).</span>
+            </p>
+            <div class="spec-pills">
+              <span class="spec-pill">MediaBox 154×216mm</span>
+              <span class="spec-pill">TrimBox 148×210mm</span>
+              <span class="spec-pill">300dpi +3mm Bleed</span>
+              <span class="spec-pill">Ex Libris Colophon</span>
+            </div>
+          </article>
+        </div>
+
+        <div class="extra-endpoints">
+          <div class="endpoint-mini">
+            <h3>
+              <span data-lang="zh">微信跨页整图 · 2400×1600</span>
+              <span data-lang="en">Seamless Wide Cross-Spreads · 2400×1600</span>
+            </h3>
+            <p>
+              <span data-lang="zh">自动将对开跨页合成为带书脊微影的 2400×1600 宽幅整图，发送给好友或朋友圈绝不出现半截断图。</span>
+              <span data-lang="en">Merges facing pages into seamless 2400×1600 wide spreads with subtle spine shading so messaging shares never split a plate in half.</span>
+            </p>
+          </div>
+          <div class="endpoint-mini">
+            <h3>
+              <span data-lang="zh">小红书逐页存图 · 1200×1600 0px 无缝</span>
+              <span data-lang="en">Zero-Seam Carousel Plates · 1200×1600</span>
+            </h3>
+            <p>
+              <span data-lang="zh">按阅读顺序逐页导出 1200×1600 Display-P3 高清图至相册，跨页左右边缘保持 0px 严丝合缝衔接。</span>
+              <span data-lang="en">Exports individual 1200×1600 Display-P3 plates to Photos in reading order with exact 0px cross-spread seams.</span>
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 04: Zero-Byte Off-Device Privacy & Open Source -->
+    <section class="chapter chapter--tinted" id="privacy-pledge">
+      <div class="container chapter-grid">
+        <div class="chapter-copy">
+          <div class="section-index">
+            <span>04</span>
+            <span class="rule" aria-hidden="true"></span>
+            <span data-lang="zh">端侧暗房隐私承诺</span>
+            <span data-lang="en">ON-DEVICE DARKROOM PRIVACY</span>
+          </div>
+          <h2 class="chapter-title">
+            <span data-lang="zh">你的私人相册，<br />不需要经过任何人的服务器。</span>
+            <span data-lang="en">Your personal camera roll belongs on your phone, never on a server.</span>
+          </h2>
+
+          <div class="zero-metric">
+            <strong>0 B</strong>
+            <span>
+              <span data-lang="zh">原图、缩略图、GPS 与私人献词离机字节数</span>
+              <span data-lang="en">Raw pixels, GPS, and personal dedications sent off-device</span>
+            </span>
+          </div>
+
+          <ul class="pledge-list">
+            <li>
+              <span data-lang="zh"><strong>默认免全相册权限：</strong>通过苹果系统 <span class="code-inline">PhotosPicker</span> 选片，零印仅接触你单次勾选的几张照片，不扫描整本相册。</span>
+              <span data-lang="en"><strong>Zero full-library permission by default:</strong> Apple's system <span class="code-inline">PhotosPicker</span> grants access strictly to the exact photos you choose.</span>
+            </li>
+            <li>
+              <span data-lang="zh"><strong>飞行模式全功能可用：</strong>无注册、无登录、无广告、无第三方统计 SDK，Vision / Core Image / Metal / Core Graphics 100% 本机离线运行。</span>
+              <span data-lang="en"><strong>Airplane Mode ready:</strong> No accounts, no ads, no third-party analytics SDKs. Vision, Core Image, Metal, and Core Graphics run 100% on device.</span>
+            </li>
+            <li>
+              <span data-lang="zh"><strong>MIT 开源可审计：</strong>端侧渲染引擎、<span class="code-inline">PrivacyFirewall</span> 隐私防火墙与 <span class="code-inline">PrivacyInfo.xcprivacy</span> 清单完全公开，欢迎随时查阅验证。</span>
+              <span data-lang="en"><strong>Auditable MIT Open Source:</strong> Every line of the on-device pipeline, <span class="code-inline">PrivacyFirewall</span>, and <span class="code-inline">PrivacyInfo.xcprivacy</span> is open for inspection on GitHub.</span>
+            </li>
+          </ul>
+
+          <div class="cta-row">
+            <a class="btn btn--copper" href="./privacy.html">
+              <span data-lang="zh">阅读完整隐私政策</span>
+              <span data-lang="en">Read Full Privacy Policy</span>
+            </a>
+            <a class="btn btn--ghost" href="./support.html">
+              <span data-lang="zh">查看技术支持与 FAQ</span>
+              <span data-lang="en">Support &amp; FAQ</span>
+            </a>
+            <a class="btn btn--ghost" href="https://github.com/mzhujihui/foliozero" target="_blank" rel="noopener noreferrer">
+              <span data-lang="zh">审查 GitHub 源码</span>
+              <span data-lang="en">Inspect Source Code</span>
+            </a>
+          </div>
+        </div>
+
+        <div class="chapter-media plate-wrap">
+          <div class="plate-card">
+            <img
+              src="./assets/zh-02-privacy.webp"
+              data-src-zh="./assets/zh-02-privacy.webp"
+              data-src-en="./assets/en-02-privacy.webp"
+              data-alt-zh="零印原图 0 字节离机与纯离线暗房架构"
+              data-alt-en="FolioZero 0 Bytes Off-Device and Airplane Mode Offline Darkroom"
+              width="780"
+              height="1695"
+              loading="lazy"
+              alt="零印原图 0 字节离机与纯离线暗房架构"
+            />
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-seal">
+        <span class="seal-stamp" aria-hidden="true">零印</span>
+        <div>
+          <p class="footer-title">
+            <span data-lang="zh">零印 FolioZero · 原图 0 字节离机 · 本地离线付印</span>
+            <span data-lang="en">FolioZero · Zero Bytes Off-Device · Printed Locally</span>
+          </p>
+          <p class="footer-sub">© 2026 FolioZero Contributors · MIT License · iOS 17.0+</p>
+        </div>
+      </div>
+
+      <div class="footer-links">
+        <a href="./index.html"><span data-lang="zh">展厅首页</span><span data-lang="en">Gallery</span></a>
+        <a href="./privacy.html"><span data-lang="zh">隐私政策</span><span data-lang="en">Privacy Policy</span></a>
+        <a href="./support.html"><span data-lang="zh">技术支持</span><span data-lang="en">Support</span></a>
+        <a href="https://github.com/mzhujihui/foliozero" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/mzhujihui/foliozero/issues" target="_blank" rel="noopener noreferrer">Issues</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>
