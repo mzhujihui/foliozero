@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreImage
+import CoreML
 import Foundation
 import Vision
 
@@ -783,6 +784,19 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         textReq.recognitionLevel = .fast
         textReq.usesLanguageCorrection = false
 
+        let cpuOnlyDevice: MLComputeDevice? = {
+            guard !FolioGPUBackgroundGate.shared.canSubmitMetalWork else { return nil }
+            return MLComputeDevice.allComputeDevices.first { device in
+                if case .cpu = device { return true }
+                return false
+            }
+        }()
+        if let cpuOnlyDevice {
+            for req: VNRequest in [saliencyReq, classifyReq, featureReq, faceQualityReq, animalReq, textReq] {
+                req.setComputeDevice(cpuOnlyDevice, for: .main)
+            }
+        }
+
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         do {
             try handler.perform([saliencyReq, classifyReq, featureReq, faceQualityReq, animalReq, textReq])
@@ -799,6 +813,9 @@ public final class OnDevicePhotoAnalyzer: Sendable {
         var faceObservations: [VNFaceObservation] = faceQualityReq.results ?? []
         if faceObservations.isEmpty {
             let fallbackFaceReq = VNDetectFaceRectanglesRequest()
+            if let cpuOnlyDevice {
+                fallbackFaceReq.setComputeDevice(cpuOnlyDevice, for: .main)
+            }
             try? handler.perform([fallbackFaceReq])
             faceObservations = fallbackFaceReq.results ?? []
         }

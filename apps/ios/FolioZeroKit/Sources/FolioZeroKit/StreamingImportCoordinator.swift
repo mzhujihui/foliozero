@@ -798,7 +798,7 @@ extension SurfaceStore {
                 let remainingNew = newlyCreatedTokens.filter { !failedNewTokensToDelete.contains($0) }
                 await self.rollbackUnreferencedAssets(remainingNew, epoch: myEpoch)
                 if self.importEpoch == myEpoch {
-                    self.statusBanner = "所选的 \(cappedSources.count + externalFailedCount) 张照片都无法读取，原作品保持不变"
+                    self.statusBanner = fzL("import.all_failed", cappedSources.count + externalFailedCount)
                 }
                 self.finishImportSessionIfCurrent(epoch: myEpoch)
                 return

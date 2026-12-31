@@ -1711,7 +1711,7 @@ public struct FolioGalleryWallView: View {
             .folioHorizontalEdgeFade(trailing: 16)
         }
         .accessibilityIdentifier("gallery_wall_first_launch_samples")
-        .task(id: "prewarm_samples|\(FolioOutputIdentity.currentRenderVersion)|\(fontRefreshGeneration)") {
+        .task(id: "prewarm_samples|\(FolioOutputIdentity.currentRenderVersion)|\(fontRefreshGeneration)|\(FolioL10n.currentLanguage().rawValue)") {
             await prewarmAllHonestSampleThumbnailsConcurrently(samples)
         }
     }
@@ -1757,7 +1757,7 @@ public struct FolioGalleryWallView: View {
             }
             .sampleSource(sample.id, in: sampleZoomNamespace, enabled: !reduceMotion)
             .buttonStyle(FolioPhotoPressStyle())
-            .task(id: sample.id) {
+            .task(id: "\(sample.id)|\(fontRefreshGeneration)|\(FolioL10n.currentLanguage().rawValue)") {
                 await renderHonestSampleThumbnailIfNeeded(sample)
             }
 
@@ -1788,20 +1788,21 @@ public struct FolioGalleryWallView: View {
     private func prewarmAllHonestSampleThumbnailsConcurrently(_ samples: [FolioHonestFirstLaunchSample]) async {
         let renderVer = FolioOutputIdentity.currentRenderVersion
         let fontGen = fontRefreshGeneration
+        let lang = FolioL10n.currentLanguage().rawValue
         var missing: [FolioHonestFirstLaunchSample] = []
         for sample in samples {
-            let cacheKey = "\(sample.id)|\(renderVer)|\(fontGen)" as NSString
-            if let cached = Self.sharedSampleThumbCache.object(forKey: cacheKey) {
+            let cacheKey = "\(sample.id)|\(renderVer)|\(fontGen)|\(lang)"
+            if let cached = Self.sharedSampleThumbCache.object(forKey: cacheKey as NSString) {
                 renderedSampleThumbnails[sample.id] = cached
-            } else if renderedSampleThumbnails[sample.id] == nil && !renderingSampleIds.contains(sample.id) {
-                renderingSampleIds.insert(sample.id)
+            } else if !renderingSampleIds.contains(cacheKey) {
+                renderingSampleIds.insert(cacheKey)
                 missing.append(sample)
             }
         }
         guard !missing.isEmpty else { return }
         defer {
             for sample in missing {
-                renderingSampleIds.remove(sample.id)
+                renderingSampleIds.remove("\(sample.id)|\(renderVer)|\(fontGen)|\(lang)")
             }
         }
 
@@ -1823,27 +1824,31 @@ public struct FolioGalleryWallView: View {
                 }
             }
             for await (sampleId, img) in group {
-                guard !Task.isCancelled else { break }
                 if let img {
-                    let cacheKey = "\(sampleId)|\(renderVer)|\(fontGen)" as NSString
+                    let cacheKey = "\(sampleId)|\(renderVer)|\(fontGen)|\(lang)" as NSString
                     Self.sharedSampleThumbCache.setObject(img, forKey: cacheKey)
-                    renderedSampleThumbnails[sampleId] = img
+                    if renderedSampleThumbnails[sampleId] == nil || fontGen == fontRefreshGeneration {
+                        renderedSampleThumbnails[sampleId] = img
+                    }
                 }
             }
         }
     }
 
     private func renderHonestSampleThumbnailIfNeeded(_ sample: FolioHonestFirstLaunchSample) async {
-        let cacheKey = "\(sample.id)|\(FolioOutputIdentity.currentRenderVersion)|\(fontRefreshGeneration)" as NSString
-        if let cached = Self.sharedSampleThumbCache.object(forKey: cacheKey) {
+        let renderVer = FolioOutputIdentity.currentRenderVersion
+        let fontGen = fontRefreshGeneration
+        let lang = FolioL10n.currentLanguage().rawValue
+        let cacheKey = "\(sample.id)|\(renderVer)|\(fontGen)|\(lang)"
+        if let cached = Self.sharedSampleThumbCache.object(forKey: cacheKey as NSString) {
             if renderedSampleThumbnails[sample.id] == nil {
                 renderedSampleThumbnails[sample.id] = cached
             }
             return
         }
-        guard renderedSampleThumbnails[sample.id] == nil, !renderingSampleIds.contains(sample.id) else { return }
-        renderingSampleIds.insert(sample.id)
-        defer { renderingSampleIds.remove(sample.id) }
+        guard !renderingSampleIds.contains(cacheKey) else { return }
+        renderingSampleIds.insert(cacheKey)
+        defer { renderingSampleIds.remove(cacheKey) }
 
         let snap = sample.makeSnapshot()
         let uiImg: UIImage? = await Task.detached(priority: .userInitiated) { () -> UIImage? in
@@ -1858,8 +1863,10 @@ public struct FolioGalleryWallView: View {
         }.value
 
         if let uiImg {
-            Self.sharedSampleThumbCache.setObject(uiImg, forKey: cacheKey)
-            renderedSampleThumbnails[sample.id] = uiImg
+            Self.sharedSampleThumbCache.setObject(uiImg, forKey: cacheKey as NSString)
+            if renderedSampleThumbnails[sample.id] == nil || fontGen == fontRefreshGeneration {
+                renderedSampleThumbnails[sample.id] = uiImg
+            }
         }
     }
 

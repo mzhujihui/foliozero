@@ -2888,6 +2888,12 @@ public final class ArtboardNativeRenderer: @unchecked Sendable {
         }
         cacheLock.unlock()
 
+        // Never submit Vision Metal/ANE segmentation while app is backgrounded/inactive;
+        // skip matteNegativeCache insertion so foreground re-renders still produce the 2.5D cutout.
+        guard FolioGPUBackgroundGate.shared.canSubmitMetalWork else {
+            return nil
+        }
+
         // Downsample large working images to <= targetSide (512px stage preview / 896px print & HD export)
         // before Vision segmentation to preserve zero-lag stage feel while delivering razor-sharp 300dpi edges.
         let clampedTargetSide = max(256, min(1024, maxVisionSide))

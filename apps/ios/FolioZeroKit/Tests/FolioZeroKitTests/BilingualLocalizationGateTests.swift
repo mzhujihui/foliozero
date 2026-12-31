@@ -237,6 +237,111 @@ final class BilingualLocalizationGateTests: XCTestCase {
             "Found unlocalized hardcoded Chinese UI literals:\n" + violations.joined(separator: "\n")
         )
     }
+
+    @MainActor
+    func testEnglishDemoStripCarouselAndOutputIdentityLanguageIsolation() throws {
+        // 1. Built-in demo Strip events, SplitSpread builder, and Carousel slides must emit 0 CJK in English
+        let encoder = JSONEncoder()
+        func dumpJSON(_ v: JSONValue) -> String {
+            guard let data = try? encoder.encode(v) else { return "" }
+            return String(data: data, encoding: .utf8) ?? ""
+        }
+        FolioL10n.withLanguage(.en) {
+            let demoEvents = BuiltInFixtures.initialKyotoEvents()
+            for event in demoEvents {
+                if let val = event.value {
+                    let dumped = dumpJSON(val)
+                    XCTAssertFalse(
+                        containsCJK(dumped),
+                        "Demo event seq=\(event.seq) leaked CJK in English mode: \(dumped.prefix(240))"
+                    )
+                }
+            }
+
+            let frames = BuiltInFixtures.kyotoFrames().filter { !$0.isCulled }
+            let secondary = Array(frames.dropFirst())
+            let demoSpreads = SurfaceStore.buildChapteredSpreadComponents(
+                secondaryFrames: secondary,
+                chapters: [],
+                narrativeStyle: .editorialClassic,
+                whitespaceScale: 1.0,
+                isDemo: true,
+                localMetadata: BuiltInFixtures.kyotoLocalMetadata()
+            )
+            for comp in demoSpreads.components {
+                XCTAssertFalse(containsCJK(dumpJSON(comp)), "Demo SplitSpread leaked CJK in EN")
+            }
+
+            let userSpreads = SurfaceStore.buildChapteredSpreadComponents(
+                secondaryFrames: secondary,
+                chapters: [],
+                narrativeStyle: .editorialClassic,
+                whitespaceScale: 1.0,
+                isDemo: false,
+                localMetadata: [:]
+            )
+            for comp in userSpreads.components {
+                XCTAssertFalse(containsCJK(dumpJSON(comp)), "User SplitSpread fallback leaked CJK in EN")
+            }
+
+            let slides = EditorialCarouselPlanner.planSlides(
+                frames: frames,
+                coverAssetToken: BuiltInFixtures.heroToken,
+                title: BuiltInFixtures.defaultDemoTitle,
+                narrativeAnchor: nil,
+                paletteHexes: BuiltInFixtures.showcasePalette(for: .kyotoFullWalk),
+                localMetadata: BuiltInFixtures.kyotoLocalMetadata(),
+                isBuiltInDemo: true
+            )
+            XCTAssertFalse(slides.isEmpty)
+            for slide in slides {
+                XCTAssertFalse(containsCJK(slide.title), "Slide title leaked CJK in EN: \(slide.title)")
+                XCTAssertFalse(containsCJK(slide.subtitle ?? ""), "Slide subtitle leaked CJK in EN: \(slide.subtitle ?? "")")
+                XCTAssertFalse(containsCJK(slide.caption), "Slide caption leaked CJK in EN: \(slide.caption)")
+            }
+        }
+
+        // 2. OutputIdentity & coverIdentity must vary across zh-Hans vs en so cover/page caches never cross languages
+        let snap = FolioSnapshot(
+            tripId: "lang_cache_iso_01",
+            title: "Kyoto",
+            publishMode: .artboardPoster,
+            frames: Array(BuiltInFixtures.kyotoFrames().prefix(3))
+        )
+        let zhId = FolioL10n.withLanguage(.zhHans) {
+            FolioOutputIdentity.compute(from: snap)
+        }
+        let enId = FolioL10n.withLanguage(.en) {
+            FolioOutputIdentity.compute(from: snap)
+        }
+        XCTAssertNotEqual(zhId.layoutIdentity, enId.layoutIdentity, "OutputIdentity must encode current language")
+        XCTAssertNotEqual(zhId.coverIdentity(), enId.coverIdentity(), "Cover cache identity must isolate zh-Hans vs en")
+
+        // 3. StreamingImportCoordinator banners & EditorialCarouselView pageTitle placeholder must have 0 hardcoded Chinese
+        let kitSources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/FolioZeroKit", isDirectory: true)
+        let importSrc = try String(
+            contentsOf: kitSources.appendingPathComponent("StreamingImportCoordinator.swift"),
+            encoding: .utf8
+        )
+        let bannerRegex = try NSRegularExpression(pattern: #"statusBanner\s*=\s*"[^"]*[\u4e00-\u9fff][^"]*""#)
+        XCTAssertNil(
+            bannerRegex.firstMatch(in: importSrc, range: NSRange(importSrc.startIndex..<importSrc.endIndex, in: importSrc)),
+            "StreamingImportCoordinator.statusBanner must not hardcode Chinese literals"
+        )
+
+        let carouselSrc = try String(
+            contentsOf: kitSources.appendingPathComponent("UI/EditorialCarouselView.swift"),
+            encoding: .utf8
+        )
+        XCTAssertFalse(
+            carouselSrc.contains("pageDocs[idx].direction.title"),
+            "EditorialCarouselView loading card must use localized page index instead of internal direction.title"
+        )
+    }
 }
 
 private extension UndoActionKind {

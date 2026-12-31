@@ -627,7 +627,7 @@ extension SurfaceStore {
         case .minimalWhitespace:
             heroTitle = activeAnchor ?? (isDemo ? BuiltInFixtures.defaultDemoTitle : defaultUserTitle)
         case .architecturalZine:
-            heroTitle = activeAnchor ?? (isDemo ? "光影与几何" : defaultUserTitle)
+            heroTitle = activeAnchor ?? (isDemo ? fzL("strip.demo.arch_title") : defaultUserTitle)
         case .cinematicContact:
             heroTitle = activeAnchor ?? (isDemo ? BuiltInFixtures.defaultDemoTitle : defaultUserTitle)
         case .editorialClassic:
@@ -679,7 +679,7 @@ extension SurfaceStore {
             "id": .string("palette_strip"),
             "component": .object([
                 "PaletteStrip": .object([
-                    "title": .string("这组配色"),
+                    "title": .string(fzL("strip.palette.title")),
                     "palettePath": .string("/palette"),
                     "showHexLabels": .bool(targetStyle == .architecturalZine),
                 ]),
@@ -692,7 +692,7 @@ extension SurfaceStore {
             "id": .string("filmstrip_sequence"),
             "component": .object([
                 "FilmStrip": .object([
-                    "title": .string("全部照片"),
+                    "title": .string(fzL("strip.filmstrip.title")),
                     "itemsPath": .string("/frames"),
                     "showExposureBadges": .bool(targetStyle != .minimalWhitespace),
                     "highlightLocked": .bool(true),
@@ -705,7 +705,7 @@ extension SurfaceStore {
             "id": .string("grade_strategy_card"),
             "component": .object([
                 "GradeStrategyCard": .object([
-                    "title": .string("统一颜色"),
+                    "title": .string(fzL("strip.grade_card.title")),
                     "strategyPath": .string("/gradeStrategy"),
                     "actionId": .string("grade_strategy"),
                     "showExcludedReasons": .bool(true),
@@ -887,14 +887,14 @@ extension SurfaceStore {
                 captionParts.append(localCap)
             } else if isDemo {
                 switch f.assetToken {
-                case BuiltInFixtures.archToken: captionParts.append("清水混凝土切开冷蓝天空。")
-                case BuiltInFixtures.coffeeToken: captionParts.append("斜阳落进手冲杯沿。")
-                case BuiltInFixtures.portraitToken: captionParts.append("白川桥畔自然光人像")
-                case BuiltInFixtures.matchaToken: captionParts.append("木桌上的抹茶与和菓子")
-                case BuiltInFixtures.bambooToken: captionParts.append("灰泥墙面与午后竹影")
-                case BuiltInFixtures.tramToken: captionParts.append("黄昏有轨电车驶过河桥")
-                case BuiltInFixtures.nightToken: captionParts.append("雨夜灯笼巷与湿润石板")
-                case BuiltInFixtures.rainWindowToken: captionParts.append("雨滴玻璃与街灯散景")
+                case BuiltInFixtures.archToken: captionParts.append(fzL("strip.demo.cap.arch"))
+                case BuiltInFixtures.coffeeToken: captionParts.append(fzL("strip.demo.cap.coffee"))
+                case BuiltInFixtures.portraitToken: captionParts.append(fzL("strip.demo.cap.portrait"))
+                case BuiltInFixtures.matchaToken: captionParts.append(fzL("strip.demo.cap.matcha"))
+                case BuiltInFixtures.bambooToken: captionParts.append(fzL("strip.demo.cap.bamboo"))
+                case BuiltInFixtures.tramToken: captionParts.append(fzL("strip.demo.cap.tram"))
+                case BuiltInFixtures.nightToken: captionParts.append(fzL("strip.demo.cap.night"))
+                case BuiltInFixtures.rainWindowToken: captionParts.append(fzL("strip.demo.cap.rain_window"))
                 default: captionParts.append(f.sceneCategory.displayName)
                 }
             } else {
@@ -933,8 +933,8 @@ extension SurfaceStore {
                     "component": .object([
                         "SplitSpread": .object([
                             "layout": .string(layoutStr),
-                            "title": .string("清水混凝土与午后斜阳"),
-                            "caption": .string("斜阳落进手冲杯沿。"),
+                            "title": .string(fzL("strip.demo.midday_title")),
+                            "caption": .string(fzL("strip.demo.cap.coffee")),
                             "ratio": .string(ratioStr),
                             "spacing": .int(spacingInt),
                             "whitespaceScale": .double(whitespaceScale),
@@ -950,7 +950,7 @@ extension SurfaceStore {
                     "id": .string(divId),
                     "component": .object([
                         "SectionDivider": .object([
-                            "label": .string("雨后夜色"),
+                            "label": .string(fzL("strip.demo.night_title")),
                             "chapterIndex": .int(2),
                             "timeBucket": .string("19:45-21:00"),
                             "style": .string("hairline"),
@@ -964,8 +964,8 @@ extension SurfaceStore {
                     "component": .object([
                         "SplitSpread": .object([
                             "layout": .string(layoutStr),
-                            "title": .string("雨后夜色"),
-                            "caption": .string("灯笼暖光与雨滴街灯各自成立。"),
+                            "title": .string(fzL("strip.demo.night_title")),
+                            "caption": .string(fzL("strip.demo.night_caption")),
                             "ratio": .string(ratioStr),
                             "spacing": .int(spacingInt),
                             "whitespaceScale": .double(whitespaceScale),
@@ -1028,7 +1028,7 @@ extension SurfaceStore {
                     "component": .object([
                         "SplitSpread": .object([
                             "layout": .string(layoutStr),
-                            "title": .string("画面呼应"),
+                            "title": .string(fzL("strip.section.echo")),
                             "caption": .string(""),
                             "ratio": .string(ratioStr),
                             "spacing": .int(spacingInt),
@@ -1049,7 +1049,7 @@ extension SurfaceStore {
             "component": .object([
                 "SplitSpread": .object([
                     "layout": .string(layoutStr),
-                    "title": .string("画面呼应"),
+                    "title": .string(fzL("strip.section.echo")),
                     "caption": .string(secondaryFrames.dropFirst().first?.localCaption ?? ""),
                     "ratio": .string(ratioStr),
                     "spacing": .int(spacingInt),
@@ -1101,7 +1101,7 @@ extension SurfaceStore {
 
         let defaultUserTitle = chapters.first.map { "\($0.title) · \(fzL("social.count_curated", eligible.count))" } ?? fzL("store.default.issue_title")
         let defaultTitle = snapshot.narrativeAnchor ?? (isDemo ? BuiltInFixtures.defaultDemoTitle : defaultUserTitle)
-        let countLabel = isDemo ? "示例 · \(eligible.count) 张" : "精选 · \(eligible.count) 张"
+        let countLabel = isDemo ? fzL("canvas.issue.demo_count", eligible.count) : fzL("canvas.issue.curated_count", eligible.count)
 
         var children: [JSONValue] = [.string("palette_strip")]
         children.append(contentsOf: chaptered.childIds.map { .string($0) })
@@ -1128,7 +1128,7 @@ extension SurfaceStore {
                 "id": .string("palette_strip"),
                 "component": .object([
                     "PaletteStrip": .object([
-                        "title": .string("这组配色"),
+                        "title": .string(fzL("strip.palette.title")),
                         "palettePath": .string("/palette"),
                         "showHexLabels": .bool(false),
                     ]),
@@ -1143,7 +1143,7 @@ extension SurfaceStore {
                 "id": .string("filmstrip_sequence"),
                 "component": .object([
                     "FilmStrip": .object([
-                        "title": .string("全部照片"),
+                        "title": .string(fzL("strip.filmstrip.title")),
                         "itemsPath": .string("/frames"),
                         "showExposureBadges": .bool(true),
                         "highlightLocked": .bool(true),
@@ -1155,7 +1155,7 @@ extension SurfaceStore {
                 "id": .string("grade_strategy_card"),
                 "component": .object([
                     "GradeStrategyCard": .object([
-                        "title": .string("统一颜色"),
+                        "title": .string(fzL("strip.grade_card.title")),
                         "strategyPath": .string("/gradeStrategy"),
                         "actionId": .string("grade_strategy"),
                         "showExcludedReasons": .bool(true),

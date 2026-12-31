@@ -196,6 +196,8 @@ public struct EditorialCanvasView: View {
             return nil
         }()
 
+        let activeFilm = store.resolvedEffectiveFilmSetting()
+
         return VStack(alignment: .leading, spacing: 0) {
             // CoverPlate: clean photo, zero full-bleed dark vignette, only top-right lock toggle
             ZStack(alignment: .topTrailing) {
@@ -209,7 +211,9 @@ public struct EditorialCanvasView: View {
                         tier: .display,
                         bypassGrade: isComparingOriginal,
                         saliencyBox: frame?.saliencyBox,
-                        placeholderHex: frame?.dominantPalette.first
+                        placeholderHex: frame?.dominantPalette.first,
+                        filmLUT: activeFilm.filmLUT,
+                        filmIntensityScale: Double(activeFilm.intensityPercent) / 100.0
                     )
                     .frame(width: plateWidth, height: heroHeight + ((reduceMotion || disableParallax) ? 0 : 16))
                     .visualEffect { content, proxy in
@@ -680,6 +684,7 @@ public struct EditorialCanvasView: View {
         let frame = frameForToken(token)
         let idx = frameNumber(for: token)
         let isMatched = matchedTokensForSelectedSwatch.contains(token)
+        let activeFilm = store.resolvedEffectiveFilmSetting()
 
         return Button {
             onOpenDarkroom(token)
@@ -691,7 +696,9 @@ public struct EditorialCanvasView: View {
                 tier: .display,
                 bypassGrade: isComparingOriginal,
                 saliencyBox: frame?.saliencyBox,
-                placeholderHex: frame?.dominantPalette.first
+                placeholderHex: frame?.dominantPalette.first,
+                filmLUT: activeFilm.filmLUT,
+                filmIntensityScale: Double(activeFilm.intensityPercent) / 100.0
             )
             .frame(width: width, height: height)
             .clipped()
@@ -848,6 +855,7 @@ public struct EditorialCanvasView: View {
                         ForEach(Array(visibleFrames.enumerated()), id: \.element.assetToken) { idx, frame in
                             let isMono = store.isMonochrome(assetToken: frame.assetToken)
                             let isMatched = matchedTokensForSelectedSwatch.contains(frame.assetToken)
+                            let activeFilm = store.resolvedEffectiveFilmSetting()
 
                             VStack(alignment: .leading, spacing: 6) {
                                 ZStack(alignment: .topTrailing) {
@@ -861,7 +869,9 @@ public struct EditorialCanvasView: View {
                                             tier: .display,
                                             bypassGrade: isComparingOriginal,
                                             saliencyBox: frame.saliencyBox,
-                                            placeholderHex: frame.dominantPalette.first
+                                            placeholderHex: frame.dominantPalette.first,
+                                            filmLUT: activeFilm.filmLUT,
+                                            filmIntensityScale: Double(activeFilm.intensityPercent) / 100.0
                                         )
                                         .frame(width: frameW, height: frameH)
                                         .clipped()
@@ -1227,12 +1237,15 @@ private struct AllFramesPickerSheet: View {
                             onSelect(frame.assetToken)
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
+                                let activeFilm = store.resolvedEffectiveFilmSetting()
                                 GradedPhotoView(
                                     assetToken: frame.assetToken,
                                     grade: frame.manualGrade,
                                     isMonochrome: store.isMonochrome(assetToken: frame.assetToken),
                                     tier: .analysis,
-                                    saliencyBox: frame.saliencyBox
+                                    saliencyBox: frame.saliencyBox,
+                                    filmLUT: activeFilm.filmLUT,
+                                    filmIntensityScale: Double(activeFilm.intensityPercent) / 100.0
                                 )
                                 .frame(height: 124)
                                 .frame(maxWidth: .infinity)

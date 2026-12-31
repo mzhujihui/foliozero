@@ -9,6 +9,8 @@ public struct EditorialPageSpecCardView: View {
     public let spec: EditorialPageSpec
     public let cardWidth: CGFloat
     public let monochromeAssets: Set<String>
+    public let filmLUT: ArtboardFilmLUT?
+    public let filmIntensityScale: Double
     public let selectedAssetToken: String?
     public let isComparingOriginal: Bool
     public let tier: AssetRenderTier
@@ -21,6 +23,8 @@ public struct EditorialPageSpecCardView: View {
         spec: EditorialPageSpec,
         cardWidth: CGFloat,
         monochromeAssets: Set<String> = [],
+        filmLUT: ArtboardFilmLUT? = nil,
+        filmIntensityScale: Double = 1.0,
         selectedAssetToken: String? = nil,
         isComparingOriginal: Bool = false,
         tier: AssetRenderTier = .display,
@@ -30,6 +34,8 @@ public struct EditorialPageSpecCardView: View {
         self.spec = spec
         self.cardWidth = cardWidth
         self.monochromeAssets = monochromeAssets
+        self.filmLUT = filmLUT
+        self.filmIntensityScale = filmIntensityScale
         self.selectedAssetToken = selectedAssetToken
         self.isComparingOriginal = isComparingOriginal
         self.tier = tier
@@ -115,7 +121,9 @@ public struct EditorialPageSpecCardView: View {
                     bypassGrade: isComparingOriginal,
                     saliencyBox: frame.saliencyBox,
                     contentMode: slot.contentFit == .aspectFitNatural ? .fit : .fill,
-                    placeholderHex: frame.dominantPalette.first
+                    placeholderHex: frame.dominantPalette.first,
+                    filmLUT: filmLUT,
+                    filmIntensityScale: filmIntensityScale
                 )
                 .frame(width: rect.width, height: rect.height)
                 .clipped()
@@ -2301,10 +2309,13 @@ public struct EditorialCarouselView: View {
                 .scaledToFill()
         } else if idx < slides.count {
             let spec = EditorialPageSpec.build(for: slides[idx], dna: dna)
+            let activeFilm = store.resolvedEffectiveFilmSetting()
             EditorialPageSpecCardView(
                 spec: spec,
                 cardWidth: width,
                 monochromeAssets: store.snapshot.monochromeAssets,
+                filmLUT: activeFilm.filmLUT,
+                filmIntensityScale: Double(activeFilm.intensityPercent) / 100.0,
                 selectedAssetToken: nil,
                 isComparingOriginal: false,
                 tier: .analysis,
@@ -2341,7 +2352,7 @@ public struct EditorialCarouselView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 0) {
                         ForEach(0..<renderCount, id: \.self) { idx in
-                            let pageTitle = idx < pageDocs.count ? pageDocs[idx].direction.title : fzL("common.page_index", idx + 1)
+                            let pageTitle = fzL("common.page_index", idx + 1)
                             HStack {
                                 Spacer(minLength: 0)
                                 deckPageCard(idx: idx, pageTitle: pageTitle, cardWidth: cardWidth, cardH: cardH)
@@ -2387,10 +2398,13 @@ public struct EditorialCarouselView: View {
                                             )
                                     } else {
                                         let spec = EditorialPageSpec.build(for: slide, dna: currentDNA)
+                                        let activeFilm = store.resolvedEffectiveFilmSetting()
                                         EditorialPageSpecCardView(
                                             spec: spec,
                                             cardWidth: cardWidth,
                                             monochromeAssets: store.snapshot.monochromeAssets,
+                                            filmLUT: activeFilm.filmLUT,
+                                            filmIntensityScale: Double(activeFilm.intensityPercent) / 100.0,
                                             selectedAssetToken: selectedAssetToken,
                                             isComparingOriginal: effectiveCompareOriginal,
                                             tier: .display,

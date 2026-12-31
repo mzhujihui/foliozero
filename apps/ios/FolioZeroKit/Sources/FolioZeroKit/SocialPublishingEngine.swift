@@ -829,14 +829,14 @@ public enum EditorialCarouselPlanner {
     private static func slideHeading(for frame: SemanticFrame, isDemo: Bool) -> String {
         if isDemo {
             switch frame.assetToken {
-            case BuiltInFixtures.portraitToken: return "白川桥畔"
-            case BuiltInFixtures.nightToken: return "雨夜暖灯"
-            case BuiltInFixtures.rainWindowToken: return "雨窗微光"
-            case BuiltInFixtures.archToken: return "清水与晴空"
-            case BuiltInFixtures.coffeeToken: return "午后斜阳"
-            case BuiltInFixtures.matchaToken: return "茶席片刻"
-            case BuiltInFixtures.bambooToken: return "墙面竹影"
-            case BuiltInFixtures.tramToken: return "黄昏电车"
+            case BuiltInFixtures.portraitToken: return fzL("social.demo.heading.portrait")
+            case BuiltInFixtures.nightToken: return fzL("social.demo.heading.night")
+            case BuiltInFixtures.rainWindowToken: return fzL("social.demo.heading.rain_window")
+            case BuiltInFixtures.archToken: return fzL("social.demo.heading.arch")
+            case BuiltInFixtures.coffeeToken: return fzL("social.demo.heading.coffee")
+            case BuiltInFixtures.matchaToken: return fzL("social.demo.heading.matcha")
+            case BuiltInFixtures.bambooToken: return fzL("social.demo.heading.bamboo")
+            case BuiltInFixtures.tramToken: return fzL("social.demo.heading.tram")
             default: break
             }
         }
@@ -851,15 +851,15 @@ public enum EditorialCarouselPlanner {
         if let cap = frame.localCaption, !cap.isEmpty { return cap }
         if isDemo {
             switch frame.assetToken {
-            case BuiltInFixtures.heroToken: return "清晨石板巷与杉木屋檐，空气里还有雨后微凉。"
-            case BuiltInFixtures.archToken: return "清水混凝土切开晴空，留下干净的几何投影。"
-            case BuiltInFixtures.coffeeToken: return "斜阳斜切洞石桌面，暖光落进手冲杯沿。"
-            case BuiltInFixtures.portraitToken: return "白川水岸的自然光，保留肤色原本的温润通透。"
-            case BuiltInFixtures.matchaToken: return "木桌茶席的一束日光，抹茶与和菓子刚好安静。"
-            case BuiltInFixtures.bambooToken: return "灰泥素墙上缓慢移动的竹影，是午后最轻的构图。"
-            case BuiltInFixtures.tramToken: return "黄昏有轨电车驶过河桥，整片水面泛起琥珀色。"
-            case BuiltInFixtures.nightToken: return "雨落灯笼巷，保留暖光与湿润石板的夜间氛围。"
-            case BuiltInFixtures.rainWindowToken: return "隔着雨滴玻璃望向街灯，蓝调与暖光各自成立。"
+            case BuiltInFixtures.heroToken: return fzL("social.demo.cap.hero")
+            case BuiltInFixtures.archToken: return fzL("social.demo.cap.arch")
+            case BuiltInFixtures.coffeeToken: return fzL("social.demo.cap.coffee")
+            case BuiltInFixtures.portraitToken: return fzL("social.demo.cap.portrait")
+            case BuiltInFixtures.matchaToken: return fzL("social.demo.cap.matcha")
+            case BuiltInFixtures.bambooToken: return fzL("social.demo.cap.bamboo")
+            case BuiltInFixtures.tramToken: return fzL("social.demo.cap.tram")
+            case BuiltInFixtures.nightToken: return fzL("social.demo.cap.night")
+            case BuiltInFixtures.rainWindowToken: return fzL("social.demo.cap.rain_window")
             default: break
             }
         }
@@ -882,16 +882,16 @@ public enum EditorialCarouselPlanner {
     ) -> String {
         if isDemo {
             if left.assetToken == BuiltInFixtures.archToken && right.assetToken == BuiltInFixtures.coffeeToken {
-                return "清水混凝土的冷蓝晴空，与午后洞石桌面的手冲斜阳。"
+                return fzL("social.demo.diptych.arch_coffee")
             }
             if left.assetToken == BuiltInFixtures.matchaToken && right.assetToken == BuiltInFixtures.bambooToken {
-                return "木台一盏抹茶，墙面一斜竹影，午后节奏刚好放慢。"
+                return fzL("social.demo.diptych.matcha_bamboo")
             }
             if left.assetToken == BuiltInFixtures.tramToken && right.assetToken == BuiltInFixtures.nightToken {
-                return "从黄昏电车过桥到雨夜灯笼亮起，光线自然过渡。"
+                return fzL("social.demo.diptych.tram_night")
             }
             if left.assetToken == BuiltInFixtures.nightToken && right.assetToken == BuiltInFixtures.rainWindowToken {
-                return "两张雨夜保留原本暖光，不被日景冷调误伤。"
+                return fzL("social.demo.diptych.night_rain")
             }
         }
         if left.sceneCategory == right.sceneCategory {

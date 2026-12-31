@@ -932,6 +932,8 @@ public enum FolioRevealVideoExporter {
         // Deduplicates tokens and uses lightweight 64px decode probe instead of decoding every 2048px bitmap up front.
         var verifiedTokens = Set<String>()
         for (idx, pageOut) in outputs.enumerated() {
+            try Task.checkCancellation()
+            try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: fzL("gpu.stage.reel"))
             if hasMissingOrUndecodablePhoto(
                 in: pageOut.document.nodes,
                 assetStore: assetStore,
@@ -1737,6 +1739,8 @@ public enum FolioRevealVideoExporter {
         assetStore: LocalAssetStore,
         imageProvider: ((String) -> CGImage?)?
     ) throws -> CGImage {
+        try Task.checkCancellation()
+        try FolioGPUBackgroundGate.shared.requireForegroundForMetalExport(stage: fzL("gpu.stage.reel"))
         let (cg, report) = RealPhotoArtboardEngine.render(
             output: output,
             scale: scale,

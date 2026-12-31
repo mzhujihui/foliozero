@@ -898,4 +898,67 @@ final class Panoramic100xHardeningRegressionTests: XCTestCase {
         XCTAssertGreaterThan(pdfResult.fileSizeBytes, 10_000)
         XCTAssertEqual(pdfResult.pageCount, 1)
     }
+
+    // MARK: - 11. R2 P1-1 & P1-3: Stage Preview LUT Parity + Background Vision & Video Storyboard Gate
+
+    func testStagePreviewLUTParityAndBackgroundVisionVideoGate() async throws {
+        let kitSources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/FolioZeroKit", isDirectory: true)
+
+        // 1. P1-1: Every GradedPhotoView call site in EditorialCanvasView & EditorialCarouselView forwards filmLUT
+        for rel in ["UI/EditorialCanvasView.swift", "UI/EditorialCarouselView.swift"] {
+            let src = try String(contentsOf: kitSources.appendingPathComponent(rel), encoding: .utf8)
+            let calls = src.components(separatedBy: "GradedPhotoView(")
+            XCTAssertGreaterThan(calls.count, 1, "Expected GradedPhotoView call sites in \(rel)")
+            for segment in calls.dropFirst() {
+                let window = String(segment.prefix(650))
+                XCTAssertTrue(
+                    window.contains("filmLUT:") && window.contains("filmIntensityScale:"),
+                    "Every GradedPhotoView call in \(rel) must forward filmLUT & filmIntensityScale for stage/export parity"
+                )
+            }
+        }
+
+        // 2. P1-3: Background gate aborts reveal-video storyboard before Metal work and skips Vision foreground matte
+        FolioGPUBackgroundGate.shared.simulateBackgroundStateForTesting(true)
+        defer { FolioGPUBackgroundGate.shared.simulateBackgroundStateForTesting(nil) }
+
+        let dir = try makeTempDir("r2-bg-gate")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let assetStore = LocalAssetStore(baseDirectory: dir.appendingPathComponent("Assets", isDirectory: true))
+        let imgURL = dir.appendingPathComponent("bg_gate.jpg")
+        try makeSolidOrGradientJPEGData(width: 900, height: 1200, rgb: (72, 134, 198)).write(to: imgURL)
+        let reg = try assetStore.registerStreamingImageFile(at: imgURL, tripId: "bg_gate_trip", commitRegistryImmediately: true)
+        let snap = FolioSnapshot(
+            tripId: "bg_gate_trip",
+            title: "Background Gate Test",
+            publishMode: .artboardPoster,
+            frames: [makeFrame(token: reg.token, index: 0, aspectRatio: 0.75)],
+            artboardDraft: RealPhotoArtboardDraft(stylePack: .warmCotton)
+        )
+
+        do {
+            _ = try await FolioRevealVideoExporter.exportRevealVideo(
+                from: snap,
+                outputURL: dir.appendingPathComponent("bg_blocked.mp4"),
+                assetStore: assetStore
+            )
+            XCTFail("Expected reveal video export to abort cleanly while app is backgrounded")
+        } catch is FolioBackgroundGPUError {
+            // Expected fail-fast background GPU protection
+        }
+
+        // Vision segmentation must be gated in background while software CI rendering still produces a valid CGImage
+        let out = try XCTUnwrap(RealPhotoArtboardEngine.buildArtboard(from: snap, assetStore: assetStore))
+        let (renderedCG, _) = RealPhotoArtboardEngine.render(
+            output: out,
+            scale: 0.35,
+            strict: false,
+            assetStore: assetStore
+        )
+        XCTAssertNotNil(renderedCG, "Software fallback render must still succeed safely when backgrounded")
+    }
 }

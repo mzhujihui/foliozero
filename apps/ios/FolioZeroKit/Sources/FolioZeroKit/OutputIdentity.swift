@@ -91,6 +91,7 @@ public struct FolioOutputIdentity: Equatable, Hashable, Sendable {
 
         parts.append("rv=\(renderVersion)")
         parts.append("fg=\(fontGeneration)")
+        parts.append("lang=\(FolioL10n.currentLanguage().rawValue)")
         parts.append("pid=\(snapshot.tripId)")
         parts.append("rev=\(snapshot.projectRevision)")
         parts.append("mode=\(mode.rawValue)")
