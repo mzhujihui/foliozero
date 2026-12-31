@@ -164,4 +164,72 @@ final class FolioSampleStyleRecipeTests: XCTestCase {
         XCTAssertTrue(userTokens.isDisjoint(with: sampleTokens))
         XCTAssertFalse(store.snapshot.isBuiltInDemo)
     }
+
+    func testPendingSampleRecipeLifecyclePreventsLeakOnCancelAppendFailureAndNonCloneEntry() {
+        let darkRecipe = FolioSampleStyleRecipe(
+            stylePack: .darkroomNoir,
+            filmLUTOverride: .kodakPortra400,
+            filmIntensityScale: 0.72
+        )
+
+        var session = FolioPendingSampleRecipeSession()
+
+        // 1. Arm from sample clone, then user cancels PhotosPicker -> cleared
+        session.armForPicker(createNewProject: true, preferredRecipe: darkRecipe)
+        XCTAssertEqual(session.pendingRecipe, darkRecipe)
+        session.clear()
+        XCTAssertNil(session.pendingRecipe)
+
+        // 2. Arm from sample clone, then user opens a normal non-clone new project picker (e.g. "..." menu / sheet) -> cleared
+        session.armForPicker(createNewProject: true, preferredRecipe: darkRecipe)
+        session.armForPicker(createNewProject: true, preferredRecipe: nil)
+        XCTAssertNil(session.pendingRecipe)
+        XCTAssertNil(session.consumeForImportStart(createNewProject: true))
+
+        // 3. Arm from sample clone, then user opens "append photos to current project" -> cleared & never applied
+        session.armForPicker(createNewProject: true, preferredRecipe: darkRecipe)
+        session.armForPicker(createNewProject: false, preferredRecipe: darkRecipe)
+        XCTAssertNil(session.pendingRecipe)
+        XCTAssertNil(session.consumeForImportStart(createNewProject: false))
+
+        // 4. Import consumes recipe atomically, but if import fails/rolls back (tripId unchanged) -> MUST NOT apply
+        session.armForPicker(createNewProject: true, preferredRecipe: darkRecipe)
+        let consumed = session.consumeForImportStart(createNewProject: true)
+        XCTAssertEqual(consumed, darkRecipe)
+        XCTAssertNil(session.pendingRecipe, "Consuming must clear pending recipe immediately")
+
+        XCTAssertFalse(
+            FolioPendingSampleRecipeSession.shouldApplyConsumedRecipe(
+                createNewProject: true,
+                priorTripId: "existing_user_trip",
+                currentTripId: "existing_user_trip",
+                isViewingGalleryWall: false,
+                isReadOnlyDemoSession: false,
+                isBuiltInDemo: false
+            ),
+            "Failed import that rolled back to priorTripId must never overwrite existing project recipe"
+        )
+        XCTAssertFalse(
+            FolioPendingSampleRecipeSession.shouldApplyConsumedRecipe(
+                createNewProject: false,
+                priorTripId: "trip_a",
+                currentTripId: "trip_b",
+                isViewingGalleryWall: false,
+                isReadOnlyDemoSession: false,
+                isBuiltInDemo: false
+            ),
+            "Append import must never apply sample recipe"
+        )
+        XCTAssertTrue(
+            FolioPendingSampleRecipeSession.shouldApplyConsumedRecipe(
+                createNewProject: true,
+                priorTripId: "demo_kyoto",
+                currentTripId: "new_user_trip_123",
+                isViewingGalleryWall: false,
+                isReadOnlyDemoSession: false,
+                isBuiltInDemo: false
+            ),
+            "Genuine new user project created from sample clone must apply recipe"
+        )
+    }
 }

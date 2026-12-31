@@ -145,7 +145,7 @@ final class FolioEditorialMockupRendererTests: XCTestCase {
         XCTAssertEqual(singlePlateRes.presentation, .mountedEditorialPlate)
         try verifyValid2048x2560PNG(at: singlePlateURL)
 
-        // 4. Three-panel accordion fold zine mockup (3 张折页样机)
+        // 4. Three-panel accordion fold zine mockup (3 张折页样机 — verified via .automatic stripping colophon!)
         let triptychSnap = makeSnapshotWithBuiltInPhotos(
             stylePack: .warmCotton,
             publishMode: .xiaohongshuCarousel,
@@ -155,12 +155,50 @@ final class FolioEditorialMockupRendererTests: XCTestCase {
         let triptychURL = outDir.appendingPathComponent("04-triptych-accordion-fold.png")
         let triptychRes = try FolioEditorialMockupRenderer.exportDesktopMockup(
             from: triptychSnap,
-            configuration: .init(deskSurfaceOverride: .warmLinen, presentationOverride: .triptychAccordionSpread),
+            configuration: .automatic,
             outputURL: triptychURL
         )
         XCTAssertEqual(triptychRes.deskSurface, .warmLinen)
         XCTAssertEqual(triptychRes.presentation, .triptychAccordionSpread)
         try verifyValid2048x2560PNG(at: triptychURL)
+    }
+
+    func testThreePhotoDeckWithColophonAutoSelectsTriptychAndExcludesPrivateColophon() throws {
+        var snap = makeSnapshotWithBuiltInPhotos(
+            stylePack: .warmCotton,
+            publishMode: .xiaohongshuCarousel,
+            photoCount: 3,
+            title: "三帧自动三联"
+        )
+        var draft = snap.resolvedArtboardDraft()
+        draft.colophonDedication = "私人藏书票献词绝不可印上公开样机图"
+        draft.colophonAuthor = "私密署名"
+        snap.artboardDraft = draft
+
+        let resolved = RealPhotoArtboardEngine.resolvePublishScopedOutputs(from: snap)
+        // 3 photo pages + 1 trailing keepsake colophon = 4 total deck pages
+        XCTAssertEqual(resolved.outputs.count, 4)
+        XCTAssertTrue(
+            resolved.outputs.contains(where: { $0.document.direction.axes.layout == "colophon" || $0.document.id.contains("_colophon_") }),
+            "Fixture must include a trailing colophon page to exercise filtering"
+        )
+
+        let selection = FolioEditorialMockupRenderer.selectOutputsAndPresentation(
+            from: resolved.outputs,
+            publishMode: .xiaohongshuCarousel,
+            presentationOverride: nil
+        )
+        XCTAssertEqual(selection.presentation, .triptychAccordionSpread)
+        XCTAssertEqual(selection.outputs.count, 3)
+        XCTAssertFalse(
+            selection.outputs.contains(where: { $0.document.direction.axes.layout == "colophon" || $0.document.id.contains("_colophon_") }),
+            "Private colophon page must never be included in social tabletop mockup"
+        )
+
+        let res = try FolioEditorialMockupRenderer.exportDesktopMockup(from: snap, configuration: .automatic)
+        defer { try? FileManager.default.removeItem(at: res.fileURL.deletingLastPathComponent()) }
+        XCTAssertEqual(res.presentation, .triptychAccordionSpread)
+        try verifyValid2048x2560PNG(at: res.fileURL)
     }
 
     // MARK: - Temp Directory LRU Management & Export Router / Binding Isolation

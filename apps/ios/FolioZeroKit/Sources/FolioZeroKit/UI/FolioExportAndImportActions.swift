@@ -34,10 +34,15 @@ extension FolioZeroRootView {
 
     func openPhotoPicker(
         createNewProject: Bool,
-        maxSelectionCount: Int = SurfaceStore.maxBatchImportCount
+        maxSelectionCount: Int = SurfaceStore.maxBatchImportCount,
+        preferredRecipe: FolioSampleStyleRecipe? = nil
     ) {
         guard !isImportInProgress else { return }
         pendingImportCreatesNewProject = createNewProject
+        pendingShowcaseRecipeSession.armForPicker(
+            createNewProject: createNewProject,
+            preferredRecipe: preferredRecipe
+        )
         activePhotoPickerMaxSelectionCount = min(SurfaceStore.maxBatchImportCount, max(1, maxSelectionCount))
         showPhotoPicker = true
     }
@@ -46,18 +51,26 @@ extension FolioZeroRootView {
     func triggerSampleCloneWithMyPhotos() {
         guard !isImportInProgress, store.isReadOnlyDemoSession || store.snapshot.isBuiltInDemo else { return }
         FolioHapticsEngine.shared.triggerEditionSwitch()
-        pendingShowcasePreferredRecipe = FolioSampleStyleRecipe.capture(from: store.snapshot)
+        let captured = FolioSampleStyleRecipe.capture(from: store.snapshot)
         lastOpenedGalleryProjectId = nil
         galleryOrderSnapshotBeforeOpen = nil
         openPhotoPicker(
             createNewProject: true,
-            maxSelectionCount: FolioSampleStyleRecipe.maxRecommendedPickerCount
+            maxSelectionCount: FolioSampleStyleRecipe.maxRecommendedPickerCount,
+            preferredRecipe: captured
         )
     }
 
-    func openInlineZeroPermissionPicker(createNewProject: Bool) {
+    func openInlineZeroPermissionPicker(
+        createNewProject: Bool,
+        preferredRecipe: FolioSampleStyleRecipe? = nil
+    ) {
         guard !isImportInProgress else { return }
         pendingImportCreatesNewProject = createNewProject
+        pendingShowcaseRecipeSession.armForPicker(
+            createNewProject: createNewProject,
+            preferredRecipe: preferredRecipe
+        )
         showInlinePickerSheet = true
     }
 
@@ -283,7 +296,7 @@ extension FolioZeroRootView {
         guard !isSavingExport, !isImportInProgress, !store.snapshot.eligibleFrames.isEmpty else { return }
         if Date() < importReturnGuardUntil { return }
         if store.isReadOnlyDemoSession {
-            openPhotoPicker(createNewProject: true)
+            triggerSampleCloneWithMyPhotos()
             return
         }
 
@@ -476,7 +489,7 @@ extension FolioZeroRootView {
         guard !isSavingExport, !isImportInProgress, !store.snapshot.eligibleFrames.isEmpty else { return }
         if Date() < importReturnGuardUntil { return }
         if store.isReadOnlyDemoSession {
-            openPhotoPicker(createNewProject: true)
+            triggerSampleCloneWithMyPhotos()
             return
         }
 
@@ -900,13 +913,15 @@ extension FolioZeroRootView {
         }
 
         photoLoadTask?.cancel()
+        let priorTripId = store.snapshot.tripId
+        let preferredRecipe = pendingShowcaseRecipeSession.consumeForImportStart(
+            createNewProject: createNewProject
+        )
         let task = store.startStreamingImport(
             sources: sources,
             createNewProject: createNewProject
         )
         let startedEpoch = store.currentImportEpoch
-        let preferredRecipe = pendingShowcasePreferredRecipe
-        pendingShowcasePreferredRecipe = nil
         photoLoadTask = Task {
             await FolioRenderScheduler.shared.pausePrefetch(reason: .importing)
             defer {
@@ -916,9 +931,14 @@ extension FolioZeroRootView {
             await MainActor.run {
                 guard store.currentImportEpoch == startedEpoch else { return }
                 if let preferredRecipe,
-                   !store.isViewingGalleryWall,
-                   !store.isReadOnlyDemoSession,
-                   !store.snapshot.isBuiltInDemo
+                   FolioPendingSampleRecipeSession.shouldApplyConsumedRecipe(
+                       createNewProject: createNewProject,
+                       priorTripId: priorTripId,
+                       currentTripId: store.snapshot.tripId,
+                       isViewingGalleryWall: store.isViewingGalleryWall,
+                       isReadOnlyDemoSession: store.isReadOnlyDemoSession,
+                       isBuiltInDemo: store.snapshot.isBuiltInDemo
+                   )
                 {
                     store.applySampleStyleRecipe(preferredRecipe)
                 }

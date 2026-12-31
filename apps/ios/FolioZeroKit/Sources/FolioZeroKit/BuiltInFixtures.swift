@@ -1023,3 +1023,52 @@ public enum FolioSampleCloneHookPolicy {
             && !hasInlineTextEditor
     }
 }
+
+/// Strict lifecycle state machine for a pending official-sample style recipe so canceling PhotosPicker,
+/// failing an import, switching projects, or opening any non-clone picker (including append-to-project)
+/// can NEVER leak a stale sample recipe onto a user's real project.
+public struct FolioPendingSampleRecipeSession: Equatable, Sendable {
+    public private(set) var pendingRecipe: FolioSampleStyleRecipe?
+
+    public init(pendingRecipe: FolioSampleStyleRecipe? = nil) {
+        self.pendingRecipe = pendingRecipe
+    }
+
+    /// Arms a sample recipe ONLY when creating a new project from an explicit sample-clone entry;
+    /// every normal new-project or append-to-project picker entry unconditionally clears any stale recipe.
+    public mutating func armForPicker(
+        createNewProject: Bool,
+        preferredRecipe: FolioSampleStyleRecipe?
+    ) {
+        pendingRecipe = createNewProject ? preferredRecipe : nil
+    }
+
+    /// Clears any unconsumed recipe (e.g. picker dismissed without selection, gallery return, or project switch).
+    public mutating func clear() {
+        pendingRecipe = nil
+    }
+
+    /// Atomically consumes and clears the pending recipe at import start; always returns `nil` for append imports.
+    public mutating func consumeForImportStart(createNewProject: Bool) -> FolioSampleStyleRecipe? {
+        let current = pendingRecipe
+        pendingRecipe = nil
+        return createNewProject ? current : nil
+    }
+
+    /// Final commit gate verifying that a brand-new user project was genuinely created (not rolled back on failure
+    /// and not appending to an existing project) before applying a consumed sample recipe.
+    public static func shouldApplyConsumedRecipe(
+        createNewProject: Bool,
+        priorTripId: String,
+        currentTripId: String,
+        isViewingGalleryWall: Bool,
+        isReadOnlyDemoSession: Bool,
+        isBuiltInDemo: Bool
+    ) -> Bool {
+        createNewProject
+            && currentTripId != priorTripId
+            && !isViewingGalleryWall
+            && !isReadOnlyDemoSession
+            && !isBuiltInDemo
+    }
+}

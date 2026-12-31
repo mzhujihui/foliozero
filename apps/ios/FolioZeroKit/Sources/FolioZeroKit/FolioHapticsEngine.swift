@@ -107,7 +107,7 @@ public struct FolioVernierTickQuantizer: Equatable, Sendable {
         guard latestTick != lastFiredTick else {
             return nil
         }
-        if let lastTime = lastFireTimestamp, (timestamp - lastTime) < minIntervalSeconds {
+        if let lastTime = lastFireTimestamp, timestamp >= lastTime, (timestamp - lastTime) < minIntervalSeconds {
             return nil
         }
         lastFiredTick = latestTick
@@ -211,7 +211,7 @@ public final class FolioHapticsEngine {
     ) {
         self.vernierQuantizer = quantizer
         self.environmentProvider = environmentProvider ?? { FolioHapticsEnvironment.currentSystem() }
-        self.clockProvider = clockProvider ?? { ProcessInfo.processInfo.systemUptime }
+        self.clockProvider = clockProvider ?? { Date().timeIntervalSinceReferenceDate }
         self.signalSink = signalSink
     }
 

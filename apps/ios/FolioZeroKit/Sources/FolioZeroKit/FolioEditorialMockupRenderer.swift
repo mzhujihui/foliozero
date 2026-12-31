@@ -155,17 +155,20 @@ public enum FolioEditorialMockupRenderer {
         var renderedPages: [CGImage] = []
         renderedPages.reserveCapacity(selected.outputs.count)
         for out in selected.outputs {
-            let (cg, _) = RealPhotoArtboardEngine.render(
-                output: out,
-                scale: 1.0,
-                strict: false,
-                assetStore: assetStore,
-                imageProvider: imageProvider
-            )
-            guard let cg else {
+            let pageCG: CGImage? = autoreleasepool {
+                let (cg, _) = RealPhotoArtboardEngine.render(
+                    output: out,
+                    scale: 1.0,
+                    strict: false,
+                    assetStore: assetStore,
+                    imageProvider: imageProvider
+                )
+                return cg
+            }
+            guard let pageCG else {
                 throw ExportError.pageRenderFailed
             }
-            renderedPages.append(cg)
+            renderedPages.append(pageCG)
         }
 
         let pageIsDark = isDarkPaper
@@ -292,41 +295,53 @@ public enum FolioEditorialMockupRenderer {
 
     // MARK: - Presentation & Spread Selection
 
+    /// Strips private keepsake `colophon` pages before selecting social mockup plates so personal dedications
+    /// never leak onto public tabletop mockups and genuine 3-photo decks (3 photo pages + 1 colophon) trigger triptych mode.
+    static func filterEditorialPhotoPages(from outputs: [RealPhotoArtboardOutput]) -> [RealPhotoArtboardOutput] {
+        let photoPages = outputs.filter {
+            $0.document.direction.axes.layout != "colophon"
+                && !$0.document.id.contains("_colophon_")
+        }
+        return photoPages.isEmpty ? outputs : photoPages
+    }
+
     static func selectOutputsAndPresentation(
         from outputs: [RealPhotoArtboardOutput],
         publishMode: PublishMode,
         presentationOverride: FolioEditorialMockupPresentation?
     ) -> (presentation: FolioEditorialMockupPresentation, outputs: [RealPhotoArtboardOutput]) {
+        let photoPages = filterEditorialPhotoPages(from: outputs)
+
         if let override = presentationOverride {
             switch override {
             case .mountedEditorialPlate:
-                return (.mountedEditorialPlate, [outputs[0]])
+                return (.mountedEditorialPlate, [photoPages[0]])
             case .triptychAccordionSpread:
-                if outputs.count >= 3 {
-                    return (.triptychAccordionSpread, Array(outputs.prefix(3)))
+                if photoPages.count >= 3 {
+                    return (.triptychAccordionSpread, Array(photoPages.prefix(3)))
                 }
-                return (.triptychAccordionSpread, outputs)
+                return (.triptychAccordionSpread, photoPages)
             case .openMagazineSpread:
-                let pair = bestSpreadPair(from: outputs)
+                let pair = bestSpreadPair(from: photoPages)
                 return (.openMagazineSpread, pair)
             }
         }
 
-        if publishMode == .artboardPoster || outputs.count == 1 {
-            return (.mountedEditorialPlate, [outputs[0]])
+        if publishMode == .artboardPoster || photoPages.count == 1 {
+            return (.mountedEditorialPlate, [photoPages[0]])
         }
-        if outputs.count == 3 {
-            // Check if there is a true cross-spread pair; if not, 3-page zines look extraordinary as a 3-panel accordion!
-            let items = RealPhotoArtboardEngine.buildContactSheetItems(from: outputs)
+        if photoPages.count == 3 {
+            // Check if there is a true cross-spread pair; if not, 3-photo zines look extraordinary as a 3-panel accordion!
+            let items = RealPhotoArtboardEngine.buildContactSheetItems(from: photoPages)
             let hasCrossSpread = items.contains {
                 if case .crossSpreadPair = $0 { return true }
                 return false
             }
             if !hasCrossSpread {
-                return (.triptychAccordionSpread, outputs)
+                return (.triptychAccordionSpread, photoPages)
             }
         }
-        return (.openMagazineSpread, bestSpreadPair(from: outputs))
+        return (.openMagazineSpread, bestSpreadPair(from: photoPages))
     }
 
     private static func bestSpreadPair(from outputs: [RealPhotoArtboardOutput]) -> [RealPhotoArtboardOutput] {
@@ -724,21 +739,24 @@ public enum FolioEditorialMockupRenderer {
             ctx.restoreGState()
         }
 
-        // 3. Subtle left-page arch highlight near the left outer curve
+        // 3. Subtle left-page arch highlight near the left outer curve (5-stop smooth cosine falloff, zero banding on dark paper)
         let leftArchRect = CGRect(
-            x: spreadRect.minX + pageW * 0.14,
+            x: spreadRect.minX + pageW * 0.12,
             y: spreadRect.minY,
-            width: pageW * 0.48,
+            width: pageW * 0.52,
             height: spreadRect.height
         )
+        let archPeak: CGFloat = isDarkPages ? 0.048 : 0.072
         if let archGrad = CGGradient(
             colorsSpace: colorSpace,
             colors: [
                 makeColor(colorSpace, 1.0, 0.99, 0.96, 0.0),
-                makeColor(colorSpace, 1.0, 0.99, 0.96, isDarkPages ? 0.05 : 0.075),
+                makeColor(colorSpace, 1.0, 0.99, 0.96, archPeak * 0.48),
+                makeColor(colorSpace, 1.0, 0.99, 0.96, archPeak),
+                makeColor(colorSpace, 1.0, 0.99, 0.96, archPeak * 0.48),
                 makeColor(colorSpace, 1.0, 0.99, 0.96, 0.0),
             ] as CFArray,
-            locations: [0.0, 0.48, 1.0]
+            locations: [0.0, 0.24, 0.50, 0.76, 1.0]
         ) {
             ctx.saveGState()
             ctx.clip(to: leftArchRect)

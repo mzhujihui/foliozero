@@ -66,7 +66,8 @@ public struct FolioZeroRootView: View {
     @State var jumpToDeckPageRequest: Int? = nil
     @State var stageEdgeBackProgress: CGFloat = 0
     @State var contactSheetPullDownY: CGFloat = 0
-    @State var pendingShowcasePreferredRecipe: FolioSampleStyleRecipe? = nil
+    @State var pendingShowcaseRecipeSession = FolioPendingSampleRecipeSession()
+    @State var pendingDetailSampleRecipe: FolioSampleStyleRecipe? = nil
     @State var shouldOpenPickerAfterSampleDismiss: Bool = false
     @State var activeHonestSample: FolioHonestFirstLaunchSample? = nil
     @State var activeHonestSampleUsesNativeZoom: Bool = false
@@ -383,6 +384,8 @@ public struct FolioZeroRootView: View {
             frozenGalleryOrderDuringReturn = nil
         }
         // Atomically cancel any in-flight export or relayout and clear busy/rail state before leaving stage.
+        pendingShowcaseRecipeSession.clear()
+        pendingDetailSampleRecipe = nil
         cancelOngoingExport(showToast: false)
         cancelOngoingRelayout(showBanner: false)
         resetStageTransientState()
@@ -507,6 +510,8 @@ public struct FolioZeroRootView: View {
                             unsealResetNonce: unsealResetNonce,
                             onOpenProject: { projectId in
                                 guard !isImportInProgress else { return }
+                                pendingShowcaseRecipeSession.clear()
+                                pendingDetailSampleRecipe = nil
                                 cancelOngoingExport(showToast: false)
                                 cancelOngoingRelayout(showBanner: false)
                                 lastOpenedGalleryProjectId = projectId
@@ -532,7 +537,6 @@ public struct FolioZeroRootView: View {
                                 guard !isImportInProgress else { return }
                                 lastOpenedGalleryProjectId = nil
                                 galleryOrderSnapshotBeforeOpen = nil
-                                pendingShowcasePreferredRecipe = nil
                                 openPhotoPicker(createNewProject: true)
                             },
                             onSelectRecommendation: { card in
@@ -563,10 +567,10 @@ public struct FolioZeroRootView: View {
                                     for: sample,
                                     entry: entry
                                 )
-                                pendingShowcasePreferredRecipe = FolioSampleStyleRecipe(stylePack: pack)
                                 openPhotoPicker(
                                     createNewProject: true,
-                                    maxSelectionCount: FolioSampleStyleRecipe.maxRecommendedPickerCount
+                                    maxSelectionCount: FolioSampleStyleRecipe.maxRecommendedPickerCount,
+                                    preferredRecipe: FolioSampleStyleRecipe(stylePack: pack)
                                 )
                             },
                             onOpenPrivacy: {
@@ -841,6 +845,17 @@ public struct FolioZeroRootView: View {
             preferredItemEncoding: .compatible,
             photoLibrary: .shared()
         )
+        .onChange(of: showPhotoPicker) { _, isPresented in
+            guard !isPresented else { return }
+            Task { @MainActor in
+                // Allow SwiftUI to deliver `selectedPhotoItems` when user tapped "Add";
+                // if cancelled (no selection & no active import), clear any armed sample recipe immediately.
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                if !showPhotoPicker && selectedPhotoItems.isEmpty && !isImportInProgress {
+                    pendingShowcaseRecipeSession.clear()
+                }
+            }
+        }
         .onChange(of: selectedPhotoItems) { _, newItems in
             guard !newItems.isEmpty else { return }
             let createNew = pendingImportCreatesNewProject
@@ -850,12 +865,17 @@ public struct FolioZeroRootView: View {
         }
         .fullScreenCover(item: $activeHonestSample, onDismiss: {
             activeHonestSampleUsesNativeZoom = false
+            let detailRecipe = pendingDetailSampleRecipe
+            pendingDetailSampleRecipe = nil
             if shouldOpenPickerAfterSampleDismiss {
                 shouldOpenPickerAfterSampleDismiss = false
                 openPhotoPicker(
                     createNewProject: true,
-                    maxSelectionCount: FolioSampleStyleRecipe.maxRecommendedPickerCount
+                    maxSelectionCount: FolioSampleStyleRecipe.maxRecommendedPickerCount,
+                    preferredRecipe: detailRecipe
                 )
+            } else {
+                pendingShowcaseRecipeSession.clear()
             }
         }) { sample in
             HonestFlagshipSampleDetailView(
@@ -867,7 +887,7 @@ public struct FolioZeroRootView: View {
                         for: chosenSample,
                         entry: entry
                     )
-                    pendingShowcasePreferredRecipe = FolioSampleStyleRecipe(stylePack: pack)
+                    pendingDetailSampleRecipe = FolioSampleStyleRecipe(stylePack: pack)
                     shouldOpenPickerAfterSampleDismiss = true
                 }
             )

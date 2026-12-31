@@ -131,4 +131,45 @@ final class FolioHapticsEngineTests: XCTestCase {
             .error,
         ])
     }
+
+    func testVernierQuantizerHandlesBackwardClockAdjustmentGracefully() {
+        var q = FolioVernierTickQuantizer(minIntervalSeconds: 0.030)
+        q.beginSession(initialPercent: 20)
+
+        XCTAssertEqual(q.evaluate(percent: 25, timestamp: 100.0), .vernierMinorTick)
+        // Simulated NTP/system clock backward jump must not wedge debounce
+        XCTAssertEqual(q.evaluate(percent: 30, timestamp: 95.0), .vernierMinorTick)
+    }
+
+    func testHapticsEngineAndMockupRendererIntroduceZeroRequiredReasonAPIs() throws {
+        let packageRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let sourcesDir = packageRoot.appendingPathComponent("Sources/FolioZeroKit", isDirectory: true)
+        let inspectedFiles = [
+            "FolioHapticsEngine.swift",
+            "FolioEditorialMockupRenderer.swift",
+        ]
+        // Forbidden Apple Required Reason API symbols (ITMS-91053 guard)
+        let forbiddenSymbols = [
+            "systemUptime",
+            "mach_absolute_time",
+            "CACurrentMediaTime",
+            "UserDefaults",
+            "volumeAvailableCapacity",
+            "systemFileNumber",
+            "activeInputModes",
+        ]
+        for fileName in inspectedFiles {
+            let url = sourcesDir.appendingPathComponent(fileName)
+            let contents = try String(contentsOf: url, encoding: .utf8)
+            for symbol in forbiddenSymbols {
+                XCTAssertFalse(
+                    contents.contains(symbol),
+                    "\(fileName) must not introduce Required Reason API symbol '\(symbol)'"
+                )
+            }
+        }
+    }
 }
