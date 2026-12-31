@@ -948,25 +948,28 @@ public enum FolioRevealVideoExporter {
 
     // MARK: - Storyboard Asset Resolution (100% On-Device, Zero Colophon / Zero Ad Leakage)
 
+    internal static func resolveStoryboardTitle(from snapshot: FolioSnapshot) -> String? {
+        let draft = snapshot.resolvedArtboardDraft()
+        let custom = draft.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !custom.isEmpty { return custom }
+        if draft.hideAutoTitle { return nil }
+        let anchor = snapshot.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !anchor.isEmpty { return anchor }
+        let snapTitle = snapshot.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !snapTitle.isEmpty && snapTitle != "这组照片" && snapTitle != "零印私人画刊" {
+            return snapTitle
+        }
+        return nil
+    }
+
     private static func buildStoryboardAssets(
         from snapshot: FolioSnapshot,
         canvasSize: CGSize,
         assetStore: LocalAssetStore,
         imageProvider: ((String) -> CGImage?)?
     ) throws -> StoryboardAssets {
-        let draft = snapshot.resolvedArtboardDraft()
         let issueLabel = snapshot.formattedIssueNumber
-        let resolvedTitle: String? = {
-            let custom = draft.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !custom.isEmpty { return custom }
-            let anchor = snapshot.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !anchor.isEmpty { return anchor }
-            let snapTitle = snapshot.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !snapTitle.isEmpty && snapTitle != "这组照片" && snapTitle != "零印私人画刊" {
-                return snapTitle
-            }
-            return nil
-        }()
+        let resolvedTitle = resolveStoryboardTitle(from: snapshot)
 
         // Strictly respect current publishMode & active selection (single-poster mode never pulls unselected pool photos)
         let resolvedScope = RealPhotoArtboardEngine.resolvePublishScopedOutputs(

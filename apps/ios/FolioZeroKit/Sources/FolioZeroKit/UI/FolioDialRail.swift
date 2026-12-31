@@ -313,6 +313,7 @@ public struct FolioDialRail: View {
     public let onOriginalComparePressingChanged: ((Bool) -> Void)?
     public let resolvedMultiPageTotal: Int?
     public let containerWidth: CGFloat
+    public let externalInlineCommitNonce: UInt64
     @Binding public var isShowingPhotoSwapStrip: Bool
 
     @Environment(\.displayScale) private var displayScale
@@ -322,7 +323,7 @@ public struct FolioDialRail: View {
 
     @State private var isInlineFieldFocused: Bool = false
     @State private var isInlineTextMarkingIME: Bool = false
-    @State private var inlineCommitNonce: UInt64 = 0
+    @State private var localInlineCommitNonce: UInt64 = 0
     @State private var filmThumbnails: [String: UIImage] = [:]
     @State private var legacyPresetThumbnails: [DarkroomPreset: UIImage] = [:]
     @State private var filmThumbLoadKey: String?
@@ -344,6 +345,7 @@ public struct FolioDialRail: View {
         isShowingPhotoSwapStrip: Binding<Bool> = .constant(false),
         inlineTextSlot: Binding<FolioInlineTextSlot?>,
         inlineTextDraft: Binding<String>,
+        externalInlineCommitNonce: UInt64 = 0,
         suggestedTitles: [String],
         packThumbnails: [FolioStylePack: UIImage],
         replacementCandidates: [SemanticFrame],
@@ -395,6 +397,7 @@ public struct FolioDialRail: View {
         _isShowingPhotoSwapStrip = isShowingPhotoSwapStrip
         _inlineTextSlot = inlineTextSlot
         _inlineTextDraft = inlineTextDraft
+        self.externalInlineCommitNonce = externalInlineCommitNonce
         self.suggestedTitles = suggestedTitles
         self.packThumbnails = packThumbnails
         self.replacementCandidates = replacementCandidates
@@ -2709,7 +2712,7 @@ public struct FolioDialRail: View {
                     text: $inlineTextDraft,
                     placeholder: slot.placeholder,
                     isFocused: isInlineFieldFocused,
-                    commitNonce: inlineCommitNonce,
+                    commitNonce: externalInlineCommitNonce &+ localInlineCommitNonce,
                     textColor: primaryUIColor,
                     placeholderColor: placeholderUIColor,
                     tintColor: tintUIColor,
@@ -2722,6 +2725,7 @@ public struct FolioDialRail: View {
                         isInlineTextMarkingIME = marking
                     }
                 )
+                .id(slot.id)
                 .padding(.horizontal, 12)
                 .frame(
                     minHeight: FolioInlineInputLayoutSpec.minimumSingleLineHeight,
@@ -2761,13 +2765,10 @@ public struct FolioDialRail: View {
                 }
 
                 Button("完成") {
-                    if isInlineTextMarkingIME {
-                        // Trigger UITextField unmarkText + commit directly from live IME buffer so unfinished Pinyin characters are never dropped!
-                        inlineCommitNonce &+= 1
-                    } else {
-                        onCommitInlineText(slot, inlineTextDraft)
-                        inlineTextSlot = nil
-                    }
+                    // Unified single-source commit via UITextField state machine:
+                    // if IME composition (`markedTextRange != nil`) is active, unmarks in-place and keeps focus;
+                    // otherwise reads authoritative live text and commits exactly once.
+                    localInlineCommitNonce &+= 1
                 }
                 .font(FolioType.bodySemibold)
                 .lineLimit(1)

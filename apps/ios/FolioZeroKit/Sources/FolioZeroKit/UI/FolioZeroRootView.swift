@@ -76,6 +76,7 @@ public struct FolioZeroRootView: View {
     @State var inlineTextDraft: String = ""
     @State var inlineTextOriginProjectId: String = ""
     @State var inlineTextOriginValue: String = ""
+    @State var inlineTextCommitNonce: UInt64 = 0
     @State var highlightedTextTarget: ArtboardEditableTextTarget? = nil
     @State var activeSuggestedTitles: [String] = []
     @State var activeIncludedTokens: [String] = []
@@ -794,12 +795,16 @@ public struct FolioZeroRootView: View {
             }
         }
         .onChange(of: inlineTextSlot) { oldSlot, newSlot in
-            if oldSlot == nil, let slot = newSlot {
+            if oldSlot != newSlot, let slot = newSlot {
                 inlineTextOriginProjectId = store.snapshot.tripId
                 let draft = store.snapshot.resolvedArtboardDraft()
                 switch slot {
                 case .posterTitle:
-                    inlineTextOriginValue = draft.customTitle ?? ""
+                    inlineTextOriginValue = FolioStageTextDraftResolver.resolveInitialDraft(
+                        for: .posterTitle,
+                        draft: draft,
+                        narrativeAnchor: store.snapshot.narrativeAnchor
+                    )
                 case .photoNote(let token):
                     inlineTextOriginValue = draft.notesByAssetToken[token] ?? ""
                 case .footNote:

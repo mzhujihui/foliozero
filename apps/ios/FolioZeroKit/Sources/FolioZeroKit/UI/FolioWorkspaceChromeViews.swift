@@ -364,6 +364,7 @@ extension FolioZeroRootView {
                             isShowingPhotoSwapStrip: $isShowingPhotoSwapStrip,
                             inlineTextSlot: $inlineTextSlot,
                             inlineTextDraft: $inlineTextDraft,
+                            externalInlineCommitNonce: inlineTextCommitNonce,
                             suggestedTitles: activeSuggestedTitles,
                             packThumbnails: cachedPackThumbnails,
                             replacementCandidates: currentReplacementCandidates,
@@ -563,15 +564,19 @@ extension FolioZeroRootView {
         return overflow + culled
     }
 
+    /// Single safe convergence entry for toolbar/canvas-tap/back-button inline text commit.
+    /// Delegates to `FolioIMESafeTextField` so active IME composition unmarks in-place without closing or losing characters.
+    private func requestSafeInlineTextCommit() {
+        guard inlineTextSlot != nil else { return }
+        inlineTextCommitNonce &+= 1
+    }
+
     private func performUnifiedExitStep() {
         switch FolioGesturePolicy.resolveExitAction(for: currentNavigationSnapshot) {
         case .blockedByBusyTask, .noneOnRoot:
             return
         case .commitOrDismissInlineText:
-            if let slot = inlineTextSlot {
-                commitInlineDialText(slot: slot, rawText: inlineTextDraft)
-                inlineTextSlot = nil
-            }
+            requestSafeInlineTextCommit()
         case .exitFramingToPhotoTools:
             withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.26, dampingFraction: 0.88)) {
                 isFramingSelectedPhoto = false
@@ -601,10 +606,7 @@ extension FolioZeroRootView {
     private func dismissActiveStageOverlay() {
         switch FolioGesturePolicy.resolveExitAction(for: currentNavigationSnapshot) {
         case .commitOrDismissInlineText:
-            if let slot = inlineTextSlot {
-                commitInlineDialText(slot: slot, rawText: inlineTextDraft)
-                inlineTextSlot = nil
-            }
+            requestSafeInlineTextCommit()
         case .exitFramingToPhotoTools:
             withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.26, dampingFraction: 0.88)) {
                 isFramingSelectedPhoto = false
@@ -1018,10 +1020,7 @@ extension FolioZeroRootView {
                     Button {
                         guard !isImportInProgress else { return }
                         if inlineTextSlot != nil {
-                            if let slot = inlineTextSlot {
-                                commitInlineDialText(slot: slot, rawText: inlineTextDraft)
-                                inlineTextSlot = nil
-                            }
+                            requestSafeInlineTextCommit()
                             return
                         }
                         exitToGalleryWall()

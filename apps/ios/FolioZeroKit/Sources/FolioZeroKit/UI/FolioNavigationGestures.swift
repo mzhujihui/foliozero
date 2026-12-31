@@ -387,6 +387,91 @@ public enum FolioInlineInputLayoutSpec {
     public static let layoutStyleSheetAllowsLargeDetent: Bool = true
 }
 
+// MARK: - Platform-Independent IME Inline Text Commit State Machine
+
+/// Governs Chinese/Japanese IME composition confirmation, single-shot commit deduplication,
+/// external binding sync protection, and cancel/teardown write-back suppression.
+public struct FolioIMECommitMachine: Equatable, Sendable {
+    public enum Action: Equatable, Sendable {
+        /// Triggered Done/Commit while `markedTextRange != nil`:
+        /// unmark in-place, sync settled text asynchronously, keep focus, and DO NOT commit or dismiss.
+        case unmarkAndKeepEditing(settledText: String)
+        /// Safe single-shot commit: sync text and invoke `onCommit` once, then lock against duplicate callbacks.
+        case commitOnce(finalText: String)
+        /// Ignored because the editor is already committed, cancelled, dismantled, or received a stale nonce.
+        case ignore
+    }
+
+    public private(set) var lastHandledCommitNonce: UInt64
+    public private(set) var isClosedOrCancelled: Bool = false
+    public private(set) var pendingConfirmedText: String? = nil
+
+    public init(initialCommitNonce: UInt64 = 0) {
+        self.lastHandledCommitNonce = initialCommitNonce
+    }
+
+    /// Handles an explicit commit request triggered via `commitNonce` (toolbar Done / canvas tap / back button).
+    public mutating func handleCommitNonce(
+        _ nonce: UInt64,
+        hasMarkedText: Bool,
+        textAfterUnmark: String
+    ) -> Action {
+        guard nonce != lastHandledCommitNonce else { return .ignore }
+        lastHandledCommitNonce = nonce
+        return resolveCommit(hasMarkedText: hasMarkedText, textAfterUnmark: textAfterUnmark)
+    }
+
+    /// Handles hardware/software keyboard Return/Done (`textFieldShouldReturn`).
+    public mutating func handleKeyboardReturn(
+        hasMarkedText: Bool,
+        textAfterUnmark: String
+    ) -> Action {
+        resolveCommit(hasMarkedText: hasMarkedText, textAfterUnmark: textAfterUnmark)
+    }
+
+    private mutating func resolveCommit(
+        hasMarkedText: Bool,
+        textAfterUnmark: String
+    ) -> Action {
+        guard !isClosedOrCancelled else { return .ignore }
+        if hasMarkedText {
+            pendingConfirmedText = textAfterUnmark
+            return .unmarkAndKeepEditing(settledText: textAfterUnmark)
+        }
+        isClosedOrCancelled = true
+        pendingConfirmedText = nil
+        return .commitOnce(finalText: textAfterUnmark)
+    }
+
+    /// Guards `updateUIView` against clobbering freshly unmarked IME text before the async binding update lands.
+    public mutating func shouldApplyExternalText(
+        _ bindingText: String,
+        currentFieldText: String,
+        hasMarkedText: Bool
+    ) -> Bool {
+        guard !isClosedOrCancelled, !hasMarkedText else { return false }
+        if let pending = pendingConfirmedText {
+            if bindingText == pending {
+                pendingConfirmedText = nil
+            } else {
+                return false
+            }
+        }
+        return currentFieldText != bindingText
+    }
+
+    /// Marks the editor cancelled or dismantled so late async ticks or `textFieldDidEndEditing` can never mutate draft.
+    public mutating func markCancelledOrDismantled() {
+        isClosedOrCancelled = true
+        pendingConfirmedText = nil
+    }
+
+    /// Teardown/cancel `textFieldDidEndEditing` must NEVER write discarded `UITextField.text` back into `inlineTextDraft`.
+    public var shouldWriteBackOnEndEditing: Bool {
+        false
+    }
+}
+
 #if canImport(UIKit)
 
 // MARK: - Local UIKit Single-Finger Left-Edge Back Pan Strip (Zero Full-Screen Transparent Overlay)
@@ -785,44 +870,84 @@ public struct FolioIMESafeTextField: UIViewRepresentable {
             string: placeholder,
             attributes: [.foregroundColor: placeholderColor]
         )
-        // CRITICAL: Never overwrite UITextField.text while IME composition (`markedTextRange`) is active!
-        if commitNonce != context.coordinator.lastHandledCommitNonce {
-            context.coordinator.lastHandledCommitNonce = commitNonce
-            if uiView.markedTextRange != nil {
+        // CRITICAL: Never overwrite UITextField.text while IME composition (`markedTextRange`) is active,
+        // and NEVER synchronously mutate SwiftUI @State/@Binding or call resignFirstResponder() inside updateUIView!
+        if commitNonce != context.coordinator.commitMachine.lastHandledCommitNonce {
+            let hadMarkedText = (uiView.markedTextRange != nil)
+            if hadMarkedText {
                 uiView.unmarkText()
-                context.coordinator.parent.onMarkingChanged?(false)
             }
-            let finalText = uiView.text ?? text
-            uiView.resignFirstResponder()
-            DispatchQueue.main.async {
-                context.coordinator.parent.text = finalText
-                context.coordinator.parent.onCommit(finalText)
+            let liveText = uiView.text ?? text
+            let action = context.coordinator.commitMachine.handleCommitNonce(
+                commitNonce,
+                hasMarkedText: hadMarkedText,
+                textAfterUnmark: liveText
+            )
+            let coordinator = context.coordinator
+            switch action {
+            case .unmarkAndKeepEditing(let settledText):
+                DispatchQueue.main.async {
+                    guard !coordinator.commitMachine.isClosedOrCancelled else { return }
+                    coordinator.parent.onMarkingChanged?(false)
+                    if coordinator.parent.text != settledText {
+                        coordinator.parent.text = settledText
+                    }
+                }
+            case .commitOnce(let finalText):
+                DispatchQueue.main.async {
+                    guard !coordinator.isDismantled else { return }
+                    coordinator.parent.onMarkingChanged?(false)
+                    if coordinator.parent.text != finalText {
+                        coordinator.parent.text = finalText
+                    }
+                    if uiView.isFirstResponder {
+                        uiView.resignFirstResponder()
+                    }
+                    coordinator.parent.onCommit(finalText)
+                }
+            case .ignore:
+                break
             }
             return
         }
-        if uiView.markedTextRange == nil && uiView.text != text {
+        if context.coordinator.commitMachine.shouldApplyExternalText(
+            text,
+            currentFieldText: uiView.text ?? "",
+            hasMarkedText: uiView.markedTextRange != nil
+        ) {
             uiView.text = text
         }
-        if isFocused && !uiView.isFirstResponder {
+        if isFocused && !uiView.isFirstResponder && !context.coordinator.commitMachine.isClosedOrCancelled {
+            let coordinator = context.coordinator
             DispatchQueue.main.async {
-                guard uiView.window != nil, !uiView.isFirstResponder else { return }
+                guard !coordinator.commitMachine.isClosedOrCancelled, uiView.window != nil, !uiView.isFirstResponder else { return }
                 uiView.becomeFirstResponder()
             }
         } else if !isFocused && uiView.isFirstResponder {
-            uiView.resignFirstResponder()
+            DispatchQueue.main.async {
+                guard uiView.isFirstResponder else { return }
+                uiView.resignFirstResponder()
+            }
         }
+    }
+
+    public static func dismantleUIView(_ uiView: UITextField, coordinator: Coordinator) {
+        coordinator.isDismantled = true
+        coordinator.commitMachine.markCancelledOrDismantled()
     }
 
     public final class Coordinator: NSObject, UITextFieldDelegate {
         var parent: FolioIMESafeTextField
-        var lastHandledCommitNonce: UInt64
+        var commitMachine: FolioIMECommitMachine
+        var isDismantled: Bool = false
 
         init(parent: FolioIMESafeTextField, initialCommitNonce: UInt64) {
             self.parent = parent
-            self.lastHandledCommitNonce = initialCommitNonce
+            self.commitMachine = FolioIMECommitMachine(initialCommitNonce: initialCommitNonce)
         }
 
         @objc func textDidChange(_ textField: UITextField) {
+            guard !commitMachine.isClosedOrCancelled else { return }
             let isMarking = textField.markedTextRange != nil
             parent.onMarkingChanged?(isMarking)
             guard !isMarking else { return }
@@ -833,26 +958,54 @@ public struct FolioIMESafeTextField: UIViewRepresentable {
         }
 
         public func textFieldDidEndEditing(_ textField: UITextField) {
-            if textField.markedTextRange != nil {
-                textField.unmarkText()
-            }
-            parent.onMarkingChanged?(false)
-            let final = textField.text ?? ""
-            if parent.text != final {
-                parent.text = final
+            // Never write discarded UITextField.text back into SwiftUI binding during cancel/clear/teardown.
+            guard !commitMachine.isClosedOrCancelled else { return }
+            let shouldSyncBack = commitMachine.shouldWriteBackOnEndEditing
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.commitMachine.isClosedOrCancelled else { return }
+                self.parent.onMarkingChanged?(false)
+                if shouldSyncBack {
+                    let final = textField.text ?? ""
+                    if self.parent.text != final {
+                        self.parent.text = final
+                    }
+                }
             }
         }
 
         public func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-            // If user hits Done during IME composition, unmark first so composed characters are preserved
-            if textField.markedTextRange != nil {
+            let hadMarkedText = (textField.markedTextRange != nil)
+            if hadMarkedText {
                 textField.unmarkText()
-                parent.onMarkingChanged?(false)
             }
-            let final = textField.text ?? ""
-            parent.text = final
-            parent.onCommit(final)
-            return true
+            let liveText = textField.text ?? ""
+            let action = commitMachine.handleKeyboardReturn(
+                hasMarkedText: hadMarkedText,
+                textAfterUnmark: liveText
+            )
+            switch action {
+            case .unmarkAndKeepEditing(let settledText):
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.commitMachine.isClosedOrCancelled else { return }
+                    self.parent.onMarkingChanged?(false)
+                    if self.parent.text != settledText {
+                        self.parent.text = settledText
+                    }
+                }
+                return false
+            case .commitOnce(let finalText):
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.isDismantled else { return }
+                    self.parent.onMarkingChanged?(false)
+                    if self.parent.text != finalText {
+                        self.parent.text = finalText
+                    }
+                    self.parent.onCommit(finalText)
+                }
+                return true
+            case .ignore:
+                return false
+            }
         }
     }
 }

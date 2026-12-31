@@ -297,4 +297,132 @@ final class SimUXPolishRegressionTests: XCTestCase {
             )
         }
     }
+
+    // MARK: - 5. P1-1 IME Composition State Machine (No Latin Pinyin Commit, No Double Callback, No Cancel Write-Back)
+
+    func testIMECommitMachinePreventsPinyinPrematureCommitDoubleCallbackAndEndEditingWriteBack() {
+        var machine = FolioIMECommitMachine(initialCommitNonce: 0)
+
+        // 1) Toolbar Done while Chinese Pinyin composition (`markedTextRange != nil`) is active:
+        //    MUST unmark in-place and keep editing (never commit raw Latin Pinyin or close).
+        let firstAction = machine.handleCommitNonce(1, hasMarkedText: true, textAfterUnmark: "jing du")
+        XCTAssertEqual(firstAction, .unmarkAndKeepEditing(settledText: "jing du"))
+        XCTAssertFalse(machine.isClosedOrCancelled)
+
+        // 2) Before async SwiftUI binding catches up, stale external binding "" must NOT wipe unmarked field text.
+        XCTAssertFalse(machine.shouldApplyExternalText("", currentFieldText: "jing du", hasMarkedText: false))
+        // Once SwiftUI binding syncs to "jing du", pending protection clears cleanly.
+        XCTAssertFalse(machine.shouldApplyExternalText("jing du", currentFieldText: "jing du", hasMarkedText: false))
+        XCTAssertNil(machine.pendingConfirmedText)
+
+        // 3) Keyboard Return/Done during another active IME composition also unmarks and keeps focus.
+        let returnDuringIME = machine.handleKeyboardReturn(hasMarkedText: true, textAfterUnmark: "京都qiu ri")
+        XCTAssertEqual(returnDuringIME, .unmarkAndKeepEditing(settledText: "京都qiu ri"))
+        XCTAssertFalse(machine.isClosedOrCancelled)
+
+        // 4) After user finishes selecting Chinese characters (`hasMarkedText == false`), Done commits ONCE.
+        let commitAction = machine.handleCommitNonce(2, hasMarkedText: false, textAfterUnmark: "京都秋日")
+        XCTAssertEqual(commitAction, .commitOnce(finalText: "京都秋日"))
+        XCTAssertTrue(machine.isClosedOrCancelled)
+
+        // 5) Rapid duplicate toolbar taps or keyboard Return after commit are strictly suppressed (zero double callbacks).
+        XCTAssertEqual(machine.handleCommitNonce(3, hasMarkedText: false, textAfterUnmark: "京都秋日"), .ignore)
+        XCTAssertEqual(machine.handleKeyboardReturn(hasMarkedText: false, textAfterUnmark: "京都秋日"), .ignore)
+
+        // 6) Cancel / teardown protection: textFieldDidEndEditing must NEVER overwrite draft with discarded UITextField.text.
+        var cancelledMachine = FolioIMECommitMachine(initialCommitNonce: 10)
+        XCTAssertFalse(cancelledMachine.shouldWriteBackOnEndEditing)
+        cancelledMachine.markCancelledOrDismantled()
+        XCTAssertTrue(cancelledMachine.isClosedOrCancelled)
+        XCTAssertEqual(cancelledMachine.handleCommitNonce(11, hasMarkedText: false, textAfterUnmark: "废弃文本"), .ignore)
+        XCTAssertFalse(cancelledMachine.shouldApplyExternalText("原点文本", currentFieldText: "废弃文本", hasMarkedText: false))
+    }
+
+    // MARK: - 6. P1-2 Reveal Video Must Honor hideAutoTitle Across All Four Export Endpoints
+
+    func testHideAutoTitleSuppressesRevealVideoStoryboardTitleForFourEndpointConsistency() {
+        let frames = Array(BuiltInFixtures.kyotoFrames().filter { !$0.isCulled }.prefix(5))
+        let hiddenTitleSnap = FolioSnapshot(
+            tripId: "video_hide_title_trip",
+            title: "京都初秋",
+            narrativeAnchor: "旧锚点标题",
+            publishMode: .xiaohongshuCarousel,
+            frames: frames,
+            frameLocalMetadata: BuiltInFixtures.kyotoLocalMetadata(),
+            artboardDraft: RealPhotoArtboardDraft(
+                layoutKind: .magazinePage,
+                customTitle: nil,
+                hideAutoTitle: true,
+                stylePack: .warmCotton
+            )
+        )
+        XCTAssertNil(
+            FolioRevealVideoExporter.resolveStoryboardTitle(from: hiddenTitleSnap),
+            "5.8s reveal video MUST suppress narrativeAnchor and snapshot.title when draft.hideAutoTitle is true"
+        )
+
+        var shownAnchorSnap = hiddenTitleSnap
+        shownAnchorSnap.artboardDraft?.hideAutoTitle = false
+        XCTAssertEqual(FolioRevealVideoExporter.resolveStoryboardTitle(from: shownAnchorSnap), "旧锚点标题")
+
+        var customTitleSnap = hiddenTitleSnap
+        customTitleSnap.artboardDraft?.customTitle = "京都六帧"
+        XCTAssertEqual(FolioRevealVideoExporter.resolveStoryboardTitle(from: customTitleSnap), "京都六帧")
+    }
+
+    // MARK: - 7. P1-3 Clearing Default narrativeAnchor Title From Dial Sets hideAutoTitle Without Stale Origin Bug
+
+    @MainActor
+    func testDialPosterTitleOriginMatchesResolvedNarrativeAnchorSoClearingRemovesTitle() throws {
+        let dir = try makeTempDir("p1_3_clear_anchor")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let frames = Array(BuiltInFixtures.kyotoFrames().filter { !$0.isCulled }.prefix(5))
+        let snap = FolioSnapshot(
+            tripId: "clear_anchor_from_dial_trip",
+            title: "京都初秋",
+            narrativeAnchor: "京都初秋",
+            publishMode: .artboardPoster,
+            frames: frames,
+            frameLocalMetadata: BuiltInFixtures.kyotoLocalMetadata(),
+            artboardDraft: RealPhotoArtboardDraft(
+                layoutKind: .magazinePage,
+                customTitle: nil,
+                hideAutoTitle: false,
+                stylePack: .warmCotton
+            )
+        )
+
+        // Origin value resolved on opening posterTitle inline editor MUST match narrativeAnchor (not empty customTitle)
+        let origin = FolioStageTextDraftResolver.resolveInitialDraft(
+            for: .posterTitle,
+            draft: snap.resolvedArtboardDraft(),
+            narrativeAnchor: snap.narrativeAnchor
+        )
+        XCTAssertEqual(origin, "京都初秋")
+
+        // Deleting all text (trimmed == "") now genuinely differs from origin ("京都初秋"), so commit clears the title!
+        let clearedTrimmed = ""
+        XCTAssertNotEqual(clearedTrimmed, origin)
+
+        let store = SurfaceStore(
+            storageURL: dir.appendingPathComponent("state.json"),
+            assetStore: .shared,
+            autoLoadBuiltInIfEmpty: false
+        )
+        store.snapshot = snap
+        store.setArtboardCustomTitle(nil)
+
+        XCTAssertEqual(store.snapshot.resolvedArtboardDraft().hideAutoTitle, true)
+        XCTAssertNil(store.snapshot.resolvedArtboardDraft().customTitle)
+        XCTAssertNil(FolioRevealVideoExporter.resolveStoryboardTitle(from: store.snapshot))
+        XCTAssertEqual(
+            FolioStageTextDraftResolver.resolveInitialDraft(
+                for: .posterTitle,
+                draft: store.snapshot.resolvedArtboardDraft(),
+                narrativeAnchor: store.snapshot.narrativeAnchor
+            ),
+            ""
+        )
+    }
 }
