@@ -208,8 +208,11 @@ public struct UnselectedPoolSheetView: View {
                                 .stroke(palette.copperStroke, lineWidth: 1.0)
                         )
                     } else {
-                        Button("换入主图") {
-                            if let target = store.snapshot.coverAssetToken ?? store.snapshot.plannedMomentsCells().first?.frame.assetToken {
+                        Button(store.snapshot.publishMode == .xiaohongshuCarousel ? "换入封面" : "换入主图") {
+                            if let target = store.snapshot.userLockedCoverToken
+                                ?? store.snapshot.coverAssetToken
+                                ?? store.snapshot.plannedMomentsCells().first?.frame.assetToken
+                            {
                                 _ = store.swapFrameInGrid(replacing: target, with: frame.assetToken)
                             }
                         }

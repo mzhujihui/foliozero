@@ -1225,17 +1225,19 @@ public struct EditorialCarouselView: View {
                                 .frame(width: cardW, height: cardH)
                                 .clipped()
 
-                            HStack(spacing: 8) {
+                            HStack(spacing: cardW < 170 ? 6 : 8) {
                                 FolioDarkroomDevelopingIndicator(color: palette.studioCopperInk, style: .compact)
-                                Text("正在编排画刊…")
+                                Text(cardW < 170 ? "编排中…" : "正在编排画刊…")
                                     .font(FolioType.mono)
                                     .foregroundStyle(palette.studioPrimaryInk)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
+                            .padding(.horizontal, cardW < 170 ? 9 : 12)
+                            .padding(.vertical, cardW < 170 ? 5 : 6)
                             .background(palette.studioOverlaySurface.opacity(0.84))
                             .clipShape(Capsule())
-                            .padding(.bottom, 14)
+                            .padding(.bottom, cardW < 170 ? 10 : 14)
                         }
                         .frame(width: cardW, height: cardH)
                         .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
@@ -1653,7 +1655,7 @@ public struct EditorialCarouselView: View {
                                     )
                                     Spacer(minLength: 0)
                                 }
-                                .padding(.vertical, 4)
+                                .padding(.vertical, 8)
                                 .background(palette.surface.opacity(palette.isDark ? 0.24 : 0.36))
                                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 .overlay(
@@ -2047,6 +2049,7 @@ public struct EditorialCarouselView: View {
                 .frame(height: 32, alignment: .center)
                 .padding(.horizontal, 2)
             }
+            .frame(width: cellW)
             .contextMenu {
                 if let token = primaryToken {
                     if isCoverLocked {
@@ -2316,8 +2319,8 @@ public struct EditorialCarouselView: View {
     // MARK: - Horizontal Page-by-Page Stage (Swipe Left/Right to Flip Pages; Style Pack Switching Lives Exclusively in Bottom Dial)
 
     private var horizontalPagingDeckStage: some View {
-        // Reserve full vertical budget for shadow headroom (28pt) + spacing (8pt) + >=44pt action bar
-        let footerAllowance: CGFloat = hideFooterIndicator ? 28 : 80
+        // Reserve full vertical budget for shadow headroom (28pt) + VStack(spacing: 8) * 3 gaps (24pt) + >=44pt action bar
+        let footerAllowance: CGFloat = hideFooterIndicator ? 46 : 98
         let maxH = max(120, availableSize.height - footerAllowance)
         let maxW = max(120, availableSize.width - 32)
         let cardWidth = min(maxW, (maxH * 0.75).rounded(.down))

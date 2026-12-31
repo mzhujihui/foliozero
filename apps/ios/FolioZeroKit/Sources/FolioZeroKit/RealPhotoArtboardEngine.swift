@@ -1776,11 +1776,11 @@ public enum RealPhotoArtboardEngine {
             if let custom = draft.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
                 return custom
             }
-            if let anchor = snapshot.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty {
-                return anchor
-            }
             if draft.hideAutoTitle {
                 return nil
+            }
+            if let anchor = snapshot.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty {
+                return anchor
             }
             // Default to pure photography + fine archival catalog mark unless verified OCR signage exists.
             // Eliminates giant calendar check-in titles ("星期三 · 上午", "五月二日", "同行。").
@@ -2378,6 +2378,7 @@ public enum RealPhotoArtboardEngine {
         )
         let userTitle: String? = {
             if let customTitleTrimmed { return customTitleTrimmed }
+            if draft.hideAutoTitle { return nil }
             if let anchor = snapshot.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty {
                 return anchor
             }

@@ -1922,6 +1922,10 @@ public final class SurfaceStore: ObservableObject {
         }
 
         snapshot.narrativeAnchor = trimmed
+        if var draft = snapshot.artboardDraft, draft.hideAutoTitle {
+            draft.hideAutoTitle = false
+            snapshot.artboardDraft = draft
+        }
         if let root = snapshot.components[snapshot.rootComponentId],
            root.componentName == "HeroSpread"
         {

@@ -693,6 +693,7 @@ public struct FolioIMESafeTextField: UIViewRepresentable {
     @Binding public var text: String
     public let placeholder: String
     public let isFocused: Bool
+    public let commitNonce: UInt64
     public let textColor: UIColor
     public let placeholderColor: UIColor
     public let tintColor: UIColor?
@@ -704,6 +705,7 @@ public struct FolioIMESafeTextField: UIViewRepresentable {
         text: Binding<String>,
         placeholder: String,
         isFocused: Bool,
+        commitNonce: UInt64 = 0,
         textColor: UIColor,
         placeholderColor: UIColor,
         tintColor: UIColor? = nil,
@@ -714,6 +716,7 @@ public struct FolioIMESafeTextField: UIViewRepresentable {
         _text = text
         self.placeholder = placeholder
         self.isFocused = isFocused
+        self.commitNonce = commitNonce
         self.textColor = textColor
         self.placeholderColor = placeholderColor
         self.tintColor = tintColor
@@ -723,7 +726,7 @@ public struct FolioIMESafeTextField: UIViewRepresentable {
     }
 
     public func makeCoordinator() -> Coordinator {
-        Coordinator(parent: self)
+        Coordinator(parent: self, initialCommitNonce: commitNonce)
     }
 
     public func makeUIView(context: Context) -> UITextField {
@@ -783,6 +786,20 @@ public struct FolioIMESafeTextField: UIViewRepresentable {
             attributes: [.foregroundColor: placeholderColor]
         )
         // CRITICAL: Never overwrite UITextField.text while IME composition (`markedTextRange`) is active!
+        if commitNonce != context.coordinator.lastHandledCommitNonce {
+            context.coordinator.lastHandledCommitNonce = commitNonce
+            if uiView.markedTextRange != nil {
+                uiView.unmarkText()
+                context.coordinator.parent.onMarkingChanged?(false)
+            }
+            let finalText = uiView.text ?? text
+            uiView.resignFirstResponder()
+            DispatchQueue.main.async {
+                context.coordinator.parent.text = finalText
+                context.coordinator.parent.onCommit(finalText)
+            }
+            return
+        }
         if uiView.markedTextRange == nil && uiView.text != text {
             uiView.text = text
         }
@@ -798,9 +815,11 @@ public struct FolioIMESafeTextField: UIViewRepresentable {
 
     public final class Coordinator: NSObject, UITextFieldDelegate {
         var parent: FolioIMESafeTextField
+        var lastHandledCommitNonce: UInt64
 
-        init(parent: FolioIMESafeTextField) {
+        init(parent: FolioIMESafeTextField, initialCommitNonce: UInt64) {
             self.parent = parent
+            self.lastHandledCommitNonce = initialCommitNonce
         }
 
         @objc func textDidChange(_ textField: UITextField) {
@@ -810,6 +829,17 @@ public struct FolioIMESafeTextField: UIViewRepresentable {
             let next = textField.text ?? ""
             if parent.text != next {
                 parent.text = next
+            }
+        }
+
+        public func textFieldDidEndEditing(_ textField: UITextField) {
+            if textField.markedTextRange != nil {
+                textField.unmarkText()
+            }
+            parent.onMarkingChanged?(false)
+            let final = textField.text ?? ""
+            if parent.text != final {
+                parent.text = final
             }
         }
 

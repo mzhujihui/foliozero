@@ -791,8 +791,10 @@ public struct FolioGalleryWallView: View {
             }
 
             Button {
-                _ = store.duplicateProject(projectId: project.projectId)
-                FolioHaptics.trigger(.detent)
+                if store.duplicateProject(projectId: project.projectId) != nil {
+                    store.setStatusBanner("已复制为新刊，原作品不受影响")
+                    FolioHaptics.trigger(.detent)
+                }
             } label: {
                 Label("复制为新刊", systemImage: "plus.square.on.square")
             }

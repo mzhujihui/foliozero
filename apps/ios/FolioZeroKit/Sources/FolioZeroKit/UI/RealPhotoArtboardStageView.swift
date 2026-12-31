@@ -266,8 +266,8 @@ public struct RealPhotoArtboardStageView: View {
 
     private var stageCardSize: CGSize {
         let wallHorizontalPadding: CGFloat = 32 // 16pt breathing wall on left and right
-        // Reserve vertical budget for shadow breathing (34pt) + spacing (10pt) + footer (22pt)
-        let indicatorAndBreathingHeight: CGFloat = hideFooterIndicator ? 38 : 68
+        // Reserve full vertical budget for shadow headroom (34pt) + VStack(spacing: 10) * 3 gaps (30pt) + footer (24pt) + 4pt breathing
+        let indicatorAndBreathingHeight: CGFloat = hideFooterIndicator ? 56 : 92
         let maxW = max(120, availableSize.width - wallHorizontalPadding)
         let maxH = max(120, availableSize.height - indicatorAndBreathingHeight)
         let cardW = min(maxW, (maxH * 0.75).rounded(.down))
@@ -308,6 +308,7 @@ public struct RealPhotoArtboardStageView: View {
                             .monospacedDigit()
                             .foregroundStyle(palette.primaryText)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.80)
 
                         Spacer(minLength: 6)
 
@@ -519,11 +520,10 @@ public struct RealPhotoArtboardStageView: View {
                         applyLiveFilmBlend: isCurrentPack
                     )
                     .frame(width: viewportW, height: cardSize.height + shadowHeadroom, alignment: .center)
-                    .opacity((isDialExpanded && !isCurrentPack) ? 0.0 : 1.0)
                     .scrollTransition(.interactive, axis: .horizontal) { content, phase in
                         content
                             .scaleEffect((reduceMotion || phase.isIdentity) ? 1.0 : 0.96)
-                            .opacity((reduceMotion || phase.isIdentity) ? 1.0 : (isDialExpanded ? 0.0 : 0.84))
+                            .opacity((reduceMotion || phase.isIdentity) ? 1.0 : 0.84)
                             .rotation3DEffect(
                                 .degrees(reduceMotion ? 0 : Double(phase.value) * -4.0),
                                 axis: (x: 0, y: 1, z: 0),
@@ -1194,6 +1194,9 @@ public struct RealPhotoArtboardStageView: View {
 
         packRenderTask?.cancel()
         packRenderTask = Task {
+            // Helper to quickly populate lightweight 0.24x dial thumbnails for all packs missing a thumb
+            // right after priorityPack lands so expanding the Style dial never shows gray placeholder blocks.
+            var didWarmOtherThumbs = false
             for pack in missing {
                 guard !Task.isCancelled else { return }
                 let isCurrentSelected = (pack == currentSelectedPack)
@@ -1233,6 +1236,39 @@ public struct RealPhotoArtboardStageView: View {
                             self.reportByPack[pack] = fastReport
                             self.syncCallbacks(for: pack)
                             self.triggerDarkroomDevelopingReveal(seedKey: "low|\(baseSig)|\(pack.rawValue)")
+                        }
+                    }
+                }
+
+                if pack != priorityPack && !didWarmOtherThumbs {
+                    didWarmOtherThumbs = true
+                    for otherPack in all where otherPack != priorityPack {
+                        guard !Task.isCancelled else { return }
+                        let alreadyHasThumb = await MainActor.run { self.dialThumbByPack[otherPack] != nil }
+                        if alreadyHasThumb { continue }
+                        var thumbSnap = RealPhotoArtboardEngine.applyingStylePackDraftTransform(
+                            to: baseSnapshot,
+                            pack: otherPack,
+                            isCurrentSelectedPack: (otherPack == currentSelectedPack)
+                        )
+                        if thumbSnap.userLockedCoverToken == nil, let anchor = baseSnapshot.coverAssetToken, !anchor.isEmpty {
+                            thumbSnap.userLockedCoverToken = anchor
+                        }
+                        let thumbCG: CGImage? = await FolioRenderScheduler.shared.schedule(
+                            dedupeKey: "dial_thumb|\(baseSig)|\(otherPack.rawValue)",
+                            priority: .selectedOrVisibleThumb,
+                            lane: .light
+                        ) {
+                            guard let output = RealPhotoArtboardEngine.buildArtboard(from: thumbSnap) else { return nil }
+                            return RealPhotoArtboardEngine.render(output: output, scale: 0.24, strict: false, preferAnalysisTier: true).image
+                        }
+                        if let thumbCG, !Task.isCancelled {
+                            let thumbUI = UIImage(cgImage: thumbCG)
+                            await MainActor.run {
+                                guard self.packCacheSignature == baseSig else { return }
+                                self.dialThumbByPack[otherPack] = thumbUI
+                                self.onUpdatePackThumbnails(self.dialThumbByPack)
+                            }
                         }
                     }
                 }

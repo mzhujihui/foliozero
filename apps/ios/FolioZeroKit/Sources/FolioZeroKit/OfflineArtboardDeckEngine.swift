@@ -1904,10 +1904,10 @@ extension RealPhotoArtboardEngine {
             if let custom = draft.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
                 return custom
             }
+            if draft.hideAutoTitle { return nil }
             if let anchor = snapshot.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty {
                 return anchor
             }
-            if draft.hideAutoTitle { return nil }
             if let signage = defaultAutoHeadline(frames: deckFrames, heroFrame: heroFrame) {
                 return signage
             }

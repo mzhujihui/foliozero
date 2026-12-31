@@ -131,6 +131,36 @@ public struct FolioExportSavedReceiptPresentation: Equatable, Sendable {
     }
 }
 
+/// Pure source-of-truth resolver for inline text editing when a user taps a rendered text node on stage.
+/// Reads strictly from the authoritative `RealPhotoArtboardDraft` instead of the rendered canvas string,
+/// preventing auto-composed prefixes (e.g. `"2026.05.14  ·  京都"` or `"摄影  ·  记辉"`) from being written back as duplicates.
+public enum FolioStageTextDraftResolver {
+    public static func resolveInitialDraft(
+        for target: ArtboardEditableTextTarget,
+        draft: RealPhotoArtboardDraft,
+        narrativeAnchor: String? = nil
+    ) -> String {
+        switch target {
+        case .posterTitle:
+            if let custom = draft.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+                return custom
+            }
+            if draft.hideAutoTitle {
+                return ""
+            }
+            return narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        case .photoNote(let token):
+            return draft.notesByAssetToken[token] ?? ""
+        case .footNote:
+            return draft.customFootNote ?? ""
+        case .colophonDedication:
+            return draft.colophonDedication ?? ""
+        case .colophonAuthor:
+            return draft.colophonAuthor ?? ""
+        }
+    }
+}
+
 #if canImport(UIKit)
 import UIKit
 
@@ -292,6 +322,7 @@ public struct FolioDialRail: View {
 
     @State private var isInlineFieldFocused: Bool = false
     @State private var isInlineTextMarkingIME: Bool = false
+    @State private var inlineCommitNonce: UInt64 = 0
     @State private var filmThumbnails: [String: UIImage] = [:]
     @State private var legacyPresetThumbnails: [DarkroomPreset: UIImage] = [:]
     @State private var filmThumbLoadKey: String?
@@ -1521,9 +1552,9 @@ public struct FolioDialRail: View {
 
     private var textDialPanel: some View {
         let activeTitle: String? = {
-            if let custom = draft.customTitle, !custom.isEmpty { return custom }
-            if let anchor = store.snapshot.narrativeAnchor, !anchor.isEmpty { return anchor }
+            if let custom = draft.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty { return custom }
             if draft.hideAutoTitle { return nil }
+            if let anchor = store.snapshot.narrativeAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty { return anchor }
             return nil
         }()
         let heroToken = heroReferenceToken
@@ -1536,84 +1567,93 @@ public struct FolioDialRail: View {
         let isVerticalOn = draft.isVerticalTitlePreferred
 
         return VStack(alignment: .leading, spacing: 10) {
-            // Row 1: Pure Photo + 3 restrained candidates + Vertical toggle + Custom write (edge-faded, zero hard-clipped text!)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 14) {
-                    Button {
-                        store.setArtboardCustomTitle(nil)
-                    } label: {
-                        VStack(spacing: 3) {
-                            Text("无大字纯图")
-                                .font(isPureNoTitle ? FolioType.labelSemibold : FolioType.label)
-                                .foregroundStyle(isPureNoTitle ? palette.copperAccent : palette.primaryText)
-                            Rectangle()
-                                .fill(isPureNoTitle ? palette.copperAccent : Color.clear)
-                                .frame(width: 18, height: 1.5)
-                        }
-                        .frame(minHeight: 34)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("dial_text_hide_title_button")
-
-                    ForEach(suggestedTitles.prefix(3), id: \.self) { candidate in
-                        let selected = (activeTitle == candidate)
+            // Row 1: Scrollable Pure Photo + 3 candidates + Vertical toggle (edge-faded) + pinned「自己写」button (never clipped on 375pt!)
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 14) {
                         Button {
-                            store.setArtboardCustomTitle(candidate)
+                            store.setArtboardCustomTitle(nil)
                         } label: {
                             VStack(spacing: 3) {
-                                Text(candidate)
-                                    .font(selected ? FolioType.labelSemibold : FolioType.label)
-                                    .foregroundStyle(selected ? palette.copperAccent : palette.primaryText)
+                                Text("无大字纯图")
+                                    .font(isPureNoTitle ? FolioType.labelSemibold : FolioType.label)
+                                    .foregroundStyle(isPureNoTitle ? palette.copperAccent : palette.primaryText)
                                 Rectangle()
-                                    .fill(selected ? palette.copperAccent : Color.clear)
+                                    .fill(isPureNoTitle ? palette.copperAccent : Color.clear)
                                     .frame(width: 18, height: 1.5)
                             }
                             .frame(minHeight: 34)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                    }
+                        .accessibilityIdentifier("dial_text_hide_title_button")
 
-                    Button {
-                        store.setPreferVerticalTitle(!isVerticalOn)
-                    } label: {
-                        VStack(spacing: 3) {
-                            Text(isVerticalOn ? "☑ 竖排" : "竖排")
-                                .font(isVerticalOn ? FolioType.labelSemibold : FolioType.label)
-                                .foregroundStyle(isVerticalOn ? palette.copperAccent : palette.secondaryText)
-                            Rectangle()
-                                .fill(isVerticalOn ? palette.copperAccent : Color.clear)
-                                .frame(width: 14, height: 1.5)
+                        ForEach(suggestedTitles.prefix(3), id: \.self) { candidate in
+                            let selected = (activeTitle == candidate)
+                            Button {
+                                store.setArtboardCustomTitle(candidate)
+                            } label: {
+                                VStack(spacing: 3) {
+                                    Text(candidate)
+                                        .font(selected ? FolioType.labelSemibold : FolioType.label)
+                                        .foregroundStyle(selected ? palette.copperAccent : palette.primaryText)
+                                    Rectangle()
+                                        .fill(selected ? palette.copperAccent : Color.clear)
+                                        .frame(width: 18, height: 1.5)
+                                }
+                                .frame(minHeight: 34)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .frame(minHeight: 34)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("dial_text_vertical_toggle")
 
-                    Button {
-                        inlineTextDraft = activeTitle ?? ""
-                        withAnimation(reduceMotion ? .none : FolioMotion.snap) {
-                            inlineTextSlot = .posterTitle
+                        Button {
+                            store.setPreferVerticalTitle(!isVerticalOn)
+                        } label: {
+                            VStack(spacing: 3) {
+                                Text(isVerticalOn ? "☑ 竖排" : "竖排")
+                                    .font(isVerticalOn ? FolioType.labelSemibold : FolioType.label)
+                                    .foregroundStyle(isVerticalOn ? palette.copperAccent : palette.secondaryText)
+                                Rectangle()
+                                    .fill(isVerticalOn ? palette.copperAccent : Color.clear)
+                                    .frame(width: 14, height: 1.5)
+                            }
+                            .frame(minHeight: 34)
+                            .contentShape(Rectangle())
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "pencil")
-                                .font(.system(size: 11, weight: .medium))
-                            Text("自己写")
-                                .font(FolioType.labelSemibold)
-                        }
-                        .foregroundStyle(palette.copperAccent)
-                        .frame(minHeight: 34)
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("dial_text_vertical_toggle")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("dial_text_custom_button")
+                    .padding(.trailing, 18)
                 }
-                .padding(.trailing, 22)
+                .folioHorizontalEdgeFade(trailing: 20)
+
+                Rectangle()
+                    .fill(palette.dialHairline)
+                    .frame(width: hairline, height: 16)
+                    .accessibilityHidden(true)
+
+                Button {
+                    inlineTextDraft = activeTitle ?? ""
+                    withAnimation(reduceMotion ? .none : FolioMotion.snap) {
+                        inlineTextSlot = .posterTitle
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 11, weight: .medium))
+                        Text("自己写")
+                            .font(FolioType.labelSemibold)
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(palette.copperAccent)
+                    .frame(minHeight: 34)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("dial_text_custom_button")
             }
-            .folioHorizontalEdgeFade(trailing: 24)
 
             // Row 2: All editable text slots on stage (includes Keepsake Colophon dedication & signature in multi-page deck)
             if showColophonSlots {
@@ -2669,6 +2709,7 @@ public struct FolioDialRail: View {
                     text: $inlineTextDraft,
                     placeholder: slot.placeholder,
                     isFocused: isInlineFieldFocused,
+                    commitNonce: inlineCommitNonce,
                     textColor: primaryUIColor,
                     placeholderColor: placeholderUIColor,
                     tintColor: tintUIColor,
@@ -2721,11 +2762,12 @@ public struct FolioDialRail: View {
 
                 Button("完成") {
                     if isInlineTextMarkingIME {
-                        // Force-end IME composition cleanly before committing
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        // Trigger UITextField unmarkText + commit directly from live IME buffer so unfinished Pinyin characters are never dropped!
+                        inlineCommitNonce &+= 1
+                    } else {
+                        onCommitInlineText(slot, inlineTextDraft)
+                        inlineTextSlot = nil
                     }
-                    onCommitInlineText(slot, inlineTextDraft)
-                    inlineTextSlot = nil
                 }
                 .font(FolioType.bodySemibold)
                 .lineLimit(1)

@@ -628,26 +628,29 @@ extension FolioZeroRootView {
     }
 
     private func handleStageTextTap(target: ArtboardEditableTextTarget, currentText: String) {
+        _ = currentText
+        let draft = store.snapshot.resolvedArtboardDraft()
+        let authoritativeDraft = FolioStageTextDraftResolver.resolveInitialDraft(
+            for: target,
+            draft: draft,
+            narrativeAnchor: store.snapshot.narrativeAnchor
+        )
         withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.30, dampingFraction: 0.86)) {
             highlightedTextTarget = target
             activeDialTab = .text
             inlineTextOriginProjectId = store.snapshot.tripId
-            inlineTextOriginValue = currentText
+            inlineTextOriginValue = authoritativeDraft
+            inlineTextDraft = authoritativeDraft
             switch target {
             case .posterTitle:
                 inlineTextSlot = nil
-                inlineTextDraft = currentText
             case .photoNote(let token):
-                inlineTextDraft = currentText
                 inlineTextSlot = .photoNote(assetToken: token)
             case .footNote:
-                inlineTextDraft = currentText
                 inlineTextSlot = .footNote
             case .colophonDedication:
-                inlineTextDraft = store.snapshot.resolvedArtboardDraft().colophonDedication ?? currentText
                 inlineTextSlot = .colophonDedication
             case .colophonAuthor:
-                inlineTextDraft = store.snapshot.resolvedArtboardDraft().colophonAuthor ?? currentText
                 inlineTextSlot = .colophonAuthor
             }
         }
